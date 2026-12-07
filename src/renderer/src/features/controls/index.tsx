@@ -1,4 +1,4 @@
-import { usePiStore } from '../../store'
+import { errorMessage, usePiStore } from '../../store'
 
 // Placeholder: the controls task replaces this folder.
 export function Controls(): React.JSX.Element {
@@ -6,7 +6,13 @@ export function Controls(): React.JSX.Element {
   const openSession = usePiStore((s) => s.openSession)
 
   const choose = async (): Promise<void> => {
-    const folder = await window.pi.pickFolder()
+    let folder: string | null
+    try {
+      folder = await window.pi.pickFolder()
+    } catch (e) {
+      usePiStore.setState({ error: errorMessage(e) })
+      return
+    }
     if (folder) await openSession({ cwd: folder })
   }
 

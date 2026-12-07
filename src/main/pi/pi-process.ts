@@ -1,7 +1,7 @@
 import { spawn, type ChildProcess } from 'node:child_process'
 import { EventEmitter } from 'node:events'
 import { existsSync } from 'node:fs'
-import { delimiter, isAbsolute, join } from 'node:path'
+import { delimiter, join } from 'node:path'
 import { StringDecoder } from 'node:string_decoder'
 import type { ExitInfo, PiEvent, RpcCommandInput, RpcResult } from '../../shared/ipc'
 
@@ -95,10 +95,10 @@ export class PiProcess extends EventEmitter<PiProcessEvents> {
   }
 
   /** End stdin, wait up to 5 s, then kill the process tree. */
-  async close(): Promise<void> {
+  async close(timeoutMs = CLOSE_TIMEOUT_MS): Promise<void> {
     if (this.exitInfo) return
     this.child.stdin?.end()
-    const timer = setTimeout(() => killTree(this.child), CLOSE_TIMEOUT_MS)
+    const timer = setTimeout(() => killTree(this.child), timeoutMs)
     await this.exited
     clearTimeout(timer)
   }
@@ -139,29 +139,6 @@ function killTree(child: PiChild): void {
   }
 }
 
-export interface SpawnOptions {
-  cwd: string
-  sessionFile?: string
-  model?: string
-}
-
-// Arguments reach cmd.exe on Windows (pi.cmd needs a shell), so only allow characters cmd treats literally inside quotes.
-const SAFE_PATH = /^[^"%^!&|<>\r\n]+$/
-const SAFE_MODEL = /^[\w.:/@+-]+$/
-
-export function buildArgs(opts: SpawnOptions): string[] {
-  const args = ['--mode', 'rpc']
-  if (opts.sessionFile) {
-    if (!isAbsolute(opts.sessionFile) || !SAFE_PATH.test(opts.sessionFile)) throw new Error('Invalid session file path.')
-    args.push('--session', opts.sessionFile)
-  }
-  if (opts.model) {
-    if (!SAFE_MODEL.test(opts.model)) throw new Error('Invalid model id.')
-    args.push('--model', opts.model)
-  }
-  return args
-}
-
 function findOnPath(name: string): string | undefined {
   const exts = process.platform === 'win32' ? ['.cmd', '.exe', ''] : ['']
   for (const dir of (process.env.PATH ?? '').split(delimiter)) {
@@ -173,20 +150,41 @@ function findOnPath(name: string): string | undefined {
   return undefined
 }
 
-export function spawnPi(opts: SpawnOptions): PiProcess {
-  const args = buildArgs(opts)
-  const base = { cwd: opts.cwd, stdio: 'pipe' as const, windowsHide: true }
+/**
+ * The whole Pi command line. It takes no input on purpose: nothing from the renderer, the model or a session
+ * (prompts, session paths, model ids) is ever on it; those go over stdin. OPM_PI_BIN is the owner's own setting.
+ */
+export function piCommand(): string {
   const override = process.env.OPM_PI_BIN?.trim()
-  if (override) {
-    const [cmd, ...pre] = override.split(/\s+/)
-    return new PiProcess(spawn(cmd, [...pre, ...args], base))
-  }
+  if (override) return `${override} --mode rpc`
   const bin = findOnPath('pi')
   if (!bin) throw new Error('Could not find `pi` on PATH. Install Pi 1.8+ or set OPM_PI_BIN.')
-  if (/\.cmd$/i.test(bin)) {
-    // Every argument is validated above and quoted here; prompts only ever go over stdin.
-    const quoted = [bin, ...args].map((a) => `"${a}"`)
-    return new PiProcess(spawn(quoted[0], quoted.slice(1), { ...base, shell: true }))
+  return `"${bin}" --mode rpc`
+}
+
+/** Spawn Pi in `cwd`. One constant command string through the shell (pi.cmd needs one on Windows). */
+export function spawnPi(cwd: string): PiProcess {
+  return new PiProcess(spawn(piCommand(), { cwd, shell: true, stdio: 'pipe', windowsHide: true }))
+}
+
+/**
+ * Spawn Pi and wait until it answers, so a Pi that cannot start fails here with its real reason.
+ * Resuming goes through `switch_session` over stdin.
+ */
+export async function startPi(cwd: string, sessionFile?: string): Promise<PiProcess> {
+  const pi = spawnPi(cwd)
+  try {
+    if (sessionFile !== undefined) {
+      const r = await pi.send<{ cancelled?: boolean }>({ type: 'switch_session', sessionPath: sessionFile })
+      if (!r.ok) throw new Error(`Could not resume the session: ${r.error}`)
+      if (r.data?.cancelled) throw new Error('Resuming the session was cancelled by an extension.')
+    } else {
+      const r = await pi.send({ type: 'get_state' })
+      if (!r.ok) throw new Error(r.error)
+    }
+    return pi
+  } catch (e) {
+    await pi.close()
+    throw e
   }
-  return new PiProcess(spawn(bin, args, base))
 }

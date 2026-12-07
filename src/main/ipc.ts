@@ -3,7 +3,7 @@ import { existsSync, statSync } from 'node:fs'
 import { isAbsolute } from 'node:path'
 import { BrowserWindow, dialog, ipcMain } from 'electron'
 import { Channels, type OpenOptions, type RpcCommandInput, type RpcResult, type SessionKey } from '../shared/ipc'
-import { spawnPi, type PiProcess } from './pi/pi-process'
+import { startPi, type PiProcess } from './pi/pi-process'
 import { deleteSession, listSessions, renameSession } from './sessions'
 import { readFile } from './files'
 
@@ -29,13 +29,11 @@ export function registerIpc(getWindow: () => BrowserWindow | null): void {
     if (win && !win.isDestroyed()) win.webContents.send(channel, ...args)
   }
 
-  ipcMain.handle(Channels.open, (_e, opts: OpenOptions) => {
+  ipcMain.handle(Channels.open, async (_e, opts: OpenOptions) => {
     if (!isDir(opts?.cwd)) throw new Error('Folder does not exist.')
-    const pi = spawnPi({
-      cwd: opts.cwd,
-      sessionFile: opts.sessionFile === undefined ? undefined : str(opts.sessionFile, 'sessionFile'),
-      model: opts.model === undefined ? undefined : str(opts.model, 'model')
-    })
+    const sessionFile = opts.sessionFile === undefined ? undefined : str(opts.sessionFile, 'sessionFile')
+    // Resolves only once Pi answers; a Pi that fails to start rejects here with the spawn error or stderr tail.
+    const pi = await startPi(opts.cwd, sessionFile)
     const key = randomUUID()
     open.set(key, { pi, cwd: opts.cwd })
     pi.on('event', (event) => toRenderer(Channels.event, key, event))
@@ -43,6 +41,11 @@ export function registerIpc(getWindow: () => BrowserWindow | null): void {
       open.delete(key)
       toRenderer(Channels.exit, key, info)
     })
+    if (pi.exit) {
+      // Died between answering and now: report it like any other exit (the store holds exits for keys it hasn't seen yet).
+      open.delete(key)
+      toRenderer(Channels.exit, key, pi.exit)
+    }
     return { key }
   })
 

@@ -60,10 +60,10 @@ function replaceLast(messages: UiMessage[], m: UiMessage): UiMessage[] {
 }
 
 /**
- * The only place Pi events become state. Pure: `now` is passed in (defaults to the clock) so tests are deterministic.
+ * The only place Pi events become state. Pure: `now` (ms) is the time the event arrived, supplied by the caller.
  * Unknown or irrelevant events return the same state object.
  */
-export function reduce(state: SessionState, event: PiEvent, now: number = Date.now()): SessionState {
+export function reduce(state: SessionState, event: PiEvent, now: number): SessionState {
   const e = event as KnownPiEvent
   const live = (status: SessionState['status']): SessionState['status'] =>
     state.status === 'exited' ? 'exited' : status

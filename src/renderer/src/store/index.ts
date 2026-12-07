@@ -38,8 +38,20 @@ export interface PiStore {
 
 const api = (): PiApi => window.pi
 
-function message(e: unknown): string {
-  return e instanceof Error ? e.message : String(e)
+/** A readable message, without Electron's "Error invoking remote method 'x': Error: " prefix. */
+export function errorMessage(e: unknown): string {
+  const text = e instanceof Error ? e.message : String(e)
+  return text.replace(/^Error invoking remote method '[^']*': (?:\w*Error: )?/, '')
+}
+
+// Exits for keys the store hasn't stored yet (Pi died while `open` was still resolving). openSession picks them up.
+// ponytail: entries for opens that then fail stay here; one small object per failed open.
+const earlyExits = new Map<SessionKey, ExitInfo>()
+
+function exitedState(s: SessionState, info: ExitInfo): SessionState {
+  const tail = info.stderrTail.trim()
+  const error = `Pi exited (code ${info.code ?? 'none'}).` + (tail ? `\n${tail}` : '')
+  return { ...s, status: 'exited', error }
 }
 
 export const usePiStore = create<PiStore>()((set, get) => {
@@ -57,7 +69,7 @@ export const usePiStore = create<PiStore>()((set, get) => {
     try {
       r = await api().send<T>(key, command)
     } catch (e) {
-      r = { ok: false, error: message(e) }
+      r = { ok: false, error: errorMessage(e) }
     }
     if (!r.ok) patch(key, (s) => ({ ...s, error: r.error }))
     return r
@@ -69,15 +81,18 @@ export const usePiStore = create<PiStore>()((set, get) => {
     async openSession(opts) {
       try {
         const { key } = await api().open(opts)
+        const early = earlyExits.get(key)
+        earlyExits.delete(key)
+        const fresh = emptySession(key, opts.cwd, opts.sessionFile)
         set((st) => ({
-          sessions: { ...st.sessions, [key]: emptySession(key, opts.cwd, opts.sessionFile) },
+          sessions: { ...st.sessions, [key]: early ? exitedState(fresh, early) : fresh },
           activeKey: key,
           error: undefined
         }))
-        await get().refreshState(key, opts.sessionFile !== undefined)
+        if (!early) await get().refreshState(key, opts.sessionFile !== undefined)
         return key
       } catch (e) {
-        set({ error: message(e) })
+        set({ error: errorMessage(e) })
         return undefined
       }
     },
@@ -91,7 +106,7 @@ export const usePiStore = create<PiStore>()((set, get) => {
       try {
         await api().close(key)
       } catch (e) {
-        set({ error: message(e) })
+        set({ error: errorMessage(e) })
       }
     },
 
@@ -141,15 +156,12 @@ export const usePiStore = create<PiStore>()((set, get) => {
     },
 
     applyEvent(key, event) {
-      patch(key, (s) => reduce(s, event))
+      patch(key, (s) => reduce(s, event, Date.now()))
     },
 
     applyExit(key, info) {
-      patch(key, (s) => ({
-        ...s,
-        status: 'exited',
-        error: `Pi exited (code ${info.code ?? 'none'}).${info.stderrTail ? `\n${info.stderrTail.trim()}` : ''}`
-      }))
+      if (!get().sessions[key]) earlyExits.set(key, info)
+      else patch(key, (s) => exitedState(s, info))
     }
   }
 })

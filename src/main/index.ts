@@ -1,22 +1,13 @@
 import { join } from 'node:path'
 import { app, BrowserWindow, shell } from 'electron'
 import { closeAll, openCount, registerIpc } from './ipc'
-import { isExternalUrl, webPreferences } from './web-preferences'
+import { isExternalUrl, isHeadless, windowOptions } from './web-preferences'
 
 let win: BrowserWindow | null = null
 
 function createWindow(): void {
-  win = new BrowserWindow({
-    width: 1280,
-    height: 820,
-    minWidth: 720,
-    minHeight: 480,
-    show: false,
-    autoHideMenuBar: true,
-    title: 'OPM Desktop',
-    webPreferences
-  })
-  win.on('ready-to-show', () => win?.show())
+  win = new BrowserWindow(windowOptions())
+  if (!isHeadless()) win.on('ready-to-show', () => win?.show())
   win.on('closed', () => {
     win = null
   })

@@ -153,8 +153,8 @@ describe('reduce', () => {
 
   it('leaves state unchanged (same reference) for unknown and irrelevant events', () => {
     const s = emptySession('k', '.')
-    expect(reduce(s, { type: 'something_new', x: 1 })).toBe(s)
-    expect(reduce(s, { type: 'turn_start' })).toBe(s)
-    expect(reduce(s, update({ type: 'text_delta', contentIndex: 0, delta: 'x' }))).toBe(s) // no assistant message yet
+    expect(reduce(s, { type: 'something_new', x: 1 }, 0)).toBe(s)
+    expect(reduce(s, { type: 'turn_start' }, 0)).toBe(s)
+    expect(reduce(s, update({ type: 'text_delta', contentIndex: 0, delta: 'x' }), 0)).toBe(s) // no assistant message yet
   })
 })

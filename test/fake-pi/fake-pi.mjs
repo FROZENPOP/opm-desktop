@@ -36,6 +36,7 @@ const state = {
   model: MODEL,
   thinkingLevel: 'medium',
   sessionName: undefined,
+  sessionFile: undefined,
   messages: [],
   running: false,
   aborted: false,
@@ -188,6 +189,14 @@ const handlers = {
     respond(cmd, { disposition: 'queued' })
     out({ type: 'queue_update', steering: [...state.steering], followUp: [...state.followUp] })
   },
+  // Resume: a path containing "missing" fails, one containing "cancel" is cancelled (as an extension would).
+  switch_session(cmd) {
+    const path = String(cmd.sessionPath ?? '')
+    if (path.includes('missing')) return fail(cmd, `Session file not found: ${path}`)
+    if (path.includes('cancel')) return respond(cmd, { cancelled: true })
+    state.sessionFile = path
+    respond(cmd, { cancelled: false })
+  },
   get_state(cmd) {
     respond(cmd, {
       model: state.model,
@@ -197,6 +206,7 @@ const handlers = {
       steeringMode: 'one-at-a-time',
       followUpMode: 'one-at-a-time',
       sessionId: 'fake-session',
+      ...(state.sessionFile ? { sessionFile: state.sessionFile } : {}),
       ...(state.sessionName ? { sessionName: state.sessionName } : {}),
       autoCompactionEnabled: true,
       messageCount: state.messages.length,

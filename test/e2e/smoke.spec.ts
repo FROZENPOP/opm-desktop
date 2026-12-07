@@ -7,7 +7,7 @@ test('prompt streams from the fake Pi, and Stop ends a run', async () => {
   const folder = mkdtempSync(join(tmpdir(), 'opm-desktop-e2e-'))
   const app = await electron.launch({
     args: [resolve('out/main/index.js')],
-    env: { ...process.env, OPM_PI_BIN: `node ${resolve('test/fake-pi/fake-pi.mjs')}`, FAKE_PI_DELTA_MS: '30' }
+    env: { ...process.env, OPM_PI_BIN: `node "${resolve('test/fake-pi/fake-pi.mjs')}"`, FAKE_PI_DELTA_MS: '30' }
   })
   try {
     // The native folder dialog can't be driven, so answer it from the main process.
@@ -15,6 +15,7 @@ test('prompt streams from the fake Pi, and Stop ends a run', async () => {
       dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [dir] })
     }, folder)
     const win = await app.firstWindow()
+    expect(await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().map((w) => w.isVisible()))).toEqual([false])
     const errors: string[] = []
     win.on('pageerror', (e) => errors.push(e.message))
     win.on('console', (m) => m.type() === 'error' && errors.push(m.text()))

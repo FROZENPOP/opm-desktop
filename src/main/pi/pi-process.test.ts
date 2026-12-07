@@ -5,7 +5,7 @@ import { resolve } from 'node:path'
 import { mkdtempSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { buildArgs, createJsonlParser, PiProcess, spawnPi, type PiChild } from './pi-process'
+import { createJsonlParser, piCommand, PiProcess, spawnPi, startPi, type PiChild } from './pi-process'
 
 interface FakeChild {
   child: PiChild
@@ -119,11 +119,29 @@ describe('correlation', () => {
 })
 
 describe('command line', () => {
-  it('never accepts shell metacharacters', () => {
-    expect(buildArgs({ cwd: '.', model: 'ollama/qwen3:32b' })).toEqual(['--mode', 'rpc', '--model', 'ollama/qwen3:32b'])
-    expect(() => buildArgs({ cwd: '.', model: 'x" & calc' })).toThrow()
-    expect(() => buildArgs({ cwd: '.', sessionFile: resolve('a%PATH%.jsonl') })).toThrow()
-    expect(() => buildArgs({ cwd: '.', sessionFile: 'relative.jsonl' })).toThrow()
+  afterEach(() => vi.unstubAllEnvs())
+
+  it('is a constant: binary plus --mode rpc, no caller input', () => {
+    vi.stubEnv('OPM_PI_BIN', 'node fake.mjs')
+    expect(piCommand()).toBe('node fake.mjs --mode rpc')
+    vi.stubEnv('OPM_PI_BIN', '')
+    vi.stubEnv('PATH', resolve('test/fake-bin'))
+    expect(() => piCommand()).toThrow(/Could not find `pi`/)
+  })
+})
+
+describe('close()', () => {
+  it('kills a child that ignores stdin EOF once the timeout passes', async () => {
+    const f = fakeChild()
+    const kill = vi.fn(() => {
+      ;(f.child as unknown as EventEmitter).emit('exit', null)
+      return true
+    })
+    f.child.kill = kill
+    const pi = new PiProcess(f.child)
+    await pi.close(20)
+    expect(kill).toHaveBeenCalledWith('SIGKILL')
+    expect(pi.exit).toEqual({ code: null, stderrTail: '' })
   })
 })
 
@@ -132,12 +150,16 @@ describe('lifecycle against the fake Pi', () => {
   let pi: PiProcess | undefined
   afterEach(async () => {
     await pi?.close()
+    pi = undefined
     vi.unstubAllEnvs()
   })
 
+  // A folder name cmd.exe would choke on if anything from it reached the command line.
+  const weirdDir = (): string => mkdtempSync(resolve(tmpdir(), 'opm & !x! ^y %PATH% '))
+
   const start = (): PiProcess => {
-    vi.stubEnv('OPM_PI_BIN', `node ${fake}`)
-    pi = spawnPi({ cwd: mkdtempSync(resolve(tmpdir(), 'opm-desktop-')) })
+    vi.stubEnv('OPM_PI_BIN', `node "${fake}"`)
+    pi = spawnPi(weirdDir())
     return pi
   }
 
@@ -149,6 +171,25 @@ describe('lifecycle against the fake Pi', () => {
     await p.close()
     expect(Date.now() - t).toBeLessThan(5000)
     expect(p.exit).toEqual({ code: 0, stderrTail: expect.stringContaining('fake-pi ready') })
+  })
+
+  it('resumes through switch_session, even with shell metacharacters in the path', async () => {
+    vi.stubEnv('OPM_PI_BIN', `node "${fake}"`)
+    const dir = weirdDir()
+    const file = resolve(dir, 'a & b %PATH% ^!.jsonl')
+    pi = await startPi(dir, file)
+    expect(await pi.send({ type: 'get_state' })).toMatchObject({ ok: true, data: { sessionFile: file } })
+  })
+
+  it('a failed or cancelled switch rejects with a readable error', async () => {
+    vi.stubEnv('OPM_PI_BIN', `node "${fake}"`)
+    await expect(startPi(weirdDir(), 'C:\\missing.jsonl')).rejects.toThrow('Could not resume the session: Session file not found')
+    await expect(startPi(weirdDir(), 'C:\\cancel.jsonl')).rejects.toThrow('cancelled by an extension')
+  })
+
+  it('a Pi that cannot start rejects with its real reason', async () => {
+    vi.stubEnv('OPM_PI_BIN', 'no-such-binary-xyz')
+    await expect(startPi(weirdDir())).rejects.toThrow(/Pi exited \(code \d+\)\.[\s\S]*no-such-binary-xyz/)
   })
 
   it('rejects pending requests and reports the stderr tail when the child is killed', async () => {

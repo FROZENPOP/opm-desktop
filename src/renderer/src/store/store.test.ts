@@ -1,9 +1,14 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import type { PiApi, PiEvent, SessionKey } from '../../../shared/ipc'
-import { connectPi, usePiStore } from '.'
+import type { ExitInfo } from '../../../shared/ipc'
+import { connectPi, errorMessage, usePiStore } from '.'
 
-function fakeApi(): PiApi & { emit: (k: SessionKey, e: PiEvent) => void } {
+function fakeApi(): PiApi & {
+  emit: (k: SessionKey, e: PiEvent) => void
+  exit: (k: SessionKey, info: ExitInfo) => void
+} {
   let onEvent: ((k: SessionKey, e: PiEvent) => void) | undefined
+  let onExit: ((k: SessionKey, info: ExitInfo) => void) | undefined
   return {
     open: vi.fn(async () => ({ key: 'k1' })),
     close: vi.fn(async () => {}),
@@ -18,13 +23,17 @@ function fakeApi(): PiApi & { emit: (k: SessionKey, e: PiEvent) => void } {
       onEvent = cb
       return () => (onEvent = undefined)
     },
-    onExit: () => () => {},
+    onExit: (cb) => {
+      onExit = cb
+      return () => (onExit = undefined)
+    },
     listSessions: async () => [],
     renameSession: async () => {},
     deleteSession: async () => {},
     pickFolder: async () => null,
     readFile: async () => ({ error: 'Not implemented yet' }),
-    emit: (k, e) => onEvent?.(k, e)
+    emit: (k, e) => onEvent?.(k, e),
+    exit: (k, info) => onExit?.(k, info)
   }
 }
 
@@ -76,5 +85,24 @@ describe('store actions', () => {
     vi.mocked(pi.open).mockRejectedValueOnce(new Error('Folder does not exist.'))
     expect(await usePiStore.getState().openSession({ cwd: 'nope' })).toBeUndefined()
     expect(usePiStore.getState().error).toBe('Folder does not exist.')
+  })
+
+  it('an exit that arrives before open resolves still shows exited with the real reason', async () => {
+    const off = connectPi(pi)
+    vi.mocked(pi.open).mockImplementationOnce(async () => {
+      pi.exit('k1', { code: 1, stderrTail: "'no-such-binary-xyz' is not recognized" })
+      return { key: 'k1' }
+    })
+    await usePiStore.getState().openSession({ cwd: 'C:\\w' })
+    const s = usePiStore.getState().sessions.k1
+    expect(s.status).toBe('exited')
+    expect(s.error).toBe("Pi exited (code 1).\n'no-such-binary-xyz' is not recognized")
+    off()
+  })
+
+  it('strips the Electron IPC prefix from errors', () => {
+    const e = new Error("Error invoking remote method 'pi:open': Error: Folder does not exist.")
+    expect(errorMessage(e)).toBe('Folder does not exist.')
+    expect(errorMessage(new Error('plain'))).toBe('plain')
   })
 })

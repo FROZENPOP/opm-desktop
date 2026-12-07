@@ -20,10 +20,14 @@ A desktop app for the [Pi](https://www.npmjs.com/package/@earendil-works/pi-codi
 
 ## Using a different Pi
 
-Set `OPM_PI_BIN` to the command to run instead of `pi`. It is split on spaces, so a script works:
+Set `OPM_PI_BIN` to the command to run instead of `pi` (it runs through the shell, followed by `--mode rpc`), so a script works:
 
 ```powershell
 $env:OPM_PI_BIN = "node test/fake-pi/fake-pi.mjs"; npm run dev
 ```
 
 `test/fake-pi/fake-pi.mjs` speaks the RPC protocol with canned output (no model needed). Its scenarios are in `SCENARIOS` at the top of the file; start a prompt with `slow:` for a long stream.
+
+## Running without a window
+
+`OPM_HEADLESS=1` creates the window hidden and never shows or focuses it. The e2e tests always set it; set it for any automated or agent run of the app (`$env:OPM_HEADLESS = "1"; npm run dev`) and read the console instead.

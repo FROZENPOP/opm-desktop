@@ -27,7 +27,6 @@ export interface ExitInfo {
 export interface OpenOptions {
   cwd: string
   sessionFile?: string
-  model?: string
 }
 
 export type RpcCommandInput = { type: string; [k: string]: unknown }
