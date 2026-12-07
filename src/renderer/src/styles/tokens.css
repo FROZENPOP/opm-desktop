@@ -1,0 +1,51 @@
+:root {
+  --bg: #faf9f5;
+  --bg-sidebar: #f0eee6;
+  --bg-raised: #ffffff;
+  --border: #e3e0d5;
+  --text: #1f1e1d;
+  --text-muted: #6b6860;
+  --accent: #2f6fad;
+  --danger: #b3402f;
+  --add: #dff2e1;
+  --del: #fbe3df;
+
+  --font-ui: system-ui, sans-serif;
+  --font-mono: ui-monospace, 'Cascadia Code', Consolas, monospace;
+  --text-ui: 13px;
+  --text-body: 15px;
+  --leading-body: 1.6;
+  --radius: 8px;
+  --radius-composer: 14px;
+  --space-1: 4px;
+  --space-2: 8px;
+  --space-3: 12px;
+  --space-4: 16px;
+  --space-6: 24px;
+  --sidebar-width: 260px;
+  --diff-width: 420px;
+  --column-max: 760px;
+  --ease: 150ms ease-out;
+  color-scheme: light dark;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #1f1e1d;
+    --bg-sidebar: #191817;
+    --bg-raised: #2a2927;
+    --border: #3a3835;
+    --text: #ebe9e2;
+    --text-muted: #a09d94;
+    --accent: #5b9bd5;
+    --danger: #e06c5c;
+    --add: #2c4a34;
+    --del: #55302c;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  :root {
+    --ease: 0ms linear;
+  }
+}

@@ -1,0 +1,23 @@
+import { contextBridge, ipcRenderer, type IpcRendererEvent } from 'electron'
+import { Channels, type ExitInfo, type PiApi, type PiEvent, type SessionKey } from '../shared/ipc'
+
+function listen<A extends unknown[]>(channel: string, cb: (...args: A) => void): () => void {
+  const listener = (_e: IpcRendererEvent, ...args: unknown[]): void => cb(...(args as A))
+  ipcRenderer.on(channel, listener)
+  return () => ipcRenderer.removeListener(channel, listener)
+}
+
+const api: PiApi = {
+  open: (opts) => ipcRenderer.invoke(Channels.open, opts),
+  close: (key) => ipcRenderer.invoke(Channels.close, key),
+  send: (key, command) => ipcRenderer.invoke(Channels.send, key, command),
+  onEvent: (cb) => listen<[SessionKey, PiEvent]>(Channels.event, cb),
+  onExit: (cb) => listen<[SessionKey, ExitInfo]>(Channels.exit, cb),
+  listSessions: () => ipcRenderer.invoke(Channels.listSessions),
+  renameSession: (file, name) => ipcRenderer.invoke(Channels.renameSession, file, name),
+  deleteSession: (file) => ipcRenderer.invoke(Channels.deleteSession, file),
+  pickFolder: () => ipcRenderer.invoke(Channels.pickFolder),
+  readFile: (key, path) => ipcRenderer.invoke(Channels.readFile, key, path)
+}
+
+contextBridge.exposeInMainWorld('pi', api)
