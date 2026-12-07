@@ -13,6 +13,8 @@ interface Open {
 }
 
 const open = new Map<SessionKey, Open>()
+// Children spawned whose `open` hasn't resolved yet; tracked so quitting shuts them down too.
+const starting = new Set<PiProcess>()
 
 function isDir(p: unknown): p is string {
   return typeof p === 'string' && isAbsolute(p) && existsSync(p) && statSync(p).isDirectory()
@@ -33,7 +35,13 @@ export function registerIpc(getWindow: () => BrowserWindow | null): void {
     if (!isDir(opts?.cwd)) throw new Error('Folder does not exist.')
     const sessionFile = opts.sessionFile === undefined ? undefined : str(opts.sessionFile, 'sessionFile')
     // Resolves only once Pi answers; a Pi that fails to start rejects here with the spawn error or stderr tail.
-    const pi = await startPi(opts.cwd, sessionFile)
+    let child: PiProcess | undefined
+    let pi: PiProcess
+    try {
+      pi = await startPi(opts.cwd, sessionFile, { onSpawn: (p) => starting.add((child = p)) })
+    } finally {
+      if (child) starting.delete(child)
+    }
     const key = randomUUID()
     open.set(key, { pi, cwd: opts.cwd })
     pi.on('event', (event) => toRenderer(Channels.event, key, event))
@@ -88,11 +96,12 @@ export function registerIpc(getWindow: () => BrowserWindow | null): void {
 
 /** Close every Pi child (stdin EOF, then kill after 5 s). */
 export async function closeAll(): Promise<void> {
-  const all = [...open.values()]
+  const all = [...[...open.values()].map((s) => s.pi), ...starting]
   open.clear()
-  await Promise.all(all.map((s) => s.pi.close()))
+  starting.clear()
+  await Promise.all(all.map((pi) => pi.close()))
 }
 
 export function openCount(): number {
-  return open.size
+  return open.size + starting.size
 }

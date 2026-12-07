@@ -20,6 +20,8 @@ export interface PiStore {
   activeKey?: SessionKey
   /** Errors that belong to no session (e.g. a folder that failed to open). */
   error?: string
+  /** Set while an `open` is pending (Pi is starting), cleared when it resolves or fails. */
+  opening?: { cwd: string }
 
   openSession(opts: OpenOptions): Promise<SessionKey | undefined>
   closeSession(key: SessionKey): Promise<void>
@@ -44,8 +46,8 @@ export function errorMessage(e: unknown): string {
   return text.replace(/^Error invoking remote method '[^']*': (?:\w*Error: )?/, '')
 }
 
-// Exits for keys the store hasn't stored yet (Pi died while `open` was still resolving). openSession picks them up.
-// ponytail: entries for opens that then fail stay here; one small object per failed open.
+// Exits for keys the store doesn't hold: Pi died after main answered `open` but before openSession stored the
+// session (openSession picks it up), or the exit of a session closeSession already removed (closeSession drops it).
 const earlyExits = new Map<SessionKey, ExitInfo>()
 
 function exitedState(s: SessionState, info: ExitInfo): SessionState {
@@ -79,6 +81,7 @@ export const usePiStore = create<PiStore>()((set, get) => {
     sessions: {},
 
     async openSession(opts) {
+      set({ opening: { cwd: opts.cwd } })
       try {
         const { key } = await api().open(opts)
         const early = earlyExits.get(key)
@@ -87,12 +90,13 @@ export const usePiStore = create<PiStore>()((set, get) => {
         set((st) => ({
           sessions: { ...st.sessions, [key]: early ? exitedState(fresh, early) : fresh },
           activeKey: key,
-          error: undefined
+          error: undefined,
+          opening: undefined
         }))
         if (!early) await get().refreshState(key, opts.sessionFile !== undefined)
         return key
       } catch (e) {
-        set({ error: errorMessage(e) })
+        set({ error: errorMessage(e), opening: undefined })
         return undefined
       }
     },
@@ -107,6 +111,8 @@ export const usePiStore = create<PiStore>()((set, get) => {
         await api().close(key)
       } catch (e) {
         set({ error: errorMessage(e) })
+      } finally {
+        earlyExits.delete(key) // main sends the exit before close resolves
       }
     },
 

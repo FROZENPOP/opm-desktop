@@ -4,6 +4,7 @@ import { errorMessage, usePiStore } from '../../store'
 export function Controls(): React.JSX.Element {
   const cwd = usePiStore((s) => (s.activeKey ? s.sessions[s.activeKey]?.cwd : undefined))
   const openSession = usePiStore((s) => s.openSession)
+  const opening = usePiStore((s) => s.opening)
 
   const choose = async (): Promise<void> => {
     let folder: string | null
@@ -18,10 +19,11 @@ export function Controls(): React.JSX.Element {
 
   return (
     <div>
-      <button type="button" onClick={() => void choose()}>
+      <button type="button" disabled={opening !== undefined} onClick={() => void choose()}>
         Choose folder
       </button>{' '}
       <span data-testid="folder">{cwd ?? 'No folder'}</span>
+      {opening && <span role="status"> Starting Pi… ({opening.cwd})</span>}
     </div>
   )
 }

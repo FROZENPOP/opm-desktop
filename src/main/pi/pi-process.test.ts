@@ -187,6 +187,16 @@ describe('lifecycle against the fake Pi', () => {
     await expect(startPi(weirdDir(), 'C:\\cancel.jsonl')).rejects.toThrow('cancelled by an extension')
   })
 
+  it('gives up on a Pi that never answers and kills it', async () => {
+    vi.stubEnv('OPM_PI_BIN', `node "${fake}"`)
+    vi.stubEnv('FAKE_PI_HUNG', '1')
+    let spawned: PiProcess | undefined
+    await expect(startPi(weirdDir(), undefined, { timeoutMs: 300, onSpawn: (p) => (spawned = p) })).rejects.toThrow(
+      'Pi did not answer within 0.3 s.'
+    )
+    expect(spawned?.exit).toBeDefined()
+  })
+
   it('a Pi that cannot start rejects with its real reason', async () => {
     vi.stubEnv('OPM_PI_BIN', 'no-such-binary-xyz')
     await expect(startPi(weirdDir())).rejects.toThrow(/Pi exited \(code \d+\)\.[\s\S]*no-such-binary-xyz/)

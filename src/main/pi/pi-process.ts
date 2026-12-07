@@ -167,13 +167,27 @@ export function spawnPi(cwd: string): PiProcess {
   return new PiProcess(spawn(piCommand(), { cwd, shell: true, stdio: 'pipe', windowsHide: true }))
 }
 
+const OPEN_TIMEOUT_MS = 30_000
+
+export interface StartOptions {
+  /** Called right after spawn, so the caller can track (and shut down) the child before it has answered. */
+  onSpawn?: (pi: PiProcess) => void
+  timeoutMs?: number
+}
+
 /**
  * Spawn Pi and wait until it answers, so a Pi that cannot start fails here with its real reason.
- * Resuming goes through `switch_session` over stdin.
+ * Resuming goes through `switch_session` over stdin. No answer within the timeout kills the child.
  */
-export async function startPi(cwd: string, sessionFile?: string): Promise<PiProcess> {
+export async function startPi(cwd: string, sessionFile?: string, opts: StartOptions = {}): Promise<PiProcess> {
+  const timeoutMs = opts.timeoutMs ?? OPEN_TIMEOUT_MS
   const pi = spawnPi(cwd)
-  try {
+  opts.onSpawn?.(pi)
+  let timer: NodeJS.Timeout | undefined
+  const timeout = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => reject(new Error(`Pi did not answer within ${timeoutMs / 1000} s.`)), timeoutMs)
+  })
+  const handshake = async (): Promise<void> => {
     if (sessionFile !== undefined) {
       const r = await pi.send<{ cancelled?: boolean }>({ type: 'switch_session', sessionPath: sessionFile })
       if (!r.ok) throw new Error(`Could not resume the session: ${r.error}`)
@@ -182,9 +196,16 @@ export async function startPi(cwd: string, sessionFile?: string): Promise<PiProc
       const r = await pi.send({ type: 'get_state' })
       if (!r.ok) throw new Error(r.error)
     }
+  }
+  try {
+    await Promise.race([handshake(), timeout])
     return pi
   } catch (e) {
-    await pi.close()
-    throw e
+    await pi.close(0)
+    const tail = pi.exit?.stderrTail.trim()
+    const msg = e instanceof Error ? e.message : String(e)
+    throw new Error(tail && !msg.includes(tail) ? `${msg}\n${tail}` : msg, { cause: e })
+  } finally {
+    clearTimeout(timer)
   }
 }

@@ -105,4 +105,28 @@ describe('store actions', () => {
     expect(errorMessage(e)).toBe('Folder does not exist.')
     expect(errorMessage(new Error('plain'))).toBe('plain')
   })
+
+  it('exposes opening while open is pending and clears it on success and failure', async () => {
+    let finish: (v: { key: string }) => void = () => {}
+    vi.mocked(pi.open).mockImplementationOnce(() => new Promise((r) => (finish = r)))
+    const pending = usePiStore.getState().openSession({ cwd: 'C:/w' })
+    expect(usePiStore.getState().opening).toEqual({ cwd: 'C:/w' })
+    finish({ key: 'k1' })
+    await pending
+    expect(usePiStore.getState().opening).toBeUndefined()
+
+    vi.mocked(pi.open).mockRejectedValueOnce(new Error('Pi did not answer within 30 s.'))
+    await usePiStore.getState().openSession({ cwd: 'C:/w' })
+    expect(usePiStore.getState()).toMatchObject({ opening: undefined, error: 'Pi did not answer within 30 s.' })
+  })
+
+  it('the exit of a closed session does not leak into a later session', async () => {
+    const off = connectPi(pi)
+    await usePiStore.getState().openSession({ cwd: 'C:/w' })
+    vi.mocked(pi.close).mockImplementationOnce(async () => pi.exit('k1', { code: 0, stderrTail: '' }))
+    await usePiStore.getState().closeSession('k1')
+    await usePiStore.getState().openSession({ cwd: 'C:/w' }) // the fake reuses key k1
+    expect(usePiStore.getState().sessions.k1.status).toBe('idle')
+    off()
+  })
 })

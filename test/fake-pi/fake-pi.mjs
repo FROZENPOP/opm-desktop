@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { writeFileSync } from 'node:fs'
 // A dependency-free stand-in for `pi --mode rpc`. Speaks strict JSONL on stdin/stdout.
 // Canned output lives in SCENARIOS; pick one by starting the prompt with its name (e.g. "slow: ...").
 
@@ -264,20 +265,32 @@ function handle(line) {
   h(cmd)
 }
 
-// Strict LF framing on stdin too.
-let buf = ''
-process.stdin.setEncoding('utf8')
-process.stdin.on('data', (chunk) => {
-  buf += chunk
-  let nl
-  while ((nl = buf.indexOf('\n')) !== -1) {
-    const line = buf.slice(0, nl).replace(/\r$/, '')
-    buf = buf.slice(nl + 1)
-    if (line.trim()) handle(line)
-  }
-})
-process.stdin.on('end', () => {
-  state.aborted = true
-  current.finally(() => process.exit(0))
-})
+// FAKE_PI_HUNG=1: a Pi that never answers and ignores stdin EOF (only a kill ends it).
+// FAKE_PI_PID_FILE: write this process's pid there, so tests can check it is gone.
+if (process.env.FAKE_PI_PID_FILE) writeFileSync(process.env.FAKE_PI_PID_FILE, String(process.pid))
+if (process.env.FAKE_PI_HUNG === '1') {
+  process.stdin.resume()
+  setInterval(() => {}, 1 << 30)
+} else {
+  listen()
+}
+
+function listen() {
+  // Strict LF framing on stdin too.
+  let buf = ''
+  process.stdin.setEncoding('utf8')
+  process.stdin.on('data', (chunk) => {
+    buf += chunk
+    let nl
+    while ((nl = buf.indexOf('\n')) !== -1) {
+      const line = buf.slice(0, nl).replace(/\r$/, '')
+      buf = buf.slice(nl + 1)
+      if (line.trim()) handle(line)
+    }
+  })
+  process.stdin.on('end', () => {
+    state.aborted = true
+    current.finally(() => process.exit(0))
+  })
+}
 process.stderr.write(`fake-pi ready in ${process.cwd()}\n`)
