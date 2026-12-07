@@ -105,8 +105,31 @@ interface SessionState {
   usage?: { input: number; output: number; contextWindow?: number };
   tokensPerSecond?: number;              // output tokens / streaming seconds of the latest assistant message
   error?: string;
+  diffTarget?: string;                   // toolCallId of the edit/write shown in the right pane; set by openDiff(id), cleared by closeDiff()
 }
 ```
+
+## Who owns what (after the skeleton)
+
+| Task | Owns | Builds |
+|---|---|---|
+| skeleton | `src/shared`, `src/main/pi`, `src/main/index.ts`, `src/main/ipc.ts`, `src/main/web-preferences*`, `src/preload`, `src/renderer/src/app`, `src/renderer/src/styles`, `src/renderer/src/main.tsx` | The core every feature sits on; fixes bugs reported against it |
+| chat | `features/chat`, `store`, `test/e2e`, `test/fake-pi` | Transcript, composer, stop/steer/queue, stats; `openDiff`/`closeDiff` |
+| sidebar | `src/main/sessions`, `features/sidebar` | Session index and list |
+| controls | `features/controls` | Folder, model and thinking pickers |
+| diff | `src/main/files`, `features/diff` | Right pane |
+
+Package manifests, configs, `ARCHITECTURE.md` and `.claude/` are the architect's.
+
+## Working alongside other builders
+
+All feature builders run at the same time, each in its own worktree and its own folders.
+
+- **A bug outside your files:** don't edit it and don't quietly work around it. Post `[you] BUG @<owner>: <file:line>, what triggers it, what happens, what should happen` on the board, then carry on with what doesn't depend on it. If it blocks you, say so in the post.
+- **A bug reported against yours:** it comes before new work. Fix it, add the test that would have caught it, push, and reply `[you] FIXED @<reporter>: <commit>`.
+- **Read the board** at the start, after each finished step, and before READY. Rebase on `main` whenever an `[arch] MERGED` post tags you.
+- **Before READY**, run the whole app's gate, not only your tests, and exercise your feature together with what has merged so far. Anything you find broken in another section gets a BUG post.
+- An interface another task consumes (the store's shape, a prop the shell passes, a fake-Pi scenario) changes only with an `INTERFACE` post tagging every consumer, before the change lands.
 
 ## Rules for builders
 
