@@ -1,9 +1,10 @@
-# Pi Desktop
+# OPM Desktop
 
 A desktop app for running open models through the Pi coding agent, laid out like a modern agentic coding app: sessions on the left, the conversation in the middle, diffs on the right.
 
 - **Who uses it:** one person on their own Windows machine, running local models through Ollama with Pi 1.8+ already installed and configured (`~/.pi/agent`).
 - **Done, from the outside:** `npm run dev` opens a window. Pick a folder and a model, type a prompt, and the answer streams in with thinking, tool calls and their output. Stop it, steer it, queue a follow-up. Close the app, reopen it, and the session is in the sidebar and resumes. Edits show as diffs in the right pane.
+- **Naming:** the product is "OPM Desktop" (package and repo `opm-desktop`) and is not named after its harness. Pi is the only harness in v1; everything Pi-specific stays under `src/main/pi/`, the `window.pi` bridge and the store reducer, so another harness can be added later as a second adapter. Don't build that abstraction now.
 - **Out of scope for v1:** harnesses other than Pi, permission prompts, MCP management UI, extension UI dialogs (answer them with "cancelled"), auto-update, installers, macOS/Linux polish, cloud models' sign-in flows, multi-window.
 - **First thing that must work:** type a prompt, see streamed text from `pi --mode rpc`.
 
@@ -13,7 +14,7 @@ A desktop app for running open models through the Pi coding agent, laid out like
 - State: zustand. Styling: plain CSS with CSS variables (tokens in `src/renderer/src/styles/tokens.css`), CSS modules per component. No component library. Icons: `lucide-react`.
 - Markdown: `react-markdown` + `remark-gfm`; code highlighting: `shiki`. Diffs: `diff` (jsdiff).
 - Tests: vitest (unit), Playwright's Electron driver (one smoke test, against the fake Pi).
-- Pi is **not** bundled. The app spawns the user's installed `pi` (found on PATH; override with env `PI_DESKTOP_PI_BIN`, which may be `node <script>` style: split on spaces). `@earendil-works/pi-coding-agent` is a devDependency for **types only**; never import it at runtime.
+- Pi is **not** bundled. The app spawns the user's installed `pi` (found on PATH; override with env `OPM_PI_BIN`, which may be `node <script>` style: split on spaces). `@earendil-works/pi-coding-agent` is a devDependency for **types only**; never import it at runtime.
 
 ## Components and directories
 
@@ -114,13 +115,13 @@ interface SessionState {
 - Errors: main returns `{ ok: false, error }` or rejects with a message a person can read; the renderer shows it in the session (never a silent catch). A dead Pi process sets status `exited` with the stderr tail visible.
 - Naming: files `kebab-case.ts(x)`, components `PascalCase`, CSS modules `component-name.module.css`. One component per file.
 - No `console.log` left in. No secrets in code. No network calls from the app itself.
-- A test for each acceptance criterion in your brief. Unit tests live beside the code as `*.test.ts(x)`. Anything that needs Pi uses `test/fake-pi` through `PI_DESKTOP_PI_BIN`, never the real model.
+- A test for each acceptance criterion in your brief. Unit tests live beside the code as `*.test.ts(x)`. Anything that needs Pi uses `test/fake-pi` through `OPM_PI_BIN`, never the real model.
 - New dependencies: ask the architect (package manifests are unowned).
 - Gate for every task: `npm run typecheck && npm run lint && npm test` all exit 0.
 
 ## UI
 
-**Direction:** the layout and calm feel of Claude Code's desktop app, with its own identity. Own name ("Pi Desktop"), own mark (a plain π glyph), own accent colour. Do not use Anthropic's or Claude's names, logos, icons, fonts or artwork anywhere.
+**Direction:** the layout and calm feel of Claude Code's desktop app, with its own identity. Own name ("OPM Desktop"), own mark (a plain "OPM" wordmark), own accent colour. Do not use Anthropic's or Claude's names, logos, icons, fonts or artwork anywhere.
 
 **Tone:** quiet, warm-neutral, content first. No gradients, no glow, no drop shadows heavier than a hairline. Motion only for streaming and pane open/close (150 ms ease-out), off under `prefers-reduced-motion`.
 
@@ -147,6 +148,6 @@ Type: `system-ui` for UI at 13 px; conversation text 15 px / 1.6; code in `ui-mo
 3. **Composer** (pinned at the bottom of the centre column): multi-line box, Enter sends, Shift+Enter newline. Below the text: folder chip, model picker, thinking-level picker on the left; on the right, tokens/s and a context-use ring, then Send, which becomes Stop while running. While running, Enter steers and Alt+Enter queues a follow-up; queued messages show as removable chips above the box.
 4. **Right pane** (420 px, hidden until used): opens when an edit/write tool row is clicked; tabs per file; unified diff with line numbers; "View file" switches to the current file contents.
 
-**Empty state:** centred π mark, "What should we work on?", the composer, and the folder + model pickers. Keyboard: Ctrl+N new session, Ctrl+B toggle sidebar, Esc stops a run.
+**Empty state:** centred "OPM" wordmark, "What should we work on?", the composer, and the folder + model pickers. Keyboard: Ctrl+N new session, Ctrl+B toggle sidebar, Esc stops a run.
 
 **Accessibility:** every control reachable by keyboard with a visible focus ring; icon buttons have `aria-label`; text contrast at least 4.5:1; the transcript is an `aria-live="polite"` log.
