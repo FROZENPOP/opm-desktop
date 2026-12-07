@@ -14,7 +14,7 @@ A desktop app for running open models through the Pi coding agent, laid out like
 - State: zustand. Styling: plain CSS with CSS variables (tokens in `src/renderer/src/styles/tokens.css`), CSS modules per component. No component library. Icons: `lucide-react`.
 - Markdown: `react-markdown` + `remark-gfm`; code highlighting: `shiki`. Diffs: `diff` (jsdiff).
 - Tests: vitest (unit), Playwright's Electron driver (one smoke test, against the fake Pi).
-- Pi is **not** bundled. The app spawns the user's installed `pi` (found on PATH; override with env `OPM_PI_BIN`, which may be `node <script>` style: split on spaces). `@earendil-works/pi-coding-agent` is a devDependency for **types only**; never import it at runtime.
+- Pi is **not** bundled. The app spawns the user's installed `pi` (found on PATH; override with env `OPM_PI_BIN`, a full command such as `node test/fake-pi/fake-pi.mjs`, read only in the main process and used as the constant command line). `@earendil-works/pi-coding-agent` is a devDependency for **types only**; never import it at runtime.
 
 ## Components and directories
 
@@ -48,7 +48,8 @@ One `pi --mode rpc` child per open session, started with `cwd` = the session's f
 - Every command gets a unique string `id`; match responses by `id`, not order.
 - A `prompt` response only means "accepted". The run is over at `agent_settled`, not `agent_end`.
 - `message_update` is delta-only: buffer by `contentIndex`, replace with `*_end` content, and replace the whole message at `message_end`.
-- Shutdown: close stdin, wait up to 5 s, then kill.
+- Shutdown: close stdin, wait up to 5 s, then kill. Main tracks a child from the moment it is spawned, not from its first answer, so quitting or closing the window while `open` is still pending shuts that child down too. No Pi process ever outlives the app.
+- `open` gives up after 30 s without an answer from Pi: it kills the child and rejects with a readable error. While an open is pending the store exposes `opening: { cwd }` (top level, not per session) and the UI shows "Starting Pi…".
 - On Windows `pi` is `pi.cmd`, which needs a shell. The command line is a constant: the resolved binary plus `--mode rpc`, passed as one command string. Nothing that comes from the renderer, the model or the session (prompts, session paths, model ids) is ever put on it; all of that goes over stdin. So there is no argument allow-list to maintain, and sessions in folders with `& ! ^ %` in their names resume like any other.
 
 ### IPC (renderer ⇄ main): `src/shared/ipc.ts`
