@@ -1,0 +1,296 @@
+#!/usr/bin/env node
+import { writeFileSync } from 'node:fs'
+// A dependency-free stand-in for `pi --mode rpc`. Speaks strict JSONL on stdin/stdout.
+// Canned output lives in SCENARIOS; pick one by starting the prompt with its name (e.g. "slow: ...").
+
+const DELTA_MS = Number(process.env.FAKE_PI_DELTA_MS ?? 20)
+
+const MODEL = {
+  id: 'fake-model',
+  name: 'Fake Model',
+  api: 'fake',
+  provider: 'fake',
+  baseUrl: 'http://localhost',
+  reasoning: true,
+  input: ['text'],
+  contextWindow: 32768,
+  maxTokens: 4096,
+  cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }
+}
+
+// ---- Canned scenarios: add new ones here. Each is a list of assistant turns.
+// A turn has optional `thinking`, `text` (streamed word by word) and `bash` (one tool call: command + output lines).
+const SCENARIOS = {
+  default: [
+    {
+      thinking: 'The user wants a short answer. I will check the folder first.',
+      text: 'Hello from the fake Pi. Let me look at the folder.',
+      bash: { command: 'ls', output: ['README.md', 'src'] }
+    },
+    { text: 'All done: the folder has a README and a src directory.' }
+  ],
+  slow: [{ thinking: 'Taking my time.', text: Array.from({ length: 200 }, (_, i) => `word${i}`).join(' ') }]
+}
+
+// ---- State
+const state = {
+  model: MODEL,
+  thinkingLevel: 'medium',
+  sessionName: undefined,
+  sessionFile: undefined,
+  messages: [],
+  running: false,
+  aborted: false,
+  steering: [],
+  followUp: []
+}
+let nextCallId = 1
+
+const out = (record) => process.stdout.write(JSON.stringify(record) + '\n')
+const respond = (cmd, data, extra = {}) =>
+  out({ id: cmd.id, type: 'response', command: cmd.type, success: true, ...(data === undefined ? {} : { data }), ...extra })
+const fail = (cmd, error) => out({ id: cmd.id, type: 'response', command: cmd.type, success: false, error })
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
+const zeroUsage = () => ({
+  input: 0,
+  output: 0,
+  cacheRead: 0,
+  cacheWrite: 0,
+  totalTokens: 0,
+  cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 }
+})
+
+class Aborted extends Error {}
+async function tick() {
+  await sleep(DELTA_MS)
+  if (state.aborted) throw new Aborted()
+}
+
+async function streamAssistant(turn) {
+  const usage = zeroUsage()
+  const message = {
+    role: 'assistant',
+    content: [],
+    api: MODEL.api,
+    provider: MODEL.provider,
+    model: MODEL.id,
+    usage,
+    stopReason: 'pending',
+    timestamp: Date.now()
+  }
+  out({ type: 'message_start', message: structuredClone(message) })
+  const update = (assistantMessageEvent) => out({ type: 'message_update', usage, assistantMessageEvent })
+  try {
+    if (turn.thinking) {
+      const i = message.content.length
+      message.content.push({ type: 'thinking', thinking: turn.thinking })
+      update({ type: 'thinking_start', contentIndex: i })
+      update({ type: 'thinking_delta', contentIndex: i, delta: turn.thinking })
+      await tick()
+      update({ type: 'thinking_end', contentIndex: i, content: turn.thinking })
+    }
+    if (turn.text) {
+      const i = message.content.length
+      const block = { type: 'text', text: '' }
+      message.content.push(block)
+      update({ type: 'text_start', contentIndex: i })
+      const words = turn.text.split(/(?<= )/)
+      for (const w of words) {
+        block.text += w
+        usage.output += 1
+        usage.totalTokens += 1
+        update({ type: 'text_delta', contentIndex: i, delta: w })
+        await tick()
+      }
+      update({ type: 'text_end', contentIndex: i, content: turn.text })
+    }
+    if (turn.bash) {
+      const i = message.content.length
+      const toolCall = { type: 'toolCall', id: `call_${nextCallId++}`, name: 'bash', arguments: { command: turn.bash.command } }
+      message.content.push(toolCall)
+      update({ type: 'toolcall_start', contentIndex: i, id: toolCall.id, toolName: 'bash' })
+      update({ type: 'toolcall_delta', contentIndex: i, delta: JSON.stringify(toolCall.arguments) })
+      update({ type: 'toolcall_end', contentIndex: i, toolCall })
+    }
+  } catch (e) {
+    message.stopReason = 'aborted'
+    out({ type: 'message_end', message })
+    state.messages.push(message)
+    throw e
+  }
+  usage.input = 100
+  usage.totalTokens = usage.input + usage.output
+  message.stopReason = turn.bash ? 'toolUse' : 'stop'
+  out({ type: 'message_end', message })
+  state.messages.push(message)
+  return message
+}
+
+async function runTool(toolCall, lines) {
+  const { id: toolCallId, name: toolName, arguments: args } = toolCall
+  const started = Date.now()
+  out({ type: 'tool_execution_start', toolCallId, toolName, args })
+  const text = (n) => ({ content: [{ type: 'text', text: lines.slice(0, n).join('\n') }], details: {} })
+  out({ type: 'tool_execution_update', toolCallId, toolName, args, partialResult: text(1) })
+  await tick()
+  const result = text(lines.length)
+  out({ type: 'tool_execution_end', toolCallId, toolName, result, isError: false, durationMs: Date.now() - started })
+  const msg = { role: 'toolResult', toolCallId, toolName, ...result, isError: false, timestamp: Date.now() }
+  out({ type: 'message_start', message: msg })
+  out({ type: 'message_end', message: msg })
+  state.messages.push(msg)
+}
+
+async function run(prompt) {
+  const name = Object.keys(SCENARIOS).find((k) => prompt.startsWith(`${k}:`)) ?? 'default'
+  state.running = true
+  state.aborted = false
+  out({ type: 'agent_start' })
+  const user = { role: 'user', content: prompt, timestamp: Date.now() }
+  out({ type: 'message_start', message: user })
+  out({ type: 'message_end', message: user })
+  state.messages.push(user)
+  let aborted = false
+  try {
+    for (const turn of SCENARIOS[name]) {
+      out({ type: 'turn_start' })
+      const message = await streamAssistant(turn)
+      if (turn.bash) await runTool(message.content.at(-1), turn.bash.output)
+      out({ type: 'turn_end', message, toolResults: [] })
+    }
+  } catch (e) {
+    if (!(e instanceof Aborted)) throw e
+    aborted = true
+  }
+  out({ type: 'agent_end', messages: [], willRetry: false })
+  state.running = false
+  out({ type: 'agent_settled', aborted })
+}
+
+let current = Promise.resolve()
+
+const handlers = {
+  prompt(cmd) {
+    if (state.running) return fail(cmd, 'Agent is streaming; specify streamingBehavior.')
+    respond(cmd, { disposition: 'started' })
+    current = run(String(cmd.message ?? ''))
+  },
+  async abort(cmd) {
+    state.aborted = true
+    await current
+    respond(cmd)
+  },
+  steer(cmd) {
+    state.steering.push(String(cmd.message ?? ''))
+    respond(cmd, { disposition: 'queued' })
+    out({ type: 'queue_update', steering: [...state.steering], followUp: [...state.followUp] })
+  },
+  follow_up(cmd) {
+    state.followUp.push(String(cmd.message ?? ''))
+    respond(cmd, { disposition: 'queued' })
+    out({ type: 'queue_update', steering: [...state.steering], followUp: [...state.followUp] })
+  },
+  // Resume: a path containing "missing" fails, one containing "cancel" is cancelled (as an extension would).
+  switch_session(cmd) {
+    const path = String(cmd.sessionPath ?? '')
+    if (path.includes('missing')) return fail(cmd, `Session file not found: ${path}`)
+    if (path.includes('cancel')) return respond(cmd, { cancelled: true })
+    state.sessionFile = path
+    respond(cmd, { cancelled: false })
+  },
+  get_state(cmd) {
+    respond(cmd, {
+      model: state.model,
+      thinkingLevel: state.thinkingLevel,
+      isStreaming: state.running,
+      isCompacting: false,
+      steeringMode: 'one-at-a-time',
+      followUpMode: 'one-at-a-time',
+      sessionId: 'fake-session',
+      ...(state.sessionFile ? { sessionFile: state.sessionFile } : {}),
+      ...(state.sessionName ? { sessionName: state.sessionName } : {}),
+      autoCompactionEnabled: true,
+      messageCount: state.messages.length,
+      pendingMessageCount: 0
+    })
+  },
+  get_messages(cmd) {
+    respond(cmd, { messages: state.messages })
+  },
+  get_available_models(cmd) {
+    respond(cmd, { models: [MODEL, { ...MODEL, id: 'fake-model-2', name: 'Fake Model 2' }] })
+  },
+  set_model(cmd) {
+    if (cmd.provider !== 'fake') return fail(cmd, `Model not found: ${cmd.provider}/${cmd.modelId}`)
+    state.model = { ...MODEL, id: String(cmd.modelId) }
+    respond(cmd, state.model)
+  },
+  set_thinking_level(cmd) {
+    state.thinkingLevel = String(cmd.level)
+    respond(cmd)
+    out({ type: 'thinking_level_changed', level: state.thinkingLevel })
+  },
+  get_available_thinking_levels(cmd) {
+    respond(cmd, { levels: ['off', 'minimal', 'low', 'medium', 'high'] })
+  },
+  set_session_name(cmd) {
+    state.sessionName = String(cmd.name)
+    respond(cmd)
+    out({ type: 'session_info_changed', name: state.sessionName })
+  },
+  get_session_stats(cmd) {
+    respond(cmd, {
+      sessionId: 'fake-session',
+      userMessages: state.messages.filter((m) => m.role === 'user').length,
+      assistantMessages: state.messages.filter((m) => m.role === 'assistant').length,
+      toolCalls: 0,
+      toolResults: 0,
+      totalMessages: state.messages.length,
+      tokens: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+      cost: 0,
+      contextUsage: { tokens: 0, contextWindow: MODEL.contextWindow, percent: 0 }
+    })
+  }
+}
+
+function handle(line) {
+  let cmd
+  try {
+    cmd = JSON.parse(line)
+  } catch (e) {
+    return out({ type: 'response', command: 'parse', success: false, error: `Failed to parse command: ${e.message}` })
+  }
+  const h = handlers[cmd.type]
+  if (!h) return fail(cmd, `Unknown command: ${cmd.type}`)
+  h(cmd)
+}
+
+// FAKE_PI_HUNG=1: a Pi that never answers and ignores stdin EOF (only a kill ends it).
+// FAKE_PI_PID_FILE: write this process's pid there, so tests can check it is gone.
+if (process.env.FAKE_PI_PID_FILE) writeFileSync(process.env.FAKE_PI_PID_FILE, String(process.pid))
+if (process.env.FAKE_PI_HUNG === '1') {
+  process.stdin.resume()
+  setInterval(() => {}, 1 << 30)
+} else {
+  listen()
+}
+
+function listen() {
+  // Strict LF framing on stdin too.
+  let buf = ''
+  process.stdin.setEncoding('utf8')
+  process.stdin.on('data', (chunk) => {
+    buf += chunk
+    let nl
+    while ((nl = buf.indexOf('\n')) !== -1) {
+      const line = buf.slice(0, nl).replace(/\r$/, '')
+      buf = buf.slice(nl + 1)
+      if (line.trim()) handle(line)
+    }
+  })
+  process.stdin.on('end', () => {
+    state.aborted = true
+    current.finally(() => process.exit(0))
+  })
+}
+process.stderr.write(`fake-pi ready in ${process.cwd()}\n`)

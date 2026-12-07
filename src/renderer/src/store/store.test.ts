@@ -1,0 +1,132 @@
+import { beforeEach, describe, expect, it, vi } from 'vitest'
+import type { PiApi, PiEvent, SessionKey } from '../../../shared/ipc'
+import type { ExitInfo } from '../../../shared/ipc'
+import { connectPi, errorMessage, usePiStore } from '.'
+
+function fakeApi(): PiApi & {
+  emit: (k: SessionKey, e: PiEvent) => void
+  exit: (k: SessionKey, info: ExitInfo) => void
+} {
+  let onEvent: ((k: SessionKey, e: PiEvent) => void) | undefined
+  let onExit: ((k: SessionKey, info: ExitInfo) => void) | undefined
+  return {
+    open: vi.fn(async () => ({ key: 'k1' })),
+    close: vi.fn(async () => {}),
+    send: vi.fn(async (_k, cmd) =>
+      cmd.type === 'get_state'
+        ? { ok: true as const, data: { sessionName: 'n', thinkingLevel: 'low', isStreaming: false, isCompacting: false } }
+        : cmd.type === 'get_messages'
+          ? { ok: true as const, data: { messages: [{ role: 'user', content: 'old', timestamp: 1 }] } }
+          : { ok: false as const, error: 'Agent is streaming' }
+    ) as PiApi['send'],
+    onEvent: (cb) => {
+      onEvent = cb
+      return () => (onEvent = undefined)
+    },
+    onExit: (cb) => {
+      onExit = cb
+      return () => (onExit = undefined)
+    },
+    listSessions: async () => [],
+    renameSession: async () => {},
+    deleteSession: async () => {},
+    pickFolder: async () => null,
+    readFile: async () => ({ error: 'Not implemented yet' }),
+    emit: (k, e) => onEvent?.(k, e),
+    exit: (k, info) => onExit?.(k, info)
+  }
+}
+
+describe('store actions', () => {
+  let pi: ReturnType<typeof fakeApi>
+  beforeEach(() => {
+    pi = fakeApi()
+    vi.stubGlobal('window', { pi })
+    usePiStore.setState({ sessions: {}, activeKey: undefined, error: undefined })
+  })
+
+  it('opens a session, refreshes state and loads messages when resuming', async () => {
+    const key = await usePiStore.getState().openSession({ cwd: 'C:\\w', sessionFile: 'C:\\s.jsonl' })
+    const s = usePiStore.getState().sessions[key!]
+    expect(usePiStore.getState().activeKey).toBe('k1')
+    expect(s).toMatchObject({ name: 'n', thinkingLevel: 'low', status: 'idle' })
+    expect(s.messages).toHaveLength(1)
+  })
+
+  it('a failed send lands in state.error', async () => {
+    await usePiStore.getState().openSession({ cwd: 'C:\\w' })
+    await usePiStore.getState().prompt('k1', 'hi')
+    expect(usePiStore.getState().sessions.k1.error).toBe('Agent is streaming')
+  })
+
+  it('a rejected send lands in state.error', async () => {
+    await usePiStore.getState().openSession({ cwd: 'C:\\w' })
+    vi.mocked(pi.send).mockRejectedValueOnce(new Error('ipc down'))
+    await usePiStore.getState().abort('k1')
+    expect(usePiStore.getState().sessions.k1.error).toBe('ipc down')
+  })
+
+  it('a process exit sets status exited with the stderr tail', async () => {
+    await usePiStore.getState().openSession({ cwd: 'C:\\w' })
+    usePiStore.getState().applyExit('k1', { code: 1, stderrTail: 'model not found' })
+    expect(usePiStore.getState().sessions.k1).toMatchObject({ status: 'exited' })
+    expect(usePiStore.getState().sessions.k1.error).toContain('model not found')
+  })
+
+  it('connectPi routes events through the reducer', async () => {
+    await usePiStore.getState().openSession({ cwd: 'C:\\w' })
+    const off = connectPi(pi)
+    pi.emit('k1', { type: 'agent_start' })
+    expect(usePiStore.getState().sessions.k1.status).toBe('running')
+    off()
+  })
+
+  it('an open failure lands in the store error', async () => {
+    vi.mocked(pi.open).mockRejectedValueOnce(new Error('Folder does not exist.'))
+    expect(await usePiStore.getState().openSession({ cwd: 'nope' })).toBeUndefined()
+    expect(usePiStore.getState().error).toBe('Folder does not exist.')
+  })
+
+  it('an exit that arrives before open resolves still shows exited with the real reason', async () => {
+    const off = connectPi(pi)
+    vi.mocked(pi.open).mockImplementationOnce(async () => {
+      pi.exit('k1', { code: 1, stderrTail: "'no-such-binary-xyz' is not recognized" })
+      return { key: 'k1' }
+    })
+    await usePiStore.getState().openSession({ cwd: 'C:\\w' })
+    const s = usePiStore.getState().sessions.k1
+    expect(s.status).toBe('exited')
+    expect(s.error).toBe("Pi exited (code 1).\n'no-such-binary-xyz' is not recognized")
+    off()
+  })
+
+  it('strips the Electron IPC prefix from errors', () => {
+    const e = new Error("Error invoking remote method 'pi:open': Error: Folder does not exist.")
+    expect(errorMessage(e)).toBe('Folder does not exist.')
+    expect(errorMessage(new Error('plain'))).toBe('plain')
+  })
+
+  it('exposes opening while open is pending and clears it on success and failure', async () => {
+    let finish: (v: { key: string }) => void = () => {}
+    vi.mocked(pi.open).mockImplementationOnce(() => new Promise((r) => (finish = r)))
+    const pending = usePiStore.getState().openSession({ cwd: 'C:/w' })
+    expect(usePiStore.getState().opening).toEqual({ cwd: 'C:/w' })
+    finish({ key: 'k1' })
+    await pending
+    expect(usePiStore.getState().opening).toBeUndefined()
+
+    vi.mocked(pi.open).mockRejectedValueOnce(new Error('Pi did not answer within 30 s.'))
+    await usePiStore.getState().openSession({ cwd: 'C:/w' })
+    expect(usePiStore.getState()).toMatchObject({ opening: undefined, error: 'Pi did not answer within 30 s.' })
+  })
+
+  it('the exit of a closed session does not leak into a later session', async () => {
+    const off = connectPi(pi)
+    await usePiStore.getState().openSession({ cwd: 'C:/w' })
+    vi.mocked(pi.close).mockImplementationOnce(async () => pi.exit('k1', { code: 0, stderrTail: '' }))
+    await usePiStore.getState().closeSession('k1')
+    await usePiStore.getState().openSession({ cwd: 'C:/w' }) // the fake reuses key k1
+    expect(usePiStore.getState().sessions.k1.status).toBe('idle')
+    off()
+  })
+})
