@@ -42,14 +42,14 @@ test/e2e/              Playwright smoke test
 
 ### Pi RPC (main ⇄ pi)
 
-One `pi --mode rpc` child per open session, started with `cwd` = the session's folder and either `--session <file>` (resume) or nothing (new). Protocol reference: the installed package's `docs/rpc.md`, `docs/rpc-commands.md`, `docs/json.md` (under `%LOCALAPPDATA%\pi-node\current\node_modules\@earendil-works\pi-coding-agent\docs`). Rules that bite:
+One `pi --mode rpc` child per open session, started with `cwd` = the session's folder and **no other arguments**. To resume, main sends `switch_session` with the file path over stdin right after start, before `open` resolves; a failed or cancelled switch fails `open`. Models are chosen with `set_model` over stdin, never `--model`. Protocol reference: the installed package's `docs/rpc.md`, `docs/rpc-commands.md`, `docs/json.md` (under `%LOCALAPPDATA%\pi-node\current\node_modules\@earendil-works\pi-coding-agent\docs`). Rules that bite:
 
 - Strict JSONL: split stdout on `\n` only (strip a trailing `\r`). **Never use Node `readline`.** stderr is diagnostics, not protocol.
 - Every command gets a unique string `id`; match responses by `id`, not order.
 - A `prompt` response only means "accepted". The run is over at `agent_settled`, not `agent_end`.
 - `message_update` is delta-only: buffer by `contentIndex`, replace with `*_end` content, and replace the whole message at `message_end`.
 - Shutdown: close stdin, wait up to 5 s, then kill.
-- On Windows `pi` is `pi.cmd`: spawn through the shell-safe path (resolve the `.cmd` and spawn with `shell: true` and no user-supplied text in the command line; prompts go over stdin only).
+- On Windows `pi` is `pi.cmd`, which needs a shell. The command line is a constant: the resolved binary plus `--mode rpc`, passed as one command string. Nothing that comes from the renderer, the model or the session (prompts, session paths, model ids) is ever put on it; all of that goes over stdin. So there is no argument allow-list to maintain, and sessions in folders with `& ! ^ %` in their names resume like any other.
 
 ### IPC (renderer ⇄ main): `src/shared/ipc.ts`
 
@@ -60,7 +60,7 @@ type SessionKey = string;                      // app-assigned, one per open PiP
 
 interface PiApi {
   // lifecycle
-  open(opts: { cwd: string; sessionFile?: string; model?: string }): Promise<{ key: SessionKey }>;
+  open(opts: { cwd: string; sessionFile?: string }): Promise<{ key: SessionKey }>;
   close(key: SessionKey): Promise<void>;
   // generic passthrough: any command from rpc-commands.md, without `id` (main assigns it)
   send<T = unknown>(key: SessionKey, command: { type: string; [k: string]: unknown }): Promise<RpcResult<T>>;
@@ -114,6 +114,8 @@ interface SessionState {
 - Security: `contextIsolation: true`, `nodeIntegration: false`, `sandbox: true`. Markdown never renders raw HTML. Links open in the system browser via `shell.openExternal` after an `https?:` check. `readFile` rejects paths that resolve outside the session's `cwd`. Nothing typed by the user or produced by the model ever reaches a shell command line.
 - Errors: main returns `{ ok: false, error }` or rejects with a message a person can read; the renderer shows it in the session (never a silent catch). A dead Pi process sets status `exited` with the stderr tail visible.
 - Naming: files `kebab-case.ts(x)`, components `PascalCase`, CSS modules `component-name.module.css`. One component per file.
+- **Never put a window on the owner's screen.** With env `OPM_HEADLESS=1` the app creates its window with `show: false` and never shows or focuses it. The Playwright config sets it for every e2e run, and builders and reviewers set it for any manual run of the app (`npm run dev`, the built app): read the console and use Playwright or screenshots instead of looking at a window. Only the owner runs the app without it.
+- A Pi process that fails to start or dies at any moment, including before `open` has returned, ends up visible in the UI with its real reason (the spawn error or the stderr tail), never as a generic message.
 - No `console.log` left in. No secrets in code. No network calls from the app itself.
 - A test for each acceptance criterion in your brief. Unit tests live beside the code as `*.test.ts(x)`. Anything that needs Pi uses `test/fake-pi` through `OPM_PI_BIN`, never the real model.
 - New dependencies: ask the architect (package manifests are unowned).
