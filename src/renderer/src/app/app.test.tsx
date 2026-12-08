@@ -394,10 +394,17 @@ describe('right pane', () => {
     setTarget('call_e') // same id: the store's diffTarget doesn't change
     expect(tab('Changes').getAttribute('aria-selected')).toBe('true')
     act(() => void press('j')) // closed (closeDiff clears the target)
+    expect(isOpen()).toBe(false)
     usePiStore.setState({ sessions: { k1: { ...emptySession('k1', 'C:/work'), diffTarget: 'call_e' } } })
     setTarget('call_e')
     expect(isOpen()).toBe(true)
     expect(tab('Changes').getAttribute('aria-selected')).toBe('true')
+  })
+
+  it('mounting with a non-zero diffRequest (and a diff set) leaves the pane closed', () => {
+    usePiStore.setState({ diffRequest: 7, sessions: { k1: { ...emptySession('k1', 'C:/work'), diffTarget: 'call_e' } } })
+    render(<App />)
+    expect(isOpen()).toBe(false)
   })
 
   it('closes when the diff is closed from inside the Changes tab', () => {
