@@ -34,13 +34,14 @@ resources/pi-extensions/  Pi extensions the app loads into every Pi it spawns (p
   opm-web.ts           `web_search` (DuckDuckGo HTML results, no key) and `web_fetch` (a URL as plain text)
   opm-context.ts       Keeps a small model's context lean: caps tool output, compacts early
   opm-todo.ts          A `todo` tool the model keeps; the Activity tab shows the list
+  opm-undo.ts          Saves each file before edit/write touches it; `/opm-undo` puts the last run's files back
 src/preload/           contextBridge: exposes `window.pi` exactly as typed in src/shared/ipc.ts
 src/renderer/src/
   app/                 Shell layout, theme, routing between sessions
   store/               zustand store + the pure event reducer
   features/chat/       Transcript, message/thinking/tool-call rendering, composer, stop/steer/queue, stats
   features/sidebar/    Session list grouped by folder, new/resume/rename/delete
-  features/controls/   Model picker, thinking-level picker, folder picker
+  features/controls/   Model and effort menu (favorites, More models), folder picker
   features/diff/       Right pane: diffs from edit/write tool calls, file viewer
   features/voice/      VoiceButton: record, encode 16 kHz mono WAV, call transcribe
   features/permissions/ Permission level picker, approval dialogs and notify toasts for extension UI requests
@@ -54,7 +55,7 @@ test/e2e/              Playwright smoke test
 
 ### Pi RPC (main ⇄ pi)
 
-One `pi --mode rpc` child per open session, started with `cwd` = the session's folder. The only other arguments are the bundled extensions: `--extension "<app>/resources/pi-extensions/opm-permissions.ts" --extension "<app>/resources/pi-extensions/opm-subagents/index.ts" --extension "<app>/resources/pi-extensions/opm-web.ts" --extension "<app>/resources/pi-extensions/opm-context.ts" --extension "<app>/resources/pi-extensions/opm-todo.ts"`, where `<app>` is `app.getAppPath()`. They are part of the constant command line (decided by main at startup, quoted, and main refuses to start if the path contains `"` or `%`). To resume, main sends `switch_session` with the file path over stdin right after start, before `open` resolves; a failed or cancelled switch fails `open`. Models are chosen with `set_model` over stdin, never `--model`. Protocol reference: the installed package's `docs/rpc.md`, `docs/rpc-commands.md`, `docs/json.md` (under `%LOCALAPPDATA%\pi-node\current\node_modules\@earendil-works\pi-coding-agent\docs`). Rules that bite:
+One `pi --mode rpc` child per open session, started with `cwd` = the session's folder. The only other arguments are the bundled extensions: `--extension "<app>/resources/pi-extensions/opm-permissions.ts" --extension "<app>/resources/pi-extensions/opm-subagents/index.ts" --extension "<app>/resources/pi-extensions/opm-web.ts" --extension "<app>/resources/pi-extensions/opm-context.ts" --extension "<app>/resources/pi-extensions/opm-todo.ts" --extension "<app>/resources/pi-extensions/opm-undo.ts"`, where `<app>` is `app.getAppPath()`. They are part of the constant command line (decided by main at startup, quoted, and main refuses to start if the path contains `"` or `%`). To resume, main sends `switch_session` with the file path over stdin right after start, before `open` resolves; a failed or cancelled switch fails `open`. Models are chosen with `set_model` over stdin, never `--model`. Protocol reference: the installed package's `docs/rpc.md`, `docs/rpc-commands.md`, `docs/json.md` (under `%LOCALAPPDATA%\pi-node\current\node_modules\@earendil-works\pi-coding-agent\docs`). Rules that bite:
 
 - Strict JSONL: split stdout on `\n` only (strip a trailing `\r`). **Never use Node `readline`.** stderr is diagnostics, not protocol.
 - Every command gets a unique string `id`; match responses by `id`, not order.
@@ -238,6 +239,30 @@ Renderer (chat):
 - **Nothing spins after an exit.** On exit, every tool run still `running` becomes `error` ("Pi exited before this finished") and a streaming assistant message or thinking block is closed.
 - **Rename works for exited sessions.** The sidebar renames through Pi only when that session's Pi is alive (status not `exited`); otherwise it uses `window.pi.renameSession` on the file.
 
+## v4 (add-ons)
+
+Ownership for v4 (`.claude/owners`): **core** (done notifications), **undo** (`opm-undo.ts` plus the Changes tab: `features/diff` and `src/main/files`), **controls** (the model and effort menu), **gate** (protected paths, after its nested-`.git` PR).
+
+**Protected paths (gate).** In opm-permissions, `edit` and `write` to a protected file ask at `ask` and `auto-edit` (blocked at `read-only`, run at `full`), and "Allow for session" never covers them: `.env` and `.env.*`, `*.pem`, `*.key`, `*.p12`, `*.pfx`, `id_rsa*`, `id_ed25519*`, `id_ecdsa*`, and the lockfiles `package-lock.json`, `npm-shrinkwrap.json`, `pnpm-lock.yaml`, `yarn.lock`, `bun.lockb`, `bun.lock`, `Cargo.lock`, `poetry.lock`, `uv.lock`, `Pipfile.lock`, `Gemfile.lock`, `composer.lock`, `go.sum`. Names match case-insensitively on the base name of the literal and the real path. The approval title says why ("protected file: .env").
+
+**Done notifications (core).** When the app window isn't focused, main shows a Windows notification (Electron `Notification`) when a session's run settles ("<session name>: finished", or "stopped with an error" when it ended in an error or Pi exited) and when a dialog request (`select`, `confirm`, `input`, `editor`) arrives ("<session name>: needs your approval" for the permission gate's select, otherwise "needs an answer"). The body never includes prompt text, model output or command text. One notification per session at a time (a newer one replaces it). Clicking it shows and focuses the window and makes that session active (a new IPC event `focusSession(key)` that the shell turns into `setActive`). With `OPM_HEADLESS=1` no notification is ever shown; tests check what would be shown through an injectable notifier.
+
+**Undo the last run (undo).** `opm-undo.ts`:
+- On `tool_call` for `edit` and `write`, before the tool runs, it saves the file's current bytes (or that it didn't exist) the first time the run touches that path, under `<os.tmpdir()>/opm-undo/<pid>/`. The checkpoint belongs to the latest run that made an edit: the first edit of a new run replaces it. On `tool_result` it records a hash of what the run left in each file.
+- Command `/opm-undo` (the app sends it as a prompt, like `/opm-permissions`): refused with a notify while a run is going or when there's nothing to undo. Otherwise it asks `ctx.ui.confirm` listing the files it will restore, then puts each back: existing files get their saved bytes; files the run created are moved to `<os.tmpdir()>/opm-undo/removed-<time>/`, not deleted. A file whose current hash differs from what the run left (changed since) is left alone and listed as skipped. Changes made by `bash`/`powershell` are not covered, and the confirm text says so.
+- After an undo the model must know: the extension adds a message to the conversation (Pi's API for an extension message in context, without starting a run) naming the files restored, removed and skipped, and notifies the person with the same summary.
+- The Changes tab shows "Undo last run" when the active session is idle and its latest run had a successful `edit`/`write`; it sends the `/opm-undo` prompt through `window.pi.send` (allowed for `features/diff`, that prompt only). The confirm card does the rest.
+
+**Model and effort menu (controls).** One control replaces the model and thinking pickers, shaped like the model menu in Claude's desktop app but in the app's own look (no Anthropic or Claude names, marks or fonts):
+- The button in the composer row reads "<model name> · <effort>" with a chevron (just the name when the model has no effort levels). It opens a popover above it, about 300 px wide, raised background, hairline border, radius 8.
+- **Top section:** favorite models, each a row with the model name and a muted one-line description below (provider · context window like "64K" · "vision" when its `input` has `image` · "reasoning" when it has thinking levels), a check on the current one, and a star button (keyboard reachable, `aria-pressed`) to unfavorite. Until anything is starred, the section shows the three most recently used models instead, with hollow stars.
+- **Effort:** a row "Effort  <level> ›" opening a flyout with the levels Pi reports for the current model (`get_available_thinking_levels`), shown as Off, Minimal, Low, Medium, High, Extra high; hidden when the only level is `off`.
+- **More models ›:** a flyout to the side with a search box at the top and every other model from `get_available_models`, grouped by provider, each row with a star. Picking one selects it and closes the menu; starring one moves it to the top section.
+- Favorites live in `localStorage` (`opm.favoriteModels`, an ordered list of `provider/id`, in the order starred); recently used in `opm.recentModels` (last five). A starred model that is no longer available is hidden, not dropped.
+- Keyboard: arrows move, Enter picks, Right/Left open and close a flyout, Esc closes, focus returns to the button. Light and dark.
+
+## Working alongside other builders
+
 All feature builders run at the same time, each in its own worktree and its own folders.
 
 - **A bug outside your files:** don't edit it and don't quietly work around it. Post `[you] BUG @<owner>: <file:line>, what triggers it, what happens, what should happen` on the board, then carry on with what doesn't depend on it. If it blocks you, say so in the post.
@@ -285,7 +310,7 @@ Type: `system-ui` for UI at 13 px; conversation text 15 px / 1.6; code in `ui-mo
 
 1. **Sidebar** (260 px, collapsible): "New session" button at top; sessions grouped by folder name, newest first, each row showing name or first prompt and a relative time; a running session shows a small pulsing dot. Right-click: Rename, Delete. 
 2. **Conversation** (centre, text column max 760 px): top bar with session name and folder; user messages as right-aligned raised bubbles; assistant text unboxed; thinking as a collapsed "Thought for Ns" row that expands; each tool call as a one-line row (icon, tool name, short argument summary, duration, status) that expands to arguments and output, with live output while running; errors in `--danger`. Auto-scrolls while at the bottom, stops when the user scrolls up, with a "Jump to latest" button.
-3. **Composer** (pinned at the bottom of the centre column): multi-line box, Enter sends, Shift+Enter newline. Attachments show as removable chips (image thumbnails, file names) above the text. Below the text: paperclip, mic, folder chip, model picker, thinking-level picker and permission level on the left; on the right, tokens/s and a context-use ring, then Send, which becomes Stop while running. While running, Enter steers and Alt+Enter queues a follow-up; queued messages show as removable chips above the box.
+3. **Composer** (pinned at the bottom of the centre column): multi-line box, Enter sends, Shift+Enter newline. Attachments show as removable chips (image thumbnails, file names) above the text. Below the text: paperclip, mic, folder chip, the model and effort menu and permission level on the left; on the right, tokens/s and a context-use ring, then Send, which becomes Stop while running. While running, Enter steers and Alt+Enter queues a follow-up; queued messages show as removable chips above the box.
 4. **Right pane** (420 px, hidden until used): a tab strip Changes, Context, Environment, Activity, plus a close button; a pane toggle owned by the shell (top right of the window, Ctrl+J) opens and closes it, and the pane remembers its last tab.
    - **Changes:** opens when an edit/write tool row is clicked; tabs per file; unified diff with line numbers; "View file" switches to the current file contents.
    - **Context:** a bar of context used vs the window, tokens in/out, cache, cost if any, message counts; "Compact now" and an auto-compaction switch.
