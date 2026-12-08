@@ -43,10 +43,21 @@ function realish(p: string): string {
   }
 }
 
-/** True when `path` (already absolute) is the real cwd or inside it, compared on real paths. */
+/** A `.git` segment in any case. Windows also opens `.git.`, `.git ` and `.git::$INDEX_ALLOCATION` as `.git`. */
+function isGitName(segment: string): boolean {
+  const s = process.platform === 'win32' ? segment.split(':')[0].replace(/[. ]+$/, '') : segment
+  return s.toLowerCase() === '.git'
+}
+
+/**
+ * True when `path` (already absolute) is the real cwd or inside it, compared on real paths.
+ * A real path with a `.git` segment counts as outside: git config and hooks there can run commands later.
+ */
 export function isInside(cwd: string, path: string): boolean {
+  const real = realish(path)
+  if (real.split(/[\\/]/).some(isGitName)) return false
   const fold = (s: string): string => (process.platform === 'win32' ? s.toLowerCase() : s)
-  const rel = relative(fold(realish(resolve(cwd))), fold(realish(path)))
+  const rel = relative(fold(realish(resolve(cwd))), fold(real))
   return rel === '' || (rel !== '..' && !rel.startsWith(`..${sep}`) && !isAbsolute(rel))
 }
 
