@@ -3,3 +3,7 @@ chat src/renderer/src/features/chat/* src/renderer/src/store/* test/e2e/* test/f
 sidebar src/main/sessions/* src/renderer/src/features/sidebar/*
 controls src/renderer/src/features/controls/*
 diff src/main/files/* src/renderer/src/features/diff/*
+voice src/main/voice/* src/renderer/src/features/voice/*
+permissions resources/pi-extensions/opm-permissions.ts resources/pi-extensions/opm-permissions.test.ts src/renderer/src/features/permissions/*
+subagents resources/pi-extensions/opm-subagents/*
+panels src/main/env/* src/renderer/src/features/panels/*

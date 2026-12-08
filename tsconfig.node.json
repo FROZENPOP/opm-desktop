@@ -1,6 +1,6 @@
 {
   "extends": "@electron-toolkit/tsconfig/tsconfig.node.json",
-  "include": ["*.config.ts", "*.config.mts", "src/main/**/*", "src/preload/**/*", "src/shared/**/*", "test/**/*.ts"],
+  "include": ["*.config.ts", "*.config.mts", "resources/pi-extensions/**/*.ts", "src/main/**/*", "src/preload/**/*", "src/shared/**/*", "test/**/*.ts"],
   "compilerOptions": {
     "composite": true,
     "types": ["electron-vite/node"]
