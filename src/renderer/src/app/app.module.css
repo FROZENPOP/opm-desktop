@@ -1,7 +1,33 @@
 .shell {
-  position: relative;
   display: flex;
+  flex-direction: column;
   height: 100%;
+  overflow: hidden;
+}
+
+/* Narrow windows only: a full-width row for the sessions toggle, above every column. */
+.topbar {
+  flex: 0 0 40px;
+  display: flex;
+  align-items: center;
+  padding: 0 var(--space-1);
+  border-bottom: 1px solid var(--border);
+}
+
+.toggle {
+  display: grid;
+  place-items: center;
+  width: 32px;
+  height: 32px;
+  padding: 0;
+}
+
+/* The columns: sidebar, conversation, diff pane. Positioned so the narrow overlay starts below the top bar. */
+.columns {
+  position: relative;
+  flex: 1 1 auto;
+  min-height: 0;
+  display: flex;
   overflow: hidden;
 }
 
@@ -24,24 +50,7 @@
 .center {
   flex: 1 1 auto;
   min-width: 0;
+  overflow: hidden; /* a conversation squeezed to nothing by the diff pane must not paint over it */
   display: flex;
   flex-direction: column;
-}
-
-/* Narrow windows: a strip at the top holds the sessions toggle, above both the overlay and the conversation. */
-.toggle {
-  position: absolute;
-  top: var(--space-1);
-  left: var(--space-1);
-  z-index: 11;
-  display: grid;
-  place-items: center;
-  width: 32px;
-  height: 32px;
-  padding: 0;
-}
-
-.shell[data-layout='narrow'] .center,
-.shell[data-layout='narrow'] .sidebar {
-  padding-top: 40px;
 }

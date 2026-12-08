@@ -84,40 +84,45 @@ export function App(): React.JSX.Element {
       data-layout={narrow ? 'narrow' : 'wide'}
     >
       {narrow && (
-        <button
-          ref={toggleRef}
-          type="button"
-          className={styles.toggle}
-          aria-label={overlayOpen ? 'Hide sessions' : 'Show sessions'}
-          aria-expanded={overlayOpen}
-          aria-controls="sessions-sidebar"
-          title="Sessions (Ctrl+B)"
-          onClick={() => setLayout((l) => toggleSidebar(l, true))}
-        >
-          {overlayOpen ? <PanelLeftClose size={16} aria-hidden /> : <PanelLeftOpen size={16} aria-hidden />}
-        </button>
+        // One full-width bar for shell chrome; every column sits in the row below, so no feature renders under it.
+        <div className={styles.topbar} data-testid="shell-topbar">
+          <button
+            ref={toggleRef}
+            type="button"
+            className={styles.toggle}
+            aria-label={overlayOpen ? 'Hide sessions' : 'Show sessions'}
+            aria-expanded={overlayOpen}
+            aria-controls="sessions-sidebar"
+            title="Sessions (Ctrl+B)"
+            onClick={() => setLayout((l) => toggleSidebar(l, true))}
+          >
+            {overlayOpen ? <PanelLeftClose size={16} aria-hidden /> : <PanelLeftOpen size={16} aria-hidden />}
+          </button>
+        </div>
       )}
-      {sidebarOpen && (
-        <aside ref={asideRef} id="sessions-sidebar" tabIndex={-1} className={styles.sidebar} aria-label="Sessions">
-          <FeatureBoundary name="Sidebar">
-            <Sidebar />
+      <div className={styles.columns}>
+        {sidebarOpen && (
+          <aside ref={asideRef} id="sessions-sidebar" tabIndex={-1} className={styles.sidebar} aria-label="Sessions">
+            <FeatureBoundary name="Sidebar">
+              <Sidebar />
+            </FeatureBoundary>
+          </aside>
+        )}
+        <main className={styles.center}>
+          <FeatureBoundary name="Conversation" resetKey={activeKey}>
+            <Conversation
+              controls={
+                <FeatureBoundary name="Controls" resetKey={activeKey}>
+                  <Controls />
+                </FeatureBoundary>
+              }
+            />
           </FeatureBoundary>
-        </aside>
-      )}
-      <main className={styles.center}>
-        <FeatureBoundary name="Conversation" resetKey={activeKey}>
-          <Conversation
-            controls={
-              <FeatureBoundary name="Controls" resetKey={activeKey}>
-                <Controls />
-              </FeatureBoundary>
-            }
-          />
+        </main>
+        <FeatureBoundary name="Diff pane" resetKey={activeKey}>
+          <DiffPane />
         </FeatureBoundary>
-      </main>
-      <FeatureBoundary name="Diff pane" resetKey={activeKey}>
-        <DiffPane />
-      </FeatureBoundary>
+      </div>
     </div>
   )
 }

@@ -147,6 +147,24 @@ describe('narrow windows', () => {
 describe('narrow overlay', () => {
   const sidebarShown = (): boolean => screen.queryByTestId('sidebar') !== null
 
+  it('puts the toggle in its own top bar row, outside and above every feature', () => {
+    render(<App />)
+    expect(screen.queryByTestId('shell-topbar')).toBeNull()
+    setNarrow(true)
+    act(() => void press('b')) // overlay open too: it must also sit below the bar
+    const toggle = screen.getByRole('button', { name: 'Hide sessions' })
+    const bar = screen.getByTestId('shell-topbar')
+    expect(bar.contains(toggle)).toBe(true)
+    const columns = bar.nextElementSibling
+    expect(bar.parentElement).toBe(columns?.parentElement)
+    for (const id of ['sidebar', 'conversation', 'controls', 'diff']) {
+      const feature = screen.getByTestId(id)
+      expect(columns?.contains(feature)).toBe(true)
+      expect(bar.contains(feature)).toBe(false)
+      expect(feature.contains(toggle)).toBe(false)
+    }
+  })
+
   it('has a keyboard-reachable toggle only in the narrow layout, and moves focus in and back', () => {
     render(<App />)
     expect(screen.queryByRole('button', { name: 'Show sessions' })).toBeNull()
@@ -217,14 +235,18 @@ describe('feature boundaries in the shell', () => {
     }
   })
 
-  it('a Conversation that failed on one session recovers when another session becomes active', () => {
+  it.each([
+    ['Conversation', 'conversation'],
+    ['Controls', 'controls'],
+    ['Diff pane', 'diff']
+  ] as const)('%s, failed on one session, recovers when another session becomes active', (name, testId) => {
     vi.spyOn(console, 'error').mockImplementation(() => {})
-    boom.section = 'Conversation'
+    boom.section = name
     render(<App />)
-    expect(screen.getByRole('alert')).toBeTruthy()
+    expect(screen.getByRole('alert').textContent).toContain(`${name} failed to render.`)
     boom.section = ''
     act(() => usePiStore.setState({ sessions: { ...usePiStore.getState().sessions, k3: emptySession('k3', 'C:/ok') }, activeKey: 'k3' }))
     expect(screen.queryByRole('alert')).toBeNull()
-    expect(screen.getByTestId('conversation')).toBeTruthy()
+    expect(screen.getByTestId(testId)).toBeTruthy()
   })
 })
