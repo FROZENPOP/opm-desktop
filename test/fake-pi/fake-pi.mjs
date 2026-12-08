@@ -263,18 +263,23 @@ async function run(prompt) {
   out({ type: 'agent_settled', aborted })
 }
 
-// Like Pi: the context is the parent chain from the file's last entry; take its messages and latest name.
+// Like Pi: malformed lines are skipped; the messages are those on the parent chain from the last entry; the name is
+// the latest session_info anywhere in the file.
 function loadSession(path) {
-  const entries = readFileSync(path, 'utf8')
-    .split('\n')
-    .filter((l) => l.trim())
-    .map((l) => JSON.parse(l))
-    .filter((e) => e.id)
+  const entries = []
+  for (const line of readFileSync(path, 'utf8').split('\n')) {
+    try {
+      const e = JSON.parse(line)
+      if (e && typeof e === 'object' && e.id) entries.push(e)
+    } catch {
+      // malformed or blank line
+    }
+  }
   const byId = new Map(entries.map((e) => [e.id, e]))
   const chain = []
-  for (let e = entries.at(-1); e; e = byId.get(e.parentId)) chain.unshift(e)
+  for (let e = entries.at(-1); e && !chain.includes(e); e = byId.get(e.parentId)) chain.unshift(e)
   state.messages = chain.filter((e) => e.type === 'message').map((e) => e.message)
-  state.sessionName = chain.filter((e) => e.type === 'session_info').at(-1)?.name
+  state.sessionName = entries.filter((e) => e.type === 'session_info').at(-1)?.name
 }
 
 let current = Promise.resolve()

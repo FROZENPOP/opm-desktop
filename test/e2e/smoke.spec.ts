@@ -3,28 +3,42 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 
-const temp = (): string => mkdtempSync(join(tmpdir(), 'opm-desktop-e2e-'))
-
-// Every launch gets its own Electron profile, so localStorage never leaks between runs or into the owner's profile.
-const profiles: string[] = []
-async function launch(env: Record<string, string>): Promise<ElectronApplication> {
-  const profile = temp()
-  profiles.push(profile)
-  return electron.launch({
-    args: [resolve('out/main/index.js'), `--user-data-dir=${profile}`],
-    env: { ...process.env, OPM_PI_BIN: `node "${resolve('test/fake-pi/fake-pi.mjs')}"`, ...env }
-  })
+// Everything a test creates is undone in afterEach, also when it fails: its apps are closed, then its temp dirs removed.
+const created: string[] = []
+const apps: ElectronApplication[] = []
+const temp = (): string => {
+  const dir = mkdtempSync(join(tmpdir(), 'opm-desktop-e2e-'))
+  created.push(dir)
+  return dir
 }
-test.afterEach(() => {
-  for (const p of profiles.splice(0)) rmSync(p, { recursive: true, force: true, maxRetries: 5 })
+let lastProfile = ''
+
+// Each launch gets its own Electron profile and an empty Pi sessions dir (unless the test passes one), so nothing
+// is read from or written to the owner's profile or real sessions.
+async function launch(env: Record<string, string>): Promise<ElectronApplication> {
+  lastProfile = temp()
+  const app = await electron.launch({
+    args: [resolve('out/main/index.js'), `--user-data-dir=${lastProfile}`],
+    env: {
+      ...process.env,
+      OPM_PI_BIN: `node "${resolve('test/fake-pi/fake-pi.mjs')}"`,
+      PI_CODING_AGENT_SESSION_DIR: temp(),
+      ...env
+    }
+  })
+  apps.push(app)
+  return app
+}
+test.afterEach(async () => {
+  for (const app of apps.splice(0)) await app.close().catch(() => {}) // already closed is fine
+  for (const dir of created.splice(0)) rmSync(dir, { recursive: true, force: true, maxRetries: 5 })
 })
 
 test('prompt streams markdown and tool output, steer while running, then stop', async () => {
   const folder = temp()
   const app = await launch({ FAKE_PI_DELTA_MS: '30' })
   try {
-    const profile = profiles.at(-1)
-    expect(await app.evaluate(({ app }) => app.getPath('userData'))).toBe(profile)
+    expect(await app.evaluate(({ app }) => app.getPath('userData'))).toBe(lastProfile)
     // The native folder dialog can't be driven, so answer it from the main process.
     await app.evaluate(({ dialog }, dir) => {
       dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [dir] })
@@ -37,6 +51,8 @@ test('prompt streams markdown and tool output, steer while running, then stop', 
     await win.setViewportSize({ width: 1100, height: 800 })
 
     await expect(win.getByRole('heading', { name: 'What should we work on?' })).toBeVisible()
+    // An empty temp sessions dir: real sessions must never show up here.
+    await expect(win.getByRole('complementary', { name: 'Sessions' })).toContainText('No sessions yet')
     await win.screenshot({ path: 'test-results/screens/empty.png' })
     await win.getByRole('button', { name: 'Choose folder' }).click()
     await expect(win.getByTestId('session-folder')).toHaveText(folder)
@@ -175,7 +191,9 @@ test('a resumed session shows its history, including an edit tool row', async ()
     { type: 'message', id: 'm4', parentId: 'm3', message: { ...ai, role: 'assistant', content: [{ type: 'text', text: 'The greeting is fixed.' }], stopReason: 'stop', timestamp: 4 } },
     { type: 'session_info', id: 'm5', parentId: 'm4', name: 'Greeting fix' }
   ]
-  writeFileSync(file, entries.map((e) => JSON.stringify(e)).join('\n') + '\n')
+  const lines = entries.map((e) => JSON.stringify(e))
+  lines.splice(2, 0, '{"type":"message", truncated') // a malformed line is skipped, as Pi does
+  writeFileSync(file, lines.join('\n') + '\n')
   writeFileSync(join(folder, 'README.md'), 'Hello, world\n')
 
   const app = await launch({ PI_CODING_AGENT_SESSION_DIR: sessions })
