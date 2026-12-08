@@ -133,7 +133,7 @@ interface SessionSummary {
 
 `reduce(state: SessionState, event: PiEvent): SessionState` is a pure function and the only place events become state. Features read state through selectors and act through store actions (`prompt`, `steer`, `followUp`, `abort`, `setModel`, …) which call `window.pi.send`. Features never call `window.pi` directly except `features/sidebar` (session index), `features/controls` (`pickFolder`), `features/diff` (`readFile`), `features/voice` (`voiceStatus`, `transcribe`), `features/permissions` (`onEvent` for `extension_ui_request` only, `respondExtensionUi`, and `send` for the `/opm-permissions` prompt) and `features/panels` (`getEnvironment`, and `send` for `get_session_stats`, `get_state`, `get_commands`, `compact`, `set_auto_compaction` only).
 
-Store additions (chat owns them): `prompt`, `steer` and `followUp` take an optional `images: { type: 'image'; data: string; mimeType: string }[]` (base64, no data: prefix) passed through to Pi; `SessionState.model` gains `input?: ('text' | 'image')[]` from Pi's model info; user messages keep their images so the transcript can show thumbnails.
+Store additions (chat owns them): `prompt`, `steer` and `followUp` take an optional `images: { type: 'image'; data: string; mimeType: string }[]` (base64, no data: prefix) passed through to Pi; `SessionState.model` gains `input?: ('text' | 'image')[]` from Pi's model info; user messages keep their images so the transcript can show thumbnails. `PiStore.diffRequest: number` goes up on every `openDiff` call, including a repeat of the file already open; the shell watches it to open the right pane on the Changes tab.
 
 ```ts
 interface SessionState {
