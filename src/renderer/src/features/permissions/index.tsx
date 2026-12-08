@@ -6,3 +6,7 @@ export function PermissionPicker(): React.JSX.Element | null {
 export function ExtensionUiHost(): React.JSX.Element | null {
   return null
 }
+
+export function ExtensionUiCard(): React.JSX.Element | null {
+  return null
+}
