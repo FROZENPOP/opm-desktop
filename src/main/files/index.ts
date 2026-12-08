@@ -1,5 +1,5 @@
 import { open, realpath } from 'node:fs/promises'
-import { isAbsolute, relative, resolve, sep } from 'node:path'
+import { dirname, isAbsolute, relative, resolve, sep } from 'node:path'
 
 export const MAX_BYTES = 2 * 1024 * 1024
 const SNIFF_BYTES = 8 * 1024
@@ -32,9 +32,23 @@ export async function readFile(cwd: string, path: string): Promise<{ text: strin
     try {
       real = await realpath(lexical)
     } catch {
+      // Missing: judge it by its deepest existing ancestor, so a link pointing outside answers OUTSIDE whether or not
+      // its target exists (no existence oracle for outside paths).
+      let dir = dirname(lexical)
+      for (;;) {
+        try {
+          if (!isInside(root, await realpath(dir))) return { error: OUTSIDE }
+          break
+        } catch {
+          if (dirname(dir) === dir) break
+          dir = dirname(dir)
+        }
+      }
       return { error: `${path} does not exist.` }
     }
     if (!isInside(root, real)) return { error: OUTSIDE } // a symlink or junction pointing out
+    // ponytail: check-then-open by path races a swap to a symlink between realpath and open. Acceptable for a local
+    // single-user app; upgrade path: open first, then verify the handle's real path (e.g. GetFinalPathNameByHandle).
     let fh
     try {
       fh = await open(real, 'r')

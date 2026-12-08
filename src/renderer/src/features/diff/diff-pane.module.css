@@ -1,11 +1,20 @@
+/* The pane keeps its width from the first frame; only its contents slide, clipped by the pane (overflow: clip is
+   not a scroll container), so nothing during the slide can overflow or scroll the shell. */
 .pane {
   flex: 0 0 var(--diff-width);
   width: var(--diff-width);
   min-width: 0;
   display: flex;
-  flex-direction: column;
   background: var(--bg);
   border-left: 1px solid var(--border);
+  overflow: clip;
+}
+
+.slide {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
   animation: slide-in var(--ease);
 }
 

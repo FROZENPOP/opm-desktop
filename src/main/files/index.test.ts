@@ -64,6 +64,9 @@ describe('readFile', () => {
 
   it('refuses a junction or symlink inside cwd that points outside', async () => {
     expect(await readFile(cwd, 'junction-out/key.txt')).toEqual({ error: OUTSIDE })
+    // same answer when the outside target is missing: no way to probe what exists outside
+    expect(await readFile(cwd, 'junction-out/no-such-file.txt')).toEqual({ error: OUTSIDE })
+    expect(await readFile(cwd, 'junction-out/no-dir/deeper/x.txt')).toEqual({ error: OUTSIDE })
     let fileLink = true
     try {
       await symlink(join(outside, 'key.txt'), join(cwd, 'link.txt'), 'file')
@@ -75,6 +78,7 @@ describe('readFile', () => {
 
   it('explains missing files, folders, large and binary files', async () => {
     expect(await readFile(cwd, 'nope.ts')).toMatchObject({ error: expect.stringContaining('does not exist') })
+    expect(await readFile(cwd, 'no-dir/deeper/nope.ts')).toMatchObject({ error: expect.stringContaining('does not exist') })
     expect(await readFile(cwd, 'src')).toMatchObject({ error: expect.stringContaining('folder') })
     expect(await readFile(cwd, '.')).toMatchObject({ error: expect.stringContaining('folder') })
     expect(await readFile(cwd, 'big.txt')).toMatchObject({ error: expect.stringContaining('too large') })

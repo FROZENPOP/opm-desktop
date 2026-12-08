@@ -12,27 +12,41 @@ export interface DiffLine {
   new?: number
 }
 
-export type Change = { path: string; lines: DiffLine[] } | { path: string; error: string } | { path: string; pending: true }
+export type Change = { path: string; lines: DiffLine[]; note?: string } | { path: string; error: string } | { path: string; pending: true }
 
 const isObj = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null
 const str = (v: unknown): string | undefined => (typeof v === 'string' ? v : undefined)
 
 const isFileChange = (run: ToolRun): boolean => run.toolName === 'edit' || run.toolName === 'write'
 
+// Resumed runs are rebuilt from messages; cached per toolCall block so the same call keeps the same ToolRun (and the
+// memoised change below stays valid) while the session streams on.
+const resumed = new WeakMap<object, { result: object | undefined; run: ToolRun }>()
+
 /** A tool call by id: the live run, or for a resumed session its toolCall block and toolResult message. */
 export function findRun(session: SessionState, id: string): ToolRun | undefined {
   const live = session.tools[id]
   if (live) return live
-  let run: ToolRun | undefined
+  let block: Extract<SessionState['messages'][number], { role: 'assistant' }>['content'][number] | undefined
+  let result: Extract<SessionState['messages'][number], { role: 'toolResult' }> | undefined
   for (const m of session.messages) {
-    if (m.role === 'assistant') {
-      for (const b of m.content) {
-        if (b.type === 'toolCall' && b.id === id) run = { toolCallId: id, toolName: b.name, args: b.arguments, state: 'running' }
-      }
-    } else if (m.role === 'toolResult' && m.toolCallId === id && run) {
-      run = { ...run, result: { content: m.content, details: m.details }, isError: m.isError, state: m.isError ? 'error' : 'done' }
-    }
+    if (m.role === 'assistant') block = m.content.find((b) => b.type === 'toolCall' && b.id === id) ?? block
+    else if (m.role === 'toolResult' && m.toolCallId === id) result = m
   }
+  if (block?.type !== 'toolCall') return undefined
+  const hit = resumed.get(block)
+  if (hit && hit.result === result) return hit.run
+  const run: ToolRun = result
+    ? {
+        toolCallId: id,
+        toolName: block.name,
+        args: block.arguments,
+        result: { content: result.content, details: result.details },
+        isError: result.isError,
+        state: result.isError ? 'error' : 'done'
+      }
+    : { toolCallId: id, toolName: block.name, args: block.arguments, state: 'running' }
+  resumed.set(block, { result, run })
   return run
 }
 
@@ -86,17 +100,33 @@ export function linesFromPatch(patch: string): DiffLine[] | undefined {
   return out.some((l) => l.kind === 'add' || l.kind === 'del') ? out : undefined
 }
 
-/** Fallback for an edit without Pi's patch (still running, or an older Pi): diff each oldText/newText pair. Line numbers are unknown. */
-function linesFromEdits(edits: { oldText: string; newText: string }[]): DiffLine[] {
+/** Bound on the fallback diff: past it, jsdiff gives up and the pane shows all removed, then all added. */
+export const DIFF_BOUND = { maxEditLength: 2000, timeout: 200 }
+export const BOUND_NOTE = 'These texts are too different to diff line by line: shown as all removed, then all added.'
+
+/**
+ * Fallback for an edit without Pi's patch (still running, or an older Pi): diff each oldText/newText pair, bounded so
+ * very different texts can't freeze the window. Line numbers are unknown.
+ */
+function linesFromEdits(edits: { oldText: string; newText: string }[]): { lines: DiffLine[]; note?: string } {
   const out: DiffLine[] = []
+  let note: string | undefined
   for (const e of edits) {
     if (out.length) out.push({ kind: 'gap', text: '' })
-    for (const part of diffLines(e.oldText, e.newText)) {
+    let parts = diffLines(e.oldText, e.newText, DIFF_BOUND)
+    if (!parts) {
+      note = BOUND_NOTE
+      parts = [
+        { value: e.oldText, removed: true, added: false, count: 0 },
+        { value: e.newText, removed: false, added: true, count: 0 }
+      ]
+    }
+    for (const part of parts) {
       const kind = part.added ? 'add' : part.removed ? 'del' : 'ctx'
       for (const text of splitLines(part.value)) out.push({ kind, text })
     }
   }
-  return out
+  return { lines: out, note }
 }
 
 function editsOf(args: unknown): { oldText: string; newText: string }[] {
@@ -127,8 +157,17 @@ export function toChange(run: ToolRun): Change {
   const fromPatch = patch ? linesFromPatch(patch) : undefined
   if (fromPatch) return { path, lines: fromPatch }
   const edits = editsOf(run.args)
-  if (edits.length) return { path, lines: linesFromEdits(edits) }
+  if (edits.length) return { path, ...linesFromEdits(edits) }
   return patch ? { path, error: 'Pi reported this change in a form that could not be read.' } : missing
+}
+
+const changes = new WeakMap<ToolRun, Change>()
+
+/** toChange, memoised per ToolRun: the store keeps a run's identity until that call gets a new event. */
+export function changeOf(run: ToolRun): Change {
+  let c = changes.get(run)
+  if (!c) changes.set(run, (c = toChange(run)))
+  return c
 }
 
 export type Row = DiffLine | { kind: 'fold'; at: number; hidden: DiffLine[] }

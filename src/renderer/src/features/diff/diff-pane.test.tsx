@@ -6,7 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi, type MockInstance } fr
 import type { PiApi } from '../../../../shared/ipc'
 import { emptySession, usePiStore, type SessionState, type ToolRun } from '../../store'
 import { DiffPane } from '.'
-import { collapse, linesFromPatch, toChange } from './diff-model'
+import { BOUND_NOTE, changeOf, collapse, findRun, linesFromPatch, toChange } from './diff-model'
 
 const CWD = 'C:\\work\\proj'
 const readFile = vi.fn<PiApi['readFile']>()
@@ -260,6 +260,31 @@ describe('diff model', () => {
     ]
     expect(linesFromPatch(headersOnly)).toEqual(expected)
     expect(linesFromPatch('Index: README.md\n' + '='.repeat(67) + '\n' + headersOnly)).toEqual(expected)
+  })
+
+  it('bounds the fallback diff: 8,000 unrelated lines per side render capped, quickly, with a note', () => {
+    const side = (tag: string): string => Array.from({ length: 8000 }, (_, i) => `${tag} ${i} ${(i * 7919) % 8000}`).join(String.fromCharCode(10))
+    const run: ToolRun = { toolCallId: 'h1', toolName: 'edit', args: { path: 'huge.ts', edits: [{ oldText: side('old'), newText: side('new') }] }, state: 'done' }
+    setSession([run], 'h1')
+    const t = performance.now()
+    render(<DiffPane />)
+    expect(performance.now() - t).toBeLessThan(4000) // unbounded, jsdiff took about 20 s here
+    expect(screen.getByText(BOUND_NOTE)).toBeInTheDocument()
+    expect(rowsOf('del')).toHaveLength(2000) // capped: the first 2,000 rows are the removed side
+    expect(screen.getByRole('button', { name: 'Show all' })).toBeInTheDocument()
+  }, 20_000)
+
+  it('memoises the change per tool call, live or resumed', () => {
+    const live = editRun('e1')
+    expect(changeOf(live)).toBe(changeOf(live))
+    const messages = [
+      { role: 'assistant', content: [{ type: 'toolCall', id: 'e9', name: 'edit', arguments: live.args }] },
+      { role: 'toolResult', toolCallId: 'e9', toolName: 'edit', ...(live.result as object), isError: false }
+    ] as unknown as SessionState['messages']
+    const s = { ...emptySession('k1', CWD), messages }
+    const run = findRun(s, 'e9')
+    expect(run).toBeDefined()
+    expect(findRun({ ...s, messages: [...messages] }, 'e9')).toBe(run) // same call, new messages array: same run
   })
 
   it('falls back to the edit arguments while Pi has not returned a patch', () => {

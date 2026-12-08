@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { X } from 'lucide-react'
 import { usePiStore, type SessionState } from '../../store'
-import { baseName, changePath, findRun, relativePath, toChange } from './diff-model'
+import { baseName, changeOf, changePath, findRun, relativePath } from './diff-model'
 import { DiffView } from './diff-view'
 import { FileView } from './file-view'
 import styles from './diff-pane.module.css'
@@ -33,7 +33,7 @@ export function DiffPane(): React.JSX.Element | null {
     const active = document.activeElement
     if (!panel || panel.closest('aside')?.contains(active)) return
     returnTo.current = active instanceof HTMLElement && active !== document.body ? active : null
-    panel.focus()
+    panel.focus({ preventScroll: true }) // still sliding in: scrolling to it would shift the whole shell
   }, [target])
   useEffect(() => {
     if (!isOpen) return
@@ -46,7 +46,7 @@ export function DiffPane(): React.JSX.Element | null {
   if (!session || !target) return null
 
   const run = findRun(session, target)
-  const change = run ? toChange(run) : undefined
+  const change = run ? changeOf(run) : undefined
   const path = change?.path ?? ''
   const labels = tabLabels(session, tabs)
 
@@ -77,58 +77,63 @@ export function DiffPane(): React.JSX.Element | null {
         }
       }}
     >
-      <div className={styles.tabs} role="tablist" aria-label="Changed files">
-        {tabs.map((id, i) => (
-          <div key={id} className={styles.tabItem} data-active={id === target} role="presentation">
-            <button
-              id={`diff-tab-${id}`}
-              role="tab"
-              className={styles.tab}
-              aria-selected={id === target}
-              aria-controls="diff-panel"
-              tabIndex={id === target ? 0 : -1}
-              title={labels[id].title}
-              onClick={() => openDiff(id)}
-              onKeyDown={(e) => onTabKey(e, i)}
-            >
-              {labels[id].label}
+      <div className={styles.slide}>
+        <div className={styles.tabs} role="tablist" aria-label="Changed files">
+          {tabs.map((id, i) => (
+            <div key={id} className={styles.tabItem} data-active={id === target} role="presentation">
+              <button
+                id={`diff-tab-${id}`}
+                role="tab"
+                className={styles.tab}
+                aria-selected={id === target}
+                aria-controls="diff-panel"
+                tabIndex={id === target ? 0 : -1}
+                title={labels[id].title}
+                onClick={() => openDiff(id)}
+                onKeyDown={(e) => onTabKey(e, i)}
+              >
+                {labels[id].label}
+              </button>
+              <button className={styles.tabClose} aria-label={`Close ${labels[id].label}`} onClick={() => closeTab(id)}>
+                <X size={12} aria-hidden="true" />
+              </button>
+            </div>
+          ))}
+        </div>
+        <div className={styles.header}>
+          <span className={styles.path} title={path} data-testid="diff-path">
+            {relativePath(session.cwd, path)}
+          </span>
+          <div className={styles.views} role="group" aria-label="View">
+            <button aria-pressed={view === 'diff'} onClick={() => setView('diff')}>
+              Diff
             </button>
-            <button className={styles.tabClose} aria-label={`Close ${labels[id].label}`} onClick={() => closeTab(id)}>
-              <X size={12} aria-hidden="true" />
+            <button aria-pressed={view === 'file'} onClick={() => setView('file')}>
+              File
             </button>
           </div>
-        ))}
-      </div>
-      <div className={styles.header}>
-        <span className={styles.path} title={path} data-testid="diff-path">
-          {relativePath(session.cwd, path)}
-        </span>
-        <div className={styles.views} role="group" aria-label="View">
-          <button aria-pressed={view === 'diff'} onClick={() => setView('diff')}>
-            Diff
-          </button>
-          <button aria-pressed={view === 'file'} onClick={() => setView('file')}>
-            File
+          <button className={styles.iconButton} aria-label="Close changes pane" title="Close (Esc)" onClick={closeDiff}>
+            <X size={16} aria-hidden="true" />
           </button>
         </div>
-        <button className={styles.iconButton} aria-label="Close changes pane" title="Close (Esc)" onClick={closeDiff}>
-          <X size={16} aria-hidden="true" />
-        </button>
-      </div>
-      <div ref={panelRef} id="diff-panel" className={styles.body} role="tabpanel" aria-labelledby={`diff-tab-${target}`} tabIndex={0}>
-        {!change ? (
-          <p className={styles.message}>This tool call is no longer available.</p>
-        ) : view === 'file' ? (
-          <FileView key={target} sessionKey={session.key} path={path} />
-        ) : 'error' in change ? (
-          <p className={styles.error} role="alert">
-            {change.error}
-          </p>
-        ) : 'pending' in change ? (
-          <p className={styles.message}>Waiting for the change…</p>
-        ) : (
-          <DiffView key={target} lines={change.lines} />
-        )}
+        <div ref={panelRef} id="diff-panel" className={styles.body} role="tabpanel" aria-labelledby={`diff-tab-${target}`} tabIndex={0}>
+          {!change ? (
+            <p className={styles.message}>This tool call is no longer available.</p>
+          ) : view === 'file' ? (
+            <FileView key={target} sessionKey={session.key} path={path} />
+          ) : 'error' in change ? (
+            <p className={styles.error} role="alert">
+              {change.error}
+            </p>
+          ) : 'pending' in change ? (
+            <p className={styles.message}>Waiting for the change…</p>
+          ) : (
+            <>
+              {change.note && <p className={styles.cap}>{change.note}</p>}
+              <DiffView key={target} lines={change.lines} />
+            </>
+          )}
+        </div>
       </div>
     </aside>
   )
