@@ -36,11 +36,11 @@ function userText(entry: Record<string, unknown>): string | undefined {
     .join(' ')
 }
 
-/** Header, latest session_info name and first user prompt. Lines that can't matter are not JSON-parsed. */
+/** Header, latest session_info name and first user prompt; null for a malformed or empty file. I/O errors throw. */
 async function summarize(file: string): Promise<Summary | null> {
   let header: Summary | null = null
-  let rest = ''
-  const onLine = (line: string): boolean => {
+  const onLine = (raw: string): boolean => {
+    const line = raw.endsWith('\r') ? raw.slice(0, -1) : raw
     if (!line.trim()) return true
     if (!header) {
       const h = parse(line)
@@ -53,64 +53,103 @@ async function summarize(file: string): Promise<Summary | null> {
       if (e?.type === 'session_info') header.name = typeof e.name === 'string' ? e.name.trim() || undefined : undefined
     } else if (!header.firstPrompt && line.includes('"user"')) {
       const e = parse(line)
-      const text = e ? userText(e) : undefined
-      const trimmed = text?.trim().replace(/\s+/g, ' ')
+      const trimmed = (e ? userText(e) : undefined)?.trim().replace(/\s+/g, ' ')
       if (trimmed) header.firstPrompt = trimmed.slice(0, 120)
     }
     return true
   }
   // ponytail: the name can be in any line, so the whole file is read; the path+mtime+size cache keeps repeat scans cheap.
   const stream = createReadStream(file, { encoding: 'utf8' })
+  let pending: string[] = [] // pieces of a line that spans chunks; joined only once its newline arrives
   try {
     for await (const chunk of stream as AsyncIterable<string>) {
-      const lines = (rest + chunk).split('\n')
-      rest = lines.pop() ?? ''
-      for (const l of lines) if (!onLine(l.replace(/\r$/, ''))) return null
+      let start = 0
+      for (let nl = chunk.indexOf('\n'); nl !== -1; nl = chunk.indexOf('\n', start)) {
+        const piece = chunk.slice(start, nl)
+        const line = pending.length ? pending.join('') + piece : piece
+        pending = []
+        start = nl + 1
+        if (!onLine(line)) return null
+      }
+      if (start < chunk.length) pending.push(chunk.slice(start))
     }
-    if (!onLine(rest.replace(/\r$/, ''))) return null
-  } catch {
-    return null
+    if (!onLine(pending.join(''))) return null
   } finally {
     stream.destroy()
   }
   return header
 }
 
-/** Every session under `root` (one folder per cwd), newest first. A missing root is `[]`; a malformed file is skipped. */
-export async function listSessions(root = sessionsRoot()): Promise<SessionSummary[]> {
+/** Run `fn` over `items` with at most `limit` in flight (an unbounded fan-out runs out of file handles). */
+async function pool<T, R>(items: T[], limit: number, fn: (item: T) => Promise<R>): Promise<R[]> {
+  const out: R[] = new Array(items.length)
+  let next = 0
+  const worker = async (): Promise<void> => {
+    while (next < items.length) {
+      const i = next++
+      out[i] = await fn(items[i])
+    }
+  }
+  await Promise.all(Array.from({ length: Math.min(limit, items.length) }, worker))
+  return out
+}
+
+export interface SessionScan {
+  sessions: SessionSummary[]
+  /** Files or folders that exist but could not be read (I/O errors, not malformed content). */
+  unreadable: number
+}
+
+/**
+ * Every session under `root` (one folder per cwd), newest first. A missing root is empty; a malformed or empty file
+ * is skipped quietly; a file or folder that can't be read is counted in `unreadable` and never cached.
+ */
+export async function scanSessions(root = sessionsRoot()): Promise<SessionScan> {
   let dirs: string[]
   try {
     dirs = (await readdir(root, { withFileTypes: true })).filter((d) => d.isDirectory()).map((d) => join(root, d.name))
   } catch (e) {
-    if ((e as NodeJS.ErrnoException).code === 'ENOENT') return []
+    if ((e as NodeJS.ErrnoException).code === 'ENOENT') return { sessions: [], unreadable: 0 }
     throw new Error(`Could not read the sessions folder ${root}: ${(e as Error).message}`, { cause: e })
   }
+  let unreadable = 0
   const files = (
-    await Promise.all(
-      dirs.map(async (d) =>
-        (await readdir(d, { withFileTypes: true }).catch(() => []))
+    await pool(dirs, 16, async (d) => {
+      try {
+        return (await readdir(d, { withFileTypes: true }))
           .filter((f) => f.isFile() && f.name.endsWith('.jsonl'))
           .map((f) => join(d, f.name))
-      )
-    )
+      } catch {
+        unreadable++
+        return []
+      }
+    })
   ).flat()
 
   const seen = new Set(files)
   for (const k of cache.keys()) if (k.startsWith(root) && !seen.has(k)) cache.delete(k)
 
-  const out = await Promise.all(
-    files.map(async (file): Promise<SessionSummary | null> => {
-      const st = await stat(file).catch(() => null)
-      if (!st) return null
+  const out = await pool(files, 16, async (file): Promise<SessionSummary | null> => {
+    try {
+      const st = await stat(file)
       let hit = cache.get(file)
       if (!hit || hit.mtime !== st.mtimeMs || hit.size !== st.size) {
         hit = { mtime: st.mtimeMs, size: st.size, summary: await summarize(file) }
         cache.set(file, hit)
       }
       return hit.summary && { ...hit.summary, updatedAt: st.mtimeMs }
-    })
-  )
-  return out.filter((s): s is SessionSummary => s !== null).sort((a, b) => b.updatedAt - a.updatedAt)
+    } catch (e) {
+      // Deleted between readdir and now: gone, not an error.
+      if ((e as NodeJS.ErrnoException).code !== 'ENOENT') unreadable++
+      return null
+    }
+  })
+  const sessions = out.filter((s): s is SessionSummary => s !== null).sort((a, b) => b.updatedAt - a.updatedAt)
+  return { sessions, unreadable }
+}
+
+export async function listSessions(root = sessionsRoot()): Promise<SessionSummary[]> {
+  return (await scanSessions(root)).sessions
 }
 
 /** Resolve `file` and refuse anything that isn't a `.jsonl` inside `root` (traversal, other drives, links out). */
@@ -124,6 +163,7 @@ async function checked(file: string, root: string): Promise<string> {
     throw new Error('Session file not found.')
   }
   const rel = relative(realRoot, real)
+  if (!(await stat(real)).isFile()) throw new Error('Not a session file.')
   if (!rel || rel.startsWith('..') || isAbsolute(rel) || !real.toLowerCase().endsWith('.jsonl')) {
     throw new Error('Not a session file.')
   }

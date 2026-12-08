@@ -151,7 +151,7 @@ describe('Sidebar', () => {
     expect(usePiStore.getState().closeSession).toHaveBeenCalledWith('k1')
   })
 
-  it('keyboard: Tab and arrows reach rows, Enter opens, the menu opens from the keyboard, Ctrl+N starts a new session', async () => {
+  it('keyboard: Tab and arrows reach rows, Enter opens, the menu opens from the keyboard, New session', async () => {
     const user = userEvent.setup()
     render(<Sidebar />)
     const r = await rows()
@@ -172,13 +172,54 @@ describe('Sidebar', () => {
     await user.keyboard('{Escape}')
     expect(screen.queryByRole('menu')).toBeNull()
 
-    // New session from an open session reopens its folder; with nothing open it clears to the empty state.
+    // The New session button: from an open session it reopens its folder; with nothing open it clears to the empty state.
+    // (Ctrl+N is the shell's and calls the same thing.)
     openOne('idle')
-    await user.keyboard('{Control>}n{/Control}')
+    await user.click(screen.getByRole('button', { name: 'New session' }))
     expect(usePiStore.getState().openSession).toHaveBeenLastCalledWith({ cwd: 'C:\\work\\beta' })
     act(() => usePiStore.setState({ sessions: {}, activeKey: 'gone' }))
-    await user.keyboard('{Control>}n{/Control}')
+    await user.click(screen.getByRole('button', { name: 'New session' }))
     expect(usePiStore.getState().activeKey).toBeUndefined()
+  })
+
+  it('never starts a second Pi while one is opening: double-click a row, repeat New session', async () => {
+    // Like the real store: opening is set synchronously and stays set while Pi starts.
+    const openSession = vi.fn((opts: { cwd: string }) => {
+      usePiStore.setState({ opening: { cwd: opts.cwd } })
+      return new Promise<undefined>(() => {})
+    })
+    openOne('idle')
+    usePiStore.setState({ openSession } as never)
+    const user = userEvent.setup()
+    render(<Sidebar />)
+    await user.dblClick((await rows())[0])
+    expect(openSession).toHaveBeenCalledTimes(1)
+    await user.click(screen.getByRole('button', { name: 'New session' }))
+    await user.click(screen.getByRole('button', { name: 'New session' }))
+    expect(openSession).toHaveBeenCalledTimes(1)
+  })
+
+  it('Esc that closes the menu, rename field or delete confirm is default-prevented (so it never aborts a run)', async () => {
+    const seen: boolean[] = []
+    const onKey = (e: KeyboardEvent): void => void (e.key === 'Escape' && seen.push(e.defaultPrevented))
+    window.addEventListener('keydown', onKey)
+    try {
+      const user = userEvent.setup()
+      render(<Sidebar />)
+      const open = async (): Promise<void> => user.pointer({ keys: '[MouseRight]', target: (await rows())[0] })
+      await open()
+      await user.keyboard('{Escape}')
+      await open()
+      await user.click(screen.getByRole('menuitem', { name: 'Rename' }))
+      await user.keyboard('{Escape}')
+      await open()
+      await user.click(screen.getByRole('menuitem', { name: 'Delete' }))
+      await user.keyboard('{Escape}')
+      expect(screen.queryByRole('alertdialog')).toBeNull()
+      expect(seen).toEqual([true, true, true])
+    } finally {
+      window.removeEventListener('keydown', onKey)
+    }
   })
 
   it('refreshes when the window gains focus and when a run settles', async () => {

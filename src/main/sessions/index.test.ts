@@ -3,7 +3,20 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
-const fsCalls = vi.hoisted(() => ({ unlink: 0 }))
+const fsCalls = vi.hoisted(() => ({ unlink: 0, failRead: new Set<string>(), failDir: new Set<string>(), open: 0, maxOpen: 0 }))
+vi.mock('node:fs', async (orig) => {
+  const real = await orig<typeof import('node:fs')>()
+  return {
+    ...real,
+    createReadStream: (path: string, opts: Parameters<typeof real.createReadStream>[1]) => {
+      if ([...fsCalls.failRead].some((f) => path.endsWith(f))) throw Object.assign(new Error('EIO: i/o error'), { code: 'EIO' })
+      const stream = real.createReadStream(path, opts)
+      fsCalls.maxOpen = Math.max(fsCalls.maxOpen, ++fsCalls.open)
+      stream.on('close', () => fsCalls.open--)
+      return stream
+    }
+  }
+})
 vi.mock('electron', () => ({ shell: { trashItem: vi.fn() } }))
 vi.mock('node:fs/promises', async (orig) => {
   const real = await orig<typeof import('node:fs/promises')>()
@@ -13,6 +26,10 @@ vi.mock('node:fs/promises', async (orig) => {
       fsCalls.unlink++
       return real.unlink(...a)
     },
+    readdir: ((path: string, ...rest: unknown[]) => {
+      if ([...fsCalls.failDir].some((d) => path.endsWith(d))) return Promise.reject(Object.assign(new Error('EACCES'), { code: 'EACCES' }))
+      return (real.readdir as (...a: unknown[]) => unknown)(path, ...rest)
+    }) as typeof real.readdir,
     rm: (...a: Parameters<typeof real.rm>) => {
       fsCalls.unlink++
       return real.rm(...a)
@@ -20,7 +37,7 @@ vi.mock('node:fs/promises', async (orig) => {
   }
 })
 
-import { deleteSession, listSessions, renameSession, sessionsRoot } from '.'
+import { deleteSession, listSessions, renameSession, scanSessions, sessionsRoot } from '.'
 
 let root: string
 const header = (id: string, cwd: string): string =>
@@ -87,6 +104,36 @@ describe('listSessions', () => {
     expect(performance.now() - t).toBeLessThan(first)
   })
 
+  it('reports I/O failures without hiding the rest, never caches them, and bounds open files', async () => {
+    for (let i = 0; i < 60; i++) write('--p--', `${i}.jsonl`, [header(`s${i}`, 'C:\\p')], i + 1)
+    write('--locked--', 'x.jsonl', [header('locked', 'C:\\l')], 1)
+    fsCalls.failRead = new Set([join('--p--', '7.jsonl'), join('--p--', '8.jsonl')])
+    fsCalls.failDir = new Set(['--locked--'])
+    fsCalls.maxOpen = 0
+    try {
+      const scan = await scanSessions(root)
+      expect(scan.unreadable).toBe(3)
+      expect(scan.sessions).toHaveLength(58)
+      expect(fsCalls.maxOpen).toBeLessThanOrEqual(16)
+    } finally {
+      fsCalls.failRead = new Set()
+      fsCalls.failDir = new Set()
+    }
+    // Same files, same mtime and size: the failures were not cached, so they show up now.
+    const again = await scanSessions(root)
+    expect(again).toMatchObject({ unreadable: 0 })
+    expect(again.sessions).toHaveLength(61)
+  })
+
+  it('reads a line far longer than one read chunk', async () => {
+    const big = 'y'.repeat(3_000_000)
+    write('--p--', 'big.jsonl', [header('big', 'C:\\p'), msg('m1', null, 'user', big), info('i1', 'm1', 'After the long line')], 1)
+    const t = performance.now()
+    const [s] = await listSessions(root)
+    expect(s).toMatchObject({ id: 'big', firstPrompt: 'y'.repeat(120), name: 'After the long line' })
+    expect(performance.now() - t).toBeLessThan(2000)
+  })
+
   it('honours PI_CODING_AGENT_SESSION_DIR', () => {
     expect(sessionsRoot({ PI_CODING_AGENT_SESSION_DIR: root })).toBe(root)
     expect(sessionsRoot({ PI_CODING_AGENT_DIR: root })).toBe(join(root, 'sessions'))
@@ -116,12 +163,15 @@ describe('path guard', () => {
       const out = join(outside, 'x.jsonl')
       writeFileSync(out, header('o', 'C:\\o') + '\n')
       const txt = write('--p--', 'notes.txt', [header('t', 'C:\\t')], 1)
+      const dirJsonl = join(root, '--p--', 'folder.jsonl')
+      mkdirSync(dirJsonl)
       const bad = [
         out,
         join(root, '--p--', '..', '..', outside.split(/[\\/]/).pop() ?? '', 'x.jsonl'),
         'Z:\\elsewhere\\x.jsonl',
         txt,
-        'relative.jsonl'
+        'relative.jsonl',
+        dirJsonl
       ]
       const trash = vi.fn(async () => undefined)
       for (const p of bad) {

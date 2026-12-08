@@ -48,23 +48,14 @@ export function Sidebar(): React.JSX.Element {
     return () => window.removeEventListener('focus', onFocus)
   }, [refresh])
 
-  const newSession = useCallback((): void => {
-    const { sessions, activeKey, openSession, setActive } = usePiStore.getState()
+  // The shell's Ctrl+N does the same. Ignored while a Pi is starting, so repeats never spawn a second one.
+  const newSession = (): void => {
+    const { sessions, activeKey, opening, openSession, setActive } = usePiStore.getState()
+    if (opening) return
     const cwd = activeKey ? sessions[activeKey]?.cwd : undefined
     if (cwd) void openSession({ cwd })
     else setActive(undefined)
-  }, [])
-
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent): void => {
-      if (e.ctrlKey && !e.shiftKey && !e.altKey && e.key.toLowerCase() === 'n') {
-        e.preventDefault()
-        newSession()
-      }
-    }
-    window.addEventListener('keydown', onKey)
-    return () => window.removeEventListener('keydown', onKey)
-  }, [newSession])
+  }
 
   const act = async (fn: () => Promise<unknown>): Promise<void> => {
     try {
@@ -76,11 +67,13 @@ export function Sidebar(): React.JSX.Element {
     await refresh()
   }
 
+  // Read the store at click time: a double-click must not start a second Pi for the same file.
   const open = (s: SessionSummary): void => {
-    const key = openByFile.get(samePath(s.file))
     const st = usePiStore.getState()
+    const target = samePath(s.file)
+    const key = Object.values(st.sessions).find((x) => x.sessionFile && samePath(x.sessionFile) === target)?.key
     if (key) st.setActive(key)
-    else void st.openSession({ cwd: s.cwd, sessionFile: s.file })
+    else if (!st.opening) void st.openSession({ cwd: s.cwd, sessionFile: s.file })
   }
 
   const rename = (s: SessionSummary, name: string): Promise<void> =>

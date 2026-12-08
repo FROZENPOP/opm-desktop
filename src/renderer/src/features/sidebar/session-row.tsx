@@ -39,8 +39,10 @@ export function SessionRow({ session, active, running, onOpen, onRename, onDelet
   const onMenuKey = (e: React.KeyboardEvent): void => {
     const items = [...(menuRef.current?.querySelectorAll<HTMLElement>('[role=menuitem]') ?? [])]
     const i = items.indexOf(document.activeElement as HTMLElement)
-    if (e.key === 'Escape') back()
-    else if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+    if (e.key === 'Escape') {
+      e.preventDefault() // chat aborts the run on any un-prevented window Esc
+      back()
+    } else if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
       e.preventDefault()
       e.stopPropagation()
       items[(i + (e.key === 'ArrowDown' ? 1 : items.length - 1)) % items.length]?.focus()
@@ -60,7 +62,10 @@ export function SessionRow({ session, active, running, onOpen, onRename, onDelet
             const name = e.currentTarget.value.trim()
             back()
             if (name && name !== session.name) onRename(name)
-          } else if (e.key === 'Escape') back()
+          } else if (e.key === 'Escape') {
+            e.preventDefault()
+            back()
+          }
         }}
         onBlur={() => setMode('view')}
       />
@@ -107,7 +112,12 @@ export function SessionRow({ session, active, running, onOpen, onRename, onDelet
         </div>
       )}
       {mode === 'confirm' && (
-        <div role="alertdialog" aria-label="Delete session" className={styles.confirm} onKeyDown={(e) => e.key === 'Escape' && back()}>
+        <div role="alertdialog" aria-label="Delete session" className={styles.confirm} onKeyDown={(e) => {
+            if (e.key === 'Escape') {
+              e.preventDefault()
+              back()
+            }
+          }}>
           <p>Delete “{title}”? It moves to the Recycle Bin.</p>
           <div>
             <button
