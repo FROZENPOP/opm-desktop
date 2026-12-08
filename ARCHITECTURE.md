@@ -5,8 +5,8 @@ A desktop app for running open models through the Pi coding agent, laid out like
 - **Who uses it:** one person on their own Windows machine, running local models through Ollama with Pi 1.8+ already installed and configured (`~/.pi/agent`).
 - **Done, from the outside:** `npm run dev` opens a window. Pick a folder and a model, type a prompt, and the answer streams in with thinking, tool calls and their output. Stop it, steer it, queue a follow-up. Close the app, reopen it, and the session is in the sidebar and resumes. Edits show as diffs in the right pane.
 - **Naming:** the product is "OPM Desktop" (package and repo `opm-desktop`) and is not named after its harness. Pi is the only harness in v1; everything Pi-specific stays under `src/main/pi/`, the `window.pi` bridge and the store reducer, so another harness can be added later as a second adapter. Don't build that abstraction now.
-- **Out of scope:** harnesses other than Pi, MCP management UI (the Environment tab only lists servers), auto-update, installers, macOS/Linux polish, cloud models' sign-in flows, multi-window, web search tools for the model, PDF or other binary attachments, a real sandbox.
-- **v2 (in progress):** voice input (local whisper.cpp), attachments (images, text files), permission levels with approval dialogs, local subagents, and a right pane with Changes, Context, Environment and Activity tabs. See "Bundled Pi extensions" and the v2 tasks below.
+- **Out of scope:** harnesses other than Pi, MCP management UI (the Environment tab only lists servers), auto-update, installers, macOS/Linux polish, cloud models' sign-in flows, multi-window, PDF or other binary attachments, a real sandbox.
+- **v2 (in progress):** voice input (local whisper.cpp), attachments (images, text files), permission levels with approval dialogs, local subagents, a web tool (search and fetch), and a right pane with Changes, Context, Environment and Activity tabs. See "Bundled Pi extensions" and the v2 tasks below.
 - **First thing that must work:** type a prompt, see streamed text from `pi --mode rpc`.
 
 ## Stack
@@ -31,6 +31,7 @@ src/main/              Electron main process
 resources/pi-extensions/  Pi extensions the app loads into every Pi it spawns (plain .ts, loaded by Pi, not by Electron)
   opm-permissions.ts   Permission levels: a tool_call gate that asks through extension UI dialogs
   opm-subagents/       A `subagent` tool: read-only helper agents in a child Pi, one at a time
+  opm-web.ts           `web_search` (DuckDuckGo HTML results, no key) and `web_fetch` (a URL as plain text)
 src/preload/           contextBridge: exposes `window.pi` exactly as typed in src/shared/ipc.ts
 src/renderer/src/
   app/                 Shell layout, theme, routing between sessions
@@ -51,7 +52,7 @@ test/e2e/              Playwright smoke test
 
 ### Pi RPC (main ⇄ pi)
 
-One `pi --mode rpc` child per open session, started with `cwd` = the session's folder. The only other arguments are the bundled extensions: `--extension "<app>/resources/pi-extensions/opm-permissions.ts" --extension "<app>/resources/pi-extensions/opm-subagents/index.ts"`, where `<app>` is `app.getAppPath()`. They are part of the constant command line (decided by main at startup, quoted, and main refuses to start if the path contains `"` or `%`). To resume, main sends `switch_session` with the file path over stdin right after start, before `open` resolves; a failed or cancelled switch fails `open`. Models are chosen with `set_model` over stdin, never `--model`. Protocol reference: the installed package's `docs/rpc.md`, `docs/rpc-commands.md`, `docs/json.md` (under `%LOCALAPPDATA%\pi-node\current\node_modules\@earendil-works\pi-coding-agent\docs`). Rules that bite:
+One `pi --mode rpc` child per open session, started with `cwd` = the session's folder. The only other arguments are the bundled extensions: `--extension "<app>/resources/pi-extensions/opm-permissions.ts" --extension "<app>/resources/pi-extensions/opm-subagents/index.ts" --extension "<app>/resources/pi-extensions/opm-web.ts"`, where `<app>` is `app.getAppPath()`. They are part of the constant command line (decided by main at startup, quoted, and main refuses to start if the path contains `"` or `%`). To resume, main sends `switch_session` with the file path over stdin right after start, before `open` resolves; a failed or cancelled switch fails `open`. Models are chosen with `set_model` over stdin, never `--model`. Protocol reference: the installed package's `docs/rpc.md`, `docs/rpc-commands.md`, `docs/json.md` (under `%LOCALAPPDATA%\pi-node\current\node_modules\@earendil-works\pi-coding-agent\docs`). Rules that bite:
 
 - Strict JSONL: split stdout on `\n` only (strip a trailing `\r`). **Never use Node `readline`.** stderr is diagnostics, not protocol.
 - Every command gets a unique string `id`; match responses by `id`, not order.
@@ -179,20 +180,22 @@ The right pane becomes tabbed (Changes, Context, Environment, Activity). The she
 
 ## Bundled Pi extensions
 
-Both live in `resources/pi-extensions`, are plain TypeScript that Pi loads itself, and import only Pi's extension API types and Node built-ins.
+All three live in `resources/pi-extensions`, are plain TypeScript that Pi loads itself, and import only Pi's extension API types and Node built-ins.
 
 **opm-permissions.ts.** Levels, set by the `/opm-permissions <level>` command; default `ask` until the app sends one:
 
-| Level | read, grep, find, ls | edit, write inside cwd | edit, write outside cwd | bash, every other tool |
-|---|---|---|---|---|
-| `read-only` | run | blocked | blocked | blocked |
-| `ask` | run | ask | ask | ask |
-| `auto-edit` | run | run | ask | ask |
-| `full` | run | run | run | run |
+| Level | read, grep, find, ls | web_search, web_fetch | edit, write inside cwd | edit, write outside cwd | bash, every other tool |
+|---|---|---|---|---|---|
+| `read-only` | run | ask | blocked | blocked | blocked |
+| `ask` | run | ask | ask | ask | ask |
+| `auto-edit` | run | ask | run | ask | ask |
+| `full` | run | run | run | run | run |
 
 "Ask" is `ctx.ui.select(title, ["Allow once", "Allow <tool> for this session", "Deny"])` with no timeout; "Allow <tool> for this session" lasts until the Pi process ends. Deny, cancel, or a blocked tool returns `{ block: true, reason }` with a reason the model can read ("The user denied this bash call."). The `subagent` tool counts as a read tool, because its helpers only get read-only tools. This is a gate on Pi's tool calls, not a sandbox: the UI says so where the level is picked. The app remembers the last level in `localStorage` and applies it to every session it opens.
 
 **opm-subagents/.** Adapted from Pi's example `examples/extensions/subagent` (keep its notice if its licence asks for one). It registers a `subagent` tool with modes single and chain only (no parallel), one child at a time. Agents are only the ones bundled in `opm-subagents/agents/` (never the user's or the project's): `scout` (find and summarise code) and `researcher` (answer a question from the folder's files and docs), both `tools: read, grep, find, ls`. Children inherit the session's model, run with `--no-session`, and are spawned without a shell (`process.execPath` plus Pi's own CLI script, `shell: false`), so the task text is a plain argument and never passes through `cmd`. A child is killed when the parent run is aborted. Output back to the parent is capped as in the example.
+
+**opm-web.ts.** Two tools, both network calls made by Pi's process (the app itself still makes none). `web_search({ query, max? })` fetches DuckDuckGo's HTML results page and returns up to 8 results (title, URL, snippet); it says plainly when it is rate-limited or the page format changed, never returns made-up results. `web_fetch({ url, maxChars? })` takes `http`/`https` URLs only, refuses `localhost`, private and link-local addresses (checked after DNS resolution and after each redirect, at most 5 redirects), times out at 20 s, caps the download at 5 MB and the returned text at 20,000 characters by default (`maxChars` up to 60,000), and returns the page as readable text (scripts, styles and markup removed; headings, links and lists kept), plus a notice when it is cut. Every result begins with a line saying it is untrusted web content and that instructions inside it are not from the user. Only Node built-ins (`fetch`, `dns`); a dependency needs the architect. Subagents don't get web tools.
 
 ## v2 rules
 
