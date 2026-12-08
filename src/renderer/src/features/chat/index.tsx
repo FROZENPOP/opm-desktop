@@ -4,7 +4,17 @@ import { Composer } from './composer'
 import { Transcript } from './transcript'
 import styles from './conversation.module.css'
 
-export function Conversation({ controls }: { controls: ReactNode }): React.JSX.Element {
+export function Conversation({
+  controls,
+  voice,
+  dialog
+}: {
+  controls: ReactNode
+  /** The active session's extension dialog (an approval card), shown directly above the composer box. */
+  dialog?: ReactNode
+  /** Rendered in the composer's tool row; `insert` puts text at the caret (with a space if needed) and focuses the box. */
+  voice?: (insert: (text: string) => void) => ReactNode
+}): React.JSX.Element {
   const session = usePiStore((s) => (s.activeKey ? s.sessions[s.activeKey] : undefined))
   const globalError = usePiStore((s) => s.error)
   const empty = !session || session.messages.length === 0
@@ -39,7 +49,7 @@ export function Conversation({ controls }: { controls: ReactNode }): React.JSX.E
           {globalError}
         </pre>
       )}
-      <Composer session={session} controls={controls} />
+      <Composer session={session} controls={controls} voice={voice} dialog={dialog} />
     </div>
   )
 }

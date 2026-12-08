@@ -203,6 +203,47 @@ describe('store actions', () => {
     expect(pi.open).toHaveBeenCalledTimes(1)
   })
 
+  it('1. prompt, steer and followUp pass images to Pi; without images there is no images field', async () => {
+    await usePiStore.getState().openSession({ cwd: 'C:/w' })
+    vi.mocked(pi.send).mockClear()
+    vi.mocked(pi.send).mockResolvedValue({ ok: true, data: {} })
+    const images = [{ type: 'image' as const, data: 'iVBORw0KGgo=', mimeType: 'image/png' }]
+    await usePiStore.getState().prompt('k1', 'look', images)
+    await usePiStore.getState().steer('k1', 'this', images)
+    await usePiStore.getState().followUp('k1', 'later', images)
+    await usePiStore.getState().prompt('k1', 'plain', [])
+    expect(vi.mocked(pi.send).mock.calls.map((c) => c[1])).toEqual([
+      { type: 'prompt', message: 'look', images },
+      { type: 'steer', message: 'this', images },
+      { type: 'follow_up', message: 'later', images },
+      { type: 'prompt', message: 'plain' }
+    ])
+  })
+
+  it("model.input comes from get_state's model and from set_model's answer", async () => {
+    vi.mocked(pi.send).mockImplementation(async (_k, cmd) =>
+      cmd.type === 'get_state'
+        ? { ok: true as const, data: { model: { provider: 'p', id: 'vision', input: ['text', 'image'] } } as never }
+        : { ok: true as const, data: { provider: 'p', id: 'plain', input: ['text'] } as never }
+    )
+    await usePiStore.getState().openSession({ cwd: 'C:/w' })
+    expect(usePiStore.getState().sessions.k1.model).toEqual({ provider: 'p', id: 'vision', input: ['text', 'image'] })
+    await usePiStore.getState().setModel('k1', 'p', 'plain')
+    expect(usePiStore.getState().sessions.k1.model).toEqual({ provider: 'p', id: 'plain', input: ['text'] })
+  })
+
+  it('user messages keep their images through the reducer', async () => {
+    await usePiStore.getState().openSession({ cwd: 'C:/w' })
+    const message = {
+      role: 'user' as const,
+      content: [{ type: 'text' as const, text: 'look' }, { type: 'image' as const, data: 'AAAA', mimeType: 'image/png' }],
+      timestamp: 5
+    }
+    usePiStore.getState().applyEvent('k1', { type: 'message_start', message })
+    usePiStore.getState().applyEvent('k1', { type: 'message_end', message })
+    expect(usePiStore.getState().sessions.k1.messages).toEqual([message])
+  })
+
   it('steer and followUp resolve false when Pi rejects them', async () => {
     await usePiStore.getState().openSession({ cwd: 'C:/w' })
     expect(await usePiStore.getState().steer('k1', 'x')).toBe(false)

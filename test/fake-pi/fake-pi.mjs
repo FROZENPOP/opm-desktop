@@ -13,7 +13,7 @@ const MODEL = {
   provider: 'fake',
   baseUrl: 'http://localhost',
   reasoning: true,
-  input: ['text'],
+  input: ['text', 'image'],
   contextWindow: 32768,
   maxTokens: 4096,
   cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }
@@ -23,6 +23,10 @@ const MODEL = {
 // A turn has optional `thinking`, `text` (streamed word by word) and `tools`: calls run after the text, each
 // { name, args, output: lines (streamed one line per tick), isError }, or `effect()` instead of `output`: it runs in
 // Pi's cwd and returns { output, details } (used to really edit and write files, with Pi's result shapes).
+// `detailsAt(n, total)` gives the tool's `details` after n of total lines (for tools whose details change as they run).
+// A turn may start with `ui`: an extension_ui_request (without `id`) sent before the turn streams. For a dialog
+// (select, confirm, input, editor) the run waits for the matching extension_ui_response, and the turn's text is
+// `reply(response)`. A prompt that carries `images` and names no scenario gets the reply "I received 1 image (image/png, N bytes)."
 const MARKDOWN = [
   '# Plan',
   '',
@@ -44,6 +48,21 @@ const MARKDOWN = [
 
 // A large write (5,000 long lines), for performance checks of an expanded tool row and the diff pane.
 const BIG = Array.from({ length: 5000 }, (_, i) => `line ${i + 1}: ${'lorem ipsum dolor sit amet '.repeat(4)}`).join('\n') + '\n'
+
+// fake-model reads images; fake-model-2 reads text only.
+const MODELS = [MODEL, { ...MODEL, id: 'fake-model-2', name: 'Fake Model 2', input: ['text'] }]
+
+const DIALOGS = new Set(['select', 'confirm', 'input', 'editor'])
+/** One extension_ui_response, as the reply text shows it: `value=…`, `confirmed=true|false` or `cancelled`. */
+const describe = (r) => ('cancelled' in r ? 'cancelled' : 'confirmed' in r ? `confirmed=${r.confirmed}` : `value=${r.value}`)
+const uiTurn = (ui) => ({ ui, reply: (r) => `Extension UI answer: ${describe(r)}.` })
+
+// A subagent tool's details while it runs, shaped like Pi's example subagent extension (mode single).
+const subagentDetails = (task) => (n, total) => ({
+  mode: 'single',
+  isError: false,
+  results: [{ agent: 'scout', agentSource: 'bundled', task, status: n < total ? 'running' : 'completed', exitCode: n < total ? null : 0, messages: [], stderr: '', usage: { input: 0, output: n, cacheRead: 0, cacheWrite: 0, cost: 0, contextTokens: 0, turns: 1 }, step: 1 }]
+})
 
 const SCENARIOS = {
   bigwrite: [
@@ -122,6 +141,29 @@ const SCENARIOS = {
       ]
     },
     { text: 'Both files are updated.' }
+  ],
+  // Extension UI: each waits for the client's answer and echoes it (see `describe`).
+  select: [uiTurn({ method: 'select', title: 'Allow bash: rm -rf build?', options: ['Allow once', 'Allow bash for this session', 'Deny'] })],
+  confirm: [uiTurn({ method: 'confirm', title: 'Run the tests?', message: 'This runs npm test in the folder.' })],
+  input: [uiTurn({ method: 'input', title: 'Branch name', placeholder: 'feature/…' })],
+  editor: [uiTurn({ method: 'editor', title: 'Edit the commit message', prefill: 'Fix the greeting\n\nLonger text.' })],
+  notify: [{ ui: { method: 'notify', message: 'Build finished with 2 warnings.', notifyType: 'warning' }, text: 'Sent a notification.' }],
+  // A long run: a slow bash tool, then a `subagent` tool whose partial results stream (raise FAKE_PI_DELTA_MS to slow it).
+  busy: [
+    {
+      thinking: 'This needs a build and a look around.',
+      text: 'Building, then asking a scout.',
+      tools: [
+        { name: 'bash', args: { command: 'npm run build' }, output: Array.from({ length: 40 }, (_, i) => `build step ${i + 1}/40`) },
+        {
+          name: 'subagent',
+          args: { agent: 'scout', task: 'Find the entry point' },
+          output: Array.from({ length: 30 }, (_, i) => `scout: read file ${i + 1}`),
+          detailsAt: subagentDetails('Find the entry point')
+        }
+      ]
+    },
+    { text: 'Built, and the scout found the entry point.' }
   ]
 }
 
@@ -134,7 +176,8 @@ const state = {
   messages: [],
   running: false,
   aborted: false,
-  steering: [],
+  permissionLevel: undefined,
+  steering: [], // queued { text, images }
   followUp: []
 }
 let nextCallId = 1
@@ -225,7 +268,10 @@ async function runTool(toolCall, tool) {
   const started = Date.now()
   out({ type: 'tool_execution_start', toolCallId, toolName, args })
   const { output: lines, details } = tool.effect ? tool.effect() : { output: tool.output, details: {} }
-  const text = (n) => ({ content: [{ type: 'text', text: lines.slice(0, n).join('\n') }], details })
+  const text = (n) => ({
+    content: [{ type: 'text', text: lines.slice(0, n).join('\n') }],
+    details: tool.detailsAt ? tool.detailsAt(n, lines.length) : details
+  })
   for (let n = 1; n < lines.length; n++) {
     out({ type: 'tool_execution_update', toolCallId, toolName, args, partialResult: text(n) })
     await tick()
@@ -239,27 +285,58 @@ async function runTool(toolCall, tool) {
   state.messages.push(msg)
 }
 
-const emitQueue = () => out({ type: 'queue_update', steering: [...state.steering], followUp: [...state.followUp] })
+const emitQueue = () =>
+  out({ type: 'queue_update', steering: state.steering.map((q) => q.text), followUp: state.followUp.map((q) => q.text) })
 
-function userMessage(content) {
+// Images as Pi's ImageContent; anything else in `images` is dropped.
+const imagesOf = (cmd) =>
+  (Array.isArray(cmd.images) ? cmd.images : [])
+    .filter((i) => i && i.type === 'image' && typeof i.data === 'string' && typeof i.mimeType === 'string')
+    .map(({ data, mimeType }) => ({ type: 'image', data, mimeType }))
+const imageNote = (images) =>
+  `${images.length} image${images.length === 1 ? '' : 's'} (${images.map((i) => `${i.mimeType}, ${Buffer.from(i.data, 'base64').length} bytes`).join('; ')})`
+
+// Answers to extension UI dialogs, by request id.
+const uiAnswers = new Map()
+let nextUiId = 1
+async function extensionUi(request) {
+  const id = `ui_${nextUiId++}`
+  out({ type: 'extension_ui_request', id, ...request })
+  if (!DIALOGS.has(request.method)) return undefined
+  while (!uiAnswers.has(id)) await tick()
+  const answer = uiAnswers.get(id)
+  uiAnswers.delete(id)
+  return answer
+}
+
+function userMessage(text, images = []) {
+  const content = images.length ? [{ type: 'text', text }, ...images] : text
   const user = { role: 'user', content, timestamp: Date.now() }
   out({ type: 'message_start', message: user })
   out({ type: 'message_end', message: user })
   state.messages.push(user)
 }
 
-async function run(prompt) {
-  const name = Object.keys(SCENARIOS).find((k) => prompt.startsWith(`${k}:`)) ?? 'default'
+async function run(prompt, images) {
+  const name = Object.keys(SCENARIOS).find((k) => prompt.startsWith(`${k}:`))
   state.running = true
   state.aborted = false
   out({ type: 'agent_start' })
-  userMessage(prompt)
+  userMessage(prompt, images)
   let aborted = false
   try {
-    const turns = [...SCENARIOS[name]]
+    const turns = name
+      ? [...SCENARIOS[name]]
+      : images.length
+        ? [{ text: `I received ${imageNote(images)}.` }]
+        : [...SCENARIOS.default]
     while (turns.length) {
-      const turn = turns.shift()
+      let turn = turns.shift()
       out({ type: 'turn_start' })
+      if (turn.ui) {
+        const answer = await extensionUi(turn.ui)
+        if (answer) turn = { ...turn, text: turn.reply(answer) }
+      }
       const message = await streamAssistant(turn)
       const calls = message.content.filter((b) => b.type === 'toolCall')
       for (const [i, tool] of (turn.tools ?? []).entries()) await runTool(calls[i], tool)
@@ -267,10 +344,10 @@ async function run(prompt) {
       // Deliver steering after the turn, follow-ups once the scenario is done; each gets a short reply.
       const queue = state.steering.length ? state.steering : turns.length ? [] : state.followUp
       if (queue.length) {
-        const text = queue.shift()
+        const { text, images: queued } = queue.shift()
         emitQueue()
-        userMessage(text)
-        turns.unshift({ text: `Noted: ${text}` })
+        userMessage(text, queued)
+        turns.unshift({ text: `Noted: ${text}` + (queued.length ? ` (with ${imageNote(queued)})` : '') })
       }
     }
   } catch (e) {
@@ -305,9 +382,19 @@ let current = Promise.resolve()
 
 const handlers = {
   prompt(cmd) {
+    const message = String(cmd.message ?? '')
+    // The bundled permissions extension's command: handled at once, even while streaming, adds nothing.
+    const level = /^\/opm-permissions\s+(\S+)/.exec(message)
+    if (level) {
+      state.permissionLevel = level[1]
+      return respond(cmd, { disposition: 'handled' })
+    }
     if (state.running) return fail(cmd, 'Agent is streaming; specify streamingBehavior.')
     respond(cmd, { disposition: 'started' })
-    current = run(String(cmd.message ?? ''))
+    current = run(message, imagesOf(cmd))
+  },
+  extension_ui_response(cmd) {
+    uiAnswers.set(String(cmd.id), cmd) // no response line, like Pi
   },
   async abort(cmd) {
     state.aborted = true
@@ -316,19 +403,19 @@ const handlers = {
 
   },
   clear_queue(cmd) {
-    const data = { steering: state.steering, followUp: state.followUp }
+    const data = { steering: state.steering.map((q) => q.text), followUp: state.followUp.map((q) => q.text) }
     state.steering = []
     state.followUp = []
     respond(cmd, data)
     emitQueue()
   },
   steer(cmd) {
-    state.steering.push(String(cmd.message ?? ''))
+    state.steering.push({ text: String(cmd.message ?? ''), images: imagesOf(cmd) })
     respond(cmd, { disposition: 'queued' })
     emitQueue()
   },
   follow_up(cmd) {
-    state.followUp.push(String(cmd.message ?? ''))
+    state.followUp.push({ text: String(cmd.message ?? ''), images: imagesOf(cmd) })
     respond(cmd, { disposition: 'queued' })
     emitQueue()
   },
@@ -361,11 +448,12 @@ const handlers = {
     respond(cmd, { messages: state.messages })
   },
   get_available_models(cmd) {
-    respond(cmd, { models: [MODEL, { ...MODEL, id: 'fake-model-2', name: 'Fake Model 2' }] })
+    respond(cmd, { models: MODELS })
   },
   set_model(cmd) {
-    if (cmd.provider !== 'fake') return fail(cmd, `Model not found: ${cmd.provider}/${cmd.modelId}`)
-    state.model = { ...MODEL, id: String(cmd.modelId) }
+    const model = MODELS.find((m) => m.provider === cmd.provider && m.id === cmd.modelId)
+    if (!model) return fail(cmd, `Model not found: ${cmd.provider}/${cmd.modelId}`)
+    state.model = model
     respond(cmd, state.model)
   },
   set_thinking_level(cmd) {

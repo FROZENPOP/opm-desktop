@@ -127,6 +127,75 @@ test('prompt streams markdown and tool output, steer while running, then stop', 
   }
 })
 
+test('attach an image and a text file, send, and the fake Pi reports the image', async () => {
+  const folder = temp()
+  const files = temp()
+  const shot = join(files, 'shot.png')
+  // A 16x16 PNG, so the thumbnail and the overlay have something to show.
+  writeFileSync(shot, Buffer.from('iVBORw0KGgoAAAANSUhEUgAAABAAAAAQCAIAAACQkWg2AAAAJUlEQVR4nGP49fMrHOnnr4UjXOIMg1ADMYqQxQejhkEYrCMxHgACyRmfxCXMuwAAAABJRU5ErkJggg==', 'base64'))
+  writeFileSync(join(files, 'notes.md'), '# Notes\n\nRemember the tests.\n')
+  writeFileSync(join(files, 'spec.pdf'), '%PDF-1.7\n')
+  const app = await launch({})
+  try {
+    await app.evaluate(({ dialog }, dir) => {
+      dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [dir] })
+    }, folder)
+    const win = await app.firstWindow()
+    const errors: string[] = []
+    win.on('pageerror', (e) => errors.push(e.message))
+    win.on('console', (m) => (m.type() === 'error' || m.type() === 'warning') && errors.push(m.text()))
+    await win.setViewportSize({ width: 1100, height: 800 })
+    await win.getByRole('button', { name: 'Choose folder' }).click()
+    await expect(win.getByTestId('session-folder')).toHaveText(folder)
+
+    const box = win.getByRole('textbox', { name: 'Message' })
+    await win.getByLabel('Attach files').setInputFiles([shot, join(files, 'notes.md'), join(files, 'spec.pdf')])
+    const chips = win.getByRole('list', { name: 'Attachments' })
+    await expect(chips.getByRole('img', { name: 'shot.png' })).toBeVisible()
+    await expect(chips).toContainText('notes.md')
+    await expect(win.getByRole('alert')).toContainText('spec.pdf is a PDF')
+    await box.fill('What is in this picture?')
+    for (const scheme of ['dark', 'light'] as const) {
+      await win.emulateMedia({ colorScheme: scheme })
+      await win.screenshot({ path: `test-results/screens/attachments-${scheme}.png` })
+    }
+    await win.keyboard.press('Control+b')
+    await win.setViewportSize({ width: 390, height: 800 })
+    await win.screenshot({ path: 'test-results/screens/attachments-phone.png' })
+    await win.setViewportSize({ width: 1100, height: 800 })
+    await win.keyboard.press('Control+b')
+    await win.emulateMedia({ colorScheme: 'dark' })
+
+    await box.press('Enter')
+    const log = win.getByRole('log')
+    await expect(log.locator('[data-label="Pi"]').last()).toHaveText('I received 1 image (image/png, 94 bytes).')
+    await expect(chips).toHaveCount(0)
+    const bubble = log.locator('[data-label="You"]')
+    await expect(bubble).toContainText('What is in this picture?')
+    await expect(bubble.getByRole('button', { name: 'notes.md' })).toBeVisible()
+    await expect(bubble).not.toContainText('Remember the tests.') // collapsed under its chip
+    await win.screenshot({ path: 'test-results/screens/sent-attachments.png' })
+    await bubble.getByRole('button', { name: 'View image 1 of 1' }).click()
+    const overlay = win.getByRole('dialog', { name: 'Image 1 of 1' })
+    await expect(overlay).toBeVisible()
+    await win.screenshot({ path: 'test-results/screens/image-overlay.png' })
+    await win.keyboard.press('Escape')
+    await expect(overlay).toBeHidden()
+
+    // A model without image input: the composer warns and won't send.
+    await win.getByRole('button', { name: /^Model: / }).click()
+    await win.getByRole('option', { name: /Fake Model 2/ }).click()
+    await expect(win.getByRole('button', { name: 'Model: Fake Model 2' })).toBeVisible()
+    await win.getByLabel('Attach files').setInputFiles(shot)
+    await expect(win.getByRole('alert')).toContainText("fake-model-2 can't read images")
+    await expect(win.getByRole('button', { name: 'Send' })).toBeDisabled()
+    await win.screenshot({ path: 'test-results/screens/attachments-blocked.png' })
+    expect(errors).toEqual([])
+  } finally {
+    await app.close()
+  }
+})
+
 test('quitting while open is pending shuts the starting Pi down', async () => {
   const dir = temp()
   const pidFile = join(dir, 'pi.pid')
