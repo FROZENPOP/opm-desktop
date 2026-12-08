@@ -189,13 +189,15 @@ describe('ExtensionUiHost and ExtensionUiCard', () => {
     expect(pi.respondExtensionUi).toHaveBeenCalledWith('a', { id: 'd1', value: 'Deny' })
   })
 
-  it('focus goes back to the composer box when the last card closes', async () => {
+  it('focus goes back to the composer box when the last card closes, whatever wraps the card', async () => {
     openSessions('a', 'a')
     render(
       <>
         <ExtensionUiHost />
         <div>
-          <ExtensionUiCard />
+          <div style={{ display: 'contents' }}>
+            <ExtensionUiCard />
+          </div>
           <div>
             <textarea aria-label="Message" />
           </div>
@@ -208,8 +210,22 @@ describe('ExtensionUiHost and ExtensionUiCard', () => {
     })
     await userEvent.click(screen.getByRole('button', { name: 'Allow once' }))
     expect(screen.getByRole('dialog')).toHaveFocus() // the next card takes focus
-    await userEvent.click(screen.getByRole('button', { name: 'Allow once' }))
+    await userEvent.keyboard('{Escape}')
     expect(screen.getByRole('textbox', { name: 'Message' })).toHaveFocus()
+  })
+
+  it('a failed send keeps the card, shows why, and the answer can be retried', async () => {
+    pi.respondExtensionUi.mockRejectedValueOnce(new Error('pipe closed'))
+    openSessions('a', 'a')
+    render(<App />)
+    act(() => emit('a', select('r1')))
+    await userEvent.click(screen.getByRole('button', { name: 'Deny' }))
+    expect(screen.getByRole('alert')).toHaveTextContent("Couldn't send the answer to Pi: pipe closed")
+    expect(screen.getByRole('dialog')).toBeInTheDocument()
+    await userEvent.click(screen.getByRole('button', { name: 'Allow once' }))
+    expect(pi.respondExtensionUi).toHaveBeenCalledTimes(2)
+    expect(pi.respondExtensionUi).toHaveBeenLastCalledWith('a', { id: 'r1', value: 'Allow once' })
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
   })
 
   it('a request for an inactive session waits until it is active, and counts as pending', async () => {
