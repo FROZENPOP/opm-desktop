@@ -36,8 +36,9 @@ export function DialogCard({ sessionKey, dialog }: { sessionKey: string; dialog:
     if (answered.current) return
     answered.current = true
     setError(undefined)
-    // The composer box follows the card in chat's composer column (the dialog slot).
-    const composer = card.current?.parentElement?.querySelector<HTMLElement>('textarea[aria-label="Message"]')
+    // The composer box shares an ancestor with the card (chat's composer column), however many wrappers sit between.
+    const message = 'textarea[aria-label="Message"]'
+    const composer = card.current?.closest(`:has(${message})`)?.querySelector<HTMLElement>(message)
     try {
       await respondExtensionUi(sessionKey, { id: dialog.id, ...body } as ExtensionUiResponse)
     } catch (e) {
