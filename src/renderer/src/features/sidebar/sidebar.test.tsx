@@ -161,6 +161,19 @@ describe('Sidebar', () => {
     }
   })
 
+  it('renames an open session whose Pi exited through its file, not through Pi', async () => {
+    openOne('exited')
+    const user = userEvent.setup()
+    render(<Sidebar />)
+    await user.pointer({ keys: '[MouseRight]', target: (await rows())[2] })
+    await user.click(screen.getByRole('menuitem', { name: 'Rename' }))
+    await user.type(screen.getByRole('textbox', { name: 'Session name' }), '{Control>}a{/Control}Beta{Enter}')
+    await waitFor(() => expect(pi.renameSession).toHaveBeenCalledWith('c:/s/--b--/2.jsonl', 'Beta'))
+    expect(pi.send).not.toHaveBeenCalled()
+    expect(usePiStore.getState().sessions.k1.name).toBe('Beta')
+    expect(screen.queryByRole('alert')).toBeNull()
+  })
+
   it('shows a failed rename', async () => {
     pi.renameSession.mockRejectedValueOnce(new Error('disk full'))
     const user = userEvent.setup()

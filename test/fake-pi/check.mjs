@@ -52,6 +52,17 @@ assert.deepEqual(
   lines.filter((l) => l.type === 'response' && l.command === 'prompt').map((l) => [l.id, l.success, l.data?.disposition]),
   [['perm', true, 'handled'], ['img', true, 'started'], ['sel', true, 'started'], ['conf', true, 'started'], ['busy', true, 'started']]
 )
+assert.equal(await run({ id: 'todo', message: 'todo: plan' }), 'Two of five done.')
+const todos = lines.filter((l) => l.type === 'tool_execution_end' && l.toolName === 'todo')
+assert.deepEqual(todos.map((l) => l.result.content[0].text).slice(-2), ['Todo #1 completed', 'Todo #2 completed'])
+assert.deepEqual(todos.at(-1).result.details, {
+  action: 'toggle',
+  todos: ['Read the README', 'Find the entry point', 'Fix the failing test', 'Run the tests', 'Update the changelog'].map(
+    (text, i) => ({ id: i + 1, text, done: i < 2 })
+  ),
+  nextId: 6
+})
+assert.equal(todos[0].result.details.todos.length, 1)
 // Panels: commands, stats, auto-compaction, manual compaction.
 async function ask(command) {
   send(command)

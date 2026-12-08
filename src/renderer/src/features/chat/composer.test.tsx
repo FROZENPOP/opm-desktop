@@ -57,6 +57,41 @@ beforeEach(() => {
 })
 afterEach(cleanup)
 
+describe('one composer per session', () => {
+  it("draft, attachments and refusals stay with A; sending in B never carries A's image", async () => {
+    act(() =>
+      usePiStore.setState({
+        sessions: { a: emptySession('a', 'C:\\a'), b: emptySession('b', 'C:\\b') },
+        activeKey: 'a'
+      })
+    )
+    await userEvent.type(box(), 'draft in A')
+    await userEvent.upload(picker(), [png(), text('doc.pdf', '%PDF', 'application/pdf')])
+    await screen.findByRole('img', { name: 'shot.png' })
+    expect(screen.getByRole('alert')).toHaveTextContent('doc.pdf')
+
+    act(() => usePiStore.setState({ activeKey: 'b' }))
+    expect(box()).toHaveValue('')
+    expect(screen.queryByRole('list', { name: 'Attachments' })).toBeNull()
+    expect(screen.queryByRole('alert')).toBeNull()
+    await userEvent.type(box(), 'hi B{Enter}')
+    expect(actions.prompt).toHaveBeenCalledWith('b', 'hi B', [])
+
+    // Keyed, not per-session state: going back to A starts a fresh composer too.
+    act(() => usePiStore.setState({ activeKey: 'a' }))
+    expect(box()).toHaveValue('')
+    expect(screen.queryByRole('list', { name: 'Attachments' })).toBeNull()
+  })
+
+  it('an exited session shows a failed action beside its exit reason', () => {
+    show({ status: 'exited', error: 'Pi exited (code 3).', actionError: 'This session is not running' })
+    expect(screen.getAllByRole('alert').map((a) => a.textContent)).toEqual([
+      'Pi exited (code 3).',
+      'This session is not running'
+    ])
+  })
+})
+
 describe('dialog slot', () => {
   it('renders the dialog directly above the composer box', () => {
     const card = screen.getByRole('region', { name: 'Approval' })

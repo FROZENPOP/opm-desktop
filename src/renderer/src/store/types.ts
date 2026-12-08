@@ -42,6 +42,8 @@ export interface SessionState {
   usage?: { input: number; output: number; contextWindow?: number }
   tokensPerSecond?: number
   error?: string
+  /** Why the latest action on an exited session failed; `error` keeps the exit reason. Shown by the composer. */
+  actionError?: string
   /** toolCallId of the edit/write shown in the right pane; set by openDiff, cleared by closeDiff. */
   diffTarget?: string
   /** Thinking block timings, keyed by thinkingKey(message timestamp, contentIndex). */

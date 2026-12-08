@@ -49,7 +49,8 @@ export function Conversation({
           {globalError}
         </pre>
       )}
-      <Composer session={session} controls={controls} voice={voice} dialog={dialog} />
+      {/* Keyed: draft, attachments and refusals belong to one session and never carry over to another. */}
+      <Composer key={session?.key} session={session} controls={controls} voice={voice} dialog={dialog} />
     </div>
   )
 }

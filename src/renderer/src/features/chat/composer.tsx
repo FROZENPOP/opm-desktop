@@ -163,8 +163,9 @@ export function Composer({
               onRemove={(id) => update((cur) => cur.filter((a) => a.id !== id))}
             />
           )}
-          {(refused.length > 0 || blocked) && (
+          {(refused.length > 0 || blocked || session?.actionError) && (
             <div role="alert" className={styles.notice}>
+              {session?.actionError && <p>{session.actionError}</p>}
               {blocked && (
                 <p>{`${session?.model?.id ?? 'This model'} can't read images. Remove them to send.`}</p>
               )}

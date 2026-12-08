@@ -67,7 +67,29 @@ const subagentDetails = (task) => (n, total) => ({
   results: [{ agent: 'scout', agentSource: 'bundled', task, status: n < total ? 'running' : 'completed', exitCode: n < total ? null : 0, messages: [], stderr: '', usage: { input: 0, output: n, cacheRead: 0, cacheWrite: 0, cost: 0, contextTokens: 0, turns: 1 }, step: 1 }]
 })
 
+// `todo` calls like the bundled opm-todo extension (Pi's example todo.ts): add five items, then tick #1 and #2. Each
+// result's details carry the whole list: { action, todos: { id, text, done }[], nextId }.
+function todoCalls() {
+  const todos = []
+  const call = (args, line) => {
+    const details = { action: args.action, todos: todos.map((t) => ({ ...t })), nextId: todos.length + 1 }
+    return { name: 'todo', args, effect: () => ({ output: [line], details }) }
+  }
+  const calls = ['Read the README', 'Find the entry point', 'Fix the failing test', 'Run the tests', 'Update the changelog'].map(
+    (text) => {
+      const id = todos.push({ id: todos.length + 1, text, done: false })
+      return call({ action: 'add', text }, `Added todo #${id}: ${text}`)
+    }
+  )
+  for (const id of [1, 2]) {
+    todos[id - 1].done = true
+    calls.push(call({ action: 'toggle', id }, `Todo #${id} completed`))
+  }
+  return calls
+}
+
 const SCENARIOS = {
+  todo: [{ text: 'Planning the work.', tools: todoCalls() }, { text: 'Two of five done.' }],
   bigwrite: [
     {
       text: 'Writing a large file.',
@@ -167,8 +189,17 @@ const SCENARIOS = {
       ]
     },
     { text: 'Built, and the scout found the entry point.' }
+  ],
+  // Pi dies mid-tool: after `crashAfter` lines it writes CRASH_STDERR to stderr and exits with code 3.
+  crash: [
+    {
+      text: 'Building.',
+      tools: [{ name: 'bash', args: { command: 'npm run build' }, output: Array.from({ length: 40 }, (_, i) => `build step ${i + 1}/40`), crashAfter: 5 }]
+    },
+    { text: 'Never sent.' }
   ]
 }
+const CRASH_STDERR = 'fatal: the fake Pi ran out of memory'
 
 // ---- State
 const state = {
@@ -282,6 +313,11 @@ async function runTool(toolCall, tool) {
   for (let n = 1; n < lines.length; n++) {
     out({ type: 'tool_execution_update', toolCallId, toolName, args, partialResult: text(n) })
     await tick()
+    if (n === tool.crashAfter) {
+      // The pause lets the app read stderr before it sees the exit.
+      process.stderr.write(`${CRASH_STDERR}\n`, () => setTimeout(() => process.exit(3), 200))
+      await new Promise(() => {}) // never resumes
+    }
   }
   await tick()
   const result = text(lines.length)
