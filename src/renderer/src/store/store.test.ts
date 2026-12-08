@@ -32,6 +32,10 @@ function fakeApi(): PiApi & {
     deleteSession: async () => {},
     pickFolder: async () => null,
     readFile: async () => ({ error: 'Not implemented yet' }),
+    respondExtensionUi: async () => {},
+    voiceStatus: async () => ({ ready: false, reason: '' }),
+    transcribe: async () => ({ error: '' }),
+    getEnvironment: async () => ({ error: '' }),
     emit: (k, e) => onEvent?.(k, e),
     exit: (k, info) => onExit?.(k, info)
   }

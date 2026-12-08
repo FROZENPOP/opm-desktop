@@ -59,7 +59,11 @@ function setup(): void {
     renameSession: vi.fn(async () => {}),
     deleteSession: vi.fn(async () => {}),
     pickFolder: vi.fn(async () => null),
-    readFile: vi.fn(async () => ({ text: '' }))
+    readFile: vi.fn(async () => ({ text: '' })),
+    respondExtensionUi: vi.fn(async () => {}),
+    voiceStatus: vi.fn(async () => ({ ready: false as const, reason: '' })),
+    transcribe: vi.fn(async () => ({ error: '' })),
+    getEnvironment: vi.fn(async () => ({ error: '' }))
   }
   window.pi = pi as unknown as PiApi
 }
