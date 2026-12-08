@@ -15,9 +15,11 @@
   border-left: 3px solid var(--accent);
 }
 
+/* The whole argument, never cut (a long command can't hide a payload past the fold): about 12 lines, then it scrolls. */
 .title {
-  max-height: 120px;
+  max-height: calc(12 * 1.5em);
   overflow: auto;
+  line-height: 1.5;
   font-family: var(--font-mono);
   overflow-wrap: anywhere;
   white-space: pre-wrap;
