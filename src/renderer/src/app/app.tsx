@@ -21,6 +21,13 @@ function useNarrow(): boolean {
   return narrow
 }
 
+// Narrow windows with a diff open: the conversation takes no space and can't be seen or focused, but stays mounted
+// so a running stream, the composer draft and the transcript's scroll position survive.
+const HIDDEN_KEEP_MOUNTED: React.CSSProperties = { visibility: 'hidden', position: 'absolute', inset: 0 }
+
+// The pane's width in the narrow layout. features/diff reads --pane-width; --diff-width covers it until then.
+const NARROW_PANE = { '--pane-width': '100%', '--diff-width': '100%' } as React.CSSProperties
+
 export function App(): React.JSX.Element {
   const narrow = useNarrow()
   const [layout, setLayout] = useState(initialSidebar)
@@ -32,6 +39,7 @@ export function App(): React.JSX.Element {
   const sidebarOpen = sidebarVisible(layout, narrow)
   const overlayOpen = narrow && sidebarOpen
   const activeKey = usePiStore((st) => st.activeKey)
+  const diffOpen = usePiStore((st) => (st.activeKey ? st.sessions[st.activeKey]?.diffTarget !== undefined : false))
   const toggleRef = useRef<HTMLButtonElement>(null)
   const asideRef = useRef<HTMLElement>(null)
 
@@ -82,6 +90,7 @@ export function App(): React.JSX.Element {
       className={styles.shell}
       data-sidebar={sidebarOpen ? 'open' : 'closed'}
       data-layout={narrow ? 'narrow' : 'wide'}
+      data-diff={diffOpen ? 'open' : 'closed'}
     >
       {narrow && (
         // One full-width bar for shell chrome; every column sits in the row below, so no feature renders under it.
@@ -108,7 +117,7 @@ export function App(): React.JSX.Element {
             </FeatureBoundary>
           </aside>
         )}
-        <main className={styles.center}>
+        <main className={styles.center} style={narrow && diffOpen ? HIDDEN_KEEP_MOUNTED : undefined}>
           <FeatureBoundary name="Conversation" resetKey={activeKey}>
             <Conversation
               controls={
@@ -119,9 +128,11 @@ export function App(): React.JSX.Element {
             />
           </FeatureBoundary>
         </main>
-        <FeatureBoundary name="Diff pane" resetKey={activeKey}>
-          <DiffPane />
-        </FeatureBoundary>
+        <div className={styles.pane} data-testid="pane-wrapper" style={narrow ? NARROW_PANE : undefined}>
+          <FeatureBoundary name="Diff pane" resetKey={activeKey}>
+            <DiffPane />
+          </FeatureBoundary>
+        </div>
       </div>
     </div>
   )

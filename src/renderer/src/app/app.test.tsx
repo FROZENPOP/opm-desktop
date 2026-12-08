@@ -250,3 +250,34 @@ describe('feature boundaries in the shell', () => {
     expect(screen.getByTestId(testId)).toBeTruthy()
   })
 })
+
+describe('narrow layout with the diff pane open', () => {
+  const main = (): HTMLElement => screen.getByRole('main', { hidden: true })
+  const wrapper = (): HTMLElement => screen.getByTestId('pane-wrapper')
+  const openDiff = (): void =>
+    act(() => usePiStore.setState({ sessions: { k1: { ...emptySession('k1', 'C:/work'), diffTarget: 'call_e' } } }))
+
+  it('hides the conversation without unmounting it and gives the pane the full width', () => {
+    render(<App />)
+    setNarrow(true)
+    expect(main().style.visibility).toBe('')
+    expect(wrapper().style.getPropertyValue('--pane-width')).toBe('100%')
+
+    openDiff()
+    expect(main().style.visibility).toBe('hidden')
+    expect(main().style.position).toBe('absolute')
+    expect(screen.getByTestId('conversation', {})).toBeTruthy() // still mounted
+    expect(wrapper().style.getPropertyValue('--pane-width')).toBe('100%')
+    expect(wrapper().contains(screen.getByTestId('diff'))).toBe(true)
+
+    act(() => usePiStore.setState({ sessions: { k1: emptySession('k1', 'C:/work') } }))
+    expect(main().style.visibility).toBe('')
+  })
+
+  it('leaves the wide layout side by side and --pane-width unset', () => {
+    render(<App />)
+    openDiff()
+    expect(main().style.visibility).toBe('')
+    expect(wrapper().style.getPropertyValue('--pane-width')).toBe('')
+  })
+})

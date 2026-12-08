@@ -50,7 +50,19 @@
 .center {
   flex: 1 1 auto;
   min-width: 0;
-  overflow: hidden; /* a conversation squeezed to nothing by the diff pane must not paint over it */
   display: flex;
   flex-direction: column;
+}
+
+/* The right pane's wrapper: invisible to layout on wide windows (the pane is a column as before). */
+.pane {
+  display: contents;
+}
+
+/* Narrow windows with a diff open: the pane's wrapper fills the width below the top bar (the shell sets
+   --pane-width on it; the conversation is hidden but kept mounted, see app.tsx). */
+.shell[data-layout='narrow'][data-diff='open'] .pane {
+  display: flex;
+  flex: 1 1 auto;
+  min-width: 0;
 }
