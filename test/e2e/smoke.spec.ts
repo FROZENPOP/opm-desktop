@@ -222,12 +222,14 @@ test('a resumed session shows its history, including an edit tool row', async ()
       const out: number[][] = []
       const t = performance.now()
       while (performance.now() - t < 300) {
-        const shell = document.querySelector('aside[aria-label=Changes]')?.parentElement
-        if (shell) out.push([shell.scrollLeft, Math.round(shell.firstElementChild!.getBoundingClientRect().left)])
+        const side = document.querySelector('aside[aria-label=Sessions]')!
+        const shell = side.parentElement! // the shell's columns; its parent is the shell root
+        out.push([shell.scrollLeft + shell.parentElement!.scrollLeft, Math.round(side.getBoundingClientRect().left)])
         await new Promise((r) => setTimeout(r, 10))
       }
       return out
     })
+    await expect(win.getByRole('complementary', { name: 'Changes' })).toBeVisible()
     expect(samples.length).toBeGreaterThan(0)
     expect(samples.filter(([scroll, left]) => scroll !== 0 || left !== 0)).toEqual([])
     expect(errors).toEqual([])
