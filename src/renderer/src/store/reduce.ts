@@ -1,5 +1,5 @@
 import type { AssistantBlock, AssistantMessage, KnownPiEvent, PiEvent, Usage } from '../../../shared/ipc'
-import type { SessionState, StreamingToolCallBlock, UiMessage } from './types'
+import { thinkingKey, type SessionState, type StreamingToolCallBlock, type UiMessage } from './types'
 
 type UpdateEvent = Extract<KnownPiEvent, { type: 'message_update' }>['assistantMessageEvent']
 
@@ -78,8 +78,15 @@ export function reduce(state: SessionState, event: PiEvent, now: number): Sessio
     case 'message_update': {
       const last = state.messages.at(-1)
       if (last?.role !== 'assistant') return state
-      const message: AssistantMessage = { ...last, content: applyBlock(last.content, e.assistantMessageEvent) }
-      return { ...state, messages: replaceLast(state.messages, message), usage: withUsage(state, e.usage) }
+      const ev = e.assistantMessageEvent
+      const message: AssistantMessage = { ...last, content: applyBlock(last.content, ev) }
+      let thinkingTimes = state.thinkingTimes
+      if (ev.type === 'thinking_start' || ev.type === 'thinking_end') {
+        const k = thinkingKey(last.timestamp, ev.contentIndex)
+        const start = ev.type === 'thinking_start' ? now : (thinkingTimes?.[k]?.start ?? now)
+        thinkingTimes = { ...thinkingTimes, [k]: ev.type === 'thinking_start' ? { start } : { start, end: now } }
+      }
+      return { ...state, messages: replaceLast(state.messages, message), usage: withUsage(state, e.usage), thinkingTimes }
     }
     case 'message_end': {
       const last = state.messages.at(-1)

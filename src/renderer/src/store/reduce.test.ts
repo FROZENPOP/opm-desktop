@@ -157,4 +157,13 @@ describe('reduce', () => {
     expect(reduce(s, { type: 'turn_start' }, 0)).toBe(s)
     expect(reduce(s, update({ type: 'text_delta', contentIndex: 0, delta: 'x' }), 0)).toBe(s) // no assistant message yet
   })
+
+  it('records when a thinking block starts and ends', () => {
+    const start: PiEvent = { type: 'message_start', message: assistant([]) }
+    let s = reduce(emptySession('k', '.'), start, 1000)
+    s = reduce(s, update({ type: 'thinking_start', contentIndex: 0 }), 1500)
+    expect(s.thinkingTimes).toEqual({ '1000:0': { start: 1500 } })
+    s = reduce(s, update({ type: 'thinking_end', contentIndex: 0, content: 'x' }), 4000)
+    expect(s.thinkingTimes).toEqual({ '1000:0': { start: 1500, end: 4000 } })
+  })
 })

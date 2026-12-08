@@ -32,7 +32,13 @@ export interface SessionState {
   usage?: { input: number; output: number; contextWindow?: number }
   tokensPerSecond?: number
   error?: string
+  /** toolCallId of the edit/write shown in the right pane; set by openDiff, cleared by closeDiff. */
+  diffTarget?: string
+  /** Thinking block timings, keyed by thinkingKey(message timestamp, contentIndex). */
+  thinkingTimes?: Record<string, { start: number; end?: number }>
 }
+
+export const thinkingKey = (timestamp: number, contentIndex: number): string => `${timestamp}:${contentIndex}`
 
 export function emptySession(key: SessionKey, cwd: string, sessionFile?: string): SessionState {
   return {
