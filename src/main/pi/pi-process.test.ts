@@ -2,7 +2,7 @@ import { spawn } from 'node:child_process'
 import { EventEmitter } from 'node:events'
 import { PassThrough } from 'node:stream'
 import { resolve } from 'node:path'
-import { existsSync, mkdtempSync } from 'node:fs'
+import { existsSync, mkdtempSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { createJsonlParser, MAX_LINE, piCommand, PiProcess, setAppPath, spawnPi, startPi, type PiChild } from './pi-process'
@@ -311,6 +311,20 @@ describe('lifecycle against the fake Pi', () => {
     vi.stubEnv('OPM_PI_BIN', `node "${fake}"`)
     await expect(startPi(weirdDir(), 'C:\\missing.jsonl')).rejects.toThrow('Could not resume the session: Session file not found')
     await expect(startPi(weirdDir(), 'C:\\cancel.jsonl')).rejects.toThrow('cancelled by an extension')
+  })
+
+  // cmd.exe looks in the current folder before PATH. A node.cmd planted in the session folder must not run for the
+  // `node` in the command line, and Pi gets NoDefaultCurrentDirectoryInExePath=1 for the commands it runs itself.
+  it('starts Pi with NoDefaultCurrentDirectoryInExePath=1, so cmd never runs a program planted in the session folder', async () => {
+    const dir = weirdDir()
+    const script = resolve(mkdtempSync(resolve(tmpdir(), 'opm-env-')), 'env.mjs')
+    writeFileSync(script, "process.stderr.write('env=' + process.env.NoDefaultCurrentDirectoryInExePath + '\\n')")
+    writeFileSync(resolve(dir, 'node.cmd'), '@echo planted 1>&2\r\n')
+    vi.stubEnv('NoDefaultCurrentDirectoryInExePath', undefined) // the parent may set it already
+    vi.stubEnv('OPM_PI_BIN', `node "${script}"`)
+    pi = spawnPi(dir)
+    await vi.waitFor(() => expect(pi?.exit).toBeDefined())
+    expect(pi.exit?.stderrTail).toBe('env=1\n')
   })
 
   it('gives up on a Pi that never answers and kills it', async () => {

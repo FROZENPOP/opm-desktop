@@ -220,9 +220,14 @@ export function piCommand(): string {
   return `"${bin}" ${args}`
 }
 
-/** Spawn Pi in `cwd`. One constant command string through the shell (pi.cmd needs one on Windows). */
+/**
+ * Spawn Pi in `cwd`. One constant command string through the shell (pi.cmd needs one on Windows).
+ * NoDefaultCurrentDirectoryInExePath stops cmd.exe (pi.cmd, and commands Pi's tools run through cmd) from picking a
+ * program such as node.exe out of the session folder before PATH.
+ */
 export function spawnPi(cwd: string): PiProcess {
-  return new PiProcess(spawn(piCommand(), { cwd, shell: true, stdio: 'pipe', windowsHide: true }))
+  const env = { ...process.env, NoDefaultCurrentDirectoryInExePath: '1' }
+  return new PiProcess(spawn(piCommand(), { cwd, env, shell: true, stdio: 'pipe', windowsHide: true }))
 }
 
 const OPEN_TIMEOUT_MS = 30_000
