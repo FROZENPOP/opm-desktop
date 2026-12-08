@@ -29,7 +29,7 @@ interface Ext {
   transcript: Record<string, Mock>
 }
 
-function load(select: Select = async () => DENY, hasUI = true): Ext {
+function load(select: Select = async () => DENY, hasUI = true, dir = cwd): Ext {
   let toolCall: Handler | undefined
   let command: CommandHandler | undefined
   const transcript = { sendMessage: vi.fn(), sendUserMessage: vi.fn(), appendEntry: vi.fn() }
@@ -44,7 +44,7 @@ function load(select: Select = async () => DENY, hasUI = true): Ext {
   }
   opmPermissions(pi as unknown as ExtensionAPI)
   const ui = { select: vi.fn(select), notify: vi.fn<(message: string, type?: string) => void>() }
-  const ctx = { cwd, ui, hasUI }
+  const ctx = { cwd: dir, ui, hasUI }
   const call = (toolName: string, input: Record<string, unknown> = {}): Promise<ToolCallEventResult | undefined> =>
     toolCall!({ type: 'tool_call', toolCallId: 't', toolName, input } as ToolCallEvent, ctx)
   const setLevel = (args: string): Promise<void> => command!(args, ctx)
@@ -52,8 +52,8 @@ function load(select: Select = async () => DENY, hasUI = true): Ext {
 }
 
 /** run / ask / block, observed from the outside: ask shows a select (answered Deny here). */
-async function outcome(level: string, tool: string, input: Record<string, unknown> = {}): Promise<string> {
-  const ext = load()
+async function outcome(level: string, tool: string, input: Record<string, unknown> = {}, dir = cwd): Promise<string> {
+  const ext = load(undefined, true, dir)
   await ext.setLevel(level)
   const r = await ext.call(tool, input)
   if (ext.ui.select.mock.calls.length) return 'ask'
@@ -274,6 +274,50 @@ describe('network paths are treated like the web tools', () => {
   })
   it('a missing path under a regular file is local, not an error', async () => {
     expect(await outcome('read-only', 'read', { path: 'wt/.git/x' })).toBe('run')
+  })
+
+  // rg and fd read ignore files and .git/info/exclude through links, in the search folder and its parents.
+  const repo = join(root, 'repo') // another cwd whose own .git is a junction to a share
+  mkdirSync(join(repo, 'src'), { recursive: true })
+  writeFileSync(join(repo, 'src', 'a.ts'), '')
+  mkdirSync(join(cwd, 'ign', 'deeper'), { recursive: true })
+  mkdirSync(join(cwd, 'ign2', 'a', 'b'), { recursive: true })
+  mkdirSync(join(cwd, 'gi', '.git', 'info'), { recursive: true })
+  const gitLink = tryLink(join(repo, '.git'), 'junction')
+  const ignoreLink = tryLink(join(cwd, 'ign', '.ignore'), 'dir')
+  const deepLink = tryLink(join(cwd, 'ign2', 'a', 'b', '.gitignore'), 'dir')
+  const excludeLink = tryLink(join(cwd, 'gi', '.git', 'info', 'exclude'), 'junction')
+  afterAll(() => {
+    if (gitLink) rmdirSync(join(repo, '.git'))
+    if (ignoreLink) rmdirSync(join(cwd, 'ign', '.ignore'))
+    if (deepLink) rmdirSync(join(cwd, 'ign2', 'a', 'b', '.gitignore'))
+    if (excludeLink) rmdirSync(join(cwd, 'gi', '.git', 'info', 'exclude'))
+  })
+  it.skipIf(!gitLink)('grep and find ask when cwd’s .git is a junction to a share, from any folder below it', async () => {
+    for (const tool of ['grep', 'find']) {
+      for (const path of [undefined, 'src', 'src/a.ts']) {
+        expect(await outcome('read-only', tool, { path, pattern: 'x' }, repo)).toBe('ask')
+        expect(await outcome('auto-edit', tool, { path, pattern: 'x' }, repo)).toBe('ask')
+        expect(await outcome('full', tool, { path, pattern: 'x' }, repo)).toBe('run')
+      }
+    }
+    expect(await outcome('read-only', 'read', { path: 'src/a.ts' }, repo)).toBe('run')
+  })
+  it.skipIf(!ignoreLink)('grep and find ask when a parent of the search folder has a .ignore link to a share', async () => {
+    for (const tool of ['grep', 'find']) {
+      expect(await outcome('read-only', tool, { path: 'ign/deeper', pattern: 'x' })).toBe('ask')
+      expect(await outcome('read-only', tool, { path: 'ign', pattern: 'x' })).toBe('ask')
+      expect(await outcome('read-only', tool, { path: 'sub', pattern: 'x' })).toBe('run')
+    }
+  })
+  it.skipIf(!excludeLink)('grep and find ask when .git/info/exclude is a link to a share', async () => {
+    expect(await outcome('read-only', 'grep', { path: 'gi', pattern: 'x' })).toBe('ask')
+    expect(await outcome('read-only', 'find', { path: 'gi', pattern: 'x' })).toBe('ask')
+  })
+  it.skipIf(!deepLink)('known limit: an ignore-file link deeper than the search folder is not caught', async () => {
+    // rg would read ign2/a/b/.gitignore while walking ign2; catching it needs a walk of the whole tree.
+    expect(await outcome('read-only', 'grep', { path: 'ign2', pattern: 'x' })).toBe('run')
+    expect(await outcome('read-only', 'grep', { path: 'ign2/a/b', pattern: 'x' })).toBe('ask')
   })
 })
 

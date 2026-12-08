@@ -1,6 +1,6 @@
 // Permission levels for OPM Desktop: a gate on Pi's tool calls that asks through extension UI dialogs.
 // A gate, not a sandbox. Contract: ARCHITECTURE.md, "Bundled Pi extensions". Imports only types and Node built-ins.
-import { lstatSync, readdirSync, readlinkSync, realpathSync, type Dirent, type Stats } from 'node:fs'
+import { lstatSync, readdirSync, readlinkSync, realpathSync, statSync, type Dirent, type Stats } from 'node:fs'
 import { homedir } from 'node:os'
 import { basename, dirname, isAbsolute, join, parse, relative, resolve, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -145,9 +145,40 @@ function listsNetworkLink(dir: string): boolean {
 }
 
 /** True when a read tool on `path` (already absolute) would touch a network path, the way Pi's tool resolves and walks it. */
-export function touchesNetwork(tool: string, path: string): boolean {
+export function touchesNetwork(tool: string, path: string, cwd: string): boolean {
   if (tool === 'read') return readVariants(path).some(isNetwork)
-  return isNetwork(path) || (tool === 'ls' && listsNetworkLink(path))
+  if (isNetwork(path)) return true
+  if (tool === 'ls') return listsNetworkLink(path)
+  return ignoreFileLinksToNetwork(path, cwd)
+}
+
+/** True when `p` is a link (or an entry Node can't stat) that leads to a network path. lstat/readlink only. */
+function linksToNetwork(p: string): boolean {
+  const st = lstatOrMissing(p)
+  if (st === 'missing') return false
+  return st === 'unreadable' || (st.isSymbolicLink() && isNetwork(p))
+}
+
+const IGNORE_FILES = ['.git', '.gitignore', '.ignore', '.rgignore', '.fdignore']
+
+/**
+ * rg and fd don't follow links while walking, but they read ignore files (and .git/info/exclude) through links,
+ * in the search folder and its parents. Checked from the search folder up to and including cwd (up to the root
+ * when the search is outside cwd).
+ * ponytail: links deeper in the tree than the search folder aren't checked; that needs a full walk of the tree.
+ */
+function ignoreFileLinksToNetwork(path: string, cwd: string): boolean {
+  const fold = (s: string): string => (process.platform === 'win32' ? s.toLowerCase() : s)
+  const top = fold(resolve(cwd))
+  // isNetwork(path) is false here, so stat can't reach a share.
+  let dir = statSync(path, { throwIfNoEntry: false })?.isDirectory() === false ? dirname(path) : path
+  for (;;) {
+    const candidates = [...IGNORE_FILES, join('.git', 'info'), join('.git', 'info', 'exclude')].map((n) => join(dir, n))
+    if (candidates.some(linksToNetwork)) return true
+    const parent = dirname(dir)
+    if (fold(dir) === top || parent === dir) return false
+    dir = parent
+  }
 }
 
 /** True when `path` (already absolute) is the real cwd or inside it, compared on real paths. Network, `.git` and `.pi` paths count as outside. */
@@ -163,7 +194,7 @@ type Decision = 'run' | 'ask' | 'block'
 export function decide(level: Level, tool: string, path: string | undefined, cwd: string): Decision {
   if (level === 'full') return 'run'
   // A network path is treated like the web tools: asked below full, read-only included.
-  if (READ_PATH_TOOLS.has(tool) && path !== undefined && touchesNetwork(tool, path)) return 'ask'
+  if (READ_PATH_TOOLS.has(tool) && path !== undefined && touchesNetwork(tool, path, cwd)) return 'ask'
   if (READ_TOOLS.has(tool)) return 'run'
   if (WEB_TOOLS.has(tool)) return 'ask'
   if (level === 'read-only') return 'block'
@@ -213,7 +244,7 @@ export default function opmPermissions(pi: ExtensionAPI): void {
     // "Allow <tool> for this session" never covers network, .git or .pi paths: those ask every time.
     const special =
       path !== undefined &&
-      (READ_PATH_TOOLS.has(tool) ? touchesNetwork(tool, path) : isNetwork(path) || isProtectedPath(path))
+      (READ_PATH_TOOLS.has(tool) ? touchesNetwork(tool, path, ctx.cwd) : isNetwork(path) || isProtectedPath(path))
     if (allowed.has(tool) && !special) return undefined
     const forSession = allowForSession(tool)
     const choice = await ctx.ui.select(`Allow ${tool}: ${summary(input, path)}`, [ALLOW_ONCE, forSession, DENY])
