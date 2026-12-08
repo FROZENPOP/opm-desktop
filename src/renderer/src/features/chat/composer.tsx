@@ -37,9 +37,8 @@ export function Composer({ session, controls }: { session?: SessionState; contro
     const text = draft.trim()
     if (!key || disabled || !text) return
     setDraft('')
-    if (!busy) void prompt(key, text).then((ok) => ok || restore([text]))
-    else if (asFollowUp) void followUp(key, text)
-    else void steer(key, text)
+    const send = !busy ? prompt : asFollowUp ? followUp : steer
+    void send(key, text).then((ok) => ok || restore([text]))
   }
 
   const chips = session

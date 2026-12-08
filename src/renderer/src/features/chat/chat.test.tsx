@@ -24,8 +24,8 @@ const user = (text: string): UiMessage => ({ role: 'user', content: text, timest
 
 const actions = {
   prompt: vi.fn(async (_k: string, _t: string): Promise<boolean> => true),
-  steer: vi.fn(async () => {}),
-  followUp: vi.fn(async () => {}),
+  steer: vi.fn(async (_k: string, _t: string): Promise<boolean> => true),
+  followUp: vi.fn(async (_k: string, _t: string): Promise<boolean> => true),
   abort: vi.fn(async (_k: string): Promise<string[]> => []),
   removeQueued: vi.fn(async (_k: string, _kind: string, _t: string): Promise<string[]> => []),
   openDiff: vi.fn()
@@ -183,6 +183,17 @@ describe('composer', () => {
     await userEvent.type(box(), 'half typed')
     await userEvent.click(screen.getByRole('button', { name: 'Stop' }))
     expect(box()).toHaveValue('half typed\ngo left\nthen tests')
+  })
+
+  it('a rejected steer or follow-up puts its text back', async () => {
+    show({ status: 'running' })
+    actions.steer.mockResolvedValueOnce(false)
+    await userEvent.type(box(), 'go left{Enter}')
+    expect(box()).toHaveValue('go left')
+    await userEvent.clear(box())
+    actions.followUp.mockResolvedValueOnce(false)
+    await userEvent.type(box(), 'then docs{Alt>}{Enter}{/Alt}')
+    expect(box()).toHaveValue('then docs')
   })
 
   it('a rejected prompt puts its text back', async () => {

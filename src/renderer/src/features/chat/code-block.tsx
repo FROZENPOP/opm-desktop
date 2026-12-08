@@ -29,14 +29,13 @@ export function CodeBlock({ code, lang }: { code: string; lang: string }): React
       () => {
         lastStart.current = Date.now()
         const n = ++seq.current.started
-        highlight(code, lang).then(
-          (h) => {
-            if (!mounted.current || n < seq.current.shown) return
-            seq.current.shown = n
-            setHtml(h)
-          },
-          () => {} // keep what is shown: plain or the last highlight
-        )
+        const show = (h: string | undefined): void => {
+          if (!mounted.current || n < seq.current.shown) return
+          seq.current.shown = n
+          setHtml(h)
+        }
+        // A failed highlight shows the current code as plain text, never an older highlight.
+        highlight(code, lang).then(show, () => show(undefined))
       },
       Math.max(0, lastStart.current + THROTTLE_MS - Date.now())
     )

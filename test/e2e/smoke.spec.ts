@@ -1,15 +1,44 @@
-import { _electron as electron, expect, test } from '@playwright/test'
-import { existsSync, mkdtempSync, readFileSync } from 'node:fs'
+import { _electron as electron, expect, test, type ElectronApplication } from '@playwright/test'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 
-test('prompt streams markdown and tool output, steer while running, then stop', async () => {
-  const folder = mkdtempSync(join(tmpdir(), 'opm-desktop-e2e-'))
+// Everything a test creates is undone in afterEach, also when it fails: its apps are closed, then its temp dirs removed.
+const created: string[] = []
+const apps: ElectronApplication[] = []
+const temp = (): string => {
+  const dir = mkdtempSync(join(tmpdir(), 'opm-desktop-e2e-'))
+  created.push(dir)
+  return dir
+}
+let lastProfile = ''
+
+// Each launch gets its own Electron profile and an empty Pi sessions dir (unless the test passes one), so nothing
+// is read from or written to the owner's profile or real sessions.
+async function launch(env: Record<string, string>): Promise<ElectronApplication> {
+  lastProfile = temp()
   const app = await electron.launch({
-    args: [resolve('out/main/index.js')],
-    env: { ...process.env, OPM_PI_BIN: `node "${resolve('test/fake-pi/fake-pi.mjs')}"`, FAKE_PI_DELTA_MS: '30' }
+    args: [resolve('out/main/index.js'), `--user-data-dir=${lastProfile}`],
+    env: {
+      ...process.env,
+      OPM_PI_BIN: `node "${resolve('test/fake-pi/fake-pi.mjs')}"`,
+      PI_CODING_AGENT_SESSION_DIR: temp(),
+      ...env
+    }
   })
+  apps.push(app)
+  return app
+}
+test.afterEach(async () => {
+  for (const app of apps.splice(0)) await app.close().catch(() => {}) // already closed is fine
+  for (const dir of created.splice(0)) rmSync(dir, { recursive: true, force: true, maxRetries: 5 })
+})
+
+test('prompt streams markdown and tool output, steer while running, then stop', async () => {
+  const folder = temp()
+  const app = await launch({ FAKE_PI_DELTA_MS: '30' })
   try {
+    expect(await app.evaluate(({ app }) => app.getPath('userData'))).toBe(lastProfile)
     // The native folder dialog can't be driven, so answer it from the main process.
     await app.evaluate(({ dialog }, dir) => {
       dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [dir] })
@@ -22,6 +51,8 @@ test('prompt streams markdown and tool output, steer while running, then stop', 
     await win.setViewportSize({ width: 1100, height: 800 })
 
     await expect(win.getByRole('heading', { name: 'What should we work on?' })).toBeVisible()
+    // An empty temp sessions dir: real sessions must never show up here.
+    await expect(win.getByRole('complementary', { name: 'Sessions' })).toContainText('No sessions yet')
     await win.screenshot({ path: 'test-results/screens/empty.png' })
     await win.getByRole('button', { name: 'Choose folder' }).click()
     await expect(win.getByTestId('session-folder')).toHaveText(folder)
@@ -97,17 +128,9 @@ test('prompt streams markdown and tool output, steer while running, then stop', 
 })
 
 test('quitting while open is pending shuts the starting Pi down', async () => {
-  const dir = mkdtempSync(join(tmpdir(), 'opm-desktop-e2e-'))
+  const dir = temp()
   const pidFile = join(dir, 'pi.pid')
-  const app = await electron.launch({
-    args: [resolve('out/main/index.js')],
-    env: {
-      ...process.env,
-      OPM_PI_BIN: `node "${resolve('test/fake-pi/fake-pi.mjs')}"`,
-      FAKE_PI_HUNG: '1',
-      FAKE_PI_PID_FILE: pidFile
-    }
-  })
+  const app = await launch({ FAKE_PI_HUNG: '1', FAKE_PI_PID_FILE: pidFile })
   await app.evaluate(({ dialog }, d) => {
     dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [d] })
   }, dir)
@@ -122,6 +145,76 @@ test('quitting while open is pending shuts the starting Pi down', async () => {
   await app.waitForEvent('close')
   // The hung Pi ignores stdin EOF, so this also covers the 5 s kill.
   await expect.poll(() => alive(pid), { timeout: 10_000 }).toBe(false)
+})
+
+test('a resumed session shows its history, including an edit tool row', async () => {
+  const folder = temp()
+  const sessions = temp()
+  const dir = join(sessions, 'resume')
+  mkdirSync(dir)
+  const file = join(dir, '2026-12-08T00-00-00-000Z_fixture.jsonl')
+  const patch = '--- README.md\n+++ README.md\n@@ -1,1 +1,1 @@\n-Hello\n+Hello, world\n'
+  const usage = { input: 10, output: 5, cacheRead: 0, cacheWrite: 0, totalTokens: 15, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } }
+  const ai = { api: 'fake', provider: 'fake', model: 'fake-model', usage }
+  const entries = [
+    { type: 'session', version: 3, id: 'fixture', timestamp: '2026-12-08T00:00:00.000Z', cwd: folder },
+    { type: 'message', id: 'm1', parentId: null, message: { role: 'user', content: 'Fix the greeting', timestamp: 1 } },
+    {
+      type: 'message',
+      id: 'm2',
+      parentId: 'm1',
+      message: {
+        ...ai,
+        role: 'assistant',
+        content: [
+          { type: 'text', text: 'Updating **README.md**.' },
+          { type: 'toolCall', id: 'call_e', name: 'edit', arguments: { path: 'README.md', edits: [{ oldText: 'Hello', newText: 'Hello, world' }] } }
+        ],
+        stopReason: 'toolUse',
+        timestamp: 2
+      }
+    },
+    {
+      type: 'message',
+      id: 'm3',
+      parentId: 'm2',
+      message: {
+        role: 'toolResult',
+        toolCallId: 'call_e',
+        toolName: 'edit',
+        content: [{ type: 'text', text: 'Successfully replaced 1 block(s) in README.md.' }],
+        details: { diff: patch.split('\n').slice(2).join('\n'), patch },
+        isError: false,
+        timestamp: 3
+      }
+    },
+    { type: 'message', id: 'm4', parentId: 'm3', message: { ...ai, role: 'assistant', content: [{ type: 'text', text: 'The greeting is fixed.' }], stopReason: 'stop', timestamp: 4 } },
+    { type: 'session_info', id: 'm5', parentId: 'm4', name: 'Greeting fix' }
+  ]
+  const lines = entries.map((e) => JSON.stringify(e))
+  lines.splice(2, 0, '{"type":"message", truncated') // a malformed line is skipped, as Pi does
+  writeFileSync(file, lines.join('\n') + '\n')
+  writeFileSync(join(folder, 'README.md'), 'Hello, world\n')
+
+  const app = await launch({ PI_CODING_AGENT_SESSION_DIR: sessions })
+  try {
+    const win = await app.firstWindow()
+    const errors: string[] = []
+    win.on('pageerror', (e) => errors.push(e.message))
+    // Resume from the sidebar.
+    await win.getByRole('complementary', { name: 'Sessions' }).getByRole('button', { name: /Greeting fix/ }).click()
+    const log = win.getByRole('log')
+    await expect(log.locator('[data-label="You"]')).toHaveText('Fix the greeting')
+    await expect(log.locator('[data-label="Pi"]').first()).toContainText('Updating README.md.')
+    await expect(log.locator('[data-label="Pi"]').last()).toContainText('The greeting is fixed.')
+    const edit = log.getByRole('button', { name: /edit/ })
+    await expect(edit).toContainText('README.md')
+    await expect(edit.getByRole('img', { name: 'Done' })).toBeVisible()
+    await expect(win.locator('main header')).toContainText('Greeting fix')
+    expect(errors).toEqual([])
+  } finally {
+    await app.close()
+  }
 })
 
 function alive(pid: number): boolean {
