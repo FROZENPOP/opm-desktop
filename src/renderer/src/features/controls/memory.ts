@@ -26,11 +26,13 @@ function write(key: string, value: unknown): void {
   }
 }
 
-/** Last five distinct folders, newest first. */
-export function recentFolders(): string[] {
-  const v = read(RECENT)
-  return Array.isArray(v) ? [...new Set(v.filter((f): f is string => typeof f === 'string' && f !== ''))].slice(0, 5) : []
+const strings = (key: string): string[] => {
+  const v = read(key)
+  return Array.isArray(v) ? [...new Set(v.filter((s): s is string => typeof s === 'string' && s !== ''))] : []
 }
+
+/** Last five distinct folders, newest first. */
+export const recentFolders = (): string[] => strings(RECENT).slice(0, 5)
 
 export function rememberFolder(folder: string): void {
   write(RECENT, [folder, ...recentFolders().filter((f) => f !== folder)].slice(0, 5))
@@ -47,6 +49,26 @@ export function lastModel(): RememberedModel | undefined {
 
 export function rememberModel(m: RememberedModel): void {
   write(MODEL, m)
+}
+
+const FAVORITES = 'opm.favoriteModels'
+const RECENT_MODELS = 'opm.recentModels'
+
+/** Starred models as `provider/id`, in the order they were starred. Unavailable ones stay stored. */
+export const favoriteModels = (): string[] => strings(FAVORITES)
+
+export function toggleFavorite(model: string): string[] {
+  const favs = favoriteModels()
+  const next = favs.includes(model) ? favs.filter((f) => f !== model) : [...favs, model]
+  write(FAVORITES, next)
+  return next
+}
+
+/** Last five models picked, `provider/id`, newest first. */
+export const recentModels = (): string[] => strings(RECENT_MODELS).slice(0, 5)
+
+export function rememberRecentModel(model: string): void {
+  write(RECENT_MODELS, [model, ...recentModels().filter((m) => m !== model)].slice(0, 5))
 }
 
 export const folderName = (path: string): string => path.split(/[\\/]/).filter(Boolean).pop() ?? path

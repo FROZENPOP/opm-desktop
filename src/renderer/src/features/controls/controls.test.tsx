@@ -6,18 +6,21 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { PiApi, RpcCommandInput, RpcResult } from '../../../../shared/ipc'
 import { usePiStore } from '../../store'
 import { Controls } from '.'
+import { contextLabel } from './model-info'
 
-const model = (provider: string, id: string, name: string, reasoning = true): Record<string, unknown> => ({
-  provider,
-  id,
-  name,
-  reasoning,
-  contextWindow: 131072
-})
+const model = (
+  provider: string,
+  id: string,
+  name: string,
+  reasoning = true,
+  contextWindow = 131072,
+  input = ['text']
+): Record<string, unknown> => ({ provider, id, name, reasoning, contextWindow, input })
 const MODELS = [
-  model('ollama', 'qwen3:32b', 'Qwen 3 32B'),
+  model('ollama', 'qwen3:32b', 'Qwen 3 32B', true, 65536, ['text', 'image']),
   model('lmstudio', 'llama-3.3', 'Llama 3.3', false),
-  model('ollama', 'gpt-oss:20b', 'GPT-OSS 20B')
+  model('ollama', 'gpt-oss:20b', 'GPT-OSS 20B', true, 128000),
+  model('ollama', 'devstral', 'Devstral', false, 1048576)
 ]
 
 type Handler = (cmd: RpcCommandInput) => RpcResult<unknown> | undefined
@@ -136,164 +139,6 @@ describe('folder chip', () => {
   })
 })
 
-describe('model picker', () => {
-  it('lists models grouped by provider, filters, selects and shows the model from state', async () => {
-    const user = userEvent.setup()
-    render(<Controls />)
-    await openIn('/a')
-    const button = await screen.findByRole('button', { name: 'Model: Qwen 3 32B' })
-    await user.click(button)
-
-    const list = screen.getByRole('listbox', { name: 'Model: Qwen 3 32B' })
-    expect(list.textContent).toBe('lmstudioLlama 3.3131Kollama' + 'Qwen 3 32B131KGPT-OSS 20B131K')
-    expect(screen.getByRole('option', { name: /Qwen 3 32B/ })).toHaveAttribute('aria-selected', 'true')
-
-    await user.type(screen.getByRole('combobox', { name: 'Search models' }), 'gpt')
-    expect(within(list).getAllByRole('option').map((o) => o.textContent)).toEqual(['GPT-OSS 20B131K'])
-    await user.click(screen.getByRole('option', { name: /GPT-OSS/ }))
-
-    expect(sent('set_model').at(-1)).toMatchObject({ provider: 'ollama', modelId: 'gpt-oss:20b' })
-    expect(await screen.findByRole('button', { name: 'Model: GPT-OSS 20B' })).toBeInTheDocument()
-  })
-
-  it('is disabled while Pi is running', async () => {
-    render(<Controls />)
-    await openIn('/a')
-    const button = await screen.findByRole('button', { name: 'Model: Qwen 3 32B' })
-    act(() => {
-      const key = usePiStore.getState().activeKey as string
-      usePiStore.setState((s) => ({ sessions: { ...s.sessions, [key]: { ...s.sessions[key], status: 'running' } } }))
-    })
-    expect(button).toBeDisabled()
-    expect(button).toHaveAttribute('title', "Can't change the model while Pi is working")
-  })
-
-  it('a failed set_model shows an error and keeps the active model', async () => {
-    const user = userEvent.setup()
-    render(<Controls />)
-    await openIn('/a')
-    override = (cmd) => (cmd.type === 'set_model' ? { ok: false, error: 'model not found' } : undefined)
-    await user.click(await screen.findByRole('button', { name: 'Model: Qwen 3 32B' }))
-    await user.click(screen.getByRole('option', { name: /Llama 3.3/ }))
-    expect(await screen.findByRole('alert')).toHaveTextContent("Couldn't switch to Llama 3.3: model not found")
-    expect(screen.getByRole('button', { name: 'Model: Qwen 3 32B' })).toBeInTheDocument()
-  })
-
-  it('an empty model list shows an error', async () => {
-    override = (cmd) => (cmd.type === 'get_available_models' ? { ok: true, data: { models: [] } } : undefined)
-    render(<Controls />)
-    await openIn('/a')
-    expect(await screen.findByRole('alert')).toHaveTextContent('No models available')
-  })
-
-  it('applies the remembered model to new sessions, and silently skips one that is gone', async () => {
-    const user = userEvent.setup()
-    render(<Controls />)
-    await openIn('/a')
-    await user.click(await screen.findByRole('button', { name: 'Model: Qwen 3 32B' }))
-    await user.click(screen.getByRole('option', { name: /Llama 3.3/ }))
-    await screen.findByRole('button', { name: 'Model: Llama 3.3' })
-
-    state.model = MODELS[0] // the next Pi starts on its default
-    await openIn('/b')
-    expect(await screen.findByRole('button', { name: 'Model: Llama 3.3' })).toBeInTheDocument()
-
-    localStorage.setItem('opm.lastModel', JSON.stringify({ provider: 'gone', id: 'x', name: 'Gone' }))
-    state.model = MODELS[0]
-    const before = sent('set_model').length
-    await openIn('/c')
-    expect(await screen.findByRole('button', { name: 'Model: Qwen 3 32B' })).toBeInTheDocument()
-    expect(sent('set_model')).toHaveLength(before)
-    expect(screen.queryByRole('alert')).not.toBeInTheDocument()
-  })
-})
-
-describe('thinking picker', () => {
-  it("lists Pi's levels, sets one, and hides for a model without reasoning", async () => {
-    const user = userEvent.setup()
-    render(<Controls />)
-    await openIn('/a')
-    await user.click(await screen.findByRole('button', { name: 'Thinking: medium' }))
-    const options = within(screen.getByRole('listbox')).getAllByRole('option')
-    expect(options.map((o) => o.textContent)).toEqual(['off', 'low', 'medium', 'high'])
-    await user.click(options[3])
-    expect(sent('set_thinking_level').at(-1)).toMatchObject({ level: 'high' })
-    expect(await screen.findByRole('button', { name: 'Thinking: high' })).toBeInTheDocument()
-
-    await user.click(screen.getByRole('button', { name: /^Model:/ }))
-    await user.click(screen.getByRole('option', { name: /Llama 3.3/ }))
-    await screen.findByRole('button', { name: 'Model: Llama 3.3' })
-    await waitFor(() => expect(screen.queryByRole('button', { name: /^Thinking/ })).not.toBeInTheDocument())
-  })
-})
-
-describe('keyboard', () => {
-  it('each menu opens, moves, selects and closes from the keyboard, returning focus to its button', async () => {
-    const user = userEvent.setup()
-    render(<Controls />)
-    await openIn('/a')
-    await openIn('/b') // so the folder menu has a recent folder
-
-    // Model: ArrowDown opens, the filter box has focus, arrows move, Enter picks.
-    const modelButton = await screen.findByRole('button', { name: 'Model: Qwen 3 32B' })
-    modelButton.focus()
-    await user.keyboard('{ArrowDown}')
-    expect(modelButton).toHaveAttribute('aria-expanded', 'true')
-    expect(screen.getByRole('combobox', { name: 'Search models' })).toHaveFocus()
-    await user.keyboard('{ArrowDown}{Enter}') // Qwen (selected) -> GPT-OSS
-    expect(sent('set_model').at(-1)).toMatchObject({ modelId: 'gpt-oss:20b' })
-    const newModelButton = await screen.findByRole('button', { name: 'Model: GPT-OSS 20B' })
-    expect(newModelButton).toHaveFocus()
-    expect(screen.queryByRole('listbox')).not.toBeInTheDocument()
-
-    // Esc closes and returns focus.
-    await user.keyboard('{Enter}')
-    expect(screen.getByRole('listbox')).toBeInTheDocument()
-    await user.keyboard('{Escape}')
-    expect(screen.queryByRole('listbox')).not.toBeInTheDocument()
-    expect(newModelButton).toHaveFocus()
-
-    // Thinking: Space opens, the list has focus.
-    const thinking = await screen.findByRole('button', { name: 'Thinking: medium' })
-    thinking.focus()
-    await user.keyboard(' ')
-    expect(screen.getByRole('listbox')).toHaveFocus()
-    await user.keyboard('{ArrowUp}{Enter}') // medium -> low
-    expect(sent('set_thinking_level').at(-1)).toMatchObject({ level: 'low' })
-    expect(await screen.findByRole('button', { name: 'Thinking: low' })).toHaveFocus()
-
-    // Folder: Enter opens, Esc closes.
-    const folder = screen.getByRole('button', { name: 'Folder: b' })
-    folder.focus()
-    await user.keyboard('{Enter}')
-    expect(screen.getByRole('option', { name: /^a/ })).toBeInTheDocument()
-    await user.keyboard('{Escape}')
-    expect(screen.queryByRole('listbox')).not.toBeInTheDocument()
-    expect(folder).toHaveFocus()
-
-    // Click outside closes.
-    await user.click(folder)
-    expect(screen.getByRole('listbox')).toBeInTheDocument()
-    await user.click(document.body)
-    expect(screen.queryByRole('listbox')).not.toBeInTheDocument()
-  })
-})
-
-describe('menu placement', () => {
-  it('shifts a menu left so it stays inside a narrow window', async () => {
-    const user = userEvent.setup()
-    render(<Controls />)
-    await openIn('/a')
-    vi.spyOn(window, 'innerWidth', 'get').mockReturnValue(300)
-    vi
-      .spyOn(HTMLElement.prototype, 'getBoundingClientRect')
-      .mockReturnValue({ left: 200, right: 420, top: 0, bottom: 0, width: 220, height: 0, x: 200, y: 0, toJSON: () => ({}) })
-    await user.click(await screen.findByRole('button', { name: /^Thinking/ }))
-    expect(screen.getByRole('listbox').parentElement).toHaveStyle({ left: '-128px' })
-    vi.restoreAllMocks()
-  })
-})
-
 describe('one Pi per open', () => {
   it('a double click on Choose folder picks and opens once', async () => {
     const user = userEvent.setup()
@@ -348,16 +193,6 @@ describe('folder menus by keyboard', () => {
     await waitFor(() => expect(pi.open).toHaveBeenLastCalledWith({ cwd: '/c' }))
     expect(pi.pickFolder).toHaveBeenCalledTimes(1)
   })
-
-  it('Esc in a menu is preventDefault-ed so it does not also stop a run', async () => {
-    const user = userEvent.setup()
-    render(<Controls />)
-    await openIn('/a')
-    await user.click(await screen.findByRole('button', { name: /^Thinking/ }))
-    const notPrevented = fireEvent.keyDown(screen.getByRole('listbox'), { key: 'Escape' })
-    expect(notPrevented).toBe(false)
-    expect(screen.queryByRole('listbox')).not.toBeInTheDocument()
-  })
 })
 
 describe('long paths', () => {
@@ -375,80 +210,430 @@ describe('long paths', () => {
   })
 })
 
+// ---- Model and effort menu ----
+
+const modelButton = (name: RegExp | string = /^Model:/): Promise<HTMLElement> => screen.findByRole('button', { name })
+const nameOf = (row: HTMLElement): string => row.querySelector('[data-name]')?.textContent ?? ''
+const topRows = (): string[] =>
+  within(screen.getByRole('menu', { name: 'Models' }))
+    .getAllByRole('menuitemradio')
+    .map(nameOf)
+const stored = (key: string): unknown => JSON.parse(localStorage.getItem(key) ?? 'null')
+
+describe('model menu: favorites (1)', () => {
+  it('stars go to the top in starring order and persist; unstarring removes; none starred shows three recent', async () => {
+    const user = userEvent.setup()
+    localStorage.setItem(
+      'opm.recentModels',
+      JSON.stringify(['ollama/gpt-oss:20b', 'lmstudio/llama-3.3', 'ollama/devstral', 'ollama/qwen3:32b'])
+    )
+    render(<Controls />)
+    await openIn('/a')
+    await user.click(await modelButton())
+
+    // None starred: the current model, then the most recent ones, three in all, with hollow stars.
+    expect(topRows()).toEqual(['Qwen 3 32B', 'GPT-OSS 20B', 'Llama 3.3'])
+    for (const n of ['Qwen 3 32B', 'GPT-OSS 20B', 'Llama 3.3'])
+      expect(screen.getByRole('button', { name: `Star ${n}` })).toHaveAttribute('aria-pressed', 'false')
+
+    await user.click(screen.getByRole('button', { name: 'Star Llama 3.3' }))
+    expect(topRows()).toEqual(['Llama 3.3'])
+    // Starring from More models moves it to the top, after the earlier star.
+    await user.click(screen.getByRole('menuitem', { name: /More models/ }))
+    await user.click(
+      within(screen.getByRole('listbox', { name: 'More models' })).getByRole('button', { name: 'Star GPT-OSS 20B' })
+    )
+    expect(topRows()).toEqual(['Llama 3.3', 'GPT-OSS 20B'])
+    expect(screen.getByRole('button', { name: 'Star GPT-OSS 20B' })).toHaveAttribute('aria-pressed', 'true')
+    expect(stored('opm.favoriteModels')).toEqual(['lmstudio/llama-3.3', 'ollama/gpt-oss:20b'])
+
+    await user.click(screen.getByRole('button', { name: 'Star Llama 3.3' }))
+    expect(topRows()).toEqual(['GPT-OSS 20B'])
+    expect(stored('opm.favoriteModels')).toEqual(['ollama/gpt-oss:20b'])
+
+    // Persisted: a fresh mount shows the same favorites.
+    cleanup()
+    render(<Controls />)
+    await user.click(await modelButton())
+    expect(topRows()).toEqual(['GPT-OSS 20B'])
+  })
+
+  it('picking a model records it as recent', async () => {
+    const user = userEvent.setup()
+    render(<Controls />)
+    await openIn('/a')
+    await user.click(await modelButton())
+    await user.click(screen.getByRole('menuitem', { name: /More models/ }))
+    await user.click(screen.getByRole('option', { name: /Devstral/ }))
+    await modelButton('Model: Devstral')
+    expect(stored('opm.recentModels')).toEqual(['ollama/devstral'])
+  })
+})
+
+describe('model menu: descriptions (2)', () => {
+  it('shows provider, context window, vision and reasoning; the current model has the check', async () => {
+    const user = userEvent.setup()
+    localStorage.setItem('opm.favoriteModels', JSON.stringify(MODELS.map((m) => `${m.provider}/${m.id}`)))
+    render(<Controls />)
+    await openIn('/a')
+    await user.click(await modelButton())
+    const rows = within(screen.getByRole('menu', { name: 'Models' })).getAllByRole('menuitemradio')
+    expect(rows.map((r) => r.textContent)).toEqual([
+      'Qwen 3 32Bollama · 64K · vision · reasoning',
+      'Llama 3.3lmstudio · 128K',
+      'GPT-OSS 20Bollama · 128K · reasoning',
+      'Devstralollama · 1M'
+    ])
+    expect(rows.map((r) => r.getAttribute('aria-checked'))).toEqual(['true', 'false', 'false', 'false'])
+    expect(rows[0].querySelector('svg')).not.toBeNull() // the check mark
+    expect(rows[1].querySelector('svg')).toBeNull()
+  })
+})
+
+describe('model menu: effort (3)', () => {
+  it("lists exactly Pi's levels, sets one, reads '<name> · <effort>', and hides for a model with only off", async () => {
+    const user = userEvent.setup()
+    render(<Controls />)
+    await openIn('/a')
+    await user.click(await modelButton('Model: Qwen 3 32B · Medium'))
+    await user.click(screen.getByRole('menuitem', { name: /Effort/ }))
+    const flyout = screen.getByRole('menu', { name: 'Effort' })
+    expect(within(flyout).getAllByRole('menuitemradio').map((o) => o.textContent)).toEqual([
+      'Off',
+      'Low',
+      'Medium',
+      'High'
+    ])
+    expect(within(flyout).getByRole('menuitemradio', { name: 'Medium' })).toHaveAttribute('aria-checked', 'true')
+    await user.click(within(flyout).getByRole('menuitemradio', { name: 'High' }))
+    expect(sent('set_thinking_level').at(-1)).toMatchObject({ level: 'high' })
+    expect(await modelButton('Model: Qwen 3 32B · High')).toBeInTheDocument()
+    expect(screen.queryByRole('menu')).not.toBeInTheDocument()
+
+    await user.click(await modelButton())
+    await user.click(screen.getByRole('menuitem', { name: /More models/ }))
+    await user.click(screen.getByRole('option', { name: /Llama 3.3/ }))
+    expect(await modelButton('Model: Llama 3.3')).toBeInTheDocument()
+    await user.click(await modelButton())
+    expect(screen.queryByRole('menuitem', { name: /Effort/ })).not.toBeInTheDocument()
+  })
+
+  it('names xhigh "Extra high"', async () => {
+    const user = userEvent.setup()
+    state.thinkingLevel = 'xhigh'
+    override = (cmd) =>
+      cmd.type === 'get_available_thinking_levels' ? { ok: true, data: { levels: ['off', 'high', 'xhigh'] } } : undefined
+    render(<Controls />)
+    await openIn('/a')
+    await user.click(await modelButton('Model: Qwen 3 32B · Extra high'))
+    expect(screen.getByRole('menuitem', { name: 'Effort: Extra high' })).toBeInTheDocument()
+  })
+
+  it('a failed set shows an error', async () => {
+    const user = userEvent.setup()
+    override = (cmd) => (cmd.type === 'set_thinking_level' ? { ok: false, error: 'nope' } : undefined)
+    render(<Controls />)
+    await openIn('/a')
+    await user.click(await modelButton())
+    await user.click(screen.getByRole('menuitem', { name: /Effort/ }))
+    await user.click(screen.getByRole('menuitemradio', { name: 'Low' }))
+    expect(await screen.findByRole('alert')).toHaveTextContent("Couldn't set effort to Low: nope")
+  })
+})
+
+describe('model menu: more models (4)', () => {
+  it('search filters by name and provider; picking selects and closes', async () => {
+    const user = userEvent.setup()
+    render(<Controls />)
+    await openIn('/a')
+    await user.click(await modelButton())
+    await user.click(screen.getByRole('menuitem', { name: /More models/ }))
+    const list = screen.getByRole('listbox', { name: 'More models' })
+    // Every model not in the top section, grouped by provider.
+    expect(within(list).getAllByRole('option').map(nameOf)).toEqual(['Llama 3.3', 'GPT-OSS 20B', 'Devstral'])
+    expect(within(list).getByText('lmstudio', { selector: '[role=presentation]' })).toBeInTheDocument()
+    const search = screen.getByRole('combobox', { name: 'Search models' })
+    expect(search).toHaveFocus()
+    await user.type(search, 'lmstudio')
+    expect(within(list).getAllByRole('option').map(nameOf)).toEqual(['Llama 3.3'])
+    await user.clear(search)
+    await user.type(search, 'GPT')
+    expect(within(list).getAllByRole('option').map((o) => o.textContent)).toEqual([
+      'GPT-OSS 20Bollama · 128K · reasoning'
+    ])
+    await user.type(search, 'zzz')
+    expect(within(list).getByText('No matches')).toBeInTheDocument()
+    await user.clear(search)
+    await user.click(screen.getByRole('option', { name: /GPT-OSS/ }))
+    expect(sent('set_model').at(-1)).toMatchObject({ provider: 'ollama', modelId: 'gpt-oss:20b' })
+    expect(await modelButton('Model: GPT-OSS 20B · Medium')).toBeInTheDocument()
+    expect(screen.queryByRole('menu')).not.toBeInTheDocument()
+  })
+
+  it('a starred model that is unavailable is hidden but kept in storage', async () => {
+    const user = userEvent.setup()
+    localStorage.setItem('opm.favoriteModels', JSON.stringify(['gone/x', 'ollama/devstral']))
+    render(<Controls />)
+    await openIn('/a')
+    await user.click(await modelButton())
+    expect(topRows()).toEqual(['Devstral'])
+    expect(screen.queryByText(/gone/)).not.toBeInTheDocument()
+    await user.click(screen.getByRole('menuitem', { name: /More models/ }))
+    await user.click(screen.getByRole('button', { name: 'Star Llama 3.3' }))
+    expect(stored('opm.favoriteModels')).toEqual(['gone/x', 'ollama/devstral', 'lmstudio/llama-3.3'])
+  })
+})
+
+describe('model menu: keyboard (5)', () => {
+  it('arrows, Enter, Right/Left for flyouts, Esc closes and returns focus; stars reachable', async () => {
+    const user = userEvent.setup()
+    localStorage.setItem('opm.recentModels', JSON.stringify(['lmstudio/llama-3.3']))
+    render(<Controls />)
+    await openIn('/a')
+    const button = await modelButton('Model: Qwen 3 32B · Medium')
+    button.focus()
+
+    // ArrowDown opens with focus on the current model; Esc closes and returns focus.
+    await user.keyboard('{ArrowDown}')
+    expect(button).toHaveAttribute('aria-expanded', 'true')
+    expect(screen.getByRole('menuitemradio', { name: /Qwen 3 32B/ })).toHaveFocus()
+    await user.keyboard('{Escape}')
+    expect(screen.queryByRole('menu')).not.toBeInTheDocument()
+    expect(button).toHaveFocus()
+
+    // Rows: Qwen, Llama, Effort, More models. Right on Effort opens its flyout on the current level.
+    await user.keyboard('{Enter}')
+    await user.keyboard('{ArrowDown}{ArrowDown}')
+    expect(screen.getByRole('menuitem', { name: /Effort/ })).toHaveFocus()
+    await user.keyboard('{ArrowRight}')
+    expect(screen.getByRole('menuitemradio', { name: 'Medium' })).toHaveFocus()
+    await user.keyboard('{ArrowLeft}')
+    expect(screen.queryByRole('menu', { name: 'Effort' })).not.toBeInTheDocument()
+    expect(screen.getByRole('menuitem', { name: /Effort/ })).toHaveFocus()
+    await user.keyboard('{ArrowRight}{ArrowDown}{Enter}')
+    expect(sent('set_thinking_level').at(-1)).toMatchObject({ level: 'high' })
+    expect(await modelButton('Model: Qwen 3 32B · High')).toHaveFocus()
+
+    // More models: Right opens it with focus in the search box; Left goes back; arrows and Enter pick.
+    await user.keyboard('{ArrowDown}{End}')
+    expect(screen.getByRole('menuitem', { name: /More models/ })).toHaveFocus()
+    await user.keyboard('{ArrowRight}')
+    expect(screen.getByRole('combobox', { name: 'Search models' })).toHaveFocus()
+    await user.keyboard('{ArrowLeft}')
+    expect(screen.getByRole('menuitem', { name: /More models/ })).toHaveFocus()
+    await user.keyboard('{ArrowRight}{ArrowDown}{Enter}') // GPT-OSS -> Devstral
+    expect(sent('set_model').at(-1)).toMatchObject({ modelId: 'devstral' })
+    expect(await modelButton('Model: Devstral')).toHaveFocus()
+
+    // Star buttons: Tab from a row reaches its star; Space presses it.
+    await user.keyboard('{ArrowDown}')
+    expect(screen.getByRole('menuitemradio', { name: /Devstral/ })).toHaveFocus()
+    await user.tab()
+    const star = screen.getByRole('button', { name: 'Star Devstral' })
+    expect(star).toHaveFocus()
+    expect(star).toHaveAttribute('aria-pressed', 'false')
+    await user.keyboard(' ')
+    expect(star).toHaveAttribute('aria-pressed', 'true')
+    expect(stored('opm.favoriteModels')).toEqual(['ollama/devstral'])
+    await user.keyboard('{Escape}')
+    expect(await modelButton('Model: Devstral')).toHaveFocus()
+  })
+
+  it('Esc is preventDefault-ed so it does not also stop a run', async () => {
+    const user = userEvent.setup()
+    render(<Controls />)
+    await openIn('/a')
+    await user.click(await modelButton())
+    const notPrevented = fireEvent.keyDown(screen.getByRole('menuitemradio', { name: /Qwen/ }), { key: 'Escape' })
+    expect(notPrevented).toBe(false)
+    expect(screen.queryByRole('menu')).not.toBeInTheDocument()
+  })
+
+  it('a click outside closes the menu', async () => {
+    const user = userEvent.setup()
+    render(<Controls />)
+    await openIn('/a')
+    await user.click(await modelButton())
+    await user.click(document.body)
+    expect(screen.queryByRole('menu')).not.toBeInTheDocument()
+  })
+})
+
+describe('model menu: state and errors', () => {
+  it('while Pi is running only the effort can change; once Pi exits the button is disabled', async () => {
+    const user = userEvent.setup()
+    localStorage.setItem('opm.recentModels', JSON.stringify(['lmstudio/llama-3.3']))
+    render(<Controls />)
+    await openIn('/a')
+    const button = await modelButton()
+    const setStatus = (status: 'running' | 'exited'): void =>
+      act(() => {
+        const key = usePiStore.getState().activeKey as string
+        usePiStore.setState((s) => ({ sessions: { ...s.sessions, [key]: { ...s.sessions[key], status } } }))
+      })
+    setStatus('running')
+    expect(button).toBeEnabled()
+    await user.click(button)
+
+    const llama = screen.getByRole('menuitemradio', { name: /Llama 3.3/ })
+    expect(llama).toHaveAttribute('aria-disabled', 'true')
+    expect(llama).toHaveAttribute('title', "Can't change the model while Pi is working")
+    await user.click(llama)
+    expect(sent('set_model')).toHaveLength(0)
+    const more = screen.getByRole('menuitem', { name: 'More models' })
+    expect(more).toHaveAttribute('aria-disabled', 'true')
+    await user.click(more)
+    expect(screen.queryByRole('combobox', { name: 'Search models' })).not.toBeInTheDocument()
+    await user.keyboard('{End}{ArrowRight}{Enter}')
+    expect(screen.queryByRole('combobox', { name: 'Search models' })).not.toBeInTheDocument()
+
+    const effort = screen.getByRole('menuitem', { name: /Effort/ })
+    expect(effort).not.toHaveAttribute('aria-disabled')
+    await user.click(effort)
+    await user.click(screen.getByRole('menuitemradio', { name: 'High' }))
+    expect(sent('set_thinking_level').at(-1)).toMatchObject({ level: 'high' })
+    expect(await modelButton('Model: Qwen 3 32B · High')).toBeInTheDocument()
+
+    setStatus('exited')
+    expect(button).toBeDisabled()
+    expect(button).toHaveAttribute('title', 'Pi has exited')
+  })
+
+  it('a run that starts closes an open More models flyout', async () => {
+    const user = userEvent.setup()
+    render(<Controls />)
+    await openIn('/a')
+    await user.click(await modelButton())
+    await user.click(screen.getByRole('menuitem', { name: 'More models' }))
+    expect(screen.getByRole('combobox', { name: 'Search models' })).toBeInTheDocument()
+    act(() => {
+      const key = usePiStore.getState().activeKey as string
+      usePiStore.setState((s) => ({ sessions: { ...s.sessions, [key]: { ...s.sessions[key], status: 'running' } } }))
+    })
+    expect(screen.queryByRole('combobox', { name: 'Search models' })).not.toBeInTheDocument()
+    expect(screen.getByRole('menu', { name: 'Models' })).toBeInTheDocument()
+  })
+
+  it('starring the highlighted last model in More models keeps the highlight on a row', async () => {
+    const user = userEvent.setup()
+    localStorage.setItem('opm.favoriteModels', JSON.stringify(['ollama/qwen3:32b']))
+    render(<Controls />)
+    await openIn('/a')
+    await user.click(await modelButton())
+    await user.click(screen.getByRole('menuitem', { name: 'More models' }))
+    await user.keyboard('{ArrowDown}{ArrowDown}') // Llama -> GPT-OSS -> Devstral
+    expect(screen.getByRole('combobox', { name: 'Search models' })).toHaveAttribute(
+      'aria-activedescendant',
+      screen.getByRole('option', { name: /Devstral/ }).id
+    )
+    await user.click(screen.getByRole('button', { name: 'Star Devstral' }))
+    const gpt = screen.getByRole('option', { name: /GPT-OSS/ })
+    expect(gpt).toHaveAttribute('data-active', 'true')
+    expect(screen.getByRole('combobox', { name: 'Search models' })).toHaveAttribute('aria-activedescendant', gpt.id)
+  })
+
+  it('a failed set_model shows an error and keeps the active model', async () => {
+    const user = userEvent.setup()
+    render(<Controls />)
+    await openIn('/a')
+    override = (cmd) => (cmd.type === 'set_model' ? { ok: false, error: 'model not found' } : undefined)
+    await user.click(await modelButton())
+    await user.click(screen.getByRole('menuitem', { name: /More models/ }))
+    await user.click(screen.getByRole('option', { name: /Llama 3.3/ }))
+    expect(await screen.findByRole('alert')).toHaveTextContent("Couldn't switch to Llama 3.3: model not found")
+    expect(await modelButton('Model: Qwen 3 32B · Medium')).toBeInTheDocument()
+  })
+
+  it('an empty or failed model list shows an error', async () => {
+    override = (cmd) => (cmd.type === 'get_available_models' ? { ok: true, data: { models: [] } } : undefined)
+    render(<Controls />)
+    await openIn('/a')
+    expect(await screen.findByRole('alert')).toHaveTextContent('No models available')
+    cleanup()
+    override = (cmd) => (cmd.type === 'get_available_models' ? { ok: false, error: 'Pi is busy' } : undefined)
+    render(<Controls />)
+    await openIn('/b')
+    expect(await screen.findByRole('alert')).toHaveTextContent("Couldn't list models: Pi is busy")
+  })
+
+  it('applies the remembered model to new sessions only, and silently skips one that is gone', async () => {
+    const user = userEvent.setup()
+    render(<Controls />)
+    await act(() => usePiStore.getState().openSession({ cwd: '/r', sessionFile: '/r/s.jsonl' }))
+    await modelButton('Model: Qwen 3 32B · Medium')
+    await user.click(await modelButton())
+    await user.click(screen.getByRole('menuitem', { name: /More models/ }))
+    await user.click(screen.getByRole('option', { name: /Llama 3.3/ }))
+    await modelButton('Model: Llama 3.3')
+    expect(sent('set_model')).toHaveLength(1)
+
+    state.model = MODELS[0] // the next Pi starts on its default
+    await openIn('/b')
+    expect(await modelButton('Model: Llama 3.3')).toBeInTheDocument()
+    expect(sent('set_model')).toHaveLength(2)
+
+    // Re-activating a session doesn't apply it again.
+    const b = usePiStore.getState().activeKey as string
+    state.model = MODELS[0]
+    act(() => usePiStore.getState().setActive('k1'))
+    act(() => usePiStore.getState().setActive(b))
+    await modelButton()
+    await new Promise((r) => setTimeout(r, 50))
+    expect(sent('set_model')).toHaveLength(2)
+
+    localStorage.setItem('opm.lastModel', JSON.stringify({ provider: 'gone', id: 'x', name: 'Gone' }))
+    await openIn('/c')
+    expect(await modelButton('Model: Qwen 3 32B · Medium')).toBeInTheDocument()
+    expect(sent('set_model')).toHaveLength(2)
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+  })
+})
+
 describe('stored values', () => {
   it('ignores malformed values in localStorage', async () => {
     localStorage.setItem('opm.lastModel', JSON.stringify({ name: {} }))
     localStorage.setItem('opm.recentFolders', JSON.stringify([1, '/ok', { x: 1 }, '/ok', '']))
+    localStorage.setItem('opm.favoriteModels', '{not json')
+    localStorage.setItem('opm.recentModels', JSON.stringify([3, null, 'ollama/devstral']))
     const user = userEvent.setup()
     render(<Controls />)
     expect(screen.getByRole('button', { name: 'Model: Model' })).toBeInTheDocument()
     await user.click(screen.getByRole('button', { name: 'Recent folders' }))
     expect(screen.getAllByRole('option').map((o) => o.textContent)).toEqual(['ok/ok', 'Choose another folder…'])
     await openIn('/a')
-    await screen.findByRole('button', { name: 'Model: Qwen 3 32B' })
+    await user.click(await modelButton('Model: Qwen 3 32B · Medium'))
+    expect(topRows()).toEqual(['Qwen 3 32B', 'Devstral'])
     expect(sent('set_model')).toHaveLength(0)
-
-    localStorage.setItem('opm.recentFolders', '{not json')
-    localStorage.setItem('opm.lastModel', '"a string"')
-    cleanup()
-    usePiStore.setState({ activeKey: undefined })
-    render(<Controls />)
-    expect(screen.queryByRole('button', { name: 'Recent folders' })).not.toBeInTheDocument()
   })
 
-  it('a full or disabled localStorage never breaks picking', async () => {
+  it('a full or disabled localStorage never breaks picking or starring', async () => {
     vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => {
       throw new Error('QuotaExceededError')
     })
     const user = userEvent.setup()
     render(<Controls />)
     await openIn('/a')
-    await user.click(await screen.findByRole('button', { name: 'Model: Qwen 3 32B' }))
+    await user.click(await modelButton())
+    await user.click(screen.getByRole('button', { name: 'Star Qwen 3 32B' }))
+    await user.click(screen.getByRole('menuitem', { name: /More models/ }))
     await user.click(screen.getByRole('option', { name: /GPT-OSS/ }))
-    expect(await screen.findByRole('button', { name: 'Model: GPT-OSS 20B' })).toBeInTheDocument()
+    expect(await modelButton('Model: GPT-OSS 20B · Medium')).toBeInTheDocument()
     expect(screen.queryByRole('alert')).not.toBeInTheDocument()
     vi.restoreAllMocks()
   })
 })
 
-describe('model list and remembered model', () => {
-  it('a failed listModels shows an error', async () => {
-    override = (cmd) => (cmd.type === 'get_available_models' ? { ok: false, error: 'Pi is busy' } : undefined)
-    render(<Controls />)
-    await openIn('/a')
-    expect(await screen.findByRole('alert')).toHaveTextContent("Couldn't list models: Pi is busy")
-  })
+describe('menu placement', () => {
+  const rect = (left: number, right: number): DOMRect =>
+    ({ left, right, top: 0, bottom: 0, width: right - left, height: 0, x: left, y: 0, toJSON: () => ({}) }) as DOMRect
 
-  it('resumed sessions and re-activated sessions keep their own model', async () => {
-    localStorage.setItem('opm.lastModel', JSON.stringify({ provider: 'lmstudio', id: 'llama-3.3', name: 'Llama 3.3' }))
-    render(<Controls />)
-    await act(() => usePiStore.getState().openSession({ cwd: '/r', sessionFile: '/r/s.jsonl' }))
-    await screen.findByRole('button', { name: 'Model: Qwen 3 32B' })
-    expect(sent('set_model')).toHaveLength(0)
-
-    await openIn('/n') // new: gets the remembered model once
-    await screen.findByRole('button', { name: 'Model: Llama 3.3' })
-    expect(sent('set_model')).toHaveLength(1)
-    const n = usePiStore.getState().activeKey as string
-    state.model = MODELS[0]
-    act(() => usePiStore.getState().setActive('k1'))
-    act(() => usePiStore.getState().setActive(n))
-    await screen.findByRole('button', { name: /^Model:/ })
-    await new Promise((r) => setTimeout(r, 50))
-    expect(sent('set_model')).toHaveLength(1)
-  })
-})
-
-describe('menu placement on resize', () => {
-  it('re-clamps an open menu when the window shrinks', async () => {
+  it('shifts a menu left so it stays inside a narrow window, and again on resize', async () => {
     const user = userEvent.setup()
     render(<Controls />)
     await openIn('/a')
-    vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockReturnValue({
-      left: 200, right: 420, top: 0, bottom: 0, width: 220, height: 0, x: 200, y: 0, toJSON: () => ({})
-    })
-    await user.click(await screen.findByRole('button', { name: /^Thinking/ }))
-    const pop = screen.getByRole('listbox').parentElement as HTMLElement
+    vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockReturnValue(rect(200, 420))
+    await user.click(await modelButton())
+    const pop = screen.getByRole('menu', { name: 'Models' })
     expect(pop.style.left).toBe('')
     vi.spyOn(window, 'innerWidth', 'get').mockReturnValue(300)
     act(() => {
@@ -457,4 +642,50 @@ describe('menu placement on resize', () => {
     expect(pop).toHaveStyle({ left: '-128px' })
     vi.restoreAllMocks()
   })
+
+  it('opens a flyout to the right, else to the left, else over the menu', async () => {
+    const user = userEvent.setup()
+    render(<Controls />)
+    await openIn('/a')
+    vi.spyOn(window, 'innerWidth', 'get').mockReturnValue(1000)
+    const spy = vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect')
+    const sides = (pos: Record<string, DOMRect>): void => {
+      spy.mockImplementation(function (this: HTMLElement) {
+        return pos[this.dataset.side ?? ''] ?? rect(100, 400)
+      })
+    }
+    sides({ right: rect(400, 600) })
+    await user.click(await modelButton())
+    await user.click(screen.getByRole('menuitem', { name: /Effort/ }))
+    const flyout = screen.getByRole('menu', { name: 'Effort' })
+    expect(flyout).toHaveAttribute('data-side', 'right')
+
+    sides({ right: rect(900, 1100), left: rect(100, 300) })
+    act(() => {
+      window.dispatchEvent(new Event('resize'))
+    })
+    expect(flyout).toHaveAttribute('data-side', 'left')
+
+    sides({ right: rect(300, 1100), left: rect(-200, 100), over: rect(10, 300) })
+    act(() => {
+      window.dispatchEvent(new Event('resize'))
+    })
+    expect(flyout).toHaveAttribute('data-side', 'over')
+    vi.restoreAllMocks()
+  })
 })
+
+describe('model info', () => {
+  it('formats context windows', () => {
+    expect([40960, 65536, 131072, 128000, 32768, 1048576, 2_000_000].map(contextLabel)).toEqual([
+      '40K',
+      '64K',
+      '128K',
+      '128K',
+      '32K',
+      '1M',
+      '2M'
+    ])
+  })
+})
+
