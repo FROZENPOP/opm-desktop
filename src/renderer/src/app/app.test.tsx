@@ -21,9 +21,15 @@ vi.mock('../features/sidebar', () => ({
   }
 }))
 vi.mock('../features/chat', () => ({
-  Conversation: ({ controls }: { controls?: React.ReactNode }) => {
+  Conversation: (props: { controls?: React.ReactNode; dialog?: React.ReactNode; voice?: (insert: (text: string) => void) => React.ReactNode }) => {
     maybeThrow('Conversation')
-    return <div data-testid="conversation">{controls}</div>
+    return (
+      <div data-testid="conversation">
+        {props.controls}
+        {props.dialog}
+        {props.voice?.((text) => (document.body.dataset.inserted = text))}
+      </div>
+    )
   }
 }))
 vi.mock('../features/controls', () => ({
@@ -60,6 +66,20 @@ vi.mock('../features/permissions', () => ({
   ExtensionUiHost: () => {
     maybeThrow('Extension dialogs')
     return <div data-testid="extension-ui-host" />
+  },
+  ExtensionUiCard: () => {
+    maybeThrow('Dialog')
+    return <div data-testid="extension-ui-card" />
+  }
+}))
+vi.mock('../features/voice', () => ({
+  VoiceButton: ({ onTranscript }: { onTranscript: (text: string) => void }) => {
+    maybeThrow('Voice')
+    return (
+      <button type="button" data-testid="voice" onClick={() => onTranscript('spoken words')}>
+        mic
+      </button>
+    )
   }
 }))
 vi.mock('../features/permissions/pending', () => ({ usePendingApprovals: () => ({ k1: 2 }) }))
@@ -257,7 +277,9 @@ describe('feature boundaries in the shell', () => {
     ['Context', 'context'],
     ['Environment', 'environment'],
     ['Activity', 'activity'],
-    ['Extension dialogs', 'extension-ui-host']
+    ['Extension dialogs', 'extension-ui-host'],
+    ['Voice', 'voice'],
+    ['Dialog', 'extension-ui-card']
   ] as const
 
   // Panes in hidden tabs are still mounted, so query hidden elements too.
@@ -271,7 +293,7 @@ describe('feature boundaries in the shell', () => {
     for (const [other, testId] of sections) {
       if (other === name) continue
       // The pickers live inside Conversation, so they go down with it.
-      if (name === 'Conversation' && (other === 'Controls' || other === 'Permission level')) continue
+      if (name === 'Conversation' && ['Controls', 'Permission level', 'Voice', 'Dialog'].includes(other)) continue
       expect(screen.getByTestId(testId)).toBeTruthy()
     }
   })
@@ -465,6 +487,15 @@ describe('right pane', () => {
     expect(screen.getByRole('main').style.visibility).toBe('')
     expect(screen.queryByTestId('shell-topbar')).toBeNull()
     expect(toggle()).toBeTruthy()
+  })
+
+  it("passes VoiceButton through Conversation's voice slot (its transcript goes to insert) and ExtensionUiCard as dialog", () => {
+    render(<App />)
+    const conversation = screen.getByTestId('conversation')
+    expect(conversation.contains(screen.getByTestId('extension-ui-card'))).toBe(true)
+    act(() => void fireEvent.click(screen.getByTestId('voice')))
+    expect(conversation.contains(screen.getByTestId('voice'))).toBe(true)
+    expect(document.body.dataset.inserted).toBe('spoken words')
   })
 
   it('mounts ExtensionUiHost once and the permission picker beside the controls', () => {

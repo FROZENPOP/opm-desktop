@@ -227,28 +227,20 @@ describe('lifecycle against the fake Pi', () => {
     await expect(startPi(weirdDir())).rejects.toThrow(/Pi exited \(code \d+\)\.[\s\S]*no-such-binary-xyz/)
   })
 
-  // ponytail: inline stand-in until chat's 'select:' fake-Pi scenario merges; then spawn test/fake-pi with that prompt.
-  it('an extension select reaches the listener unanswered; respondExtensionUi gets exactly one line back to Pi', async () => {
-    const script = `
-      const out = (r) => process.stdout.write(JSON.stringify(r) + String.fromCharCode(10))
-      out({ type: 'extension_ui_request', id: 'ui_1', method: 'select', title: 'Pick', options: ['A', 'B'] })
-      let buf = ''
-      process.stdin.on('data', (d) => {
-        buf += d
-        const lines = buf.split(String.fromCharCode(10))
-        buf = lines.pop()
-        for (const line of lines) out({ type: 'got', line: JSON.parse(line) })
-      })`
-    const p = (pi = new PiProcess(spawn('node', ['-e', script], { stdio: 'pipe' })))
+  it("a select from the fake Pi reaches the listener unanswered; respondExtensionUi's one line ends the run", async () => {
+    const p = start()
     const events: Record<string, unknown>[] = []
     p.on('event', (e) => events.push(e as Record<string, unknown>))
-    await vi.waitFor(() => expect(events).toEqual([{ type: 'extension_ui_request', id: 'ui_1', method: 'select', title: 'Pick', options: ['A', 'B'] }]))
-    await new Promise((r) => setTimeout(r, 100)) // main must not have answered on its own
-    expect(events).toHaveLength(1)
-    p.respondExtensionUi({ id: 'ui_1', value: 'B' })
-    await vi.waitFor(() => expect(events).toHaveLength(2))
-    await new Promise((r) => setTimeout(r, 100))
-    expect(events.slice(1)).toEqual([{ type: 'got', line: { id: 'ui_1', value: 'B', type: 'extension_ui_response' } }])
+    expect(await p.send({ type: 'prompt', message: 'select: may I?' })).toMatchObject({ ok: true })
+    const isRequest = (e: Record<string, unknown>): boolean => e.type === 'extension_ui_request'
+    await vi.waitFor(() => expect(events.some(isRequest)).toBe(true))
+    const request = events.find(isRequest)!
+    expect(request).toMatchObject({ method: 'select', title: 'Allow bash: rm -rf build?', options: expect.any(Array) })
+    await new Promise((r) => setTimeout(r, 300)) // main must not have answered: the run is still waiting
+    expect(events.some((e) => e.type === 'agent_settled')).toBe(false)
+    p.respondExtensionUi({ id: String(request.id), value: 'Deny' })
+    await vi.waitFor(() => expect(events.some((e) => e.type === 'agent_settled')).toBe(true), { timeout: 5000 })
+    expect(JSON.stringify(events)).toContain('Extension UI answer: value=Deny.')
   })
 
   it('rejects pending requests and reports the stderr tail when the child is killed', async () => {

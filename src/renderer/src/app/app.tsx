@@ -4,7 +4,8 @@ import { connectPi, usePiStore } from '../store'
 import { Sidebar } from '../features/sidebar'
 import { Conversation } from '../features/chat'
 import { Controls } from '../features/controls'
-import { ExtensionUiHost, PermissionPicker } from '../features/permissions'
+import { ExtensionUiCard, ExtensionUiHost, PermissionPicker } from '../features/permissions'
+import { VoiceButton } from '../features/voice'
 import { handleShellKey } from './shortcuts'
 import { FeatureBoundary } from './feature-boundary'
 import { RightPane } from './right-pane'
@@ -204,6 +205,16 @@ export function App(): React.JSX.Element {
                     <PermissionPicker />
                   </FeatureBoundary>
                 </>
+              }
+              voice={(insert) => (
+                <FeatureBoundary name="Voice" resetKey={activeKey}>
+                  <VoiceButton onTranscript={insert} />
+                </FeatureBoundary>
+              )}
+              dialog={
+                <FeatureBoundary name="Dialog" resetKey={activeKey}>
+                  <ExtensionUiCard />
+                </FeatureBoundary>
               }
             />
           </FeatureBoundary>
