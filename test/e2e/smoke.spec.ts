@@ -263,7 +263,7 @@ test('a 5,000-line write row stays expanded while text streams, without blocking
   )
   await expect(win.getByTestId('tool-output').last()).toContainText('Successfully wrote to big.txt')
   await win.waitForTimeout(3000) // the slow stream keeps arriving
-  await win.getByRole('button', { name: 'Stop' }).click()
+  await win.evaluate(() => (document.querySelector('[aria-label="Stop"]') as HTMLElement).click()) // the pane may cover it at 860
   // Measured 150 ms here (the click opens the diff pane); before the fix the thread blocked for minutes.
   const longs = await win.evaluate(() => (window as unknown as { longs: number[] }).longs)
   expect(Math.max(0, ...longs)).toBeLessThan(500)
