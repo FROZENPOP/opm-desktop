@@ -1,0 +1,172 @@
+// @vitest-environment jsdom
+import '@testing-library/jest-dom/vitest'
+import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react'
+import { createTwoFilesPatch } from 'diff'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import type { PiApi } from '../../../../shared/ipc'
+import { emptySession, usePiStore, type SessionState, type ToolRun } from '../../store'
+import { DiffPane } from '.'
+import { collapse, linesFromPatch, toChange } from './diff-model'
+
+const CWD = 'C:\\work\\proj'
+// Like the store's: set or clear the active session's diffTarget.
+const setTarget = (id: string | undefined): void => {
+  const s = usePiStore.getState().sessions.k1
+  usePiStore.setState({ sessions: { k1: { ...s, diffTarget: id } as SessionState } })
+}
+const openDiff = vi.fn((id: string) => setTarget(id))
+const closeDiff = vi.fn(() => setTarget(undefined))
+const readFile = vi.fn<PiApi['readFile']>()
+
+// The store's openDiff/closeDiff/diffTarget come from the chat task; stubbed here so the pane is tested alone.
+function setSession(tools: ToolRun[], diffTarget?: string): void {
+  const s: SessionState & { diffTarget?: string } = {
+    ...emptySession('k1', CWD),
+    tools: Object.fromEntries(tools.map((t) => [t.toolCallId, t])),
+    diffTarget
+  }
+  usePiStore.setState({ sessions: { k1: s }, activeKey: 'k1', openDiff, closeDiff } as never)
+}
+const target = (id: string | undefined): void => act(() => setTarget(id))
+
+const OLD = ['a', 'b', 'c', 'd', 'e', 'f', 'g', 'h', 'i', 'j', 'k', 'l', 'm', 'n'].join('\n') + '\n'
+const NEW = OLD.replace('b\n', 'B\n').replace('k\n', 'K\n')
+// Pi's edit result: details.patch is a unified patch with 4 lines of context (the 8 lines between b and k stay in one hunk).
+const editRun = (id: string, path = 'src/a.ts', patch = createTwoFilesPatch(path, path, OLD, NEW, undefined, undefined, { context: 4 })): ToolRun => ({
+  toolCallId: id,
+  toolName: 'edit',
+  args: { path, edits: [{ oldText: 'b', newText: 'B' }] },
+  result: { content: [{ type: 'text', text: `Successfully replaced 1 block(s) in ${path}.` }], details: { diff: '', patch } },
+  isError: false,
+  state: 'done'
+})
+const writeRun: ToolRun = {
+  toolCallId: 'w1',
+  toolName: 'write',
+  args: { path: 'notes.md', content: 'one\ntwo\n' },
+  result: { content: [{ type: 'text', text: 'ok' }] },
+  state: 'done'
+}
+const failedRun: ToolRun = {
+  toolCallId: 'x1',
+  toolName: 'edit',
+  args: { path: 'src/a.ts', edits: [{ oldText: 'zzz', newText: 'y' }] },
+  result: { content: [{ type: 'text', text: 'Could not find the exact text in src/a.ts.' }] },
+  isError: true,
+  state: 'error'
+}
+
+const rowsOf = (kind: string): HTMLElement[] =>
+  Array.from(document.querySelectorAll<HTMLElement>(`tr[data-kind="${kind}"]`))
+const cells = (tr: HTMLElement): string[] => Array.from(tr.querySelectorAll('td')).map((td) => td.textContent ?? '')
+
+beforeEach(() => {
+  openDiff.mockClear()
+  closeDiff.mockClear()
+  readFile.mockReset()
+  ;(window as unknown as { pi: Partial<PiApi> }).pi = { readFile }
+})
+afterEach(cleanup)
+
+describe('DiffPane', () => {
+  it('renders nothing without a diffTarget', () => {
+    setSession([editRun('e1')])
+    const { container } = render(<DiffPane />)
+    expect(container).toBeEmptyDOMElement()
+  })
+
+  it('shows an edit with added/removed lines and real line numbers', () => {
+    setSession([editRun('e1')], 'e1')
+    render(<DiffPane />)
+    expect(screen.getByTestId('diff-path')).toHaveTextContent('src/a.ts')
+    const [delB, delK] = rowsOf('del')
+    const [addB, addK] = rowsOf('add')
+    expect(cells(delB)).toEqual(['2', '', '-Removed: ', 'b'])
+    expect(cells(addB)).toEqual(['', '2', '+Added: ', 'B'])
+    expect(cells(delK)).toEqual(['11', '', '-Removed: ', 'k'])
+    expect(cells(addK)).toEqual(['', '11', '+Added: ', 'K'])
+    expect(delB.querySelector('[aria-hidden]')).toHaveTextContent('-')
+    expect(addB.querySelector('[aria-hidden]')).toHaveTextContent('+')
+  })
+
+  it('shows a write as all added, and a failed call as its error', () => {
+    setSession([writeRun, failedRun], 'w1')
+    render(<DiffPane />)
+    expect(rowsOf('add').map((r) => cells(r)[1] + cells(r)[3])).toEqual(['1one', '2two'])
+    expect(rowsOf('del')).toHaveLength(0)
+    target('x1')
+    expect(screen.getByRole('alert')).toHaveTextContent('Could not find the exact text')
+    expect(rowsOf('add')).toHaveLength(0)
+  })
+
+  it('collapses context to 3 lines around changes; an expander shows the rest', () => {
+    setSession([editRun('e1')], 'e1')
+    render(<DiffPane />)
+    // a, then 8 unchanged lines c..j between the two changes, then l m n: c d e and h i j shown, f g folded
+    expect(rowsOf('ctx').map((r) => cells(r)[3])).toEqual(['a', 'c', 'd', 'e', 'h', 'i', 'j', 'l', 'm', 'n'])
+    fireEvent.click(screen.getByRole('button', { name: 'Show 2 more lines' }))
+    expect(rowsOf('ctx').map((r) => cells(r)[3])).toEqual(['a', 'c', 'd', 'e', 'f', 'g', 'h', 'i', 'j', 'l', 'm', 'n'])
+    expect(screen.queryByRole('button', { name: /more line/ })).toBeNull()
+  })
+
+  it('File view shows the file from readFile, or its error', async () => {
+    readFile.mockResolvedValueOnce({ text: 'line one\nline two\n' })
+    setSession([editRun('e1', 'notes.txt'), editRun('e2', 'gone.txt')], 'e1')
+    render(<DiffPane />)
+    fireEvent.click(screen.getByRole('button', { name: 'File' }))
+    expect(await screen.findByText('line two')).toBeInTheDocument()
+    expect(readFile).toHaveBeenCalledWith('k1', 'notes.txt')
+    readFile.mockResolvedValueOnce({ error: 'gone.txt does not exist.' })
+    target('e2')
+    expect(await screen.findByRole('alert')).toHaveTextContent('gone.txt does not exist.')
+  })
+
+  it('keeps a tab per opened change; tabs select, close, and Esc closes the pane', () => {
+    setSession([editRun('e1'), editRun('e2'), editRun('e3', 'src/b.ts')], 'e1')
+    render(<DiffPane />)
+    target('e2')
+    target('e3')
+    const tabs = within(screen.getByRole('tablist')).getAllByRole('tab')
+    expect(tabs.map((t) => t.textContent)).toEqual(['a.ts', 'a.ts (2)', 'b.ts'])
+    expect(tabs[0]).toHaveAttribute('title', 'src/a.ts')
+    expect(tabs[2]).toHaveAttribute('aria-selected', 'true')
+    fireEvent.click(tabs[0])
+    expect(openDiff).toHaveBeenCalledWith('e1')
+    target('e3')
+
+    fireEvent.click(screen.getByRole('button', { name: 'Close b.ts' })) // active tab: its neighbour opens
+    expect(openDiff).toHaveBeenLastCalledWith('e2')
+    fireEvent.click(screen.getByRole('button', { name: 'Close a.ts' }))
+    expect(closeDiff).not.toHaveBeenCalled()
+    // e2 is now the only change to a.ts, so it is labelled plain "a.ts"
+    fireEvent.click(screen.getByRole('button', { name: 'Close a.ts' }))
+    expect(closeDiff).toHaveBeenCalledTimes(1)
+    expect(screen.queryByRole('tablist')).toBeNull()
+
+    target('e1')
+    fireEvent.keyDown(screen.getByRole('tabpanel'), { key: 'Escape' })
+    expect(closeDiff).toHaveBeenCalledTimes(2)
+  })
+
+  it('caps a 5,000-line diff at 2,000 rows with "Show all"', () => {
+    const big = Array.from({ length: 5000 }, (_, i) => `line ${i}`).join('\n')
+    setSession([{ ...writeRun, args: { path: 'big.txt', content: big } }], 'w1')
+    render(<DiffPane />)
+    expect(rowsOf('add')).toHaveLength(2000)
+    fireEvent.click(screen.getByRole('button', { name: 'Show all' }))
+    expect(rowsOf('add')).toHaveLength(5000)
+  })
+})
+
+describe('diff model', () => {
+  it('reads hunks and gaps from a patch', () => {
+    const lines = linesFromPatch(createTwoFilesPatch('f', 'f', OLD, NEW, undefined, undefined, { context: 1 }))
+    expect(lines.map((l) => l.kind)).toEqual(['ctx', 'del', 'add', 'ctx', 'gap', 'ctx', 'del', 'add', 'ctx'])
+    expect(collapse(lines, new Set())).toHaveLength(lines.length) // nothing over 3 lines to fold
+  })
+
+  it('falls back to the edit arguments while Pi has not returned a patch', () => {
+    const change = toChange({ toolCallId: 'r', toolName: 'edit', args: { path: 'a', edits: [{ oldText: 'x\ny\n', newText: 'x\nz\n' }] }, state: 'running' })
+    expect('lines' in change && change.lines.map((l) => `${l.kind}:${l.text}`)).toEqual(['ctx:x', 'del:y', 'add:z'])
+  })
+})
