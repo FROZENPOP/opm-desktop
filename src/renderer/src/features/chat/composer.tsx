@@ -17,10 +17,12 @@ const isBusy = (s: SessionState | undefined): boolean =>
 export function Composer({
   session,
   controls,
-  voice
+  voice,
+  dialog
 }: {
   session?: SessionState
   controls: ReactNode
+  dialog?: ReactNode
   voice?: (insert: (text: string) => void) => ReactNode
 }): React.JSX.Element {
   const { prompt, steer, followUp, abort, removeQueued } = usePiStore.getState()
@@ -93,6 +95,7 @@ export function Composer({
             ))}
           </ul>
         )}
+        {dialog}
         <div className={styles.box}>
           <textarea
             ref={setInput}

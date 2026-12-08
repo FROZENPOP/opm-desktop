@@ -6,9 +6,12 @@ import styles from './conversation.module.css'
 
 export function Conversation({
   controls,
-  voice
+  voice,
+  dialog
 }: {
   controls: ReactNode
+  /** The active session's extension dialog (an approval card), shown directly above the composer box. */
+  dialog?: ReactNode
   /** Rendered in the composer's tool row; `insert` puts text at the caret (with a space if needed) and focuses the box. */
   voice?: (insert: (text: string) => void) => ReactNode
 }): React.JSX.Element {
@@ -46,7 +49,7 @@ export function Conversation({
           {globalError}
         </pre>
       )}
-      <Composer session={session} controls={controls} voice={voice} />
+      <Composer session={session} controls={controls} voice={voice} dialog={dialog} />
     </div>
   )
 }

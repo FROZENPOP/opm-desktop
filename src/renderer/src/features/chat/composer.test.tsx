@@ -24,6 +24,7 @@ beforeEach(() => {
   render(
     <Conversation
       controls={<span>controls</span>}
+      dialog={<section aria-label="Approval">card</section>}
       voice={(i) => {
         insert = i
         return (
@@ -37,6 +38,13 @@ beforeEach(() => {
   show()
 })
 afterEach(cleanup)
+
+describe('dialog slot', () => {
+  it('renders the dialog directly above the composer box', () => {
+    const card = screen.getByRole('region', { name: 'Approval' })
+    expect(card.nextElementSibling).toContainElement(box())
+  })
+})
 
 describe('voice slot', () => {
   it('7. renders in the tool row; insert puts text at the caret, spaced, and focuses the box', async () => {
