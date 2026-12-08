@@ -1,0 +1,137 @@
+import { useEffect, useId, useRef, useState, type KeyboardEvent } from 'react'
+import { respondExtensionUi, type ExtensionUiResponse } from './api'
+import { usePending, type DialogRequest } from './pending'
+import styles from './dialog-card.module.css'
+
+/** Pi's approval select from opm-permissions: Allow once / Allow <tool> for this session / Deny. */
+const isApproval = (d: DialogRequest): boolean =>
+  d.method === 'select' &&
+  d.options.length === 3 &&
+  d.options[0] === 'Allow once' &&
+  /^Allow .+ for this session$/.test(d.options[1]) &&
+  d.options[2] === 'Deny'
+
+const STYLE_BY_INDEX = ['primary', 'secondary', 'danger'] as const
+
+/** One extension dialog (select, confirm, input, editor). Esc or Cancel answers `cancelled: true`. */
+export function DialogCard({ sessionKey, dialog }: { sessionKey: string; dialog: DialogRequest }): React.JSX.Element {
+  const remove = usePending((s) => s.remove)
+  const [text, setText] = useState(
+    dialog.method === 'editor' ? (dialog.prefill ?? '') : ''
+  )
+  const [error, setError] = useState<string>()
+  const card = useRef<HTMLDivElement>(null)
+  const titleId = useId()
+  const approval = isApproval(dialog)
+
+  // Focus moves to the card: its text field, or its first button.
+  useEffect(() => {
+    card.current?.querySelector<HTMLElement>('input, textarea, button')?.focus()
+  }, [])
+
+  const answer = async (body: Omit<ExtensionUiResponse, 'id'>): Promise<void> => {
+    setError(undefined)
+    try {
+      await respondExtensionUi(sessionKey, { id: dialog.id, ...body } as ExtensionUiResponse)
+      remove(sessionKey, dialog.id)
+    } catch (e) {
+      setError(`Couldn't send the answer to Pi: ${e instanceof Error ? e.message : String(e)}`)
+    }
+  }
+  const cancel = (): Promise<void> => answer({ cancelled: true })
+
+  const onKey = (e: KeyboardEvent): void => {
+    if (e.key !== 'Escape') return
+    e.preventDefault()
+    e.stopPropagation() // Esc answers the dialog; it must not also stop the run
+    void cancel()
+  }
+
+  let body: React.ReactNode
+  let actions: React.ReactNode
+  if (dialog.method === 'select') {
+    actions = dialog.options.map((option, i) => (
+      <button
+        key={`${i} ${option}`}
+        type="button"
+        className={styles.button}
+        data-style={approval ? STYLE_BY_INDEX[i] : 'secondary'}
+        onClick={() => void answer({ value: option })}
+      >
+        {approval && i === 1 ? 'Allow for session' : option}
+      </button>
+    ))
+  } else if (dialog.method === 'confirm') {
+    body = dialog.message && <p className={styles.message}>{dialog.message}</p>
+    actions = (
+      <>
+        <button type="button" className={styles.button} data-style="primary" onClick={() => void answer({ confirmed: true })}>
+          Yes
+        </button>
+        <button type="button" className={styles.button} data-style="secondary" onClick={() => void answer({ confirmed: false })}>
+          No
+        </button>
+      </>
+    )
+  } else {
+    const submit = (): Promise<void> => answer({ value: text })
+    body =
+      dialog.method === 'input' ? (
+        <input
+          className={styles.field}
+          aria-labelledby={titleId}
+          placeholder={dialog.placeholder}
+          value={text}
+          onChange={(e) => setText(e.target.value)}
+          onKeyDown={(e) => {
+            if (e.key === 'Enter') {
+              e.preventDefault()
+              void submit()
+            }
+          }}
+        />
+      ) : (
+        <textarea
+          className={styles.field}
+          aria-labelledby={titleId}
+          rows={6}
+          value={text}
+          onChange={(e) => setText(e.target.value)}
+        />
+      )
+    actions = (
+      <button type="button" className={styles.button} data-style="primary" onClick={() => void submit()}>
+        Submit
+      </button>
+    )
+  }
+
+  return (
+    <div
+      ref={card}
+      className={styles.card}
+      role="dialog"
+      aria-labelledby={titleId}
+      data-approval={approval || undefined}
+      onKeyDown={onKey}
+    >
+      <div id={titleId} className={styles.title}>
+        {dialog.title}
+      </div>
+      {body}
+      <div className={styles.actions}>
+        {actions}
+        {!approval && (
+          <button type="button" className={styles.button} data-style="quiet" onClick={() => void cancel()}>
+            Cancel
+          </button>
+        )}
+      </div>
+      {error && (
+        <p role="alert" className={styles.error}>
+          {error}
+        </p>
+      )}
+    </div>
+  )
+}
