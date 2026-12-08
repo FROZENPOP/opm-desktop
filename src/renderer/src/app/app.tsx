@@ -34,6 +34,7 @@ export function App(): React.JSX.Element {
   const [layout, setLayout] = useState(initialSidebar)
   const activeKey = usePiStore((st) => st.activeKey)
   const diffTarget = usePiStore((st) => (st.activeKey ? st.sessions[st.activeKey]?.diffTarget : undefined))
+  const diffRequest = usePiStore((st) => st.diffRequest)
   const toggleRef = useRef<HTMLButtonElement>(null)
   const asideRef = useRef<HTMLElement>(null)
   const paneToggleRef = useRef<HTMLButtonElement>(null)
@@ -53,25 +54,16 @@ export function App(): React.JSX.Element {
     (): void => (paneOpen ? closePane() : setPane((p) => ({ ...p, open: true }))),
     [paneOpen, closePane]
   )
-  // Every openDiff call opens the pane on Changes, also when it repeats the toolCallId already shown (the store
-  // doesn't change then, so the shell wraps the action instead of watching diffTarget).
-  useEffect(() => {
-    const original = usePiStore.getState().openDiff
-    usePiStore.setState({
-      openDiff: (toolCallId) => {
-        original(toolCallId)
-        rememberTab('changes')
-        setPane({ open: true, tab: 'changes' })
-      }
-    })
-    return () => usePiStore.setState({ openDiff: original })
-  }, [])
-  // The diff closing from inside the Changes tab (its last file tab, its Esc) closes the pane, as the diff pane did
-  // on its own before tabs.
-  const [seen, setSeen] = useState({ key: activeKey, target: diffTarget })
-  if (seen.key !== activeKey || seen.target !== diffTarget) {
-    setSeen({ key: activeKey, target: diffTarget })
-    if (seen.key === activeKey && diffTarget === undefined && pane.tab === 'changes') {
+  // Every openDiff call (diffRequest goes up, also for the file already shown) opens the pane on Changes. The diff
+  // closing from inside the Changes tab (its last file tab, its Esc) closes the pane, as the diff pane did on its own
+  // before tabs.
+  const [seen, setSeen] = useState({ key: activeKey, target: diffTarget, request: diffRequest })
+  if (seen.key !== activeKey || seen.target !== diffTarget || seen.request !== diffRequest) {
+    setSeen({ key: activeKey, target: diffTarget, request: diffRequest })
+    if (seen.request !== diffRequest) {
+      rememberTab('changes')
+      setPane({ open: true, tab: 'changes' })
+    } else if (seen.key === activeKey && diffTarget === undefined && pane.tab === 'changes') {
       setPane((p) => ({ ...p, open: false }))
     }
   }
