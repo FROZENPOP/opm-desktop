@@ -213,3 +213,26 @@ export function relativePath(cwd: string, path: string): string {
 }
 
 export const baseName = (path: string): string => path.replace(/\\/g, '/').split('/').pop() || path
+
+/**
+ * True when the session is idle and its latest run (the messages after the last user prompt) has a successful
+ * edit/write that no undo has followed yet: the Changes tab then offers "Undo last run".
+ */
+export function canUndo(session: SessionState): boolean {
+  if (session.status !== 'idle') return false
+  for (let i = session.messages.length - 1; i >= 0; i--) {
+    const m = session.messages[i]
+    if (m.role === 'user') return false
+    if (m.role === 'custom' && m.customType === UNDO_MESSAGE) return false
+    if (m.role !== 'assistant') continue
+    for (const b of m.content) {
+      if (b.type !== 'toolCall' || (b.name !== 'edit' && b.name !== 'write')) continue
+      const run = findRun(session, b.id)
+      if (run?.state === 'done' && !run.isError) return true
+    }
+  }
+  return false
+}
+
+/** customType of the message opm-undo adds to the conversation after an undo. */
+export const UNDO_MESSAGE = 'opm-undo'

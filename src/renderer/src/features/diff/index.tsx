@@ -4,11 +4,12 @@ import { usePiStore, type SessionState } from '../../store'
 import { baseName, changeOf, changePath, findRun, relativePath } from './diff-model'
 import { DiffView } from './diff-view'
 import { FileView } from './file-view'
+import { UndoButton } from './undo-button'
 import styles from './diff-pane.module.css'
 
 type View = 'diff' | 'file'
 
-/** Right pane: the change an edit/write tool call made, and the file as it is now. Hidden while no diff is open. */
+/** Right pane: the change an edit/write tool call made, and the file as it is now. While no diff is open, only "Undo last run" (when there is one). */
 export function DiffPane(): React.JSX.Element | null {
   const session = usePiStore((s) => (s.activeKey ? s.sessions[s.activeKey] : undefined))
   const openDiff = usePiStore((s) => s.openDiff)
@@ -43,7 +44,7 @@ export function DiffPane(): React.JSX.Element | null {
     }
   }, [isOpen])
 
-  if (!session || !target) return null
+  if (!session || !target) return <UndoButton alone />
 
   const run = findRun(session, target)
   const change = run ? changeOf(run) : undefined
@@ -78,6 +79,7 @@ export function DiffPane(): React.JSX.Element | null {
       }}
     >
       <div className={styles.slide}>
+        <UndoButton />
         <div className={styles.tabs} role="tablist" aria-label="Changed files">
           {tabs.map((id, i) => (
             <div key={id} className={styles.tabItem} data-active={id === target} role="presentation">
