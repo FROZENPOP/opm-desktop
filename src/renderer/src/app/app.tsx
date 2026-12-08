@@ -4,6 +4,7 @@ import { Sidebar } from '../features/sidebar'
 import { Conversation } from '../features/chat'
 import { Controls } from '../features/controls'
 import { DiffPane } from '../features/diff'
+import { handleShellKey } from './shortcuts'
 import styles from './app.module.css'
 
 export function App(): React.JSX.Element {
@@ -12,12 +13,7 @@ export function App(): React.JSX.Element {
   useEffect(() => connectPi(), [])
 
   useEffect(() => {
-    const onKey = (e: KeyboardEvent): void => {
-      if (e.ctrlKey && !e.shiftKey && !e.altKey && e.key.toLowerCase() === 'b') {
-        e.preventDefault()
-        setSidebarOpen((o) => !o)
-      }
-    }
+    const onKey = (e: KeyboardEvent): void => handleShellKey(e, () => setSidebarOpen((o) => !o))
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
   }, [])
