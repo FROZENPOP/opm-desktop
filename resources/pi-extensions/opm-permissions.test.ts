@@ -603,6 +603,37 @@ describe('tree scan', () => {
       writeFileSync(join(dir, '.gitignore'), 'node_modules\n!x\n')
       expect(scanTree(dir, [dir], 'grep')).toBe('too-large')
     })
+
+    // Wherever rg or fd may walk back into an ignored folder, the scan must walk it too and find the nested .git.
+    const vendored = (name: string, files: Record<string, string>): string => {
+      const dir = join(root, name)
+      mkdirSync(join(dir, '.git'), { recursive: true })
+      for (const [rel, text] of Object.entries(files)) {
+        mkdirSync(join(dir, rel, '..'), { recursive: true })
+        writeFileSync(join(dir, rel), text)
+      }
+      return dir
+    }
+    const unc = 'gitdir: //host.invalid/share/wt\n'
+    it('a deeper .gitignore with !vendor re-includes sub/vendor: its nested .git is found', async () => {
+      const dir = vendored('neg-deeper', { '.gitignore': 'vendor\n', 'sub/.gitignore': '!vendor\n', 'sub/vendor/lib/.git': unc })
+      for (const tool of ['grep', 'find']) expect(await outcome('read-only', tool, { path: '.', pattern: 'x' }, dir)).toBe('ask')
+      // Without the deeper ! line, sub/vendor is pruned (rg and fd skip it too).
+      const pruned = vendored('neg-deeper-control', { '.gitignore': 'vendor\n', 'sub/vendor/lib/.git': unc })
+      for (const tool of ['grep', 'find']) expect(await outcome('read-only', tool, { path: '.', pattern: 'x' }, pruned)).toBe('run')
+    })
+    for (const file of ['.ignore', '.rgignore', '.fdignore']) {
+      it(`.gitignore vendor beside ${file} !vendor: vendor is walked and its nested .git is found`, async () => {
+        const dir = vendored(`neg-beside${file}`, { '.gitignore': 'vendor\n', [file]: '!vendor\n', 'vendor/lib/.git': unc })
+        for (const tool of ['grep', 'find']) expect(await outcome('read-only', tool, { path: '.', pattern: 'x' }, dir)).toBe('ask')
+      })
+    }
+    it("grep with a glob prunes nothing (rg's --glob overrides ignore files); find and a glob-less grep still prune", async () => {
+      const dir = vendored('glob', { '.gitignore': 'vendor\n', 'vendor/lib/.git': unc })
+      expect(await outcome('read-only', 'grep', { path: '.', pattern: 'x', glob: '*' }, dir)).toBe('ask')
+      expect(await outcome('read-only', 'grep', { path: '.', pattern: 'x' }, dir)).toBe('run')
+      expect(await outcome('read-only', 'find', { path: '.', pattern: '*' }, dir)).toBe('run')
+    })
   })
 
   it('nothing is scanned at full', async () => {
