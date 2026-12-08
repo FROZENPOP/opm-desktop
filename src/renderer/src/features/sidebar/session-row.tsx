@@ -20,13 +20,18 @@ export function SessionRow({ session, active, running, onOpen, onRename, onDelet
   const menuRef = useRef<HTMLDivElement>(null)
   const title = session.name ?? session.firstPrompt ?? 'Untitled session'
 
+  // Focus moves in the commit that changes mode. A focus deferred to the next frame could land after the menu
+  // had reopened, blur it and close it.
+  const refocusRow = useRef(false)
   useEffect(() => {
     if (mode === 'menu') menuRef.current?.querySelector<HTMLElement>('[role=menuitem]')?.focus()
+    else if (mode === 'view' && refocusRow.current) rowRef.current?.focus()
+    refocusRow.current = false
   }, [mode])
 
   const back = (): void => {
+    refocusRow.current = true
     setMode('view')
-    requestAnimationFrame(() => rowRef.current?.focus())
   }
 
   const onRowKey = (e: React.KeyboardEvent): void => {
