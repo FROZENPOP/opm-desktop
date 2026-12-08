@@ -26,6 +26,16 @@ const chipNames = (): string[] => within(chips()).getAllByRole('listitem').map((
 const IMAGE = { type: 'image', data: 'iVBORw0KGgo=', mimeType: 'image/png' }
 
 let insert: (text: string) => void = () => {}
+// jsdom has no object URLs: hand out numbered ones and track which are live.
+const live = new Set<string>()
+let urls = 0
+URL.createObjectURL = (blob: Blob): string => {
+  const url = `blob:${blob.type}#${++urls}`
+  live.add(url)
+  return url
+}
+URL.revokeObjectURL = (url: string): void => void live.delete(url)
+
 beforeEach(() => {
   Object.values(actions).forEach((f) => f.mockClear())
   usePiStore.setState({ ...actions, sessions: {}, activeKey: undefined, error: undefined })
@@ -104,8 +114,9 @@ describe('attachments', () => {
     expect(screen.getByText('Drop files to attach')).toBeInTheDocument()
     fireEvent.drop(box(), { dataTransfer: { files: [text('dropped.txt', 'hi')], types: ['Files'] } })
     await screen.findByText('dropped.txt')
+    await screen.findByRole('img', { name: 'pasted.png' })
     expect(screen.queryByText('Drop files to attach')).toBeNull()
-    expect(chipNames()).toEqual(['dialog.png, 8 B', 'pasted.png, 8 B', 'dropped.txt, 2 B'])
+    expect(chipNames().sort()).toEqual(['dialog.png, 8 B', 'dropped.txt, 2 B', 'pasted.png, 8 B'])
   })
 
   it('2. a paste with plain text pastes the text and attaches nothing', () => {
@@ -117,7 +128,7 @@ describe('attachments', () => {
   it('2. over-size, too many, PDF and binary files are refused with messages naming the file', async () => {
     await userEvent.upload(picker(), [
       ...['1', '2', '3', '4', '5', '6'].map((n) => png(`${n}.png`)),
-      new File([new Uint8Array(10 * 1024 * 1024 + 1)], 'huge.png', { type: 'image/png' }),
+      new File([PNG, new Uint8Array(10 * 1024 * 1024)], 'huge.png', { type: 'image/png' }),
       text('spec.pdf', '%PDF', 'application/pdf'),
       text('tool.exe', new Uint8Array([0x4d, 0x5a, 0, 1]), 'application/octet-stream')
     ])
@@ -127,6 +138,39 @@ describe('attachments', () => {
     expect(alert).toHaveTextContent('spec.pdf is a PDF')
     expect(alert).toHaveTextContent("tool.exe isn't a text file")
     expect(within(chips()).getAllByRole('listitem')).toHaveLength(5)
+  })
+
+  it('2. two overlapping adds of 3 images each keep 5 and refuse the sixth', async () => {
+    const drop = (names: string[]): void =>
+      void fireEvent.drop(box(), { dataTransfer: { files: names.map((n) => png(n)), types: ['Files'] } })
+    drop(['a.png', 'b.png', 'c.png'])
+    drop(['d.png', 'e.png', 'f.png'])
+    expect(await screen.findByRole('alert')).toHaveTextContent("f.png wasn't added: at most 5 images per message.")
+    expect(within(chips()).getAllByRole('listitem')).toHaveLength(5)
+    await userEvent.type(box(), 'go{Enter}')
+    expect(actions.prompt.mock.calls[0][2]).toHaveLength(5)
+  })
+
+  it('1. thumbnails use one object URL per image, kept across renders, revoked on remove, send and unmount', async () => {
+    live.clear()
+    await userEvent.upload(picker(), [png('a.png'), png('b.png'), png('c.png')])
+    await screen.findByRole('img', { name: 'c.png' })
+    const src = (n: string): string | null => screen.getByRole('img', { name: n }).getAttribute('src')
+    const before = src('a.png')
+    expect(live.size).toBe(3)
+    await userEvent.type(box(), 'typing re-renders')
+    expect(src('a.png')).toBe(before)
+    expect(live.size).toBe(3)
+    await userEvent.click(screen.getByRole('button', { name: 'Remove a.png' }))
+    expect(live.has(before ?? '')).toBe(false)
+    expect(live.size).toBe(2)
+    await userEvent.type(box(), '{Enter}')
+    expect(live.size).toBe(0)
+    await userEvent.upload(picker(), png('d.png'))
+    await screen.findByRole('img', { name: 'd.png' })
+    expect(live.size).toBe(1)
+    cleanup()
+    expect(live.size).toBe(0)
   })
 
   it('3. a text file is inlined as a fenced block with its name; invalid UTF-8 is refused', async () => {
@@ -192,10 +236,10 @@ describe('sent messages with attachments', () => {
     const bubble = screen.getByRole('log').querySelector('[data-label="You"]') as HTMLElement
     expect(bubble).toHaveTextContent('check')
     const thumb = within(bubble).getByRole('button', { name: 'View image 1 of 1' })
-    expect(thumb.querySelector('img')).toHaveAttribute('src', 'data:image/png;base64,iVBORw0KGgo=')
+    expect(thumb.querySelector('img')?.getAttribute('src')).toMatch(/^blob:image\/png#/)
     await userEvent.click(thumb)
     const dialog = screen.getByRole('dialog', { name: 'Image 1 of 1' })
-    expect(within(dialog).getByRole('img')).toHaveAttribute('src', 'data:image/png;base64,iVBORw0KGgo=')
+    expect(within(dialog).getByRole('img').getAttribute('src')).toMatch(/^blob:image\/png#/)
     expect(within(dialog).getByRole('button', { name: 'Close image' })).toHaveFocus()
     await userEvent.keyboard('{Escape}')
     expect(screen.queryByRole('dialog')).toBeNull()

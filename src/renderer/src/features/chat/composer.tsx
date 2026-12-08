@@ -1,9 +1,9 @@
-import { useEffect, useState, type ReactNode } from 'react'
+import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { flushSync } from 'react-dom'
 import { ArrowUp, Paperclip, Square, X } from 'lucide-react'
 import { usePiStore, type SessionState } from '../../store'
 import { AttachmentChips } from './attachment-chips'
-import { inlineFiles, readAttachments, toImages, type Attachment } from './attachments'
+import { inlineFiles, limitImages, readAttachments, toImages, type Attachment } from './attachments'
 import { Stats } from './stats'
 import styles from './composer.module.css'
 
@@ -32,6 +32,12 @@ export function Composer({
   const [draft, setDraft] = useState('')
   const [input, setInput] = useState<HTMLTextAreaElement | null>(null)
   const [attachments, setAttachments] = useState<Attachment[]>([])
+  // The latest attachments for async adds; changed only through update(), in event handlers.
+  const current = useRef<Attachment[]>([])
+  const update = (fn: (cur: Attachment[]) => Attachment[]): void => {
+    current.current = fn(current.current)
+    setAttachments(current.current)
+  }
   const [refused, setRefused] = useState<string[]>([])
   const [dragging, setDragging] = useState(false)
   const [sending, setSending] = useState(false)
@@ -58,9 +64,11 @@ export function Composer({
 
   const add = async (files: File[]): Promise<void> => {
     if (disabled || !files.length) return
-    const { added, errors } = await readAttachments(files, attachments)
-    setRefused(errors)
-    if (added.length) setAttachments((cur) => [...cur, ...added])
+    const read = await readAttachments(files)
+    // Count images against the attachments as they are now, not when this read started.
+    const { kept, errors } = limitImages(current.current, read.added)
+    setRefused([...read.errors, ...errors])
+    if (kept.length) update((cur) => [...cur, ...kept])
   }
 
   /** Put texts that never reached Pi (or came back out of its queue) back into the draft, one per line. */
@@ -90,7 +98,7 @@ export function Composer({
     void send(key, message, toImages(sent)).then((ok) => {
       setSending(false)
       if (!ok) return restore([text])
-      setAttachments((cur) => cur.filter((a) => !sent.includes(a)))
+      update((cur) => cur.filter((a) => !sent.includes(a)))
       setRefused([])
     })
   }
@@ -152,7 +160,7 @@ export function Composer({
             <AttachmentChips
               attachments={attachments}
               imagesBlocked={imagesBlocked}
-              onRemove={(id) => setAttachments((cur) => cur.filter((a) => a.id !== id))}
+              onRemove={(id) => update((cur) => cur.filter((a) => a.id !== id))}
             />
           )}
           {(refused.length > 0 || blocked) && (

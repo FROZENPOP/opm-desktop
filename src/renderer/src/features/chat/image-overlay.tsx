@@ -1,7 +1,7 @@
 import { useEffect } from 'react'
 import { createPortal } from 'react-dom'
 import { X } from 'lucide-react'
-import type { ImageContent } from '../../store'
+import { BlobImage } from './blob-image'
 import styles from './transcript.module.css'
 
 /** An image at full size over the window. Esc, the close button or a click outside the image closes it. */
@@ -10,7 +10,7 @@ export function ImageOverlay({
   label,
   onClose
 }: {
-  image: ImageContent
+  image: Blob
   label: string
   onClose: () => void
 }): React.JSX.Element {
@@ -32,7 +32,7 @@ export function ImageOverlay({
       aria-label={label}
       onClick={(e) => e.target === e.currentTarget && onClose()}
     >
-      <img className={styles.overlayImage} src={`data:${image.mimeType};base64,${image.data}`} alt={label} />
+      <BlobImage className={styles.overlayImage} blob={image} alt={label} />
       <button type="button" className={styles.overlayClose} aria-label="Close image" autoFocus onClick={onClose}>
         <X size={16} aria-hidden />
       </button>

@@ -1,5 +1,6 @@
 import { FileText, TriangleAlert, X } from 'lucide-react'
 import { formatSize, type Attachment } from './attachments'
+import { BlobImage } from './blob-image'
 import styles from './composer.module.css'
 
 /** The composer's attachments: image thumbnails and file names, each removable. */
@@ -20,7 +21,7 @@ export function AttachmentChips({
         return (
           <li key={a.id} className={styles.attachment} data-warn={warn || undefined} title={`${a.name}, ${formatSize(a.size)}`}>
             {a.kind === 'image' ? (
-              <img className={styles.thumb} src={`data:${a.mimeType};base64,${a.data}`} alt={a.name} />
+              <BlobImage className={styles.thumb} blob={a.file} alt={a.name} />
             ) : (
               <>
                 <FileText size={14} aria-hidden className={styles.fileIcon} />
