@@ -1,6 +1,6 @@
 import { mkdirSync, mkdtempSync, readdirSync, rmdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join, parse } from 'node:path'
+import { basename, join, parse } from 'node:path'
 import { afterAll, afterEach, describe, expect, it, vi, type Mock } from 'vitest'
 import type { ExtensionAPI, ToolCallEvent, ToolCallEventResult } from '@earendil-works/pi-coding-agent'
 import opmPermissions, { ALLOW_ONCE, DENY, allowForSession, isInside, resolveToolPath } from './opm-permissions'
@@ -160,6 +160,23 @@ describe('.pi paths count as outside cwd', () => {
       })
     }
   }
+  it('the literal path counts too: a planted .pi or .git junction to a plain folder is still outside', async () => {
+    const dir = join(cwd, 'planted')
+    mkdirSync(join(dir, 'foo'), { recursive: true })
+    symlinkSync(join(dir, 'foo'), join(dir, '.pi'), 'junction')
+    symlinkSync(join(dir, 'foo'), join(dir, '.GIT'), 'junction')
+    try {
+      for (const tool of ['edit', 'write']) {
+        expect(await outcome('auto-edit', tool, { path: 'planted/.pi/settings.json', content: '' })).toBe('ask')
+        expect(await outcome('auto-edit', tool, { path: 'planted/.GIT/config', content: '' })).toBe('ask')
+        expect(await outcome('auto-edit', tool, { path: 'planted/foo/settings.json', content: '' })).toBe('run')
+      }
+    } finally {
+      rmdirSync(join(dir, '.pi'))
+      rmdirSync(join(dir, '.GIT'))
+    }
+  })
+
   it('"Allow write for this session" never covers .pi paths', async () => {
     const ext = load(async (_t, options) => options[1])
     await ext.setLevel('auto-edit')
@@ -210,19 +227,28 @@ describe('network paths are treated like the web tools', () => {
 
   // Links to a share: a junction (Node can neither stat nor read it) and a directory symlink (needs Developer
   // Mode or admin rights). Creating them, and the checks, never contact the share.
+  // They live in their own folders under cwd, so `ls` of cwd itself stays local.
   const share = String.raw`\\host.invalid\share`
-  const links: string[] = []
-  for (const type of ['junction', 'dir'] as const) {
-    const name = `share-${type}`
+  mkdirSync(join(cwd, 'links'))
+  mkdirSync(join(cwd, 'quotes'))
+  mkdirSync(join(cwd, 'only-links'))
+  const tryLink = (path: string, type: 'junction' | 'dir'): boolean => {
     try {
-      symlinkSync(share, join(cwd, name), type)
+      symlinkSync(share, path, type)
     } catch {
-      continue
+      return false
     }
-    if (readdirSync(cwd).includes(name)) links.push(name)
+    return readdirSync(join(path, '..')).includes(basename(path))
   }
+  const links = (['junction', 'dir'] as const).filter((type) => tryLink(join(cwd, 'links', `share-${type}`), type)).map((type) => `links/share-${type}`)
+  // Pi's read opens `foo’` (curly apostrophe) when asked for a missing `foo'`.
+  const curly = tryLink(join(cwd, 'quotes', 'foo’'), 'junction')
+  writeFileSync(join(cwd, 'only-links', 'plain.txt'), '')
+  const listed = tryLink(join(cwd, 'only-links', 'share'), 'junction')
   afterAll(() => {
-    for (const name of links) rmdirSync(join(cwd, name))
+    // rmdir removes a link itself; rm -r can't remove a junction to a share.
+    const made = [...links, ...(curly ? ['quotes/foo’'] : []), ...(listed ? ['only-links/share'] : [])]
+    for (const p of made) rmdirSync(join(cwd, p))
   })
   it.skipIf(links.length === 0)('a junction or link inside cwd that points to a share is treated the same (skipped when this machine cannot create one)', async () => {
     for (const name of links) {
@@ -233,6 +259,18 @@ describe('network paths are treated like the web tools', () => {
       }
       expect(await outcome('auto-edit', 'write', { path: `${name}/x`, content: '' })).toBe('ask')
     }
+  })
+  it.skipIf(!curly)("read checks every path variant Pi's read tries: foo'/x opens foo’/x through a junction to a share", async () => {
+    expect(await outcome('read-only', 'read', { path: "quotes/foo'/x" })).toBe('ask')
+    expect(await outcome('read-only', 'read', { path: 'quotes/bar/x' })).toBe('run')
+  })
+  it.skipIf(!listed)('ls of a folder whose direct entry links to a share asks; the folder above it does not', async () => {
+    expect(await outcome('read-only', 'ls', { path: 'only-links' })).toBe('ask')
+    expect(await outcome('auto-edit', 'ls', { path: 'only-links' })).toBe('ask')
+    expect(await outcome('full', 'ls', { path: 'only-links' })).toBe('run')
+    expect(await outcome('read-only', 'ls', {})).toBe('run')
+    expect(await outcome('read-only', 'grep', { path: 'only-links', pattern: 'x' })).toBe('run') // rg doesn't follow links
+    expect(await outcome('read-only', 'read', { path: 'only-links/plain.txt' })).toBe('run')
   })
   it('a missing path under a regular file is local, not an error', async () => {
     expect(await outcome('read-only', 'read', { path: 'wt/.git/x' })).toBe('run')

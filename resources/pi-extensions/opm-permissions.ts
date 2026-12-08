@@ -1,6 +1,6 @@
 // Permission levels for OPM Desktop: a gate on Pi's tool calls that asks through extension UI dialogs.
 // A gate, not a sandbox. Contract: ARCHITECTURE.md, "Bundled Pi extensions". Imports only types and Node built-ins.
-import { lstatSync, readlinkSync, realpathSync, type Stats } from 'node:fs'
+import { lstatSync, readdirSync, readlinkSync, realpathSync, type Dirent, type Stats } from 'node:fs'
 import { homedir } from 'node:os'
 import { basename, dirname, isAbsolute, join, parse, relative, resolve, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -119,7 +119,35 @@ function isProtectedName(segment: string): boolean {
  * config and hooks there can run commands later, and Pi loads `.pi` extensions and settings as code on its next start.
  */
 function isProtectedPath(path: string): boolean {
-  return realish(path).split(/[\\/]/).some(isProtectedName)
+  // The literal path too: a planted `.pi` junction to a plain folder still names `.pi`.
+  return [path, realish(path)].some((p) => p.split(/[\\/]/).some(isProtectedName))
+}
+
+/**
+ * The paths Pi's `read` tries, in its order (resolveReadPath in Pi's tools/path-utils.js): as given, a narrow
+ * no-break space before AM/PM, NFD, curly apostrophe, NFD plus curly apostrophe. Pi opens the first that exists.
+ */
+function readVariants(p: string): string[] {
+  const curly = (s: string): string => s.replace(/'/g, '’')
+  const nfd = p.normalize('NFD')
+  return [...new Set([p, p.replace(/ (AM|PM)\./gi, ' $1.'), nfd, curly(p), curly(nfd)])]
+}
+
+/** True when `dir` has a direct entry that links to a network path: Pi's `ls` stats every entry. readdir + lstat/readlink only. */
+function listsNetworkLink(dir: string): boolean {
+  let entries: Dirent[]
+  try {
+    entries = readdirSync(dir, { withFileTypes: true })
+  } catch {
+    return false // not a folder, or missing: ls fails without touching anything
+  }
+  return entries.some((e) => e.isSymbolicLink() && isNetwork(join(dir, e.name)))
+}
+
+/** True when a read tool on `path` (already absolute) would touch a network path, the way Pi's tool resolves and walks it. */
+export function touchesNetwork(tool: string, path: string): boolean {
+  if (tool === 'read') return readVariants(path).some(isNetwork)
+  return isNetwork(path) || (tool === 'ls' && listsNetworkLink(path))
 }
 
 /** True when `path` (already absolute) is the real cwd or inside it, compared on real paths. Network, `.git` and `.pi` paths count as outside. */
@@ -135,7 +163,7 @@ type Decision = 'run' | 'ask' | 'block'
 export function decide(level: Level, tool: string, path: string | undefined, cwd: string): Decision {
   if (level === 'full') return 'run'
   // A network path is treated like the web tools: asked below full, read-only included.
-  if (READ_PATH_TOOLS.has(tool) && path !== undefined && isNetwork(path)) return 'ask'
+  if (READ_PATH_TOOLS.has(tool) && path !== undefined && touchesNetwork(tool, path)) return 'ask'
   if (READ_TOOLS.has(tool)) return 'run'
   if (WEB_TOOLS.has(tool)) return 'ask'
   if (level === 'read-only') return 'block'
@@ -183,7 +211,9 @@ export default function opmPermissions(pi: ExtensionAPI): void {
       return { block: true, reason: `The ${tool} call was blocked: it needs the user's approval, and this Pi has no way to ask.` }
     }
     // "Allow <tool> for this session" never covers network, .git or .pi paths: those ask every time.
-    const special = path !== undefined && (isNetwork(path) || isProtectedPath(path))
+    const special =
+      path !== undefined &&
+      (READ_PATH_TOOLS.has(tool) ? touchesNetwork(tool, path) : isNetwork(path) || isProtectedPath(path))
     if (allowed.has(tool) && !special) return undefined
     const forSession = allowForSession(tool)
     const choice = await ctx.ui.select(`Allow ${tool}: ${summary(input, path)}`, [ALLOW_ONCE, forSession, DENY])
