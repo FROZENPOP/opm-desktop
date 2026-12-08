@@ -76,6 +76,7 @@ const call = (channel: string, ...args: unknown[]): unknown => h.handlers.get(ch
 beforeEach(() => {
   vi.clearAllMocks()
   vi.unstubAllEnvs()
+  vi.stubEnv('OPM_HEADLESS', '') // the gate runs with OPM_HEADLESS=1; tests set it themselves
   h.quitting = false
   h.focused = true
   h.shown = []
