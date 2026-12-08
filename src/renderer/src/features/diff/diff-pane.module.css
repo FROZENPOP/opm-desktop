@@ -1,0 +1,227 @@
+/* The pane keeps its width from the first frame; only its contents slide, clipped by the pane (overflow: clip is
+   not a scroll container), so nothing during the slide can overflow or scroll the shell. */
+.pane {
+  flex: 0 0 var(--diff-width);
+  width: var(--diff-width);
+  min-width: 0;
+  display: flex;
+  background: var(--bg);
+  border-left: 1px solid var(--border);
+  overflow: clip;
+}
+
+.slide {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  animation: slide-in var(--ease);
+}
+
+@keyframes slide-in {
+  from {
+    transform: translateX(100%);
+  }
+  to {
+    transform: none;
+  }
+}
+
+.tabs {
+  display: flex;
+  overflow-x: auto;
+  border-bottom: 1px solid var(--border);
+  background: var(--bg-sidebar);
+  flex: 0 0 auto;
+}
+
+.tab,
+.tabClose,
+.iconButton,
+.views button,
+.more {
+  background: none;
+  border: 0;
+  border-radius: 0;
+}
+
+/* Inside overflow containers the ring would be clipped: draw it inward. */
+.tab:focus-visible,
+.tabClose:focus-visible,
+.views button:focus-visible {
+  outline-offset: -2px;
+}
+
+.tabClose {
+  display: inline-flex;
+  padding: var(--space-1);
+  margin-right: var(--space-1);
+  color: inherit;
+}
+
+.tabItem {
+  display: flex;
+  align-items: center;
+  border-right: 1px solid var(--border);
+  color: var(--text-muted);
+}
+
+.tabItem[data-active='true'] {
+  background: var(--bg);
+  color: var(--text);
+}
+
+.tab {
+  max-width: 180px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  padding: var(--space-2) var(--space-1) var(--space-2) var(--space-3);
+}
+
+.header {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  padding: var(--space-2) var(--space-3);
+  border-bottom: 1px solid var(--border);
+  flex: 0 0 auto;
+}
+
+.path {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-family: var(--font-mono);
+}
+
+.views {
+  display: flex;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  overflow: hidden;
+}
+
+.views button {
+  padding: 2px var(--space-2);
+  color: var(--text-muted);
+}
+
+.views button[aria-pressed='true'] {
+  background: var(--bg-raised);
+  color: var(--text);
+}
+
+.iconButton {
+  display: inline-flex;
+  padding: var(--space-1);
+  border-radius: 4px;
+  color: var(--text-muted);
+}
+
+.iconButton:hover,
+.tabClose:hover,
+.tab:hover {
+  color: var(--text);
+}
+
+.body {
+  flex: 1 1 auto;
+  overflow: auto;
+}
+
+.message {
+  padding: var(--space-4);
+  color: var(--text-muted);
+  white-space: pre-wrap;
+}
+
+.error {
+  padding: var(--space-4);
+  color: var(--danger);
+  white-space: pre-wrap;
+  font-family: var(--font-mono);
+}
+
+.code {
+  border-collapse: collapse;
+  font-family: var(--font-mono);
+  font-size: 13px;
+  line-height: 1.5;
+  min-width: 100%;
+}
+
+.code td {
+  padding: 0 var(--space-2);
+  vertical-align: top;
+}
+
+.num {
+  width: 1%;
+  text-align: right;
+  color: var(--text-muted);
+  user-select: none;
+  white-space: nowrap;
+}
+
+.sign {
+  width: 1%;
+  user-select: none;
+  color: var(--text-muted);
+}
+
+.text {
+  white-space: pre;
+}
+
+.add {
+  background: var(--add);
+}
+
+.del {
+  background: var(--del);
+}
+
+.add .num,
+.del .num,
+.add .sign,
+.del .sign {
+  color: var(--text);
+}
+
+.gap td,
+.fold td {
+  background: var(--bg-sidebar);
+  color: var(--text-muted);
+}
+
+.more {
+  color: var(--accent);
+  padding: 2px 0;
+}
+
+.more:hover {
+  text-decoration: underline;
+}
+
+.cap {
+  padding: var(--space-3);
+  color: var(--text-muted);
+}
+
+.srOnly {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  white-space: nowrap;
+}
+
+@media (prefers-color-scheme: dark) {
+  .code span[style] {
+    color: var(--shiki-dark) !important;
+  }
+}
