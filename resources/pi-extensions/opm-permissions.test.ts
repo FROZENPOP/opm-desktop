@@ -628,6 +628,18 @@ describe('tree scan', () => {
         for (const tool of ['grep', 'find']) expect(await outcome('read-only', tool, { path: '.', pattern: 'x' }, dir)).toBe('ask')
       })
     }
+    it('a nested repo (sub/.git folder) cuts off the parent .gitignore: sub/vendor is walked; a parent .ignore still prunes', async () => {
+      const dir = vendored('nested-repo', { '.gitignore': 'vendor\n', 'sub/.git/HEAD': '', 'sub/vendor/lib/.git': unc })
+      for (const tool of ['grep', 'find']) expect(await outcome('read-only', tool, { path: '.', pattern: 'x' }, dir)).toBe('ask')
+      const kept = vendored('nested-repo-ignore', { '.ignore': 'vendor\n', 'sub/.git/HEAD': '', 'sub/vendor/lib/.git': unc })
+      for (const tool of ['grep', 'find']) expect(await outcome('read-only', tool, { path: '.', pattern: 'x' }, kept)).toBe('run')
+    })
+    it('a ! line in a parent ignore file (cwd/.ignore !vendor) stops pruning in a search of src', async () => {
+      const dir = vendored('neg-parent', { '.ignore': '!vendor\n', 'src/.gitignore': 'vendor\n', 'src/vendor/lib/.git': unc })
+      for (const tool of ['grep', 'find']) expect(await outcome('read-only', tool, { path: 'src', pattern: 'x' }, dir)).toBe('ask')
+      const control = vendored('neg-parent-control', { 'src/.gitignore': 'vendor\n', 'src/vendor/lib/.git': unc })
+      for (const tool of ['grep', 'find']) expect(await outcome('read-only', tool, { path: 'src', pattern: 'x' }, control)).toBe('run')
+    })
     it("grep with a glob prunes nothing (rg's --glob overrides ignore files); find and a glob-less grep still prune", async () => {
       const dir = vendored('glob', { '.gitignore': 'vendor\n', 'vendor/lib/.git': unc })
       expect(await outcome('read-only', 'grep', { path: '.', pattern: 'x', glob: '*' }, dir)).toBe('ask')

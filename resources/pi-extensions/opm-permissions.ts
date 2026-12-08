@@ -227,6 +227,30 @@ function plainIgnored(text: string): { here: string[]; below: string[] } {
   return found
 }
 
+/** True when the folder holds one of the four ignore files with a `!` line. readdir, then reads only files that exist. */
+function negates(dir: string): boolean {
+  let entries: Dirent[]
+  try {
+    entries = readdirSync(dir, { withFileTypes: true })
+  } catch {
+    return false
+  }
+  return entries.some((e) => {
+    if (!e.isFile() || !PRUNE_FILES.includes(fold(e.name))) return false
+    try {
+      return readFileSync(join(dir, e.name), 'utf8').includes('!')
+    } catch {
+      return false
+    }
+  })
+}
+
+/** True when a parent of `top`, up to the drive root, has an ignore file with a `!` line. */
+function parentNegates(top: string): boolean {
+  for (let d = top, up = dirname(d); up !== d; d = up, up = dirname(d)) if (negates(up)) return true
+  return false
+}
+
 /**
  * rg and fd read every walked folder's `.git` file (following its gitdir and commondir) and ignore files through
  * links, so the whole tree under a grep/find's search folder is scanned: readdir with file types only, never stat,
@@ -246,9 +270,12 @@ export function scanTree(top: string, bases: string[], tool: 'grep' | 'find' = '
     }
     return repoAbove
   }
-  // Each folder carries the plain names ignored at any depth below it (null: prune nothing in this subtree, since a
-  // `!` line may walk back in), and whether a .git was seen at or above it.
-  const stack: { dir: string; below: string[] | null; repo: boolean }[] = [{ dir: top, below: prune ? [] : null, repo: false }]
+  // Each folder carries the plain names ignored at any depth below it, from .gitignore and from .ignore files (null:
+  // prune nothing in this subtree, since a `!` line may walk back in), and whether a .git was seen at or above it.
+  // rg and fd read parent ignore files too, so a `!` in any of them, up to the drive root, stops all pruning.
+  type Below = { git: string[]; ign: string[] } | null
+  const start0: Below = prune && !parentNegates(top) ? { git: [], ign: [] } : null
+  const stack: { dir: string; below: Below; repo: boolean }[] = [{ dir: top, below: start0, repo: false }]
   for (let item = stack.pop(); item !== undefined; item = stack.pop()) {
     const { dir } = item
     let entries: Dirent[]
@@ -259,9 +286,11 @@ export function scanTree(top: string, bases: string[], tool: 'grep' | 'find' = '
     }
     count += entries.length
     if (count > SCAN_BUDGET.entries || Date.now() - start > SCAN_BUDGET.ms) return 'too-large'
-    const repo = item.repo || entries.some((e) => fold(e.name) === '.git')
+    const hasGit = entries.some((e) => fold(e.name) === '.git')
+    const repo = item.repo || hasGit
     const here: string[] = []
-    let below = item.below === null ? null : [...item.below]
+    // A nested repo cuts off the parent's .gitignore (not its .ignore).
+    let below: Below = item.below === null ? null : { git: hasGit ? [] : [...item.below.git], ign: [...item.below.ign] }
     const ignoreFiles = below === null ? [] : entries.filter((e) => e.isFile() && PRUNE_FILES.includes(fold(e.name)))
     for (const e of ignoreFiles) {
       let text: string
@@ -280,7 +309,7 @@ export function scanTree(top: string, bases: string[], tool: 'grep' | 'find' = '
       if (name !== '.ignore' && !(name === '.gitignore' && (tool === 'find' || repo || inRepoAbove()))) continue
       const ignored = plainIgnored(text)
       here.push(...ignored.here)
-      below?.push(...ignored.below)
+      below?.[name === '.ignore' ? 'ign' : 'git'].push(...ignored.below)
     }
     for (const e of entries) {
       const name = fold(e.name)
@@ -288,7 +317,8 @@ export function scanTree(top: string, bases: string[], tool: 'grep' | 'find' = '
       if (e.isDirectory()) {
         if (name === '.git' && infoLinksToNetwork(full)) return 'network'
         // rg and fd don't walk an ignored folder, so they never read a .git file or ignore file inside it.
-        if (below === null || (!here.includes(e.name) && !below.includes(e.name))) stack.push({ dir: full, below, repo })
+        const pruned = below !== null && [here, below.git, below.ign].some((names) => names.includes(e.name))
+        if (!pruned) stack.push({ dir: full, below, repo })
       } else if (e.isSymbolicLink()) {
         if (IGNORE_FILES.includes(name) && isNetwork(full)) return 'network'
       } else if (name === '.git' && e.isFile() && gitFileToNetwork(dir, bases)) return 'network'
