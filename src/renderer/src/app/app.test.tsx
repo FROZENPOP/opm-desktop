@@ -301,8 +301,9 @@ describe('right pane', () => {
   const toggle = (): HTMLElement => screen.getByRole('button', { name: /right pane/ })
   const tab = (name: string): HTMLElement => screen.getByRole('tab', { name })
   const panelOf = (testId: string): HTMLElement => screen.getByTestId(testId).closest<HTMLElement>('[role=tabpanel]')!
+  // Through the store action, as the transcript's edit rows do; undefined clears it like DiffPane's close.
   const setTarget = (diffTarget: string | undefined): void =>
-    act(() => usePiStore.setState({ sessions: { k1: { ...emptySession('k1', 'C:/work'), diffTarget } } }))
+    act(() => (diffTarget === undefined ? usePiStore.getState().closeDiff() : usePiStore.getState().openDiff(diffTarget)))
 
   it('the toggle and Ctrl+J open and close it, with aria-expanded', () => {
     render(<App />)
@@ -362,6 +363,19 @@ describe('right pane', () => {
     expect(isOpen()).toBe(false)
     expect(closeDiff).toHaveBeenCalledTimes(1)
     expect(document.activeElement).toBe(toggle())
+  })
+
+  it('openDiff selects Changes every time, also for the toolCallId already shown', () => {
+    render(<App />)
+    setTarget('call_e')
+    act(() => void fireEvent.click(tab('Activity')))
+    setTarget('call_e') // same id: the store's diffTarget doesn't change
+    expect(tab('Changes').getAttribute('aria-selected')).toBe('true')
+    act(() => void press('j')) // closed (closeDiff clears the target)
+    usePiStore.setState({ sessions: { k1: { ...emptySession('k1', 'C:/work'), diffTarget: 'call_e' } } })
+    setTarget('call_e')
+    expect(isOpen()).toBe(true)
+    expect(tab('Changes').getAttribute('aria-selected')).toBe('true')
   })
 
   it('closes when the diff is closed from inside the Changes tab', () => {
