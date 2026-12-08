@@ -28,7 +28,11 @@ beforeEach(() => {
     renameSession: vi.fn(async () => {}),
     deleteSession: vi.fn(async () => {}),
     pickFolder: vi.fn(),
-    readFile: vi.fn()
+    readFile: vi.fn(),
+    respondExtensionUi: vi.fn(),
+    voiceStatus: vi.fn(),
+    transcribe: vi.fn(),
+    getEnvironment: vi.fn()
   }
   ;(window as unknown as { pi: typeof pi }).pi = pi
   usePiStore.setState({ ...initial, sessions: {}, activeKey: undefined, openSession: vi.fn(async () => 'k'), closeSession: vi.fn(async () => {}) }, true)

@@ -17,7 +17,11 @@ const api: PiApi = {
   renameSession: (file, name) => ipcRenderer.invoke(Channels.renameSession, file, name),
   deleteSession: (file) => ipcRenderer.invoke(Channels.deleteSession, file),
   pickFolder: () => ipcRenderer.invoke(Channels.pickFolder),
-  readFile: (key, path) => ipcRenderer.invoke(Channels.readFile, key, path)
+  readFile: (key, path) => ipcRenderer.invoke(Channels.readFile, key, path),
+  respondExtensionUi: (key, response) => ipcRenderer.invoke(Channels.respondExtensionUi, key, response),
+  voiceStatus: () => ipcRenderer.invoke(Channels.voiceStatus),
+  transcribe: (wav) => ipcRenderer.invoke(Channels.transcribe, wav),
+  getEnvironment: (key) => ipcRenderer.invoke(Channels.getEnvironment, key)
 }
 
 contextBridge.exposeInMainWorld('pi', api)

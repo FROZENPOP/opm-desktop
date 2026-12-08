@@ -5,7 +5,7 @@ import { resolve } from 'node:path'
 import { mkdtempSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { createJsonlParser, piCommand, PiProcess, spawnPi, startPi, type PiChild } from './pi-process'
+import { createJsonlParser, piCommand, PiProcess, setAppPath, spawnPi, startPi, type PiChild } from './pi-process'
 
 interface FakeChild {
   child: PiChild
@@ -109,24 +109,49 @@ describe('correlation', () => {
     expect(settled).toBe(false)
   })
 
-  it('answers extension dialogs with cancelled', async () => {
+  it('forwards extension dialogs as events without answering them', async () => {
     const f = fakeChild()
-    new PiProcess(f.child)
-    f.reply({ type: 'extension_ui_request', id: 'u1', method: 'confirm', title: 'Sure?' })
+    const pi = new PiProcess(f.child)
+    const events: unknown[] = []
+    pi.on('event', (e) => events.push(e))
+    const request = { type: 'extension_ui_request', id: 'u1', method: 'select', title: 'Pick', options: ['A', 'B'] }
+    f.reply(request)
     await tick()
-    expect(f.written).toEqual([{ type: 'extension_ui_response', id: 'u1', cancelled: true }])
+    expect(events).toEqual([request])
+    expect(f.written).toEqual([])
+  })
+
+  it('respondExtensionUi writes exactly one extension_ui_response line with that id', async () => {
+    const f = fakeChild()
+    const pi = new PiProcess(f.child)
+    pi.respondExtensionUi({ id: 'u1', value: 'A' })
+    await tick()
+    expect(f.written).toEqual([{ id: 'u1', value: 'A', type: 'extension_ui_response' }])
   })
 })
 
 describe('command line', () => {
-  afterEach(() => vi.unstubAllEnvs())
+  afterEach(() => {
+    vi.unstubAllEnvs()
+    setAppPath(process.cwd())
+  })
 
-  it('is a constant: binary plus --mode rpc, no caller input', () => {
+  it('is a constant: binary, --mode rpc and the three quoted bundled extensions, no caller input', () => {
+    const app = resolve('Program Files/OPM & Co')
+    setAppPath(app)
+    const ext = (p: string): string => `--extension "${resolve(app, 'resources/pi-extensions', p)}"`
     vi.stubEnv('OPM_PI_BIN', 'node fake.mjs')
-    expect(piCommand()).toBe('node fake.mjs --mode rpc')
+    expect(piCommand()).toBe(`node fake.mjs --mode rpc ${ext('opm-permissions.ts')} ${ext('opm-subagents/index.ts')} ${ext('opm-web.ts')}`)
     vi.stubEnv('OPM_PI_BIN', '')
     vi.stubEnv('PATH', resolve('test/fake-bin'))
     expect(() => piCommand()).toThrow(/Could not find `pi`/)
+  })
+
+  it.each([resolve('a"b'), resolve('100%/app')])('refuses to start from %s with a readable error', async (path) => {
+    setAppPath(path)
+    vi.stubEnv('OPM_PI_BIN', 'node fake.mjs')
+    expect(() => piCommand()).toThrow(/contains " or %.*Move the app/)
+    await expect(startPi(process.cwd())).rejects.toThrow(/contains " or %/)
   })
 })
 
@@ -200,6 +225,22 @@ describe('lifecycle against the fake Pi', () => {
   it('a Pi that cannot start rejects with its real reason', async () => {
     vi.stubEnv('OPM_PI_BIN', 'no-such-binary-xyz')
     await expect(startPi(weirdDir())).rejects.toThrow(/Pi exited \(code \d+\)\.[\s\S]*no-such-binary-xyz/)
+  })
+
+  it("a select from the fake Pi reaches the listener unanswered; respondExtensionUi's one line ends the run", async () => {
+    const p = start()
+    const events: Record<string, unknown>[] = []
+    p.on('event', (e) => events.push(e as Record<string, unknown>))
+    expect(await p.send({ type: 'prompt', message: 'select: may I?' })).toMatchObject({ ok: true })
+    const isRequest = (e: Record<string, unknown>): boolean => e.type === 'extension_ui_request'
+    await vi.waitFor(() => expect(events.some(isRequest)).toBe(true))
+    const request = events.find(isRequest)!
+    expect(request).toMatchObject({ method: 'select', title: 'Allow bash: rm -rf build?', options: expect.any(Array) })
+    await new Promise((r) => setTimeout(r, 300)) // main must not have answered: the run is still waiting
+    expect(events.some((e) => e.type === 'agent_settled')).toBe(false)
+    p.respondExtensionUi({ id: String(request.id), value: 'Deny' })
+    await vi.waitFor(() => expect(events.some((e) => e.type === 'agent_settled')).toBe(true), { timeout: 5000 })
+    expect(JSON.stringify(events)).toContain('Extension UI answer: value=Deny.')
   })
 
   it('rejects pending requests and reports the stderr tail when the child is killed', async () => {

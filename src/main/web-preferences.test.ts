@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { isExternalUrl, isHeadless, webPreferences, windowOptions } from './web-preferences'
+import { allowPermission, isExternalUrl, isHeadless, webPreferences, windowOptions } from './web-preferences'
 
 describe('window security', () => {
   it('isolates the renderer', () => {
@@ -17,5 +17,36 @@ describe('window security', () => {
     expect(windowOptions({ OPM_HEADLESS: '1' })).toMatchObject({ show: false, focusable: false, skipTaskbar: true })
     expect(isHeadless({})).toBe(false)
     expect(windowOptions({})).toMatchObject({ show: false, focusable: true, webPreferences })
+  })
+})
+
+describe('permissions', () => {
+  const built = 'file:///C:/Apps/opm/out/renderer/index.html'
+  const dev = 'http://localhost:5173/'
+
+  it('allows the microphone (audio only) to the app page, built or dev', () => {
+    expect(allowPermission('media', built, ['audio'], built)).toBe(true)
+    expect(allowPermission('media', 'file:///C:/Apps/opm/out/renderer/index.html#x', ['audio'], built)).toBe(true)
+    expect(allowPermission('media', 'http://localhost:5173/index.html', ['audio'], dev)).toBe(true)
+  })
+
+  it('denies video, an unknown media type and an empty request', () => {
+    for (const types of [['video'], ['audio', 'video'], ['unknown'], []]) {
+      expect(allowPermission('media', built, types, built)).toBe(false)
+    }
+  })
+
+  it('denies every other permission, even to the app page', () => {
+    for (const p of ['geolocation', 'notifications', 'clipboard-read', 'display-capture', 'openExternal', 'unknown']) {
+      expect(allowPermission(p, built, ['audio'], built)).toBe(false)
+    }
+  })
+
+  it('denies other origins and other files', () => {
+    expect(allowPermission('media', 'https://example.com/', ['audio'], built)).toBe(false)
+    expect(allowPermission('media', 'file:///C:/evil/index.html', ['audio'], built)).toBe(false)
+    expect(allowPermission('media', 'http://localhost:5174/', ['audio'], dev)).toBe(false)
+    expect(allowPermission('media', 'https://localhost:5173/', ['audio'], dev)).toBe(false)
+    expect(allowPermission('media', 'not a url', ['audio'], built)).toBe(false)
   })
 })

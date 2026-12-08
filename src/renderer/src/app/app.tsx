@@ -1,47 +1,101 @@
-import { useEffect, useRef, useState } from 'react'
-import { PanelLeftClose, PanelLeftOpen } from 'lucide-react'
+import { useCallback, useEffect, useRef, useState } from 'react'
+import { PanelLeftClose, PanelLeftOpen, PanelRightClose, PanelRightOpen } from 'lucide-react'
 import { connectPi, usePiStore } from '../store'
 import { Sidebar } from '../features/sidebar'
 import { Conversation } from '../features/chat'
 import { Controls } from '../features/controls'
-import { DiffPane } from '../features/diff'
+import { ExtensionUiCard, ExtensionUiHost, PermissionPicker } from '../features/permissions'
+import { VoiceButton } from '../features/voice'
 import { handleShellKey } from './shortcuts'
 import { FeatureBoundary } from './feature-boundary'
-import { becameNarrow, initialSidebar, NARROW_QUERY, sidebarVisible, toggleSidebar } from './sidebar-layout'
+import { RightPane } from './right-pane'
+import { rememberedTab, rememberTab, type PaneTab } from './pane-tabs'
+import { becameNarrow, CROWDED_QUERY, initialSidebar, NARROW_QUERY, sidebarVisible, toggleSidebar } from './sidebar-layout'
 import styles from './app.module.css'
 
-function useNarrow(): boolean {
-  const [narrow, setNarrow] = useState(() => window.matchMedia(NARROW_QUERY).matches)
+function useMedia(query: string): boolean {
+  const [matches, setMatches] = useState(() => window.matchMedia(query).matches)
   useEffect(() => {
-    const mq = window.matchMedia(NARROW_QUERY)
-    const onChange = (): void => setNarrow(mq.matches)
+    const mq = window.matchMedia(query)
+    const onChange = (): void => setMatches(mq.matches)
     mq.addEventListener('change', onChange)
     return () => mq.removeEventListener('change', onChange)
-  }, [])
-  return narrow
+  }, [query])
+  return matches
 }
 
-// Narrow windows with a diff open: the conversation takes no space and can't be seen or focused, but stays mounted
-// so a running stream, the composer draft and the transcript's scroll position survive.
+// Narrow windows with the right pane open: the conversation takes no space and can't be seen or focused, but stays
+// mounted so a running stream, the composer draft and the transcript's scroll position survive.
 const HIDDEN_KEEP_MOUNTED: React.CSSProperties = { visibility: 'hidden', position: 'absolute', inset: 0 }
 
-// The pane's width in the narrow layout. features/diff reads --pane-width; --diff-width covers it until then.
-const NARROW_PANE = { '--pane-width': '100%', '--diff-width': '100%' } as React.CSSProperties
-
 export function App(): React.JSX.Element {
-  const narrow = useNarrow()
+  const narrow = useMedia(NARROW_QUERY)
+  const crowded = useMedia(CROWDED_QUERY)
   const [layout, setLayout] = useState(initialSidebar)
-  const [wasNarrow, setWasNarrow] = useState(narrow)
-  if (narrow !== wasNarrow) {
-    setWasNarrow(narrow)
-    if (narrow) setLayout(becameNarrow)
-  }
-  const sidebarOpen = sidebarVisible(layout, narrow)
-  const overlayOpen = narrow && sidebarOpen
   const activeKey = usePiStore((st) => st.activeKey)
-  const diffOpen = usePiStore((st) => (st.activeKey ? st.sessions[st.activeKey]?.diffTarget !== undefined : false))
+  const diffTarget = usePiStore((st) => (st.activeKey ? st.sessions[st.activeKey]?.diffTarget : undefined))
   const toggleRef = useRef<HTMLButtonElement>(null)
   const asideRef = useRef<HTMLElement>(null)
+  const paneToggleRef = useRef<HTMLButtonElement>(null)
+
+  // The right pane: open or closed, and its tab (remembered across launches).
+  const [pane, setPane] = useState(() => ({ open: false, tab: rememberedTab() }))
+  const selectTab = (tab: PaneTab): void => {
+    rememberTab(tab)
+    setPane((p) => ({ ...p, tab }))
+  }
+  const closePane = useCallback((): void => {
+    setPane((p) => ({ ...p, open: false }))
+    usePiStore.getState().closeDiff()
+  }, [])
+  const paneOpen = pane.open
+  const togglePane = useCallback(
+    (): void => (paneOpen ? closePane() : setPane((p) => ({ ...p, open: true }))),
+    [paneOpen, closePane]
+  )
+  // Every openDiff call opens the pane on Changes, also when it repeats the toolCallId already shown (the store
+  // doesn't change then, so the shell wraps the action instead of watching diffTarget).
+  useEffect(() => {
+    const original = usePiStore.getState().openDiff
+    usePiStore.setState({
+      openDiff: (toolCallId) => {
+        original(toolCallId)
+        rememberTab('changes')
+        setPane({ open: true, tab: 'changes' })
+      }
+    })
+    return () => usePiStore.setState({ openDiff: original })
+  }, [])
+  // The diff closing from inside the Changes tab (its last file tab, its Esc) closes the pane, as the diff pane did
+  // on its own before tabs.
+  const [seen, setSeen] = useState({ key: activeKey, target: diffTarget })
+  if (seen.key !== activeKey || seen.target !== diffTarget) {
+    setSeen({ key: activeKey, target: diffTarget })
+    if (seen.key === activeKey && diffTarget === undefined && pane.tab === 'changes') {
+      setPane((p) => ({ ...p, open: false }))
+    }
+  }
+
+  // Compact: the sidebar is an overlay behind a top-bar toggle. On narrow windows always; on crowded ones while the
+  // right pane is open, so the conversation keeps at least 420 px beside the pane.
+  const compact = narrow || (crowded && pane.open)
+  const [wasCompact, setWasCompact] = useState(compact)
+  if (compact !== wasCompact) {
+    setWasCompact(compact)
+    if (compact) setLayout(becameNarrow)
+  }
+  const sidebarOpen = sidebarVisible(layout, compact)
+  const overlayOpen = compact && sidebarOpen
+
+  // Closing the pane while focus is inside it (close button, Esc) puts focus on the pane toggle.
+  const wasPaneOpen = useRef(false)
+  useEffect(() => {
+    const active = document.activeElement
+    if (wasPaneOpen.current && !pane.open && (!active || active === document.body || document.getElementById('right-pane')?.contains(active))) {
+      paneToggleRef.current?.focus()
+    }
+    wasPaneOpen.current = pane.open
+  }, [pane.open])
 
   useEffect(() => connectPi(), [])
 
@@ -73,26 +127,46 @@ export function App(): React.JSX.Element {
     if (overlayOpen && !wasOverlayOpen.current) {
       const aside = asideRef.current
       ;(aside?.querySelector<HTMLElement>('button, [href], input, [tabindex]:not([tabindex="-1"])') ?? aside)?.focus()
-    } else if (!overlayOpen && wasOverlayOpen.current && narrow) {
+    } else if (!overlayOpen && wasOverlayOpen.current && compact) {
       toggleRef.current?.focus()
     }
     wasOverlayOpen.current = overlayOpen
-  }, [overlayOpen, narrow])
+  }, [overlayOpen, compact])
 
   useEffect(() => {
-    const onKey = (e: KeyboardEvent): void => handleShellKey(e, () => setLayout((l) => toggleSidebar(l, narrow)))
+    const onKey = (e: KeyboardEvent): void =>
+      handleShellKey(
+        e,
+        () => setLayout((l) => toggleSidebar(l, compact)),
+        togglePane
+      )
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
-  }, [narrow])
+  }, [compact, togglePane])
+
+  const paneToggle = (
+    <button
+      ref={paneToggleRef}
+      type="button"
+      className={styles.toggle}
+      aria-label={pane.open ? 'Hide right pane' : 'Show right pane'}
+      aria-expanded={pane.open}
+      aria-controls="right-pane"
+      title="Right pane (Ctrl+J)"
+      onClick={togglePane}
+    >
+      {pane.open ? <PanelRightClose size={16} aria-hidden /> : <PanelRightOpen size={16} aria-hidden />}
+    </button>
+  )
 
   return (
     <div
       className={styles.shell}
       data-sidebar={sidebarOpen ? 'open' : 'closed'}
-      data-layout={narrow ? 'narrow' : 'wide'}
-      data-diff={diffOpen ? 'open' : 'closed'}
+      data-layout={narrow ? 'narrow' : compact ? 'compact' : 'wide'}
+      data-pane={pane.open ? 'open' : 'closed'}
     >
-      {narrow && (
+      {compact && (
         // One full-width bar for shell chrome; every column sits in the row below, so no feature renders under it.
         <div className={styles.topbar} data-testid="shell-topbar">
           <button
@@ -107,6 +181,8 @@ export function App(): React.JSX.Element {
           >
             {overlayOpen ? <PanelLeftClose size={16} aria-hidden /> : <PanelLeftOpen size={16} aria-hidden />}
           </button>
+          <span className={styles.spacer} />
+          {paneToggle}
         </div>
       )}
       <div className={styles.columns}>
@@ -117,23 +193,43 @@ export function App(): React.JSX.Element {
             </FeatureBoundary>
           </aside>
         )}
-        <main className={styles.center} style={narrow && diffOpen ? HIDDEN_KEEP_MOUNTED : undefined}>
+        <main className={styles.center} style={narrow && pane.open ? HIDDEN_KEEP_MOUNTED : undefined}>
           <FeatureBoundary name="Conversation" resetKey={activeKey}>
             <Conversation
               controls={
-                <FeatureBoundary name="Controls" resetKey={activeKey}>
-                  <Controls />
+                <>
+                  <FeatureBoundary name="Controls" resetKey={activeKey}>
+                    <Controls />
+                  </FeatureBoundary>
+                  <FeatureBoundary name="Permission level" resetKey={activeKey}>
+                    <PermissionPicker />
+                  </FeatureBoundary>
+                </>
+              }
+              voice={(insert) => (
+                <FeatureBoundary name="Voice" resetKey={activeKey}>
+                  <VoiceButton onTranscript={insert} />
+                </FeatureBoundary>
+              )}
+              dialog={
+                <FeatureBoundary name="Dialog" resetKey={activeKey}>
+                  <ExtensionUiCard />
                 </FeatureBoundary>
               }
             />
           </FeatureBoundary>
         </main>
-        <div className={styles.pane} data-testid="pane-wrapper" style={narrow ? NARROW_PANE : undefined}>
-          <FeatureBoundary name="Diff pane" resetKey={activeKey}>
-            <DiffPane />
-          </FeatureBoundary>
-        </div>
+        <RightPane open={pane.open} tab={pane.tab} onTab={selectTab} onClose={closePane} />
+        {!compact && (
+          // Wide windows: a slim rail on the right edge holds the pane toggle, so it never covers a feature.
+          <div className={styles.rail}>{paneToggle}</div>
+        )}
       </div>
+      {/* Extension dialogs and toasts: mounted once, for every session. */}
+      <FeatureBoundary name="Extension dialogs">
+        <ExtensionUiHost />
+      </FeatureBoundary>
     </div>
   )
 }
+

@@ -1,0 +1,94 @@
+.pane {
+  flex: 0 1 var(--diff-width);
+  min-width: 280px;
+  display: flex;
+  flex-direction: column;
+  background: var(--bg);
+  border-left: 1px solid var(--border);
+}
+
+/* Narrow windows: the pane takes the full width below the top bar (the conversation is hidden, see app.tsx). */
+:global([data-layout='narrow']) .pane {
+  flex: 1 1 auto;
+  min-width: 0;
+  border-left: 0;
+}
+
+.pane[hidden],
+.panel[hidden] {
+  display: none;
+}
+
+.strip {
+  flex: none;
+  display: flex;
+  align-items: center;
+  border-bottom: 1px solid var(--border);
+  background: var(--bg-sidebar);
+}
+
+.tabs {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  overflow-x: auto;
+}
+
+.tab {
+  flex: none;
+  border: 0;
+  border-radius: 0;
+  border-bottom: 2px solid transparent;
+  background: none;
+  color: var(--text-muted);
+  padding: var(--space-2) var(--space-3);
+}
+
+.tab[aria-selected='true'] {
+  color: var(--text);
+  border-bottom-color: var(--accent);
+}
+
+/* Inside the scrolling strip an outer ring would be clipped. */
+.tab:focus-visible,
+.close:focus-visible {
+  outline-offset: -2px;
+}
+
+.close {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 32px;
+  height: 32px;
+  margin: 0 var(--space-1);
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--text-muted);
+}
+
+.close:hover,
+.tab:hover {
+  color: var(--text);
+}
+
+.panel {
+  flex: 1 1 auto;
+  min-height: 0;
+  display: flex;
+  overflow: auto;
+}
+
+/* Features' roots (inside FeatureBoundary's display: contents div) fill the tab; :where keeps zero specificity so a
+   feature's own sizing wins. */
+.panel > :where(*),
+.panel > :where(*) > :where(*) {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.empty {
+  margin: var(--space-6) var(--space-4);
+  color: var(--text-muted);
+}

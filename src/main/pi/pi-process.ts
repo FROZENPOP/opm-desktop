@@ -3,11 +3,10 @@ import { EventEmitter } from 'node:events'
 import { existsSync } from 'node:fs'
 import { delimiter, join } from 'node:path'
 import { StringDecoder } from 'node:string_decoder'
-import type { ExitInfo, PiEvent, RpcCommandInput, RpcResult } from '../../shared/ipc'
+import type { ExitInfo, ExtensionUiResponse, PiEvent, RpcCommandInput, RpcResult } from '../../shared/ipc'
 
 const STDERR_TAIL = 4096
 const CLOSE_TIMEOUT_MS = 5000
-const DIALOG_METHODS = new Set(['select', 'confirm', 'input', 'editor'])
 
 /** Strict JSONL: split on LF only, strip one trailing CR. Never readline (it also splits on U+2028/U+2029). */
 export function createJsonlParser(onRecord: (record: unknown) => void, onBadLine: (line: string) => void) {
@@ -94,6 +93,11 @@ export class PiProcess extends EventEmitter<PiProcessEvents> {
     })
   }
 
+  /** Answer an extension dialog: one extension_ui_response line. The caller validated the shape. */
+  respondExtensionUi(response: ExtensionUiResponse): void {
+    if (!this.exitInfo) this.write({ ...response, type: 'extension_ui_response' })
+  }
+
   /** End stdin, wait up to 5 s, then kill the process tree. */
   async close(timeoutMs = CLOSE_TIMEOUT_MS): Promise<void> {
     if (this.exitInfo) return
@@ -123,10 +127,7 @@ export class PiProcess extends EventEmitter<PiProcessEvents> {
       )
       return
     }
-    // v1 has no extension dialogs: answer them "cancelled" so Pi never blocks on us.
-    if (record.type === 'extension_ui_request' && typeof record.id === 'string' && DIALOG_METHODS.has(String(record.method))) {
-      this.write({ type: 'extension_ui_response', id: record.id, cancelled: true })
-    }
+    // extension_ui_request included: the renderer answers dialogs through respondExtensionUi.
     this.emit('event', record as PiEvent)
   }
 }
@@ -150,16 +151,28 @@ function findOnPath(name: string): string | undefined {
   return undefined
 }
 
+// The app's own folder (app.getAppPath()); main sets it once at startup. Tests run from the repo root.
+let appPath = process.cwd()
+export function setAppPath(path: string): void {
+  appPath = path
+}
+
+const EXTENSIONS = ['opm-permissions.ts', join('opm-subagents', 'index.ts'), 'opm-web.ts']
+
 /**
- * The whole Pi command line. It takes no input on purpose: nothing from the renderer, the model or a session
- * (prompts, session paths, model ids) is ever on it; those go over stdin. OPM_PI_BIN is the owner's own setting.
+ * The whole Pi command line. Nothing from the renderer, the model or a session (prompts, session paths, model ids)
+ * is ever on it; those go over stdin. OPM_PI_BIN is the owner's own setting, the extension paths are the app's.
  */
 export function piCommand(): string {
+  const exts = EXTENSIONS.map((e) => join(appPath, 'resources', 'pi-extensions', e))
+  const bad = exts.find((e) => /["%]/.test(e))
+  if (bad) throw new Error(`Pi can't be started from a folder whose path contains " or %: ${bad}. Move the app to another folder.`)
+  const args = `--mode rpc ${exts.map((e) => `--extension "${e}"`).join(' ')}`
   const override = process.env.OPM_PI_BIN?.trim()
-  if (override) return `${override} --mode rpc`
+  if (override) return `${override} ${args}`
   const bin = findOnPath('pi')
   if (!bin) throw new Error('Could not find `pi` on PATH. Install Pi 1.8+ or set OPM_PI_BIN.')
-  return `"${bin}" --mode rpc`
+  return `"${bin}" ${args}`
 }
 
 /** Spawn Pi in `cwd`. One constant command string through the shell (pi.cmd needs one on Windows). */

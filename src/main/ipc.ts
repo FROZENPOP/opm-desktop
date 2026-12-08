@@ -2,10 +2,20 @@ import { randomUUID } from 'node:crypto'
 import { existsSync, statSync } from 'node:fs'
 import { isAbsolute } from 'node:path'
 import { BrowserWindow, dialog, ipcMain } from 'electron'
-import { Channels, type OpenOptions, type RpcCommandInput, type RpcResult, type SessionKey } from '../shared/ipc'
+import {
+  Channels,
+  MAX_WAV_BYTES,
+  type ExtensionUiResponse,
+  type OpenOptions,
+  type RpcCommandInput,
+  type RpcResult,
+  type SessionKey
+} from '../shared/ipc'
 import { startPi, type PiProcess } from './pi/pi-process'
 import { deleteSession, listSessions, renameSession } from './sessions'
 import { readFile } from './files'
+import { transcribe, voiceStatus } from './voice'
+import { getEnvironment } from './env'
 
 interface Open {
   pi: PiProcess
@@ -23,6 +33,20 @@ function isDir(p: unknown): p is string {
 function str(v: unknown, what: string): string {
   if (typeof v !== 'string') throw new Error(`${what} must be a string.`)
   return v
+}
+
+/** A string id plus exactly one of value (string), confirmed (boolean) or cancelled (true), nothing else. */
+export function isExtensionUiResponse(r: unknown): r is ExtensionUiResponse {
+  if (typeof r !== 'object' || r === null || Array.isArray(r)) return false
+  const { id, ...rest } = r as Record<string, unknown>
+  const keys = Object.keys(rest)
+  if (typeof id !== 'string' || keys.length !== 1) return false
+  const [k] = keys
+  return (
+    (k === 'value' && typeof rest.value === 'string') ||
+    (k === 'confirmed' && typeof rest.confirmed === 'boolean') ||
+    (k === 'cancelled' && rest.cancelled === true)
+  )
 }
 
 export function registerIpc(getWindow: () => BrowserWindow | null): void {
@@ -91,6 +115,28 @@ export function registerIpc(getWindow: () => BrowserWindow | null): void {
     const s = open.get(key)
     if (!s) return { error: 'This session is not running.' }
     return readFile(s.cwd, str(path, 'path'))
+  })
+
+  ipcMain.handle(Channels.respondExtensionUi, (_e, key: SessionKey, response: unknown) => {
+    if (!isExtensionUiResponse(response)) {
+      throw new Error('An extension UI response needs a string id and exactly one of value, confirmed or cancelled.')
+    }
+    const s = open.get(key)
+    if (!s) throw new Error('This session is not running.')
+    s.pi.respondExtensionUi(response)
+  })
+
+  ipcMain.handle(Channels.voiceStatus, () => voiceStatus())
+  ipcMain.handle(Channels.transcribe, (_e, wav: unknown) => {
+    if (!(wav instanceof ArrayBuffer)) return { error: 'Expected the recording as an ArrayBuffer.' }
+    if (wav.byteLength > MAX_WAV_BYTES) return { error: 'The recording is over 10 MB.' }
+    return transcribe(wav)
+  })
+
+  ipcMain.handle(Channels.getEnvironment, (_e, key: SessionKey) => {
+    const s = open.get(key)
+    if (!s) return { error: 'This session is not running.' }
+    return getEnvironment(s.cwd)
   })
 }
 
