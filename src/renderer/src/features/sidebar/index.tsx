@@ -1,13 +1,10 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { SquarePen } from 'lucide-react'
-import type { RpcResult, SessionKey, SessionSummary } from '../../../../shared/ipc'
-import { errorMessage, usePiStore, type PiStore } from '../../store'
+import type { SessionKey, SessionSummary } from '../../../../shared/ipc'
+import { errorMessage, usePiStore } from '../../store'
 import { SessionRow } from './session-row'
 import { groupByFolder, samePath } from './sessions'
 import styles from './sidebar.module.css'
-
-// ponytail: chat's renameSession is on its branch, not main yet; drop this cast once it merges.
-type WithRename = PiStore & { renameSession?: (key: SessionKey, name: string) => Promise<RpcResult<unknown>> }
 
 export function Sidebar(): React.JSX.Element {
   const sessions = usePiStore((s) => s.sessions)
@@ -19,8 +16,7 @@ export function Sidebar(): React.JSX.Element {
 
   const refresh = useCallback(
     (): Promise<void> =>
-      // ponytail: cast until the skeleton's SessionList type merges into src/shared/ipc.ts (contract a196320).
-      (window.pi.listSessions() as unknown as Promise<{ sessions: SessionSummary[]; unreadable: number }>).then(
+      window.pi.listSessions().then(
         (l) => {
           setList(l.sessions)
           setUnreadable(l.unreadable)
@@ -82,13 +78,11 @@ export function Sidebar(): React.JSX.Element {
   const rename = (s: SessionSummary, name: string): Promise<void> =>
     act(async () => {
       const key = openByFile.get(samePath(s.file))
-      const st = usePiStore.getState() as WithRename
       // A running Pi owns its file: rename through it, never write underneath it.
-      if (key && st.renameSession) {
-        const r = await st.renameSession(key, name)
+      if (key) {
+        const r = await usePiStore.getState().renameSession(key, name)
         if (!r.ok) throw new Error(r.error)
-      } else if (key) throw new Error('This session is open; rename it once the store supports it.')
-      else await window.pi.renameSession(s.file, name)
+      } else await window.pi.renameSession(s.file, name)
     })
 
   const remove = (s: SessionSummary): Promise<void> =>
@@ -135,11 +129,13 @@ export function Sidebar(): React.JSX.Element {
             </h2>
             {g.sessions.map((s) => {
               const key = openByFile.get(samePath(s.file))
-              const status = key ? sessions[key]?.status : undefined
+              const live = key ? sessions[key] : undefined
+              const status = live?.status
               return (
                 <SessionRow
                   key={s.file}
-                  session={s}
+                  // An open session's name comes from its Pi: it may not have reached the file yet.
+                  session={live?.name ? { ...s, name: live.name } : s}
                   active={key !== undefined && key === activeKey}
                   running={status === 'running' || status === 'compacting' || status === 'retrying'}
                   onOpen={() => open(s)}

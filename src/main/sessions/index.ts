@@ -4,7 +4,7 @@ import { appendFile, readdir, readFile, realpath, stat } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { isAbsolute, join, relative, resolve } from 'node:path'
 import { shell } from 'electron'
-import type { SessionSummary } from '../../shared/ipc'
+import type { SessionList, SessionSummary } from '../../shared/ipc'
 
 /** Pi's sessions directory: PI_CODING_AGENT_SESSION_DIR, else <PI_CODING_AGENT_DIR or ~/.pi/agent>/sessions. */
 export function sessionsRoot(env: NodeJS.ProcessEnv = process.env): string {
@@ -94,12 +94,6 @@ async function pool<T, R>(items: T[], limit: number, fn: (item: T) => Promise<R>
   return out
 }
 
-// ponytail: mirrors the contract's SessionList (a196320) until the skeleton's src/shared/ipc.ts change merges; then import it.
-export interface SessionList {
-  sessions: SessionSummary[]
-  /** Files or folders that exist but could not be read (I/O errors, not malformed content). */
-  unreadable: number
-}
 
 /**
  * Every session under `root` (one folder per cwd), newest first. A missing root is empty; a malformed or empty file

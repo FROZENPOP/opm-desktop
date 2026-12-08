@@ -116,17 +116,25 @@ describe('Sidebar', () => {
     await waitFor(() => expect(pi.listSessions.mock.calls.length).toBeGreaterThan(1))
   })
 
-  it('renames an open session through the store, not the file', async () => {
+  it.each([
+    ['succeeds', { ok: true, data: null }, undefined],
+    ['fails', { ok: false, error: 'Pi refused the name' }, 'Pi refused the name']
+  ])('renames an open session through the store (set_session_name), never the file: RPC %s', async (_, reply, shown) => {
     openOne('idle')
-    const renameSession = vi.fn(async () => ({ ok: true as const, data: null }))
-    usePiStore.setState({ renameSession } as never)
+    pi.send.mockResolvedValue(reply)
     const user = userEvent.setup()
     render(<Sidebar />)
     await user.pointer({ keys: '[MouseRight]', target: (await rows())[2] })
     await user.click(screen.getByRole('menuitem', { name: 'Rename' }))
     await user.type(screen.getByRole('textbox', { name: 'Session name' }), '{Control>}a{/Control}Beta{Enter}')
-    expect(renameSession).toHaveBeenCalledWith('k1', 'Beta')
+    await waitFor(() => expect(pi.send).toHaveBeenCalledWith('k1', { type: 'set_session_name', name: 'Beta' }))
     expect(pi.renameSession).not.toHaveBeenCalled()
+    if (shown) expect(await screen.findByRole('alert')).toHaveTextContent(shown)
+    else {
+      await waitFor(() => expect(usePiStore.getState().sessions.k1.name).toBe('Beta'))
+      expect(await screen.findByText('Beta')).toBeInTheDocument() // shown before Pi writes it to the file
+      expect(screen.queryByRole('alert')).toBeNull()
+    }
   })
 
   it('shows a failed rename', async () => {
