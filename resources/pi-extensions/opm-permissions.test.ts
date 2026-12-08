@@ -328,7 +328,17 @@ describe('network paths are treated like the web tools', () => {
   const uncGitdir = gitFile('gf-unc', '//host.invalid/share/wt')
   const uncCommon = gitFile('gf-common', 'main-git/worktrees/wt', String.raw`\\host.invalid\share\common`)
   const normal = gitFile('gf-normal', 'main-git/worktrees/wt', '../..')
+  // rg runs in the search folder, so a relative gitdir there can point somewhere the .git folder's view doesn't.
+  const relative = join(root, 'gf-relative')
+  mkdirSync(join(relative, 'src', 'x'), { recursive: true })
+  writeFileSync(join(relative, '.git'), 'gitdir: x\n')
+  writeFileSync(join(relative, 'src', 'x', 'commondir'), String.raw`\\host.invalid\share\c` + '\n')
   for (const tool of ['grep', 'find']) {
+    it(`${tool} resolves a relative gitdir against the search folder too: src/x/commondir to a share asks`, async () => {
+      expect(await outcome('read-only', tool, { path: 'src', pattern: 'x' }, relative)).toBe('ask')
+      expect(await outcome('auto-edit', tool, { path: 'src', pattern: 'x' }, relative)).toBe('ask')
+      expect(await outcome('full', tool, { path: 'src', pattern: 'x' }, relative)).toBe('run')
+    })
     it(`${tool} asks when cwd's .git file has a network gitdir`, async () => {
       expect(await outcome('read-only', tool, { pattern: 'x' }, uncGitdir)).toBe('ask')
       expect(await outcome('read-only', tool, { path: 'src', pattern: 'x' }, uncGitdir)).toBe('ask')

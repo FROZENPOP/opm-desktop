@@ -161,8 +161,11 @@ function linksToNetwork(p: string): boolean {
 
 const IGNORE_FILES = ['.git', '.gitignore', '.ignore', '.rgignore', '.fdignore']
 
-/** The first line of a local text file that `pattern` matches, resolved against `base`; undefined when there is none. */
-function pointer(file: string, pattern: RegExp, base: string): string | undefined {
+/**
+ * The first line of a local text file that `pattern` matches, resolved against each of `bases` (a relative value
+ * could be resolved against any of them); undefined when there is none.
+ */
+function pointer(file: string, pattern: RegExp, bases: string[]): string[] | undefined {
   let text: string
   try {
     text = readFileSync(file, 'utf8')
@@ -170,22 +173,24 @@ function pointer(file: string, pattern: RegExp, base: string): string | undefine
     return undefined
   }
   const m = pattern.exec(text)
-  return m ? resolve(base, m[1]) : undefined
+  return m ? [...new Set(bases.map((base) => resolve(base, m[1])))] : undefined
 }
 
 /**
  * True when `dir/.git` is a regular file whose `gitdir:` is a network path, or whose local gitdir has a `commondir`
  * that is one: rg and fd follow both to read info/exclude. Read as text; nothing on a share is ever opened.
+ * A relative value is resolved against `dir` and every one of `bases` (rg resolves it against its own working
+ * directory, the search folder; fd against Pi's cwd), and any network result asks: extra asks are fine, misses aren't.
  */
-function gitFileToNetwork(dir: string): boolean {
+function gitFileToNetwork(dir: string, bases: string[]): boolean {
   const gitFile = join(dir, '.git')
   const st = lstatOrMissing(gitFile)
   if (typeof st === 'string' || !st.isFile()) return false
-  const gitdir = pointer(gitFile, /^gitdir:[ \t]*(\S.*?)[ \t]*\r?$/m, dir)
-  if (gitdir === undefined) return false
-  if (isNetwork(gitdir)) return true
-  const common = pointer(join(gitdir, 'commondir'), /^[ \t]*(\S.*?)[ \t]*\r?$/m, gitdir)
-  return common !== undefined && isNetwork(common)
+  const gitdirs = pointer(gitFile, /^gitdir:[ \t]*(\S.*?)[ \t]*\r?$/m, [dir, ...bases]) ?? []
+  if (gitdirs.some(isNetwork)) return true
+  return gitdirs.some((gitdir) =>
+    (pointer(join(gitdir, 'commondir'), /^[ \t]*(\S.*?)[ \t]*\r?$/m, [gitdir, ...bases]) ?? []).some(isNetwork)
+  )
 }
 
 /**
@@ -199,9 +204,11 @@ function ignoreFileLinksToNetwork(path: string, cwd: string): boolean {
   const top = fold(resolve(cwd))
   // isNetwork(path) is false here, so stat can't reach a share.
   let dir = statSync(path, { throwIfNoEntry: false })?.isDirectory() === false ? dirname(path) : path
+  // Every working directory rg or fd could resolve a relative gitdir or commondir against.
+  const bases = [path, dir, resolve(cwd)]
   for (;;) {
     const candidates = [...IGNORE_FILES, join('.git', 'info'), join('.git', 'info', 'exclude')].map((n) => join(dir, n))
-    if (candidates.some(linksToNetwork) || gitFileToNetwork(dir)) return true
+    if (candidates.some(linksToNetwork) || gitFileToNetwork(dir, bases)) return true
     const parent = dirname(dir)
     if (fold(dir) === top || parent === dir) return false
     dir = parent
