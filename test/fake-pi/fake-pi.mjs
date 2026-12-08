@@ -1,5 +1,6 @@
 #!/usr/bin/env node
-import { writeFileSync } from 'node:fs'
+import { existsSync, readFileSync, writeFileSync } from 'node:fs'
+import { createTwoFilesPatch } from 'diff'
 // A dependency-free stand-in for `pi --mode rpc`. Speaks strict JSONL on stdin/stdout.
 // Canned output lives in SCENARIOS; pick one by starting the prompt with its name (e.g. "slow: ...").
 
@@ -20,7 +21,8 @@ const MODEL = {
 
 // ---- Canned scenarios: add new ones here. Each is a list of assistant turns.
 // A turn has optional `thinking`, `text` (streamed word by word) and `tools`: calls run after the text, each
-// { name, args, output: lines (streamed one line per tick), isError }.
+// { name, args, output: lines (streamed one line per tick), isError }, or `effect()` instead of `output`: it runs in
+// Pi's cwd and returns { output, details } (used to really edit and write files, with Pi's result shapes).
 const MARKDOWN = [
   '# Plan',
   '',
@@ -78,9 +80,26 @@ const SCENARIOS = {
         {
           name: 'edit',
           args: { path: 'README.md', edits: [{ oldText: 'Hello', newText: 'Hello, world' }] },
-          output: ['Successfully replaced 1 block in README.md.']
+          effect: () => {
+            // Real Pi 1.8: details { diff, patch }, patch from jsdiff with 4 lines of context.
+            const before = existsSync('README.md') ? readFileSync('README.md', 'utf8') : '# Demo\n\nHello\n\nMore text.\n'
+            const after = before.replace('Hello', 'Hello, world')
+            writeFileSync('README.md', after)
+            // Drop jsdiff's 'Index:' and '===' lines: Pi's patch has the ---/+++ file headers only.
+            const full = createTwoFilesPatch('README.md', 'README.md', before, after, undefined, undefined, { context: 4 })
+            const patch = full.split('\n').slice(2).join('\n')
+            const diff = full.split('\n').slice(4).join('\n')
+            return { output: ['Successfully replaced 1 block(s) in README.md.'], details: { diff, patch } }
+          }
         },
-        { name: 'write', args: { path: 'notes.txt', content: 'first line\nsecond line\n' }, output: ['Wrote 2 lines to notes.txt.'] }
+        {
+          name: 'write',
+          args: { path: 'notes.txt', content: 'first line\nsecond line\n' },
+          effect: () => {
+            writeFileSync('notes.txt', 'first line\nsecond line\n')
+            return { output: ['Successfully wrote to notes.txt'], details: undefined }
+          }
+        }
       ]
     },
     { text: 'Both files are updated.' }
@@ -183,11 +202,11 @@ async function streamAssistant(turn) {
 
 async function runTool(toolCall, tool) {
   const { id: toolCallId, name: toolName, arguments: args } = toolCall
-  const lines = tool.output
   const isError = tool.isError === true
   const started = Date.now()
   out({ type: 'tool_execution_start', toolCallId, toolName, args })
-  const text = (n) => ({ content: [{ type: 'text', text: lines.slice(0, n).join('\n') }], details: {} })
+  const { output: lines, details } = tool.effect ? tool.effect() : { output: tool.output, details: {} }
+  const text = (n) => ({ content: [{ type: 'text', text: lines.slice(0, n).join('\n') }], details })
   for (let n = 1; n < lines.length; n++) {
     out({ type: 'tool_execution_update', toolCallId, toolName, args, partialResult: text(n) })
     await tick()
