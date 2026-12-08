@@ -153,6 +153,7 @@ export function EnvironmentPanel(): React.JSX.Element {
 
       <h3 className={styles.heading}>Commands</h3>
       {loading && <p className={styles.muted}>Loading…</p>}
+      {!loading && !mine?.commands && <p className={styles.muted}>Pi did not list its commands.</p>}
       {mine?.commands && mine.commands.length === 0 && <p className={styles.muted}>No commands.</p>}
       {mine?.commands &&
         GROUPS.map(([source, label]) => {

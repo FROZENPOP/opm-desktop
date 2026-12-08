@@ -18,6 +18,23 @@ interface Data {
   error?: string
 }
 
+async function fetchData(key: SessionKey): Promise<Data> {
+  try {
+    const [s, st] = await Promise.all([
+      send<SessionStats>(key, { type: 'get_session_stats' }),
+      send<RpcSessionState>(key, { type: 'get_state' })
+    ])
+    return {
+      key,
+      ...(s.ok ? { stats: s.data } : {}),
+      ...(st.ok ? { auto: st.data.autoCompactionEnabled } : {}),
+      error: !s.ok ? s.error : !st.ok ? st.error : undefined
+    }
+  } catch (e) {
+    return { key, error: errorMessage(e) }
+  }
+}
+
 /** The active session's context window: how full it is, token totals, and compaction. */
 export function ContextPanel(): React.JSX.Element {
   const key = usePiStore((st) => st.activeKey)
@@ -25,28 +42,18 @@ export function ContextPanel(): React.JSX.Element {
   const [data, setData] = useState<Data>()
   const [pending, setPending] = useState(false)
 
-  const refresh = useCallback(async () => {
+  /** Fetch and show, unless the active session changed meanwhile; keeps the last numbers on a failed fetch. */
+  const refresh = useCallback(async (): Promise<void> => {
     if (!key) return
-    let next: Data
-    try {
-      const [s, st] = await Promise.all([
-        send<SessionStats>(key, { type: 'get_session_stats' }),
-        send<RpcSessionState>(key, { type: 'get_state' })
-      ])
-      next = {
-        key,
-        stats: s.ok ? s.data : undefined,
-        auto: st.ok ? st.data.autoCompactionEnabled : undefined,
-        error: !s.ok ? s.error : !st.ok ? st.error : undefined
-      }
-    } catch (e) {
-      next = { key, error: errorMessage(e) }
-    }
+    const next = await fetchData(key)
     if (usePiStore.getState().activeKey === key) setData((d) => ({ ...(d?.key === key ? d : {}), ...next }))
   }, [key])
 
   // On open, on a session switch, and on every status change: a run settling (agent_settled), compaction ending.
-  useEffect(() => void refresh(), [refresh, status])
+  useEffect(() => {
+    const t = setTimeout(() => void refresh())
+    return () => clearTimeout(t)
+  }, [refresh, status])
   // While a run is going, every 5 s; never while idle.
   useEffect(() => {
     if (status !== 'running') return
@@ -58,15 +65,16 @@ export function ContextPanel(): React.JSX.Element {
 
   const act = async (command: Parameters<typeof send>[1]): Promise<void> => {
     setPending(true)
+    let error: string | undefined
     try {
       const r = await send(key, command)
-      if (!r.ok) setData((d) => ({ ...d, key, error: r.error }))
+      if (!r.ok) error = r.error
     } catch (e) {
-      setData((d) => ({ ...d, key, error: errorMessage(e) }))
-    } finally {
-      setPending(false)
-      void refresh()
+      error = errorMessage(e)
     }
+    await refresh() // then the action's error, so the refresh doesn't wipe it
+    if (error) setData((d) => ({ ...d, key, error }))
+    setPending(false)
   }
 
   const mine = data?.key === key ? data : undefined

@@ -130,6 +130,18 @@ describe('ContextPanel', () => {
     expect(calls('compact')).toHaveLength(1)
   })
 
+  it('a failed compact shows its error, also after the refresh that follows', async () => {
+    pi.send.mockImplementation(async (_k: string, cmd: RpcCommandInput) =>
+      cmd.type === 'compact' ? { ok: false, error: 'Nothing to compact.' } : { ok: true, data: STATS }
+    )
+    open('a', session('a'))
+    render(<ContextPanel />)
+    await userEvent.click(await screen.findByRole('button', { name: 'Compact now' }))
+    expect(await screen.findByRole('alert')).toHaveTextContent('Nothing to compact.')
+    await vi.waitFor(() => expect(calls('get_session_stats').length).toBeGreaterThan(1))
+    expect(screen.getByRole('alert')).toHaveTextContent('Nothing to compact.')
+  })
+
   it('the switch reflects get_state and sends set_auto_compaction', async () => {
     open('a', session('a'))
     render(<ContextPanel />)
