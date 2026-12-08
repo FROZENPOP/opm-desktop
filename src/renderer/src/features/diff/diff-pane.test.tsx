@@ -1,31 +1,23 @@
 // @vitest-environment jsdom
 import '@testing-library/jest-dom/vitest'
-import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { createTwoFilesPatch } from 'diff'
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi, type MockInstance } from 'vitest'
 import type { PiApi } from '../../../../shared/ipc'
 import { emptySession, usePiStore, type SessionState, type ToolRun } from '../../store'
 import { DiffPane } from '.'
 import { collapse, linesFromPatch, toChange } from './diff-model'
 
 const CWD = 'C:\\work\\proj'
-// Like the store's: set or clear the active session's diffTarget.
-const setTarget = (id: string | undefined): void => {
-  const s = usePiStore.getState().sessions.k1
-  usePiStore.setState({ sessions: { k1: { ...s, diffTarget: id } as SessionState } })
-}
-const openDiff = vi.fn((id: string) => setTarget(id))
-const closeDiff = vi.fn(() => setTarget(undefined))
 const readFile = vi.fn<PiApi['readFile']>()
 
-// The store's openDiff/closeDiff/diffTarget come from the chat task; stubbed here so the pane is tested alone.
 function setSession(tools: ToolRun[], diffTarget?: string): void {
-  const s: SessionState & { diffTarget?: string } = {
-    ...emptySession('k1', CWD),
-    tools: Object.fromEntries(tools.map((t) => [t.toolCallId, t])),
-    diffTarget
-  }
-  usePiStore.setState({ sessions: { k1: s }, activeKey: 'k1', openDiff, closeDiff } as never)
+  const s: SessionState = { ...emptySession('k1', CWD), tools: Object.fromEntries(tools.map((t) => [t.toolCallId, t])), diffTarget }
+  usePiStore.setState({ sessions: { k1: s }, activeKey: 'k1' })
+}
+const setTarget = (id: string | undefined): void => {
+  const s = usePiStore.getState().sessions.k1
+  usePiStore.setState({ sessions: { k1: { ...s, diffTarget: id } } })
 }
 const target = (id: string | undefined): void => act(() => setTarget(id))
 
@@ -61,8 +53,6 @@ const rowsOf = (kind: string): HTMLElement[] =>
 const cells = (tr: HTMLElement): string[] => Array.from(tr.querySelectorAll('td')).map((td) => td.textContent ?? '')
 
 beforeEach(() => {
-  openDiff.mockClear()
-  closeDiff.mockClear()
   readFile.mockReset()
   ;(window as unknown as { pi: Partial<PiApi> }).pi = { readFile }
 })
@@ -121,8 +111,31 @@ describe('DiffPane', () => {
     expect(await screen.findByRole('alert')).toHaveTextContent('gone.txt does not exist.')
   })
 
+  it('finds the change in a resumed session from its messages', () => {
+    const run = editRun('e9')
+    const messages = [
+      { role: 'assistant', content: [{ type: 'toolCall', id: 'e9', name: 'edit', arguments: run.args }] },
+      { role: 'toolResult', toolCallId: 'e9', toolName: 'edit', ...(run.result as object), isError: false }
+    ] as unknown as SessionState['messages']
+    setSession([], 'e9')
+    act(() => usePiStore.setState({ sessions: { k1: { ...usePiStore.getState().sessions.k1, messages } } }))
+    render(<DiffPane />)
+    expect(screen.getByRole('tab')).toHaveTextContent('a.ts')
+    expect(cells(rowsOf('del')[0])).toEqual(['2', '', '-Removed: ', 'b'])
+  })
+
+  it('File view highlights known file types (shiki, no WebAssembly)', async () => {
+    readFile.mockResolvedValueOnce({ text: 'const a = 1\n' })
+    setSession([editRun('e1', 'src/a.ts')], 'e1')
+    render(<DiffPane />)
+    fireEvent.click(screen.getByRole('button', { name: 'File' }))
+    await waitFor(() => expect(screen.getByText('const')).toHaveAttribute('style', expect.stringContaining('--shiki-dark')), { timeout: 5000 })
+  })
+
   it('keeps a tab per opened change; tabs select, close, and Esc closes the pane', () => {
     setSession([editRun('e1'), editRun('e2'), editRun('e3', 'src/b.ts')], 'e1')
+    const openDiff: MockInstance = vi.spyOn(usePiStore.getState(), 'openDiff')
+    const closeDiff: MockInstance = vi.spyOn(usePiStore.getState(), 'closeDiff')
     render(<DiffPane />)
     target('e2')
     target('e3')
@@ -144,8 +157,16 @@ describe('DiffPane', () => {
     expect(screen.queryByRole('tablist')).toBeNull()
 
     target('e1')
-    fireEvent.keyDown(screen.getByRole('tabpanel'), { key: 'Escape' })
+    // Esc closes the pane only: it is default-prevented so the composer's window Esc doesn't abort the run.
+    let reachedWindow = false
+    const onWindowKey = (e: KeyboardEvent): void => void (reachedWindow ||= !e.defaultPrevented)
+    window.addEventListener('keydown', onWindowKey)
+    const notCancelled = fireEvent.keyDown(screen.getByRole('tabpanel'), { key: 'Escape' })
+    window.removeEventListener('keydown', onWindowKey)
+    expect(notCancelled).toBe(false)
+    expect(reachedWindow).toBe(false)
     expect(closeDiff).toHaveBeenCalledTimes(2)
+    expect(usePiStore.getState().sessions.k1.diffTarget).toBeUndefined()
   })
 
   it('caps a 5,000-line diff at 2,000 rows with "Show all"', () => {
@@ -163,6 +184,17 @@ describe('diff model', () => {
     const lines = linesFromPatch(createTwoFilesPatch('f', 'f', OLD, NEW, undefined, undefined, { context: 1 }))
     expect(lines.map((l) => l.kind)).toEqual(['ctx', 'del', 'add', 'ctx', 'gap', 'ctx', 'del', 'add', 'ctx'])
     expect(collapse(lines, new Set())).toHaveLength(lines.length) // nothing over 3 lines to fold
+  })
+
+  it('parses the ---/+++-only form Pi 1.8 emits and the full form with Index: lines alike', () => {
+    const headersOnly = '--- README.md\n+++ README.md\n@@ -3,2 +3,2 @@\n # Title\n-Hello\n+Hello, world\n'
+    const expected = [
+      { kind: 'ctx', text: '# Title', old: 3, new: 3 },
+      { kind: 'del', text: 'Hello', old: 4 },
+      { kind: 'add', text: 'Hello, world', new: 4 }
+    ]
+    expect(linesFromPatch(headersOnly)).toEqual(expected)
+    expect(linesFromPatch('Index: README.md\n' + '='.repeat(67) + '\n' + headersOnly)).toEqual(expected)
   })
 
   it('falls back to the edit arguments while Pi has not returned a patch', () => {

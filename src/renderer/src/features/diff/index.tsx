@@ -50,6 +50,7 @@ export function DiffPane(): React.JSX.Element | null {
       aria-label="Changes"
       onKeyDown={(e) => {
         if (e.key === 'Escape') {
+          e.preventDefault() // the composer aborts a run on any Esc that isn't default-prevented
           e.stopPropagation()
           closeDiff()
         }
