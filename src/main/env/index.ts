@@ -7,12 +7,15 @@ import type { EnvironmentInfo } from '../../shared/ipc'
 
 const TIMEOUT_MS = 3000
 
-/** `git status --porcelain --branch` in cwd: branch and changed-file count, or undefined (not a repo, no git, slow). */
+/**
+ * `git status --porcelain --branch` in cwd: branch and changed-file count, or undefined (not a repo, no git, slow).
+ * core.fsmonitor is forced off: the repo's own config (which the model can write) could name any command there.
+ */
 export function gitInfo(cwd: string): Promise<EnvironmentInfo['git']> {
   return new Promise((resolve) => {
     execFile(
       'git',
-      ['--no-optional-locks', 'status', '--porcelain=v1', '--branch'],
+      ['--no-optional-locks', '-c', 'core.fsmonitor=false', 'status', '--porcelain=v1', '--branch'],
       {
         cwd,
         shell: false,
@@ -57,18 +60,20 @@ const agentDir = (): string => process.env.PI_CODING_AGENT_DIR?.trim() || join(h
 
 const str = (v: unknown): string | undefined => (typeof v === 'string' ? v : undefined)
 
-/** A base URL without any user:password in it. */
+/** A base URL without user:password, query string or fragment (a key can sit in any of them). */
 function safeUrl(v: unknown): string | undefined {
   const s = str(v)
   if (!s) return undefined
   try {
     const u = new URL(s)
-    if (!u.username && !u.password) return s
+    if (!u.username && !u.password && !u.search && !u.hash) return s
     u.username = ''
     u.password = ''
+    u.search = ''
+    u.hash = ''
     return u.toString()
   } catch {
-    return s
+    return s.replace(/[?#].*$/s, '').replace(/^[^/]*@/, '')
   }
 }
 

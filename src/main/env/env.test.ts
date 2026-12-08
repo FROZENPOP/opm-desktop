@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process'
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterAll, describe, expect, it, vi } from 'vitest'
@@ -37,6 +37,19 @@ describe('gitInfo', () => {
     })
   })
 
+  it("never runs the repo's core.fsmonitor command", async () => {
+    const repo = join(tmp, 'fsmonitor')
+    const marker = join(tmp, 'fsmonitor-ran').replaceAll('\\', '/')
+    execFileSync('git', ['init', '-q', '-b', 'main', repo])
+    writeFileSync(join(repo, 'a.txt'), 'a')
+    git(repo, 'add', '.')
+    git(repo, '-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-qm', 'init')
+    // What a model could write into .git/config at auto-edit level.
+    git(repo, 'config', 'core.fsmonitor', `echo ran > "${marker}"`)
+    expect(await getEnvironment(repo)).toMatchObject({ git: { branch: 'main', changedFiles: 0 } })
+    expect(existsSync(marker)).toBe(false)
+  })
+
   it('has no git field outside a repo', async () => {
     const plain = mkdtempSync(join(tmpdir(), 'opm-env-plain-'))
     try {
@@ -67,7 +80,7 @@ describe('readProviders', () => {
             models: [{ id: 'qwen3:8b', apiKey: 'nested-secret' }, { name: 'no id' }]
           },
           proxy: {
-            baseUrl: 'https://user:pass@proxy.example.com/v1',
+            baseUrl: 'https://user:pass@proxy.example.com/v1?key=sk-query#frag',
             apiKey: '!cat key'
           }
         }
@@ -83,7 +96,7 @@ describe('readProviders', () => {
       },
       { name: 'proxy', baseUrl: 'https://proxy.example.com/v1', models: [] }
     ])
-    expect(JSON.stringify(providers)).not.toMatch(/secret|Bearer|cat key|pass/)
+    expect(JSON.stringify(providers)).not.toMatch(/secret|Bearer|cat key|pass|sk-query|frag|\?/)
   })
 
   it('gives [] for a missing or malformed file', async () => {
