@@ -1,32 +1,155 @@
-import { usePiStore } from '../../store'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { SquarePen } from 'lucide-react'
+import type { RpcResult, SessionKey, SessionSummary } from '../../../../shared/ipc'
+import { errorMessage, usePiStore, type PiStore } from '../../store'
+import { SessionRow } from './session-row'
+import { groupByFolder, samePath } from './sessions'
+import styles from './sidebar.module.css'
 
-// Placeholder: the sidebar task replaces this folder.
+// ponytail: chat's renameSession is on its branch, not main yet; drop this cast once it merges.
+type WithRename = PiStore & { renameSession?: (key: SessionKey, name: string) => Promise<RpcResult<unknown>> }
+
 export function Sidebar(): React.JSX.Element {
   const sessions = usePiStore((s) => s.sessions)
   const activeKey = usePiStore((s) => s.activeKey)
-  const setActive = usePiStore((s) => s.setActive)
-  const openSession = usePiStore((s) => s.openSession)
+  const [list, setList] = useState<SessionSummary[] | undefined>()
+  const [error, setError] = useState<string>()
+  const listRef = useRef<HTMLDivElement>(null)
 
-  const newSession = (): void => {
+  const refresh = useCallback(
+    (): Promise<void> =>
+      window.pi.listSessions().then(
+        (l) => {
+          setList(l)
+          setError(undefined)
+        },
+        (e: unknown) => setError(errorMessage(e))
+      ),
+    []
+  )
+
+  // Open sessions by file, and a signature that changes when a run settles, a session opens/closes or is renamed.
+  const openByFile = useMemo(() => {
+    const m = new Map<string, SessionKey>()
+    for (const s of Object.values(sessions)) if (s.sessionFile) m.set(samePath(s.sessionFile), s.key)
+    return m
+  }, [sessions])
+  const signature = Object.values(sessions)
+    .map((s) => `${s.key}:${s.status}:${s.sessionFile}:${s.name}`)
+    .join('|')
+
+  useEffect(() => {
+    void refresh()
+  }, [refresh, signature])
+
+  useEffect(() => {
+    const onFocus = (): void => void refresh()
+    window.addEventListener('focus', onFocus)
+    return () => window.removeEventListener('focus', onFocus)
+  }, [refresh])
+
+  const newSession = useCallback((): void => {
+    const { sessions, activeKey, openSession, setActive } = usePiStore.getState()
     const cwd = activeKey ? sessions[activeKey]?.cwd : undefined
     if (cwd) void openSession({ cwd })
     else setActive(undefined)
+  }, [])
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent): void => {
+      if (e.ctrlKey && !e.shiftKey && !e.altKey && e.key.toLowerCase() === 'n') {
+        e.preventDefault()
+        newSession()
+      }
+    }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [newSession])
+
+  const act = async (fn: () => Promise<unknown>): Promise<void> => {
+    try {
+      await fn()
+    } catch (e) {
+      setError(errorMessage(e))
+      return
+    }
+    await refresh()
   }
 
+  const open = (s: SessionSummary): void => {
+    const key = openByFile.get(samePath(s.file))
+    const st = usePiStore.getState()
+    if (key) st.setActive(key)
+    else void st.openSession({ cwd: s.cwd, sessionFile: s.file })
+  }
+
+  const rename = (s: SessionSummary, name: string): Promise<void> =>
+    act(async () => {
+      const key = openByFile.get(samePath(s.file))
+      const st = usePiStore.getState() as WithRename
+      // A running Pi owns its file: rename through it, never write underneath it.
+      if (key && st.renameSession) {
+        const r = await st.renameSession(key, name)
+        if (!r.ok) throw new Error(r.error)
+      } else if (key) throw new Error('This session is open; rename it once the store supports it.')
+      else await window.pi.renameSession(s.file, name)
+    })
+
+  const remove = (s: SessionSummary): Promise<void> =>
+    act(async () => {
+      const key = openByFile.get(samePath(s.file))
+      if (key) await usePiStore.getState().closeSession(key)
+      await window.pi.deleteSession(s.file)
+    })
+
+  // Arrow keys move between rows; Tab still reaches each one.
+  const onListKey = (e: React.KeyboardEvent): void => {
+    if (e.key !== 'ArrowDown' && e.key !== 'ArrowUp') return
+    const rows = [...(listRef.current?.querySelectorAll<HTMLElement>('[data-row]') ?? [])]
+    const i = rows.indexOf(document.activeElement as HTMLElement)
+    if (i < 0) return
+    e.preventDefault()
+    rows[Math.min(rows.length - 1, Math.max(0, i + (e.key === 'ArrowDown' ? 1 : -1)))]?.focus()
+  }
+
+  const groups = groupByFolder(list ?? [])
+
   return (
-    <div style={{ padding: 8 }}>
-      <button type="button" onClick={newSession}>
+    <div className={styles.sidebar}>
+      <button type="button" className={styles.newSession} onClick={newSession} title="New session (Ctrl+N)">
+        <SquarePen size={15} aria-hidden />
         New session
       </button>
-      <ul>
-        {Object.values(sessions).map((s) => (
-          <li key={s.key}>
-            <button type="button" aria-current={s.key === activeKey} onClick={() => setActive(s.key)}>
-              {s.name ?? s.cwd} ({s.status})
-            </button>
-          </li>
+      {error && (
+        <p role="alert" className={styles.error}>
+          {error}
+        </p>
+      )}
+      <div ref={listRef} className={styles.list} onKeyDown={onListKey}>
+        {list && list.length === 0 && <p className={styles.empty}>No sessions yet</p>}
+        {groups.map((g) => (
+          <section key={g.cwd} aria-label={g.label} className={styles.group}>
+            <h2 className={styles.groupLabel} title={g.cwd}>
+              {g.label}
+            </h2>
+            {g.sessions.map((s) => {
+              const key = openByFile.get(samePath(s.file))
+              const status = key ? sessions[key]?.status : undefined
+              return (
+                <SessionRow
+                  key={s.file}
+                  session={s}
+                  active={key !== undefined && key === activeKey}
+                  running={status === 'running' || status === 'compacting' || status === 'retrying'}
+                  onOpen={() => open(s)}
+                  onRename={(name) => void rename(s, name)}
+                  onDelete={() => void remove(s)}
+                />
+              )
+            })}
+          </section>
         ))}
-      </ul>
+      </div>
     </div>
   )
 }

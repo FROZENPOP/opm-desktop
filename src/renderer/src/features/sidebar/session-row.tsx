@@ -1,0 +1,131 @@
+import { useEffect, useRef, useState } from 'react'
+import type { SessionSummary } from '../../../../shared/ipc'
+import { relativeTime } from './sessions'
+import styles from './sidebar.module.css'
+
+interface Props {
+  session: SessionSummary
+  active: boolean
+  running: boolean
+  onOpen(): void
+  onRename(name: string): void
+  onDelete(): void
+}
+
+type Mode = 'view' | 'menu' | 'rename' | 'confirm'
+
+export function SessionRow({ session, active, running, onOpen, onRename, onDelete }: Props): React.JSX.Element {
+  const [mode, setMode] = useState<Mode>('view')
+  const rowRef = useRef<HTMLButtonElement>(null)
+  const menuRef = useRef<HTMLDivElement>(null)
+  const title = session.name ?? session.firstPrompt ?? 'Untitled session'
+
+  useEffect(() => {
+    if (mode === 'menu') menuRef.current?.querySelector<HTMLElement>('[role=menuitem]')?.focus()
+  }, [mode])
+
+  const back = (): void => {
+    setMode('view')
+    requestAnimationFrame(() => rowRef.current?.focus())
+  }
+
+  const onRowKey = (e: React.KeyboardEvent): void => {
+    if (e.key === 'ContextMenu' || (e.shiftKey && e.key === 'F10')) {
+      e.preventDefault()
+      setMode('menu')
+    }
+  }
+
+  const onMenuKey = (e: React.KeyboardEvent): void => {
+    const items = [...(menuRef.current?.querySelectorAll<HTMLElement>('[role=menuitem]') ?? [])]
+    const i = items.indexOf(document.activeElement as HTMLElement)
+    if (e.key === 'Escape') back()
+    else if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+      e.preventDefault()
+      e.stopPropagation()
+      items[(i + (e.key === 'ArrowDown' ? 1 : items.length - 1)) % items.length]?.focus()
+    }
+  }
+
+  if (mode === 'rename') {
+    return (
+      <input
+        className={styles.rename}
+        aria-label="Session name"
+        defaultValue={session.name ?? session.firstPrompt ?? ''}
+        autoFocus
+        onFocus={(e) => e.currentTarget.select()}
+        onKeyDown={(e) => {
+          if (e.key === 'Enter') {
+            const name = e.currentTarget.value.trim()
+            back()
+            if (name && name !== session.name) onRename(name)
+          } else if (e.key === 'Escape') back()
+        }}
+        onBlur={() => setMode('view')}
+      />
+    )
+  }
+
+  return (
+    <div className={styles.rowWrap}>
+      <button
+        ref={rowRef}
+        type="button"
+        className={styles.row}
+        data-row
+        aria-current={active ? 'true' : undefined}
+        title={title}
+        onClick={onOpen}
+        onContextMenu={(e) => {
+          e.preventDefault()
+          setMode('menu')
+        }}
+        onKeyDown={onRowKey}
+      >
+        <span className={styles.rowTitle}>{title}</span>
+        {running && <span className={styles.dot} data-testid="running" aria-label="Running" />}
+        <span className={styles.time}>{relativeTime(session.updatedAt)}</span>
+      </button>
+      {mode === 'menu' && (
+        <div
+          ref={menuRef}
+          role="menu"
+          aria-label="Session actions"
+          className={styles.menu}
+          onKeyDown={onMenuKey}
+          onBlur={(e) => {
+            if (!e.currentTarget.contains(e.relatedTarget)) setMode('view')
+          }}
+        >
+          <button type="button" role="menuitem" onClick={() => setMode('rename')}>
+            Rename
+          </button>
+          <button type="button" role="menuitem" className={styles.danger} onClick={() => setMode('confirm')}>
+            Delete
+          </button>
+        </div>
+      )}
+      {mode === 'confirm' && (
+        <div role="alertdialog" aria-label="Delete session" className={styles.confirm} onKeyDown={(e) => e.key === 'Escape' && back()}>
+          <p>Delete “{title}”? It moves to the Recycle Bin.</p>
+          <div>
+            <button
+              type="button"
+              className={styles.danger}
+              onClick={() => {
+                setMode('view')
+                onDelete()
+              }}
+            >
+              Delete
+            </button>
+            <button type="button" autoFocus onClick={back}>
+              Cancel
+            </button>
+          </div>
+        </div>
+      )}
+    </div>
+  )
+}
