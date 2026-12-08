@@ -1,0 +1,30 @@
+import type { SessionSummary } from '../../../../shared/ipc'
+
+export interface Group {
+  cwd: string
+  label: string
+  sessions: SessionSummary[]
+}
+
+/** Group by folder; the list is newest first, so groups come out ordered by their newest session. */
+export function groupByFolder(list: SessionSummary[]): Group[] {
+  const groups = new Map<string, Group>()
+  for (const s of list) {
+    const g = groups.get(s.cwd) ?? { cwd: s.cwd, label: s.cwd.split(/[\\/]/).filter(Boolean).pop() ?? s.cwd, sessions: [] }
+    g.sessions.push(s)
+    groups.set(s.cwd, g)
+  }
+  return [...groups.values()]
+}
+
+/** Windows paths compare case-insensitively and with either slash. */
+export const samePath = (p: string): string => p.replace(/\//g, '\\').toLowerCase()
+
+export function relativeTime(ms: number, now = Date.now()): string {
+  const s = Math.max(0, (now - ms) / 1000)
+  if (s < 60) return 'now'
+  if (s < 3600) return `${Math.floor(s / 60)}m`
+  if (s < 86400) return `${Math.floor(s / 3600)}h`
+  if (s < 86400 * 7) return `${Math.floor(s / 86400)}d`
+  return new Date(ms).toLocaleDateString(undefined, { month: 'short', day: 'numeric' })
+}

@@ -1,0 +1,250 @@
+// @vitest-environment jsdom
+import '@testing-library/jest-dom/vitest'
+import { act, cleanup, render, screen, waitFor, within } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import type { PiApi, SessionSummary } from '../../../../shared/ipc'
+import { emptySession, usePiStore } from '../../store'
+import { Sidebar } from '.'
+
+const now = Date.now()
+const list: SessionSummary[] = [
+  { file: 'C:\\s\\--a--\\3.jsonl', id: '3', cwd: 'C:\\work\\alpha', name: 'Newest alpha', updatedAt: now - 60_000 },
+  { file: 'C:\\s\\--b--\\2.jsonl', id: '2', cwd: 'C:\\work\\beta', firstPrompt: 'fix the beta bug', updatedAt: now - 3_600_000 },
+  { file: 'C:\\s\\--a--\\1.jsonl', id: '1', cwd: 'C:\\work\\alpha', firstPrompt: 'older alpha', updatedAt: now - 86_400_000 }
+]
+
+let pi: { [K in keyof PiApi]: ReturnType<typeof vi.fn> }
+const initial = usePiStore.getState()
+
+beforeEach(() => {
+  pi = {
+    open: vi.fn(),
+    close: vi.fn(async () => {}),
+    send: vi.fn(),
+    onEvent: vi.fn(),
+    onExit: vi.fn(),
+    listSessions: vi.fn(async () => ({ sessions: list, unreadable: 0 })),
+    renameSession: vi.fn(async () => {}),
+    deleteSession: vi.fn(async () => {}),
+    pickFolder: vi.fn(),
+    readFile: vi.fn()
+  }
+  ;(window as unknown as { pi: typeof pi }).pi = pi
+  usePiStore.setState({ ...initial, sessions: {}, activeKey: undefined, openSession: vi.fn(async () => 'k'), closeSession: vi.fn(async () => {}) }, true)
+})
+afterEach(cleanup)
+
+const openOne = (status: 'idle' | 'running', active = true): void =>
+  usePiStore.setState({
+    sessions: { k1: { ...emptySession('k1', 'C:\\work\\beta', 'c:/s/--b--/2.jsonl'), status } },
+    activeKey: active ? 'k1' : undefined
+  })
+
+const rows = async (): Promise<HTMLElement[]> => {
+  await screen.findByText('Newest alpha')
+  return screen.getAllByRole('button').filter((b) => b.hasAttribute('data-row'))
+}
+
+describe('Sidebar', () => {
+  it('groups by folder, groups and rows newest first, folder path in a tooltip', async () => {
+    render(<Sidebar />)
+    await screen.findByText('Newest alpha')
+    const groups = screen.getAllByRole('region')
+    expect(groups.map((g) => g.getAttribute('aria-label'))).toEqual(['alpha', 'beta'])
+    expect(screen.getByRole('heading', { name: 'alpha' })).toHaveAttribute('title', 'C:\\work\\alpha')
+    const alphaRows = within(groups[0]).getAllByRole('button')
+    expect(alphaRows.map((r) => r.textContent)).toEqual(['Newest alpha1m', 'older alpha1d'])
+  })
+
+  it('clicking a closed row opens it with its cwd and file; an open one only switches', async () => {
+    openOne('idle', false)
+    const setActive = vi.spyOn(usePiStore.getState(), 'setActive')
+    render(<Sidebar />)
+    await userEvent.click(await screen.findByText('Newest alpha'))
+    expect(usePiStore.getState().openSession).toHaveBeenCalledWith({ cwd: 'C:\\work\\alpha', sessionFile: 'C:\\s\\--a--\\3.jsonl' })
+    await userEvent.click(screen.getByText('fix the beta bug'))
+    expect(usePiStore.getState().activeKey).toBe('k1')
+    expect(usePiStore.getState().openSession).toHaveBeenCalledTimes(1)
+    setActive.mockRestore()
+  })
+
+  it('highlights the open session and shows the running dot', async () => {
+    openOne('running')
+    render(<Sidebar />)
+    const beta = (await rows())[2]
+    expect(beta).toHaveAttribute('aria-current', 'true')
+    expect(within(beta).getByTestId('running')).toBeInTheDocument()
+    expect(screen.getAllByTestId('running')).toHaveLength(1)
+  })
+
+  it('shows an error from listSessions', async () => {
+    pi.listSessions.mockRejectedValueOnce(new Error("Error invoking remote method 'sessions:list': Error: EACCES"))
+    render(<Sidebar />)
+    expect(await screen.findByRole('alert')).toHaveTextContent('EACCES')
+  })
+
+  it('shows how many sessions could not be read, next to the ones that loaded', async () => {
+    pi.listSessions.mockResolvedValue({ sessions: list, unreadable: 3 })
+    render(<Sidebar />)
+    expect(await screen.findByRole('status')).toHaveTextContent('3 sessions could not be read.')
+    expect(screen.getByText('Newest alpha')).toBeInTheDocument()
+  })
+
+  it('shows the empty state', async () => {
+    pi.listSessions.mockResolvedValue({ sessions: [], unreadable: 0 })
+    render(<Sidebar />)
+    expect(await screen.findByText('No sessions yet')).toBeInTheDocument()
+  })
+
+  it('renames from the menu: Enter saves, Esc cancels', async () => {
+    const user = userEvent.setup()
+    render(<Sidebar />)
+    const [first] = await rows()
+    await user.pointer({ keys: '[MouseRight]', target: first })
+    await user.click(screen.getByRole('menuitem', { name: 'Rename' }))
+    const input = screen.getByRole('textbox', { name: 'Session name' })
+    await user.clear(input)
+    await user.type(input, 'Nope{Escape}')
+    expect(pi.renameSession).not.toHaveBeenCalled()
+
+    await user.pointer({ keys: '[MouseRight]', target: (await rows())[0] })
+    await user.click(screen.getByRole('menuitem', { name: 'Rename' }))
+    await user.clear(screen.getByRole('textbox', { name: 'Session name' }))
+    await user.type(screen.getByRole('textbox', { name: 'Session name' }), 'Better name{Enter}')
+    expect(pi.renameSession).toHaveBeenCalledWith('C:\\s\\--a--\\3.jsonl', 'Better name')
+    await waitFor(() => expect(pi.listSessions.mock.calls.length).toBeGreaterThan(1))
+  })
+
+  it.each([
+    ['succeeds', { ok: true, data: null }, undefined],
+    ['fails', { ok: false, error: 'Pi refused the name' }, 'Pi refused the name']
+  ])('renames an open session through the store (set_session_name), never the file: RPC %s', async (_, reply, shown) => {
+    openOne('idle')
+    pi.send.mockResolvedValue(reply)
+    const user = userEvent.setup()
+    render(<Sidebar />)
+    await user.pointer({ keys: '[MouseRight]', target: (await rows())[2] })
+    await user.click(screen.getByRole('menuitem', { name: 'Rename' }))
+    await user.type(screen.getByRole('textbox', { name: 'Session name' }), '{Control>}a{/Control}Beta{Enter}')
+    await waitFor(() => expect(pi.send).toHaveBeenCalledWith('k1', { type: 'set_session_name', name: 'Beta' }))
+    expect(pi.renameSession).not.toHaveBeenCalled()
+    if (shown) expect(await screen.findByRole('alert')).toHaveTextContent(shown)
+    else {
+      await waitFor(() => expect(usePiStore.getState().sessions.k1.name).toBe('Beta'))
+      expect(await screen.findByText('Beta')).toBeInTheDocument() // shown before Pi writes it to the file
+      expect(screen.queryByRole('alert')).toBeNull()
+    }
+  })
+
+  it('shows a failed rename', async () => {
+    pi.renameSession.mockRejectedValueOnce(new Error('disk full'))
+    const user = userEvent.setup()
+    render(<Sidebar />)
+    await user.pointer({ keys: '[MouseRight]', target: (await rows())[0] })
+    await user.click(screen.getByRole('menuitem', { name: 'Rename' }))
+    await user.type(screen.getByRole('textbox', { name: 'Session name' }), 'x{Enter}')
+    expect(await screen.findByRole('alert')).toHaveTextContent('disk full')
+  })
+
+  it('delete asks first, does nothing when cancelled, closes an open session before deleting', async () => {
+    openOne('idle')
+    const user = userEvent.setup()
+    render(<Sidebar />)
+    await user.pointer({ keys: '[MouseRight]', target: (await rows())[2] })
+    await user.click(screen.getByRole('menuitem', { name: 'Delete' }))
+    const dialog = screen.getByRole('alertdialog')
+    expect(dialog).toHaveTextContent('Recycle Bin')
+    await user.click(within(dialog).getByRole('button', { name: 'Cancel' }))
+    expect(pi.deleteSession).not.toHaveBeenCalled()
+    expect(usePiStore.getState().closeSession).not.toHaveBeenCalled()
+
+    await user.pointer({ keys: '[MouseRight]', target: (await rows())[2] })
+    await user.click(screen.getByRole('menuitem', { name: 'Delete' }))
+    await user.click(within(screen.getByRole('alertdialog')).getByRole('button', { name: 'Delete' }))
+    await waitFor(() => expect(pi.deleteSession).toHaveBeenCalledWith('C:\\s\\--b--\\2.jsonl'))
+    expect(usePiStore.getState().closeSession).toHaveBeenCalledWith('k1')
+  })
+
+  it('keyboard: Tab and arrows reach rows, Enter opens, the menu opens from the keyboard, New session', async () => {
+    const user = userEvent.setup()
+    render(<Sidebar />)
+    const r = await rows()
+    await user.tab() // New session
+    await user.tab()
+    expect(r[0]).toHaveFocus()
+    await user.keyboard('{ArrowDown}')
+    expect(r[1]).toHaveFocus()
+    await user.keyboard('{ArrowUp}{ArrowDown}{ArrowDown}')
+    expect(r[2]).toHaveFocus()
+    await user.keyboard('{Enter}')
+    expect(usePiStore.getState().openSession).toHaveBeenCalledWith({ cwd: 'C:\\work\\beta', sessionFile: 'C:\\s\\--b--\\2.jsonl' })
+
+    await user.keyboard('{Shift>}{F10}{/Shift}')
+    expect(screen.getByRole('menuitem', { name: 'Rename' })).toHaveFocus()
+    await user.keyboard('{ArrowDown}')
+    expect(screen.getByRole('menuitem', { name: 'Delete' })).toHaveFocus()
+    await user.keyboard('{Escape}')
+    expect(screen.queryByRole('menu')).toBeNull()
+
+    // The New session button: from an open session it reopens its folder; with nothing open it clears to the empty state.
+    // (Ctrl+N is the shell's and calls the same thing.)
+    openOne('idle')
+    await user.click(screen.getByRole('button', { name: 'New session' }))
+    expect(usePiStore.getState().openSession).toHaveBeenLastCalledWith({ cwd: 'C:\\work\\beta' })
+    act(() => usePiStore.setState({ sessions: {}, activeKey: 'gone' }))
+    await user.click(screen.getByRole('button', { name: 'New session' }))
+    expect(usePiStore.getState().activeKey).toBeUndefined()
+  })
+
+  it('never starts a second Pi while one is opening: double-click a row, repeat New session', async () => {
+    // Like the real store: opening is set synchronously and stays set while Pi starts.
+    const openSession = vi.fn((opts: { cwd: string }) => {
+      usePiStore.setState({ opening: { cwd: opts.cwd } })
+      return new Promise<undefined>(() => {})
+    })
+    openOne('idle')
+    usePiStore.setState({ openSession } as never)
+    const user = userEvent.setup()
+    render(<Sidebar />)
+    await user.dblClick((await rows())[0])
+    expect(openSession).toHaveBeenCalledTimes(1)
+    await user.click(screen.getByRole('button', { name: 'New session' }))
+    await user.click(screen.getByRole('button', { name: 'New session' }))
+    expect(openSession).toHaveBeenCalledTimes(1)
+  })
+
+  it('Esc that closes the menu, rename field or delete confirm is default-prevented (so it never aborts a run)', async () => {
+    const seen: boolean[] = []
+    const onKey = (e: KeyboardEvent): void => void (e.key === 'Escape' && seen.push(e.defaultPrevented))
+    window.addEventListener('keydown', onKey)
+    try {
+      const user = userEvent.setup()
+      render(<Sidebar />)
+      const open = async (): Promise<void> => user.pointer({ keys: '[MouseRight]', target: (await rows())[0] })
+      await open()
+      await user.keyboard('{Escape}')
+      await open()
+      await user.click(screen.getByRole('menuitem', { name: 'Rename' }))
+      await user.keyboard('{Escape}')
+      await open()
+      await user.click(screen.getByRole('menuitem', { name: 'Delete' }))
+      await user.keyboard('{Escape}')
+      expect(screen.queryByRole('alertdialog')).toBeNull()
+      expect(seen).toEqual([true, true, true])
+    } finally {
+      window.removeEventListener('keydown', onKey)
+    }
+  })
+
+  it('refreshes when the window gains focus and when a run settles', async () => {
+    openOne('running')
+    render(<Sidebar />)
+    await rows()
+    const n = pi.listSessions.mock.calls.length
+    act(() => window.dispatchEvent(new Event('focus')))
+    await waitFor(() => expect(pi.listSessions.mock.calls.length).toBe(n + 1))
+    act(() => usePiStore.setState((s) => ({ sessions: { k1: { ...s.sessions.k1, status: 'idle' } } })))
+    await waitFor(() => expect(pi.listSessions.mock.calls.length).toBe(n + 2))
+  })
+})
