@@ -43,8 +43,20 @@ function realish(p: string): string {
   }
 }
 
-/** True when `path` (already absolute) is the real cwd or inside it, compared on real paths. */
+/** A `.git` segment in any case. Windows also opens `.git.`, `.git ` and `.git::$INDEX_ALLOCATION` as `.git`. */
+function isGitName(segment: string): boolean {
+  const s = process.platform === 'win32' ? segment.split(':')[0].replace(/[. ]+$/, '') : segment
+  return s.toLowerCase() === '.git'
+}
+
+/** True when the real path of `path` (already absolute) has a `.git` segment: git config and hooks there can run commands later. */
+function isGitPath(path: string): boolean {
+  return realish(path).split(/[\\/]/).some(isGitName)
+}
+
+/** True when `path` (already absolute) is the real cwd or inside it, compared on real paths. A `.git` path counts as outside. */
 export function isInside(cwd: string, path: string): boolean {
+  if (isGitPath(path)) return false
   const fold = (s: string): string => (process.platform === 'win32' ? s.toLowerCase() : s)
   const rel = relative(fold(realish(resolve(cwd))), fold(realish(path)))
   return rel === '' || (rel !== '..' && !rel.startsWith(`..${sep}`) && !isAbsolute(rel))
@@ -91,7 +103,8 @@ export default function opmPermissions(pi: ExtensionAPI): void {
     if (decision === 'block') {
       return { block: true, reason: `The ${tool} call was blocked: the permission level is read-only.` }
     }
-    if (allowed.has(tool)) return undefined
+    // "Allow <tool> for this session" never covers .git paths: those ask every time.
+    if (allowed.has(tool) && !(path !== undefined && isGitPath(path))) return undefined
     const forSession = allowForSession(tool)
     const choice = await ctx.ui.select(`Allow ${tool}: ${summary(input, path)}`, [ALLOW_ONCE, forSession, DENY])
     if (choice === ALLOW_ONCE) return undefined

@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, rmSync, symlinkSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, parse } from 'node:path'
 import { afterAll, describe, expect, it, vi, type Mock } from 'vitest'
@@ -10,6 +10,10 @@ const cwd = join(root, 'project')
 const outside = join(root, 'outside')
 mkdirSync(join(cwd, 'sub'), { recursive: true })
 mkdirSync(outside)
+// A real .git folder, and a worktree's .git gitdir file.
+mkdirSync(join(cwd, '.git', 'hooks'), { recursive: true })
+mkdirSync(join(cwd, 'wt'))
+writeFileSync(join(cwd, 'wt', '.git'), 'gitdir: ../.git/worktrees/wt')
 // Junctions need no admin rights on Windows; elsewhere they are plain directory symlinks.
 symlinkSync(outside, join(cwd, 'escape'), 'junction')
 symlinkSync(cwd, join(outside, 'back-in'), 'junction')
@@ -122,6 +126,27 @@ describe('inside cwd is decided on real paths', () => {
   }
 })
 
+describe('.git paths count as outside cwd', () => {
+  const git = ['.git/config', '.GIT/hooks/pre-commit', '.Git/new-dir/x', 'sub/.git/config', 'src/../.git/config', 'wt/.git']
+  if (process.platform === 'win32') git.push('.git./config', '.git /config', '.git::$INDEX_ALLOCATION/config')
+  for (const tool of ['edit', 'write']) {
+    for (const path of git) {
+      it(`auto-edit: ${tool} ${path} asks`, async () => {
+        expect(await outcome('auto-edit', tool, { path, content: '' })).toBe('ask')
+      })
+    }
+    for (const path of ['.github/workflows/x.yml', 'notes.git.md', 'my.git.txt', '.gitignore']) {
+      it(`auto-edit: ${tool} ${path} runs`, async () => {
+        expect(await outcome('auto-edit', tool, { path, content: '' })).toBe('run')
+      })
+    }
+    it(`read-only blocks and full runs a ${tool} to .git/config`, async () => {
+      expect(await outcome('read-only', tool, { path: '.git/config', content: '' })).toBe('block')
+      expect(await outcome('full', tool, { path: '.git/config', content: '' })).toBe('run')
+    })
+  }
+})
+
 describe('approval', () => {
   it('shows the tool and a short argument summary', async () => {
     const ext = load()
@@ -149,6 +174,19 @@ describe('approval', () => {
     expect(ext.ui.select).toHaveBeenCalledTimes(1)
     await ext.call('write', IN)
     expect(ext.ui.select).toHaveBeenCalledTimes(2)
+  })
+
+  it('"Allow edit for this session" never covers .git paths', async () => {
+    const ext = load(async (_t, options) => options[1])
+    await ext.setLevel('auto-edit')
+    expect(await ext.call('edit', OUT)).toBeUndefined()
+    expect(ext.ui.select).toHaveBeenCalledTimes(1)
+    await ext.call('edit', { path: '.git/config' })
+    expect(ext.ui.select).toHaveBeenCalledTimes(2)
+    await ext.call('edit', { path: '.git/config' })
+    expect(ext.ui.select).toHaveBeenCalledTimes(3)
+    expect(await ext.call('edit', { path: join(outside, 'b.ts') })).toBeUndefined()
+    expect(ext.ui.select).toHaveBeenCalledTimes(3)
   })
 
   it('Deny and cancel block with a reason the model can read', async () => {
