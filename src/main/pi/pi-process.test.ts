@@ -2,15 +2,17 @@ import { spawn } from 'node:child_process'
 import { EventEmitter } from 'node:events'
 import { PassThrough } from 'node:stream'
 import { resolve } from 'node:path'
-import { mkdtempSync } from 'node:fs'
+import { existsSync, mkdtempSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { createJsonlParser, piCommand, PiProcess, setAppPath, spawnPi, startPi, type PiChild } from './pi-process'
+import { createJsonlParser, MAX_LINE, piCommand, PiProcess, setAppPath, spawnPi, startPi, type PiChild } from './pi-process'
 
 interface FakeChild {
   child: PiChild
   written: Record<string, unknown>[]
   reply: (r: object) => boolean
+  stdout: PassThrough
+  stderr: PassThrough
 }
 
 function fakeChild(): FakeChild {
@@ -22,7 +24,7 @@ function fakeChild(): FakeChild {
   stdin.on('data', createJsonlParser((r) => written.push(r as Record<string, unknown>), () => {}))
   const child = Object.assign(emitter, { stdin, stdout, stderr, pid: undefined, kill: () => true })
   const reply = (r: object): boolean => stdout.write(JSON.stringify(r) + '\n')
-  return { child: child as unknown as PiChild, written, reply }
+  return { child: child as unknown as PiChild, written, reply, stdout, stderr }
 }
 
 const tick = (): Promise<void> => new Promise((r) => setImmediate(r))
@@ -66,6 +68,61 @@ describe('JSONL framing', () => {
     feed(bytes.subarray(0, 7))
     feed(bytes.subarray(7))
     expect(records).toEqual([{ t: 'π' }])
+  })
+
+  // 30 MB in 1 KB chunks, as one line and as many: framed fast, and every character is scanned at most once.
+  it.each([
+    ['one 30 MB line', [`{"t":"${'x'.repeat(30 * 2 ** 20)}"}\n`]],
+    ['30 MB of 300-byte lines', [Array.from({ length: 100_000 }, (_, i) => `{"n":${i},"t":"${'y'.repeat(300)}"}\n`).join('')]]
+  ])('frames %s arriving in 1 KB chunks in linear time', (_, [input]) => {
+    let count = 0
+    const feed = createJsonlParser(() => count++, () => {})
+    const chunks: string[] = []
+    for (let i = 0; i < input.length; i += 1024) chunks.push(input.slice(i, i + 1024))
+    const t = performance.now()
+    for (const c of chunks) feed(c)
+    expect(performance.now() - t).toBeLessThan(1000)
+    expect(count).toBe(input.startsWith('{"t"') ? 1 : 100_000)
+
+    let scanned = 0
+    const indexOf = String.prototype.indexOf
+    const spy = vi.spyOn(String.prototype, 'indexOf').mockImplementation(function (this: string, s: string, from?: number) {
+      const at = indexOf.call(this, s, from)
+      scanned += (at === -1 ? this.length : at + 1) - (from ?? 0)
+      return at
+    })
+    try {
+      const again = createJsonlParser(() => {}, () => {})
+      for (const c of chunks) again(c)
+    } finally {
+      spy.mockRestore()
+    }
+    expect(scanned).toBeLessThanOrEqual(input.length)
+  })
+
+  it('calls onTooLong once for a line over the cap, split or whole, and ignores the rest', () => {
+    for (const parts of [['x'.repeat(600), 'x'.repeat(600)], ['x'.repeat(1100) + '\n{"n":1}\n']]) {
+      const records: unknown[] = []
+      const tooLong = vi.fn()
+      const feed = createJsonlParser((r) => records.push(r), () => {}, tooLong, 1024)
+      feed('{"n":0}\n')
+      for (const p of parts) feed(p)
+      feed('{"n":2}\n')
+      expect(tooLong).toHaveBeenCalledTimes(1)
+      expect(records).toEqual([{ n: 0 }])
+    }
+  })
+
+  it('accepts a line exactly at the cap', () => {
+    const records: unknown[] = []
+    const tooLong = vi.fn()
+    const line = `{"t":"${'x'.repeat(1016)}"}`
+    expect(line.length).toBe(1024)
+    const feed = createJsonlParser((r) => records.push(r), () => {}, tooLong, 1024)
+    feed(line.slice(0, 500))
+    feed(line.slice(500) + '\n')
+    expect(tooLong).not.toHaveBeenCalled()
+    expect(records).toHaveLength(1)
   })
 })
 
@@ -136,12 +193,14 @@ describe('command line', () => {
     setAppPath(process.cwd())
   })
 
-  it('is a constant: binary, --mode rpc and the three quoted bundled extensions, no caller input', () => {
+  it('is a constant: binary, --mode rpc and the five quoted bundled extensions, no caller input', () => {
     const app = resolve('Program Files/OPM & Co')
     setAppPath(app)
     const ext = (p: string): string => `--extension "${resolve(app, 'resources/pi-extensions', p)}"`
     vi.stubEnv('OPM_PI_BIN', 'node fake.mjs')
-    expect(piCommand()).toBe(`node fake.mjs --mode rpc ${ext('opm-permissions.ts')} ${ext('opm-subagents/index.ts')} ${ext('opm-web.ts')}`)
+    const names = ['opm-permissions.ts', 'opm-subagents/index.ts', 'opm-web.ts', 'opm-context.ts', 'opm-todo.ts']
+    expect(piCommand()).toBe(`node fake.mjs --mode rpc ${names.map(ext).join(' ')}`)
+    for (const n of names) expect(existsSync(resolve('resources/pi-extensions', n))).toBe(true)
     vi.stubEnv('OPM_PI_BIN', '')
     vi.stubEnv('PATH', resolve('test/fake-bin'))
     expect(() => piCommand()).toThrow(/Could not find `pi`/)
@@ -155,11 +214,53 @@ describe('command line', () => {
   })
 })
 
+describe('exit info', () => {
+  const emitter = (f: FakeChild): EventEmitter => f.child as unknown as EventEmitter
+
+  it('is built on close, so stderr written after exit is in the reason', async () => {
+    const f = fakeChild()
+    const pi = new PiProcess(f.child)
+    const exits: unknown[] = []
+    pi.on('exit', (e) => exits.push(e))
+    const pending = pi.send({ type: 'get_state' })
+    emitter(f).emit('exit', 3)
+    f.stderr.write('Error: model file is corrupt\n')
+    await tick()
+    expect(exits).toEqual([])
+    emitter(f).emit('close', 3)
+    expect(exits).toEqual([{ code: 3, stderrTail: 'Error: model file is corrupt\n' }])
+    await expect(pending).rejects.toThrow('Pi exited (code 3). Error: model file is corrupt')
+  })
+
+  it('a line over the cap kills Pi and the exit says why', async () => {
+    const f = fakeChild()
+    const kill = vi.fn(() => {
+      f.stderr.write('killed\n')
+      setImmediate(() => emitter(f).emit('close', null))
+      return true
+    })
+    f.child.kill = kill
+    const pi = new PiProcess(f.child, 1024 * 1024)
+    const exits: { stderrTail: string }[] = []
+    pi.on('exit', (e) => exits.push(e))
+    f.stderr.write('fake-pi ready\n')
+    for (let i = 0; i < 2048; i++) f.stdout.write('x'.repeat(1024))
+    await vi.waitFor(() => expect(exits).toHaveLength(1))
+    expect(kill).toHaveBeenCalledTimes(1)
+    expect(exits[0].stderrTail).toBe('fake-pi ready\nkilled\nPi sent a line over 1 MB')
+    expect(pi.exit?.code).toBeNull()
+  })
+
+  it('the real cap is 128 MB', () => {
+    expect(MAX_LINE).toBe(128 * 2 ** 20)
+  })
+})
+
 describe('close()', () => {
   it('kills a child that ignores stdin EOF once the timeout passes', async () => {
     const f = fakeChild()
     const kill = vi.fn(() => {
-      ;(f.child as unknown as EventEmitter).emit('exit', null)
+      ;(f.child as unknown as EventEmitter).emit('close', null)
       return true
     })
     f.child.kill = kill

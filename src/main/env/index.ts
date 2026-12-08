@@ -2,7 +2,7 @@
 import { exec, execFile } from 'node:child_process'
 import { readFile } from 'node:fs/promises'
 import { homedir } from 'node:os'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 import type { EnvironmentInfo } from '../../shared/ipc'
 
 const TIMEOUT_MS = 3000
@@ -10,14 +10,16 @@ const TIMEOUT_MS = 3000
 /**
  * `git status --porcelain --branch` in cwd: branch and changed-file count, or undefined (not a repo, no git, slow).
  * core.fsmonitor is forced off: the repo's own config (which the model can write) could name any command there.
+ * Git runs in the app's own folder with `-C cwd`: Windows looks for git.exe in the child's working directory before
+ * PATH, so running it in the session folder would run a git.exe planted there.
  */
 export function gitInfo(cwd: string): Promise<EnvironmentInfo['git']> {
   return new Promise((resolve) => {
     execFile(
       'git',
-      ['--no-optional-locks', '-c', 'core.fsmonitor=false', 'status', '--porcelain=v1', '--branch'],
+      ['-C', cwd, '--no-optional-locks', '-c', 'core.fsmonitor=false', 'status', '--porcelain=v1', '--branch'],
       {
-        cwd,
+        cwd: dirname(process.execPath),
         shell: false,
         timeout: TIMEOUT_MS,
         windowsHide: true,

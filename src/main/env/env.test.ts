@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process'
-import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { copyFileSync, existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterAll, describe, expect, it, vi } from 'vitest'
@@ -48,6 +48,15 @@ describe('gitInfo', () => {
     git(repo, 'config', 'core.fsmonitor', `echo ran > "${marker}"`)
     expect(await getEnvironment(repo)).toMatchObject({ git: { branch: 'main', changedFiles: 0 } })
     expect(existsSync(marker)).toBe(false)
+  })
+
+  // Windows looks for git.exe in the child's working directory before PATH. A planted one (node.exe renamed, which
+  // fails on git's arguments) would make the branch disappear if git ran in the session folder.
+  it.runIf(process.platform === 'win32')('runs git with -C from outside the session folder, so a planted git.exe never runs', async () => {
+    const repo = join(tmp, 'planted')
+    execFileSync('git', ['init', '-q', '-b', 'planted-branch', repo])
+    copyFileSync(process.execPath, join(repo, 'git.exe'))
+    expect(await gitInfo(repo)).toEqual({ branch: 'planted-branch', changedFiles: 1 }) // the planted git.exe itself
   })
 
   it('has no git field outside a repo', async () => {
