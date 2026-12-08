@@ -10,7 +10,7 @@ import type {
   SessionKey
 } from '../../../shared/ipc'
 import { reduce } from './reduce'
-import { emptySession, type SessionState, type UiMessage } from './types'
+import { emptySession, type ImageContent, type ModelInput, type SessionState, type UiMessage } from './types'
 
 export * from './types'
 export { reduce } from './reduce'
@@ -19,6 +19,15 @@ export { reduce } from './reduce'
 export type PiModel = NonNullable<RpcSessionState['model']>
 
 type QueueData = { steering: string[]; followUp: string[] }
+
+/** The input kinds a model accepts, from Pi's model info (get_state, set_model); undefined when absent. */
+export function modelInput(model: unknown): ModelInput[] | undefined {
+  if (typeof model !== 'object' || model === null || !('input' in model) || !Array.isArray(model.input)) return undefined
+  return model.input.filter((i): i is ModelInput => i === 'text' || i === 'image')
+}
+/** A command with its message, and `images` only when there are some. */
+const withImages = (type: string, message: string, images?: ImageContent[]): RpcCommandInput =>
+  images?.length ? { type, message, images } : { type, message }
 
 export interface PiStore {
   sessions: Record<SessionKey, SessionState>
@@ -32,10 +41,10 @@ export interface PiStore {
   closeSession(key: SessionKey): Promise<void>
   setActive(key: SessionKey | undefined): void
   /** Resolves false when Pi rejected the prompt (the error is in the session). */
-  prompt(key: SessionKey, text: string): Promise<boolean>
+  prompt(key: SessionKey, text: string, images?: ImageContent[]): Promise<boolean>
   /** Resolves false when Pi rejected it (the error is in the session). */
-  steer(key: SessionKey, text: string): Promise<boolean>
-  followUp(key: SessionKey, text: string): Promise<boolean>
+  steer(key: SessionKey, text: string, images?: ImageContent[]): Promise<boolean>
+  followUp(key: SessionKey, text: string, images?: ImageContent[]): Promise<boolean>
   /** Stop: clear_queue, then abort (Pi keeps the queue on abort). Resolves to the cleared texts, steering first. */
   abort(key: SessionKey): Promise<string[]>
   /**
@@ -140,15 +149,15 @@ export const usePiStore = create<PiStore>()((set, get) => {
       set({ activeKey: key })
     },
 
-    async prompt(key, text) {
+    async prompt(key, text, images) {
       patch(key, (s) => ({ ...s, error: undefined }))
-      return (await send(key, { type: 'prompt', message: text })).ok
+      return (await send(key, withImages('prompt', text, images))).ok
     },
-    async steer(key, text) {
-      return (await send(key, { type: 'steer', message: text })).ok
+    async steer(key, text, images) {
+      return (await send(key, withImages('steer', text, images))).ok
     },
-    async followUp(key, text) {
-      return (await send(key, { type: 'follow_up', message: text })).ok
+    async followUp(key, text, images) {
+      return (await send(key, withImages('follow_up', text, images))).ok
     },
     async abort(key) {
       const r = await send<QueueData>(key, { type: 'clear_queue' })
@@ -181,7 +190,7 @@ export const usePiStore = create<PiStore>()((set, get) => {
     },
     async setModel(key, provider, modelId) {
       const r = await send(key, { type: 'set_model', provider, modelId })
-      if (r.ok) patch(key, (s) => ({ ...s, model: { provider, id: modelId } }))
+      if (r.ok) patch(key, (s) => ({ ...s, model: { provider, id: modelId, input: modelInput(r.data) } }))
       return r
     },
     async setThinkingLevel(key, level) {
@@ -210,7 +219,7 @@ export const usePiStore = create<PiStore>()((set, get) => {
           sessionFile: d.sessionFile ?? s.sessionFile,
           name: d.sessionName,
           thinkingLevel: d.thinkingLevel,
-          model: d.model ? { provider: d.model.provider, id: d.model.id } : undefined,
+          model: d.model ? { provider: d.model.provider, id: d.model.id, input: modelInput(d.model) } : undefined,
           usage: { input: s.usage?.input ?? 0, output: s.usage?.output ?? 0, contextWindow: d.model?.contextWindow },
           status: s.status === 'exited' ? s.status : d.isCompacting ? 'compacting' : d.isStreaming ? 'running' : 'idle'
         }))

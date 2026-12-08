@@ -5,6 +5,15 @@ export type ToolCallBlock = Extract<AssistantBlock, { type: 'toolCall' }>
 /** A tool-call block while it streams: `partialArgs` holds the raw argument JSON received so far. */
 export type StreamingToolCallBlock = ToolCallBlock & { partialArgs?: string }
 
+/** An image as Pi takes it in prompt/steer/follow_up `images`: base64 without a data: prefix. */
+export interface ImageContent {
+  type: 'image'
+  data: string
+  mimeType: string
+}
+
+export type ModelInput = 'text' | 'image'
+
 export interface ToolRun {
   toolCallId: string
   toolName: string
@@ -27,7 +36,8 @@ export interface SessionState {
   messages: UiMessage[]
   tools: Record<string, ToolRun>
   queue: { steering: string[]; followUp: string[] }
-  model?: { provider: string; id: string }
+  /** `input` from Pi's model info; absent when Pi didn't say. */
+  model?: { provider: string; id: string; input?: ModelInput[] }
   thinkingLevel?: string
   usage?: { input: number; output: number; contextWindow?: number }
   tokensPerSecond?: number
