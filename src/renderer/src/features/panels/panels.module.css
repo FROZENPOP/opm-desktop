@@ -169,11 +169,11 @@
   transition: transform var(--ease);
 }
 
-.switch[aria-checked='true'] .track {
+.switch[aria-checked="true"] .track {
   background: var(--accent);
 }
 
-.switch[aria-checked='true'] .thumb {
+.switch[aria-checked="true"] .thumb {
   transform: translateX(12px);
 }
 
@@ -212,7 +212,7 @@
 }
 
 .sessionRow:hover,
-.sessionRow[aria-current='true'] {
+.sessionRow[aria-current="true"] {
   background: color-mix(in srgb, var(--accent) 10%, transparent);
 }
 
@@ -265,4 +265,42 @@
 .approvals {
   color: var(--accent);
   font-weight: 500;
+}
+
+.tasks {
+  padding: var(--space-2) var(--space-3);
+  border-top: 1px solid var(--border);
+}
+
+.taskList {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.task,
+.taskDone {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--space-2);
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+/* Done items are muted, not struck through, so they stay readable. */
+.taskDone {
+  color: var(--text-muted);
+}
+
+.taskMark {
+  flex: none;
+  margin-top: 2px;
+  color: var(--text-muted);
+}
+
+.taskDone .taskMark {
+  color: var(--accent);
 }

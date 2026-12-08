@@ -272,6 +272,102 @@ describe('ActivityPanel', () => {
     expect(usePiStore.getState().activeKey).toBe('a')
   })
 
+  describe('todo list', () => {
+    const items = (done: number[]): { id: number; text: string; done: boolean }[] =>
+      ['Read the README', 'Find the entry point', 'Fix the failing test', 'Run the tests', 'Update the changelog'].map(
+        (text, i) => ({ id: i + 1, text, done: done.includes(i + 1) })
+      )
+    const todoRun = (id: string, todos: ReturnType<typeof items>, action = 'toggle'): ToolRun =>
+      tool(id, 'todo', {
+        state: 'done',
+        result: { content: [{ type: 'text', text: 'ok' }], details: { action, todos, nextId: todos.length + 1 } }
+      })
+    const todoMessage = (todos: ReturnType<typeof items>): SessionState['messages'][number] =>
+      ({
+        role: 'toolResult',
+        toolCallId: 'm1',
+        toolName: 'todo',
+        content: [{ type: 'text', text: 'ok' }],
+        details: { action: 'toggle', todos, nextId: 6 },
+        isError: false,
+        timestamp: 1
+      }) as SessionState['messages'][number]
+    const marks = (): string[] =>
+      within(screen.getByRole('region', { name: 'Tasks' }))
+        .getAllByRole('listitem')
+        .map((li) => `${within(li).getByRole('img').getAttribute('aria-label')}: ${li.textContent}`)
+
+    it('shows the latest todo result of the active session: "Tasks 2/5" and each item with its mark', () => {
+      open(
+        'a',
+        session('a', {
+          tools: {
+            c1: todoRun('c1', items([]).slice(0, 2), 'add'),
+            c2: tool('c2', 'read', { state: 'done', result: { content: [], details: { todos: [] } } }),
+            c3: todoRun('c3', items([1, 3]))
+          }
+        })
+      )
+      render(<ActivityPanel pendingApprovals={{}} />)
+      expect(screen.getByRole('heading', { name: 'Tasks 2/5' })).toBeInTheDocument()
+      expect(marks()).toEqual([
+        'Done: Read the README',
+        'Not done: Find the entry point',
+        'Done: Fix the failing test',
+        'Not done: Run the tests',
+        'Not done: Update the changelog'
+      ])
+      expect(screen.queryByText('Nothing running.')).not.toBeInTheDocument()
+    })
+
+    it('a later result replaces the list', () => {
+      open('a', session('a', { status: 'running', tools: { c1: todoRun('c1', items([1, 3])) } }))
+      render(<ActivityPanel pendingApprovals={{}} />)
+      const add = (run: ToolRun): void =>
+        act(() =>
+          usePiStore.setState((st) => ({
+            sessions: { a: { ...st.sessions.a, tools: { ...st.sessions.a.tools, [run.toolCallId]: run } } }
+          }))
+        )
+      add(todoRun('c2', items([1, 2, 3, 4]).slice(0, 4)))
+      expect(screen.getByRole('heading', { name: 'Tasks 4/4' })).toBeInTheDocument()
+      expect(marks()).toHaveLength(4)
+      // A todo call still running (no result yet) keeps the list from the one before it.
+      add(tool('c3', 'todo'))
+      expect(screen.getByRole('heading', { name: 'Tasks 4/4' })).toBeInTheDocument()
+    })
+
+    it('a resumed session shows its list from its toolResult messages', () => {
+      open('a', session('a', { messages: [todoMessage(items([]).slice(0, 1)), todoMessage(items([2, 5]))] }))
+      render(<ActivityPanel pendingApprovals={{}} />)
+      expect(screen.getByRole('heading', { name: 'Tasks 2/5' })).toBeInTheDocument()
+      expect(marks()[1]).toBe('Done: Find the entry point')
+    })
+
+    it("shows every running session's list, but not an idle session that is not active", () => {
+      open(
+        'b',
+        session('a', { name: 'Running one', status: 'running', tools: { c1: todoRun('c1', items([1])) } }),
+        session('b', { name: 'Active one' }),
+        session('c', { name: 'Idle one', tools: { c1: todoRun('c1', items([1, 2])) } })
+      )
+      render(<ActivityPanel pendingApprovals={{}} />)
+      expect(screen.getAllByRole('region', { name: 'Tasks' })).toHaveLength(1)
+      expect(screen.getByRole('heading', { name: 'Tasks 1/5' })).toBeInTheDocument()
+      expect(screen.queryByText('Idle one')).not.toBeInTheDocument()
+    })
+
+    it('a session without todo results, or with a cleared list, shows no list', () => {
+      open('a', session('a', { status: 'running', tools: { c1: tool('c1', 'bash') } }), session('b'))
+      render(<ActivityPanel pendingApprovals={{}} />)
+      expect(screen.queryByRole('region', { name: 'Tasks' })).not.toBeInTheDocument()
+      cleanup()
+      open('a', session('a', { tools: { c1: todoRun('c1', [], 'clear') } }))
+      render(<ActivityPanel pendingApprovals={{}} />)
+      expect(screen.getByText('Nothing running.')).toBeInTheDocument()
+    })
+  })
+
   it('says "Nothing running." when nothing is', () => {
     open('a', session('a'))
     render(<ActivityPanel pendingApprovals={{}} />)
