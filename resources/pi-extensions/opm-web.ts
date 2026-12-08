@@ -170,7 +170,14 @@ async function open(start: string, signal: AbortSignal, deps: WebDeps): Promise<
       if (from && !signal.aborted) throw serverError(from, (err as Error).message)
       throw err
     }
-    const res = await request(url, addrs, signal)
+    let res: http.IncomingMessage
+    try {
+      res = await request(url, addrs, signal)
+    } catch (err) {
+      // Connection and TLS errors can quote the server (a certificate's names, for one).
+      if (signal.aborted) throw err
+      throw serverError(url.href, (err as Error).message)
+    }
     const status = res.statusCode ?? 0
     const location = res.headers.location
     if (status < 300 || status >= 400 || !location) return { url, res }
