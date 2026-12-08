@@ -2,7 +2,7 @@ core src/shared/* src/main/pi/* src/main/index.ts src/main/ipc.ts src/main/ipc.t
 chat src/renderer/src/features/chat/* src/renderer/src/store/* test/e2e/smoke.spec.ts test/fake-pi/* src/renderer/src/features/sidebar/*
 sidebar src/main/sessions/*
 controls src/renderer/src/features/controls/*
-diff src/main/files/* src/renderer/src/features/diff/*
+undo src/main/files/* src/renderer/src/features/diff/* resources/pi-extensions/opm-undo.ts resources/pi-extensions/opm-undo.test.ts
 voice src/main/voice/* src/renderer/src/features/voice/*
 gate resources/pi-extensions/opm-permissions.ts resources/pi-extensions/opm-permissions.test.ts src/renderer/src/features/permissions/* resources/pi-extensions/opm-subagents/*
 web resources/pi-extensions/opm-web.ts resources/pi-extensions/opm-web.test.ts
