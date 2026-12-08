@@ -12,6 +12,8 @@ export type Level = (typeof LEVELS)[number]
 // subagent counts as a read tool: its helpers only get read-only tools.
 const READ_TOOLS = new Set(['read', 'grep', 'find', 'ls', 'subagent'])
 const EDIT_TOOLS = new Set(['edit', 'write'])
+// Bundled opm-web tools: ask at every level but full, read-only included.
+const WEB_TOOLS = new Set(['web_search', 'web_fetch'])
 
 export const ALLOW_ONCE = 'Allow once'
 export const DENY = 'Deny'
@@ -52,15 +54,17 @@ type Decision = 'run' | 'ask' | 'block'
 
 export function decide(level: Level, tool: string, path: string | undefined, cwd: string): Decision {
   if (READ_TOOLS.has(tool) || level === 'full') return 'run'
+  if (WEB_TOOLS.has(tool)) return 'ask'
   if (level === 'read-only') return 'block'
   if (level === 'auto-edit' && EDIT_TOOLS.has(tool) && path !== undefined && isInside(cwd, path)) return 'run'
   return 'ask'
 }
 
-/** One line for the approval title: the path for edit/write, the first 200 chars of a command. */
+/** One line for the approval title: the path for edit/write, else the command, url or query, at most 200 chars. */
 function summary(input: Record<string, unknown>, path: string | undefined): string {
   if (path !== undefined) return path
-  const text = typeof input.command === 'string' ? input.command : (JSON.stringify(input) ?? '')
+  const first = [input.command, input.url, input.query].find((v) => typeof v === 'string')
+  const text = typeof first === 'string' ? first : (JSON.stringify(input) ?? '')
   return text.length > 200 ? `${text.slice(0, 200)}…` : text
 }
 

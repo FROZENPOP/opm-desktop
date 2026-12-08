@@ -66,6 +66,8 @@ describe('opm-permissions levels', () => {
     ['find', 'find', { pattern: 'x' }, { 'read-only': 'run', ask: 'run', 'auto-edit': 'run', full: 'run' }],
     ['ls', 'ls', {}, { 'read-only': 'run', ask: 'run', 'auto-edit': 'run', full: 'run' }],
     ['subagent', 'subagent', { agent: 'scout', task: 'x' }, { 'read-only': 'run', ask: 'run', 'auto-edit': 'run', full: 'run' }],
+    ['web_search', 'web_search', { query: 'x' }, { 'read-only': 'ask', ask: 'ask', 'auto-edit': 'ask', full: 'run' }],
+    ['web_fetch', 'web_fetch', { url: 'https://x' }, { 'read-only': 'ask', ask: 'ask', 'auto-edit': 'ask', full: 'run' }],
     ['edit inside', 'edit', IN, { 'read-only': 'block', ask: 'ask', 'auto-edit': 'run', full: 'run' }],
     ['write inside', 'write', IN, { 'read-only': 'block', ask: 'ask', 'auto-edit': 'run', full: 'run' }],
     ['edit outside', 'edit', OUT, { 'read-only': 'block', ask: 'ask', 'auto-edit': 'ask', full: 'run' }],
@@ -129,6 +131,8 @@ describe('approval', () => {
     expect(options).toEqual([ALLOW_ONCE, allowForSession('bash'), DENY])
     await ext.call('write', { path: 'sub/a.ts', content: '' })
     expect(ext.ui.select.mock.calls[1][0]).toBe(`Allow write: ${join(cwd, 'sub', 'a.ts')}`)
+    await ext.call('web_fetch', { url: 'https://example.com/a' })
+    expect(ext.ui.select.mock.calls[2][0]).toBe('Allow web_fetch: https://example.com/a')
   })
 
   it('"Allow once" runs that call only', async () => {

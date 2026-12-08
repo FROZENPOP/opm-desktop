@@ -1,10 +1,10 @@
 // The permission level the app remembers (localStorage) and sends to every session as `/opm-permissions <level>`.
 
 export const LEVELS = [
-  { id: 'read-only', label: 'Read only', detail: 'Reads and searches; never edits or runs commands' },
+  { id: 'read-only', label: 'Read only', detail: 'Reads and searches; asks before web access; never edits or runs commands' },
   { id: 'ask', label: 'Ask', detail: 'Asks before every edit, command or other tool' },
   { id: 'auto-edit', label: 'Auto-accept edits', detail: 'Edits inside the folder freely; asks for the rest' },
-  { id: 'full', label: 'Full access', detail: 'Runs every tool without asking' }
+  { id: 'full', label: 'Full access', detail: 'Runs every tool, web access included, without asking' }
 ] as const
 
 export type Level = (typeof LEVELS)[number]['id']
