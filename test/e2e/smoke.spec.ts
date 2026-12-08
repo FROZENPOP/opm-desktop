@@ -199,6 +199,7 @@ test('a resumed session shows its history, including an edit tool row', async ()
   const app = await launch({ PI_CODING_AGENT_SESSION_DIR: sessions })
   try {
     const win = await app.firstWindow()
+    await win.setViewportSize({ width: 1100, height: 800 }) // wide enough for the sidebar to be open
     const errors: string[] = []
     win.on('pageerror', (e) => errors.push(e.message))
     // Resume from the sidebar.
@@ -211,10 +212,63 @@ test('a resumed session shows its history, including an edit tool row', async ()
     await expect(edit).toContainText('README.md')
     await expect(edit.getByRole('img', { name: 'Done' })).toBeVisible()
     await expect(win.locator('main header')).toContainText('Greeting fix')
+
+    // Opening the diff pane must not scroll the shell sideways while it slides in. Sampled with setTimeout:
+    // requestAnimationFrame barely runs in a hidden (OPM_HEADLESS) window.
+    await expect(win.getByRole('complementary', { name: 'Changes' })).toHaveCount(0)
+    const samples = await win.evaluate(async () => {
+      const row = [...document.querySelectorAll('[role=log] button')].find((b) => /edit/.test(b.textContent ?? '')) as HTMLElement
+      row.click()
+      const out: number[][] = []
+      const t = performance.now()
+      while (performance.now() - t < 300) {
+        const side = document.querySelector('aside[aria-label=Sessions]')!
+        const shell = side.parentElement! // the shell's columns; its parent is the shell root
+        out.push([shell.scrollLeft + shell.parentElement!.scrollLeft, Math.round(side.getBoundingClientRect().left)])
+        await new Promise((r) => setTimeout(r, 10))
+      }
+      return out
+    })
+    await expect(win.getByRole('complementary', { name: 'Changes' })).toBeVisible()
+    expect(samples.length).toBeGreaterThan(0)
+    expect(samples.filter(([scroll, left]) => scroll !== 0 || left !== 0)).toEqual([])
     expect(errors).toEqual([])
   } finally {
     await app.close()
   }
+})
+
+test('a 5,000-line write row stays expanded while text streams, without blocking the main thread', async () => {
+  const folder = temp()
+  const app = await launch({ FAKE_PI_DELTA_MS: '15' })
+  await app.evaluate(({ dialog }, dir) => {
+    dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [dir] })
+  }, folder)
+  const win = await app.firstWindow()
+  await win.setViewportSize({ width: 860, height: 800 }) // conversation under its 760 px max
+  await win.getByRole('button', { name: 'Choose folder' }).click()
+  const box = win.getByRole('textbox', { name: 'Message' })
+  await box.fill('bigwrite: go')
+  await box.press('Enter')
+  await expect(win.getByRole('log').getByText('Done writing big.txt.')).toBeVisible()
+  await win.evaluate(() => {
+    const w = window as unknown as { longs: number[] }
+    w.longs = []
+    new PerformanceObserver((l) => l.getEntries().forEach((e) => w.longs.push(Math.round(e.duration)))).observe({ type: 'longtask' })
+  })
+  await box.fill('slow: keep talking')
+  await box.press('Enter')
+  await expect(win.getByRole('button', { name: 'Stop' })).toBeVisible()
+  // DOM click: Playwright's actionability checks would wait out a blocked main thread instead of measuring it.
+  await win.evaluate(() =>
+    ([...document.querySelectorAll('[role=log] button')].find((b) => /write/.test(b.textContent ?? '')) as HTMLElement).click()
+  )
+  await expect(win.getByTestId('tool-output').last()).toContainText('Successfully wrote to big.txt')
+  await win.waitForTimeout(3000) // the slow stream keeps arriving
+  await win.evaluate(() => (document.querySelector('[aria-label="Stop"]') as HTMLElement).click()) // the pane may cover it at 860
+  // Measured 150 ms here (the click opens the diff pane); before the fix the thread blocked for minutes.
+  const longs = await win.evaluate(() => (window as unknown as { longs: number[] }).longs)
+  expect(Math.max(0, ...longs)).toBeLessThan(500)
 })
 
 function alive(pid: number): boolean {

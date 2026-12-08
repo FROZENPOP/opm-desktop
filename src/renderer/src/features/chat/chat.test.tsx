@@ -6,7 +6,13 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { AssistantMessage, PiApi } from '../../../../shared/ipc'
 import { emptySession, usePiStore, type SessionState, type UiMessage } from '../../store'
 import { Conversation } from '.'
-import { argSummary, outputText } from './tool-info'
+import { argSummary, clip, outputText } from './tool-info'
+
+// argSummary runs once per ToolRow render, so its calls count renders.
+vi.mock('./tool-info', async (orig) => {
+  const m = await orig<typeof import('./tool-info')>()
+  return { ...m, argSummary: vi.fn(m.argSummary) }
+})
 
 const usage = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } }
 const assistant = (content: AssistantMessage['content'], extra: Partial<AssistantMessage> = {}): AssistantMessage => ({
@@ -104,6 +110,47 @@ describe('transcript', () => {
     expect(within(row).getByRole('img', { name: 'Error' })).toBeInTheDocument()
     expect(row).toHaveTextContent('1.5 s')
     expect(screen.getByTestId('tool-output')).toHaveTextContent('boom')
+  })
+
+  it('an expanded row shows the head of a huge output, and Show all shows the rest', async () => {
+    const big = Array.from({ length: 5000 }, (_, i) => `line ${i + 1}`).join('\n')
+    const call = { type: 'toolCall' as const, id: 'w1', name: 'write', arguments: { path: 'big.txt', content: big } }
+    show({
+      messages: [assistant([call])],
+      tools: { w1: { toolCallId: 'w1', toolName: 'write', args: call.arguments, state: 'done', result: { content: [{ type: 'text', text: big }] } } }
+    })
+    await userEvent.click(screen.getByRole('button', { name: /write/ }))
+    const out = screen.getByTestId('tool-output')
+    expect(out).toHaveTextContent('line 100')
+    expect(out).not.toHaveTextContent('line 101')
+    const more = out.nextElementSibling as HTMLElement
+    expect(more).toHaveTextContent('Show all (4,900 more lines)')
+    await userEvent.click(more)
+    expect(out).toHaveTextContent('line 5000')
+  })
+
+  it('a streamed text delta does not re-render a finished tool row', () => {
+    const call = { type: 'toolCall' as const, id: 'b1', name: 'bash', arguments: { command: 'ls' } }
+    show({
+      messages: [assistant([call])],
+      tools: { b1: { toolCallId: 'b1', toolName: 'bash', args: call.arguments, state: 'done', result: { content: [{ type: 'text', text: 'ok' }] } } }
+    })
+    const ev = (e: object): void => act(() => usePiStore.getState().applyEvent('k', { type: 'message_update', usage, assistantMessageEvent: e } as never))
+    act(() => usePiStore.getState().applyEvent('k', { type: 'message_start', message: assistant([]) }))
+    ev({ type: 'text_start', contentIndex: 0 })
+    const renders = vi.mocked(argSummary)
+    renders.mockClear()
+    ev({ type: 'text_delta', contentIndex: 0, delta: 'Streaming now' })
+    expect(screen.getByRole('log')).toHaveTextContent('Streaming now')
+    expect(renders).not.toHaveBeenCalled()
+  })
+
+  it('clip keeps at most N lines and M characters', () => {
+    expect(clip('a\nb\nc', 2)).toEqual({ text: 'a\nb', more: '1 more line' })
+    expect(clip('a\nb', 2)).toEqual({ text: 'a\nb', more: '' })
+    expect(clip('a\nb\n', 2)).toEqual({ text: 'a\nb\n', more: '' }) // a trailing newline is not a hidden line
+    expect(clip('x'.repeat(600_000), 100, 10_000)).toEqual({ text: 'x'.repeat(10_000), more: '577 KB more' }) // one long JSON line
+    expect(clip('abc\nd', 10, 2)).toEqual({ text: 'ab', more: '1 KB more' })
   })
 
   it('3. summaries and output text for known and unknown tools', () => {

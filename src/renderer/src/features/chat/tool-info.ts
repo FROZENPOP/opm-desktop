@@ -27,6 +27,20 @@ export function outputText(result: unknown): string {
     .join('\n')
 }
 
+/**
+ * The head of a long text, so an expanded row never lays out megabytes (laying out a 5,000-line write took seconds
+ * per frame, and following the stream forced that layout on every delta): at most `maxLines` lines and `maxChars`
+ * characters. `more` says what was left out ('' if nothing): lines when cut at a line end, else KB (one long JSON line).
+ */
+export function clip(text: string, maxLines = 100, maxChars = 10_000): { text: string; more: string } {
+  const lines = text.replace(/\n$/, '').split('\n')
+  const head = lines.slice(0, maxLines).join('\n')
+  if (head.length > maxChars) return { text: head.slice(0, maxChars), more: `${Math.ceil((text.length - maxChars) / 1024).toLocaleString()} KB more` }
+  const hidden = lines.length - maxLines
+  if (hidden > 0) return { text: head, more: `${hidden.toLocaleString()} more ${hidden === 1 ? 'line' : 'lines'}` }
+  return { text, more: '' }
+}
+
 export function formatDuration(ms: number): string {
   return ms < 1000 ? `${Math.round(ms)} ms` : `${(ms / 1000).toFixed(1)} s`
 }
