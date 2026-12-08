@@ -176,6 +176,19 @@ describe('approval', () => {
     expect(ext.ui.select).toHaveBeenCalledTimes(2)
   })
 
+  it('"Allow edit for this session" never covers .git paths', async () => {
+    const ext = load(async (_t, options) => options[1])
+    await ext.setLevel('auto-edit')
+    expect(await ext.call('edit', OUT)).toBeUndefined()
+    expect(ext.ui.select).toHaveBeenCalledTimes(1)
+    await ext.call('edit', { path: '.git/config' })
+    expect(ext.ui.select).toHaveBeenCalledTimes(2)
+    await ext.call('edit', { path: '.git/config' })
+    expect(ext.ui.select).toHaveBeenCalledTimes(3)
+    expect(await ext.call('edit', { path: join(outside, 'b.ts') })).toBeUndefined()
+    expect(ext.ui.select).toHaveBeenCalledTimes(3)
+  })
+
   it('Deny and cancel block with a reason the model can read', async () => {
     const denied = load(async () => DENY)
     expect(await denied.call('bash', { command: 'ls' })).toEqual({ block: true, reason: 'The user denied this bash call.' })
