@@ -460,16 +460,76 @@ describe('model menu: keyboard (5)', () => {
 })
 
 describe('model menu: state and errors', () => {
-  it('is disabled while Pi is running', async () => {
+  it('while Pi is running only the effort can change; once Pi exits the button is disabled', async () => {
+    const user = userEvent.setup()
+    localStorage.setItem('opm.recentModels', JSON.stringify(['lmstudio/llama-3.3']))
     render(<Controls />)
     await openIn('/a')
     const button = await modelButton()
+    const setStatus = (status: 'running' | 'exited'): void =>
+      act(() => {
+        const key = usePiStore.getState().activeKey as string
+        usePiStore.setState((s) => ({ sessions: { ...s.sessions, [key]: { ...s.sessions[key], status } } }))
+      })
+    setStatus('running')
+    expect(button).toBeEnabled()
+    await user.click(button)
+
+    const llama = screen.getByRole('menuitemradio', { name: /Llama 3.3/ })
+    expect(llama).toHaveAttribute('aria-disabled', 'true')
+    expect(llama).toHaveAttribute('title', "Can't change the model while Pi is working")
+    await user.click(llama)
+    expect(sent('set_model')).toHaveLength(0)
+    const more = screen.getByRole('menuitem', { name: 'More models' })
+    expect(more).toHaveAttribute('aria-disabled', 'true')
+    await user.click(more)
+    expect(screen.queryByRole('combobox', { name: 'Search models' })).not.toBeInTheDocument()
+    await user.keyboard('{End}{ArrowRight}{Enter}')
+    expect(screen.queryByRole('combobox', { name: 'Search models' })).not.toBeInTheDocument()
+
+    const effort = screen.getByRole('menuitem', { name: /Effort/ })
+    expect(effort).not.toHaveAttribute('aria-disabled')
+    await user.click(effort)
+    await user.click(screen.getByRole('menuitemradio', { name: 'High' }))
+    expect(sent('set_thinking_level').at(-1)).toMatchObject({ level: 'high' })
+    expect(await modelButton('Model: Qwen 3 32B · High')).toBeInTheDocument()
+
+    setStatus('exited')
+    expect(button).toBeDisabled()
+    expect(button).toHaveAttribute('title', 'Pi has exited')
+  })
+
+  it('a run that starts closes an open More models flyout', async () => {
+    const user = userEvent.setup()
+    render(<Controls />)
+    await openIn('/a')
+    await user.click(await modelButton())
+    await user.click(screen.getByRole('menuitem', { name: 'More models' }))
+    expect(screen.getByRole('combobox', { name: 'Search models' })).toBeInTheDocument()
     act(() => {
       const key = usePiStore.getState().activeKey as string
       usePiStore.setState((s) => ({ sessions: { ...s.sessions, [key]: { ...s.sessions[key], status: 'running' } } }))
     })
-    expect(button).toBeDisabled()
-    expect(button).toHaveAttribute('title', "Can't change the model while Pi is working")
+    expect(screen.queryByRole('combobox', { name: 'Search models' })).not.toBeInTheDocument()
+    expect(screen.getByRole('menu', { name: 'Models' })).toBeInTheDocument()
+  })
+
+  it('starring the highlighted last model in More models keeps the highlight on a row', async () => {
+    const user = userEvent.setup()
+    localStorage.setItem('opm.favoriteModels', JSON.stringify(['ollama/qwen3:32b']))
+    render(<Controls />)
+    await openIn('/a')
+    await user.click(await modelButton())
+    await user.click(screen.getByRole('menuitem', { name: 'More models' }))
+    await user.keyboard('{ArrowDown}{ArrowDown}') // Llama -> GPT-OSS -> Devstral
+    expect(screen.getByRole('combobox', { name: 'Search models' })).toHaveAttribute(
+      'aria-activedescendant',
+      screen.getByRole('option', { name: /Devstral/ }).id
+    )
+    await user.click(screen.getByRole('button', { name: 'Star Devstral' }))
+    const gpt = screen.getByRole('option', { name: /GPT-OSS/ })
+    expect(gpt).toHaveAttribute('data-active', 'true')
+    expect(screen.getByRole('combobox', { name: 'Search models' })).toHaveAttribute('aria-activedescendant', gpt.id)
   })
 
   it('a failed set_model shows an error and keeps the active model', async () => {

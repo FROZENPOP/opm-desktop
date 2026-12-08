@@ -114,15 +114,16 @@ export function ModelMenu({ sessionKey }: { sessionKey?: string }): React.JSX.El
   const level = session?.thinkingLevel
   const label = hasEffort && level ? `${name} · ${effortLabel(level)}` : name
 
-  const why = !session
-    ? 'Choose a folder first'
-    : session.status === 'exited'
-      ? 'Pi has exited'
-      : session.status !== 'idle'
-        ? "Can't change the model while Pi is working"
-        : undefined
-  // A control that becomes disabled (e.g. while Pi works) closes its menu, so nothing in it can be picked.
+  const why = !session ? 'Choose a folder first' : session.status === 'exited' ? 'Pi has exited' : undefined
+  // While Pi works the effort can still change (Pi reads it each turn); the model can't.
+  const busy = session !== undefined && session.status !== 'idle'
+  const busyNote = "Can't change the model while Pi is working"
+  // A control that becomes disabled (Pi exited) closes its menu, so nothing in it can be picked; a run that starts
+  // closes More models. Starring can shrink a list under the highlight: keep it on a row.
   if (open && why) setOpen(false)
+  if (flyout === 'more' && busy) setFlyout(undefined)
+  if (subActive > 0 && flyout === 'more' && subActive >= shownOthers.length) setSubActive(shownOthers.length - 1)
+  if (active > 0 && active >= rows.length) setActive(rows.length - 1)
 
   const show = (): void => {
     setActive(
@@ -139,12 +140,14 @@ export function ModelMenu({ sessionKey }: { sessionKey?: string }): React.JSX.El
     button.current?.focus()
   }
   const openFlyout = (f: Flyout): void => {
+    if (f === 'more' && busy) return
     setQuery('')
     setSubActive(f === 'effort' ? Math.max(0, levels.indexOf(level ?? '')) : 0)
     setFlyout(f)
   }
 
   const pickModel = async (m: PiModel): Promise<void> => {
+    if (busy) return
     close()
     if (!sessionKey || keyOf(m) === currentKey) return
     setError(undefined)
@@ -324,6 +327,8 @@ export function ModelMenu({ sessionKey }: { sessionKey?: string }): React.JSX.El
                       role="menuitemradio"
                       aria-checked={keyOf(m) === currentKey}
                       aria-label={`${m.name}, ${describeModel(m)}`}
+                      aria-disabled={busy || undefined}
+                      title={busy ? busyNote : undefined}
                       tabIndex={i === active && !flyout ? 0 : -1}
                       data-row={i}
                       data-active={i === active}
@@ -348,8 +353,10 @@ export function ModelMenu({ sessionKey }: { sessionKey?: string }): React.JSX.El
                     key={String(row)}
                     role="menuitem"
                     aria-label={isEffort ? `Effort: ${level ? effortLabel(level) : 'default'}` : 'More models'}
-                    aria-haspopup="menu"
+                    aria-haspopup={isEffort ? 'menu' : undefined}
                     aria-expanded={flyout === row}
+                    aria-disabled={(!isEffort && busy) || undefined}
+                    title={!isEffort && busy ? busyNote : undefined}
                     tabIndex={i === active && !flyout ? 0 : -1}
                     data-row={i}
                     data-active={i === active || flyout === row}
