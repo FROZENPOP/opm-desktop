@@ -35,7 +35,7 @@ beforeEach(() => {
 })
 afterEach(cleanup)
 
-const openOne = (status: 'idle' | 'running', active = true): void =>
+const openOne = (status: 'idle' | 'running' | 'exited', active = true): void =>
   usePiStore.setState({
     sessions: { k1: { ...emptySession('k1', 'C:\\work\\beta', 'c:/s/--b--/2.jsonl'), status } },
     activeKey: active ? 'k1' : undefined
@@ -87,8 +87,28 @@ describe('Sidebar', () => {
   it('shows how many sessions could not be read, next to the ones that loaded', async () => {
     pi.listSessions.mockResolvedValue({ sessions: list, unreadable: 3 })
     render(<Sidebar />)
-    expect(await screen.findByRole('status')).toHaveTextContent('3 sessions could not be read.')
+    expect(await screen.findByRole('status')).toHaveTextContent('3 session files or folders could not be read.')
     expect(screen.getByText('Newest alpha')).toBeInTheDocument()
+  })
+
+  it('clicking the row of an exited session closes it and resumes its file once, even on double-click', async () => {
+    openOne('exited', false)
+    // Like the real store: closeSession drops the session at once, openSession sets opening at once.
+    const closeSession = vi.fn(async (key: string) => {
+      usePiStore.setState((st) => ({ sessions: Object.fromEntries(Object.entries(st.sessions).filter(([k]) => k !== key)) }))
+    })
+    const openSession = vi.fn((opts: { cwd: string }) => {
+      usePiStore.setState({ opening: { cwd: opts.cwd } })
+      return new Promise<undefined>(() => {})
+    })
+    usePiStore.setState({ closeSession, openSession } as never)
+    const user = userEvent.setup()
+    render(<Sidebar />)
+    await user.dblClick((await rows())[2])
+    expect(closeSession).toHaveBeenCalledTimes(1)
+    expect(closeSession).toHaveBeenCalledWith('k1')
+    expect(openSession).toHaveBeenCalledTimes(1)
+    expect(openSession).toHaveBeenCalledWith({ cwd: 'C:\\work\\beta', sessionFile: 'C:\\s\\--b--\\2.jsonl' })
   })
 
   it('shows the empty state', async () => {

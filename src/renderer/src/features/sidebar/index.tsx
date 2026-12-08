@@ -70,9 +70,12 @@ export function Sidebar(): React.JSX.Element {
   const open = (s: SessionSummary): void => {
     const st = usePiStore.getState()
     const target = samePath(s.file)
-    const key = Object.values(st.sessions).find((x) => x.sessionFile && samePath(x.sessionFile) === target)?.key
-    if (key) st.setActive(key)
-    else if (!st.opening) void st.openSession({ cwd: s.cwd, sessionFile: s.file })
+    const live = Object.values(st.sessions).find((x) => x.sessionFile && samePath(x.sessionFile) === target)
+    if (live && live.status !== 'exited') return st.setActive(live.key)
+    if (st.opening) return
+    // A dead Pi can't be switched back to life: drop it and resume its file in a fresh one.
+    if (live) void st.closeSession(live.key)
+    void st.openSession({ cwd: s.cwd, sessionFile: s.file })
   }
 
   const rename = (s: SessionSummary, name: string): Promise<void> =>
@@ -117,7 +120,9 @@ export function Sidebar(): React.JSX.Element {
       )}
       {unreadable > 0 && (
         <p role="status" className={styles.error}>
-          {unreadable === 1 ? '1 session could not be read.' : `${unreadable} sessions could not be read.`}
+          {unreadable === 1
+            ? '1 session file or folder could not be read.'
+            : `${unreadable} session files or folders could not be read.`}
         </p>
       )}
       <div ref={listRef} className={styles.list} onKeyDown={onListKey}>
