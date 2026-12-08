@@ -62,19 +62,28 @@ function App(): React.JSX.Element {
 }
 
 describe('PermissionPicker', () => {
-  it('shows the saved level, and choosing one saves it and sends the command to the active session', async () => {
+  it('shows the saved level, and choosing one saves it and sends it to every open session', async () => {
     localStorage.setItem('opm.permissionLevel', 'auto-edit')
-    openSessions('a', 'a', 'b')
+    openSessions('b', 'a', 'b')
+    usePiStore.setState((s) => ({ sessions: { ...s.sessions, x: session('x', { status: 'exited' }) } }))
     render(<PermissionPicker />)
-    const button = screen.getByRole('button', { name: 'Permissions: Auto-accept edits' })
-    await userEvent.click(button)
+    await userEvent.click(screen.getByRole('button', { name: 'Permissions: Auto-accept edits' }))
     const list = screen.getByRole('listbox', { name: 'Permission level' })
-    expect(within(list).getAllByRole('option').map((o) => o.textContent)).toHaveLength(4)
+    expect(within(list).getAllByRole('option')).toHaveLength(4)
     expect(screen.getByText(/not a sandbox/)).toBeInTheDocument()
     await userEvent.click(within(list).getByRole('option', { name: /Full access/ }))
-    expect(localStorage.getItem('opm.permissionLevel')).toBe('full')
-    expect(levelPrompts()).toEqual([['a', '/opm-permissions full']])
     expect(screen.getByRole('button', { name: 'Permissions: Full access' })).toHaveFocus()
+    // B was active when it went to full; switch to A and pick Read only: B must not stay in full.
+    act(() => usePiStore.setState({ activeKey: 'a' }))
+    await userEvent.click(screen.getByRole('button', { name: 'Permissions: Full access' }))
+    await userEvent.click(screen.getByRole('option', { name: /Read only/ }))
+    expect(localStorage.getItem('opm.permissionLevel')).toBe('read-only')
+    expect(levelPrompts()).toEqual([
+      ['a', '/opm-permissions full'],
+      ['b', '/opm-permissions full'],
+      ['a', '/opm-permissions read-only'],
+      ['b', '/opm-permissions read-only']
+    ])
   })
 
   it('is keyboard operable and Esc closes it without reaching the window', async () => {
@@ -122,7 +131,9 @@ describe('ExtensionUiHost and ExtensionUiCard', () => {
     const card = screen.getByRole('dialog', { name: 'Allow bash: rm -rf build' })
     const buttons = within(card).getAllByRole('button')
     expect(buttons.map((b) => b.textContent)).toEqual(['Allow once', 'Allow for session', 'Deny'])
-    expect(buttons[0]).toHaveFocus()
+    expect(card).toHaveFocus() // not "Allow once": Enter or Space from someone typing must not approve
+    await userEvent.keyboard('{Enter} ')
+    expect(pi.respondExtensionUi).not.toHaveBeenCalled()
     expect(buttons.map((b) => b.dataset.style)).toEqual(['primary', 'secondary', 'danger'])
     await userEvent.click(buttons[1])
     expect(pi.respondExtensionUi).toHaveBeenCalledWith('a', { id: 'ui1', value: 'Allow bash for this session' })
@@ -141,7 +152,6 @@ describe('ExtensionUiHost and ExtensionUiCard', () => {
     await userEvent.click(screen.getByRole('button', { name: 'No' }))
     expect(pi.respondExtensionUi).toHaveBeenLastCalledWith('a', { id: 'c', confirmed: false })
     const input = screen.getByRole('textbox', { name: 'Name' })
-    expect(input).toHaveFocus()
     await userEvent.type(input, 'hello{Enter}')
     expect(pi.respondExtensionUi).toHaveBeenLastCalledWith('a', { id: 'i', value: 'hello' })
     const editor = screen.getByRole('textbox', { name: 'Edit' })
@@ -164,6 +174,42 @@ describe('ExtensionUiHost and ExtensionUiCard', () => {
     await userEvent.click(screen.getByRole('button', { name: 'Cancel' }))
     expect(pi.respondExtensionUi).toHaveBeenLastCalledWith('a', { id: 'c1', cancelled: true })
     window.removeEventListener('keydown', onKey)
+  })
+
+  it('answers each dialog once: a double-click or Esc after Deny sends nothing more', async () => {
+    let finish = (): void => {}
+    pi.respondExtensionUi.mockImplementationOnce(() => new Promise<void>((r) => (finish = r)))
+    openSessions('a', 'a')
+    render(<App />)
+    act(() => emit('a', select('d1')))
+    await userEvent.dblClick(screen.getByRole('button', { name: 'Deny' }))
+    await userEvent.keyboard('{Escape}')
+    await act(async () => finish())
+    expect(pi.respondExtensionUi).toHaveBeenCalledTimes(1)
+    expect(pi.respondExtensionUi).toHaveBeenCalledWith('a', { id: 'd1', value: 'Deny' })
+  })
+
+  it('focus goes back to the composer box when the last card closes', async () => {
+    openSessions('a', 'a')
+    render(
+      <>
+        <ExtensionUiHost />
+        <div>
+          <ExtensionUiCard />
+          <div>
+            <textarea aria-label="Message" />
+          </div>
+        </div>
+      </>
+    )
+    act(() => {
+      emit('a', select('f1'))
+      emit('a', select('f2'))
+    })
+    await userEvent.click(screen.getByRole('button', { name: 'Allow once' }))
+    expect(screen.getByRole('dialog')).toHaveFocus() // the next card takes focus
+    await userEvent.click(screen.getByRole('button', { name: 'Allow once' }))
+    expect(screen.getByRole('textbox', { name: 'Message' })).toHaveFocus()
   })
 
   it('a request for an inactive session waits until it is active, and counts as pending', async () => {

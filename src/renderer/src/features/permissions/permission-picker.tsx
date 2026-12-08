@@ -11,7 +11,6 @@ export function PermissionPicker(): React.JSX.Element {
   const [open, setOpen] = useState(false)
   const [active, setActive] = useState(0)
   const [error, setError] = useState<string>()
-  const key = usePiStore((s) => (s.activeKey && s.sessions[s.activeKey]?.status !== 'exited' ? s.activeKey : undefined))
   const root = useRef<HTMLDivElement>(null)
   const button = useRef<HTMLButtonElement>(null)
   const list = useRef<HTMLDivElement>(null)
@@ -31,12 +30,24 @@ export function PermissionPicker(): React.JSX.Element {
     setLevel(next)
     saveLevel(next)
     setError(undefined)
-    if (!key) return
-    try {
-      const r = await sendLevel(key, next)
-      if (!r.ok) setError(`Couldn't set permissions to ${next}: ${r.error}`)
-    } catch (e) {
-      setError(`Couldn't set permissions to ${next}: ${e instanceof Error ? e.message : String(e)}`)
+    // The level is app-wide: every open session gets it, not only the active one.
+    const keys = Object.values(usePiStore.getState().sessions)
+      .filter((s) => s.status !== 'exited')
+      .map((s) => s.key)
+    const errors = await Promise.all(
+      keys.map(async (k) => {
+        try {
+          const r = await sendLevel(k, next)
+          return r.ok ? undefined : r.error
+        } catch (e) {
+          return e instanceof Error ? e.message : String(e)
+        }
+      })
+    )
+    const failed = errors.filter((e) => e !== undefined)
+    if (failed.length) {
+      const where = keys.length > 1 ? ` in ${failed.length} of ${keys.length} sessions` : ''
+      setError(`Couldn't set permissions to ${next}${where}: ${failed[0]}`)
     }
   }
 

@@ -39,6 +39,7 @@
   resize: vertical;
 }
 
+.card:focus-visible,
 .field:focus-visible,
 .button:focus-visible {
   outline: 2px solid var(--accent);

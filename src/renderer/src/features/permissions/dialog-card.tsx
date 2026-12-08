@@ -24,19 +24,29 @@ export function DialogCard({ sessionKey, dialog }: { sessionKey: string; dialog:
   const titleId = useId()
   const approval = isApproval(dialog)
 
-  // Focus moves to the card: its text field, or its first button.
+  const answered = useRef(false)
+
+  // Focus moves to the card itself, never to a button: Enter or Space from someone mid-typing must not approve.
   useEffect(() => {
-    card.current?.querySelector<HTMLElement>('input, textarea, button')?.focus()
+    card.current?.focus()
   }, [])
 
+  /** Answers once: a double-click, or Esc after Deny, is ignored. A failed send can be retried. */
   const answer = async (body: Omit<ExtensionUiResponse, 'id'>): Promise<void> => {
+    if (answered.current) return
+    answered.current = true
     setError(undefined)
+    // The composer box follows the card in chat's composer column (the dialog slot).
+    const composer = card.current?.parentElement?.querySelector<HTMLElement>('textarea[aria-label="Message"]')
     try {
       await respondExtensionUi(sessionKey, { id: dialog.id, ...body } as ExtensionUiResponse)
-      remove(sessionKey, dialog.id)
     } catch (e) {
+      answered.current = false
       setError(`Couldn't send the answer to Pi: ${e instanceof Error ? e.message : String(e)}`)
+      return
     }
+    remove(sessionKey, dialog.id)
+    if (!usePending.getState().dialogs[sessionKey]?.length) composer?.focus()
   }
   const cancel = (): Promise<void> => answer({ cancelled: true })
 
@@ -111,6 +121,7 @@ export function DialogCard({ sessionKey, dialog }: { sessionKey: string; dialog:
       ref={card}
       className={styles.card}
       role="dialog"
+      tabIndex={-1}
       aria-labelledby={titleId}
       data-approval={approval || undefined}
       onKeyDown={onKey}
