@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { X } from 'lucide-react'
 import { usePiStore, type SessionState } from '../../store'
 import { baseName, changePath, findRun, relativePath, toChange } from './diff-model'
@@ -18,10 +18,31 @@ export function DiffPane(): React.JSX.Element | null {
   const [view, setView] = useState<View>('diff')
 
   const target = session?.diffTarget
+  const isOpen = Boolean(session && target)
   const tabs = session ? (opened[session.key] ?? []) : []
   if (session && target && !tabs.includes(target)) {
     setOpened({ ...opened, [session.key]: [...tabs, target] }) // adjust state during render, before paint
   }
+
+  // Opening (or showing another change from outside the pane) moves focus into the pane, so Esc closes the pane
+  // instead of reaching the composer; closing returns focus to where it came from, or to the composer.
+  const panelRef = useRef<HTMLDivElement>(null)
+  const returnTo = useRef<HTMLElement | null>(null)
+  useEffect(() => {
+    const panel = panelRef.current
+    const active = document.activeElement
+    if (!panel || panel.closest('aside')?.contains(active)) return
+    returnTo.current = active instanceof HTMLElement && active !== document.body ? active : null
+    panel.focus()
+  }, [target])
+  useEffect(() => {
+    if (!isOpen) return
+    return () => {
+      const back = returnTo.current?.isConnected ? returnTo.current : document.querySelector<HTMLElement>('textarea[aria-label="Message"]')
+      back?.focus()
+    }
+  }, [isOpen])
+
   if (!session || !target) return null
 
   const run = findRun(session, target)
@@ -94,7 +115,7 @@ export function DiffPane(): React.JSX.Element | null {
           <X size={16} aria-hidden="true" />
         </button>
       </div>
-      <div id="diff-panel" className={styles.body} role="tabpanel" aria-labelledby={`diff-tab-${target}`} tabIndex={0}>
+      <div ref={panelRef} id="diff-panel" className={styles.body} role="tabpanel" aria-labelledby={`diff-tab-${target}`} tabIndex={0}>
         {!change ? (
           <p className={styles.message}>This tool call is no longer available.</p>
         ) : view === 'file' ? (

@@ -1,10 +1,10 @@
 import { useEffect, useState } from 'react'
 import type { SessionKey } from '../../../../shared/ipc'
 import { ROW_CAP } from './diff-model'
-import { highlight, type Token } from './highlight'
+import { HIGHLIGHT_LIMIT, highlight, type Token } from './highlight'
 import styles from './diff-pane.module.css'
 
-type Loaded = { text: string; tokens?: Token[][] } | { error: string }
+type Loaded = { text: string; tokens?: Token[][]; note?: string } | { error: string }
 
 /** The file as it is on disk now, with line numbers and highlighting by extension. */
 export function FileView({ sessionKey, path }: { sessionKey: SessionKey; path: string }): React.JSX.Element {
@@ -18,10 +18,15 @@ export function FileView({ sessionKey, path }: { sessionKey: SessionKey; path: s
       .catch((e: unknown) => ({ error: e instanceof Error ? e.message : String(e) }))
       .then(async (r) => {
         if (!live) return
+        if ('error' in r) return setFile(r)
+        if (r.text.length > HIGHLIGHT_LIMIT) return setFile({ text: r.text, note: 'Shown without highlighting: the file is too large.' })
         setFile(r)
-        if ('error' in r) return
-        const tokens = await highlight(path, r.text).catch(() => undefined)
-        if (live && tokens) setFile({ text: r.text, tokens })
+        try {
+          const tokens = await highlight(path, r.text)
+          if (live && tokens) setFile({ text: r.text, tokens })
+        } catch {
+          if (live) setFile({ text: r.text, note: 'Shown without highlighting: the highlighter failed.' })
+        }
       })
     return () => {
       live = false
@@ -35,6 +40,7 @@ export function FileView({ sessionKey, path }: { sessionKey: SessionKey; path: s
   const shown = all ? lines : lines.slice(0, ROW_CAP)
   return (
     <>
+      {file.note && <p className={styles.cap}>{file.note}</p>}
       <table className={styles.code} aria-label="File">
         <tbody>
           {shown.map((line, i) => (

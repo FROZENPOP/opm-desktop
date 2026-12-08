@@ -17,7 +17,7 @@ export type Change = { path: string; lines: DiffLine[] } | { path: string; error
 const isObj = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null
 const str = (v: unknown): string | undefined => (typeof v === 'string' ? v : undefined)
 
-export const isFileChange = (run: ToolRun | undefined): boolean => run?.toolName === 'edit' || run?.toolName === 'write'
+const isFileChange = (run: ToolRun): boolean => run.toolName === 'edit' || run.toolName === 'write'
 
 /** A tool call by id: the live run, or for a resumed session its toolCall block and toolResult message. */
 export function findRun(session: SessionState, id: string): ToolRun | undefined {
@@ -53,11 +53,24 @@ function errorText(result: unknown): string {
   return text || 'The tool call failed.'
 }
 
-/** Lines of Pi's unified patch (edit result `details.patch`), with real file line numbers. */
-export function linesFromPatch(patch: string): DiffLine[] {
+const lineNo = (v: number): boolean => Number.isInteger(v) && v >= 0
+
+/**
+ * Lines of Pi's unified patch (edit result `details.patch`), with real file line numbers. Undefined when the patch is
+ * malformed (jsdiff throws on bad hunk counts; negative starts, hunks out of order and empty patches are refused here).
+ */
+export function linesFromPatch(patch: string): DiffLine[] | undefined {
+  let files
+  try {
+    files = parsePatch(patch)
+  } catch {
+    return undefined
+  }
   const out: DiffLine[] = []
-  for (const file of parsePatch(patch)) {
+  let end = 0 // hunks must not go backwards or overlap
+  for (const file of files) {
     for (const hunk of file.hunks) {
+      if (!lineNo(hunk.oldStart) || !lineNo(hunk.newStart) || hunk.oldStart < end) return undefined
       if (out.length) out.push({ kind: 'gap', text: '' })
       let o = hunk.oldStart
       let n = hunk.newStart
@@ -67,9 +80,10 @@ export function linesFromPatch(patch: string): DiffLine[] {
         else if (l[0] === '-') out.push({ kind: 'del', text, old: o++ })
         else if (l[0] === ' ') out.push({ kind: 'ctx', text, old: o++, new: n++ })
       }
+      end = o
     }
   }
-  return out
+  return out.some((l) => l.kind === 'add' || l.kind === 'del') ? out : undefined
 }
 
 /** Fallback for an edit without Pi's patch (still running, or an older Pi): diff each oldText/newText pair. Line numbers are unknown. */
@@ -98,18 +112,23 @@ function editsOf(args: unknown): { oldText: string; newText: string }[] {
 /** The change an edit or write tool call made, as diff lines. */
 export function toChange(run: ToolRun): Change {
   const path = changePath(run)
+  if (!isFileChange(run)) return { path, error: `This ${run.toolName} call does not change a file, so there is no diff to show.` }
   if (run.isError) return { path, error: errorText(run.result) }
+  // Still running: the arguments may not have arrived yet. Finished without them: say so instead of waiting forever.
+  const missing: Change = run.state === 'running' ? { path, pending: true } : { path, error: 'Pi did not report what this call changed.' }
   const args = isObj(run.args) ? run.args : {}
   if (run.toolName === 'write') {
     const content = str(args.content)
-    if (content === undefined) return { path, pending: true }
+    if (content === undefined) return missing
     return { path, lines: splitLines(content).map((text, i) => ({ kind: 'add', text, new: i + 1 })) }
   }
   const details = isObj(run.result) && isObj(run.result.details) ? run.result.details : undefined
   const patch = str(details?.patch)
-  if (patch) return { path, lines: linesFromPatch(patch) }
+  const fromPatch = patch ? linesFromPatch(patch) : undefined
+  if (fromPatch) return { path, lines: fromPatch }
   const edits = editsOf(run.args)
-  return edits.length ? { path, lines: linesFromEdits(edits) } : { path, pending: true }
+  if (edits.length) return { path, lines: linesFromEdits(edits) }
+  return patch ? { path, error: 'Pi reported this change in a form that could not be read.' } : missing
 }
 
 export type Row = DiffLine | { kind: 'fold'; at: number; hidden: DiffLine[] }

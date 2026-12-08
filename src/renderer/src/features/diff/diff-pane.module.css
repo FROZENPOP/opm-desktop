@@ -175,6 +175,8 @@
   background: var(--del);
 }
 
+.add .num,
+.del .num,
 .add .sign,
 .del .sign {
   color: var(--text);

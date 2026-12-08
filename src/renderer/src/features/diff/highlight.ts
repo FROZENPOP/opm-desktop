@@ -6,15 +6,15 @@ export interface Token {
   style?: CSSProperties
 }
 
-/** Files larger than this stay plain text: highlighting them would stall the pane. */
-const MAX_HIGHLIGHT = 300_000
+/** Files larger than this (characters) stay plain text: highlighting 300 KB blocked the renderer for over a second. */
+export const HIGHLIGHT_LIMIT = 64_000
 
 let highlighter: Promise<Highlighter> | undefined
 
-/** Syntax tokens per line, by file extension; undefined means plain text. Loads shiki only when called. */
+/** Syntax tokens per line, by file extension; undefined for unknown types. Loads shiki only when called; may throw. */
 export async function highlight(path: string, text: string): Promise<Token[][] | undefined> {
   const ext = path.toLowerCase().match(/\.([a-z0-9+#-]+)$/)?.[1]
-  if (!ext || text.length > MAX_HIGHLIGHT) return undefined
+  if (!ext || text.length > HIGHLIGHT_LIMIT) return undefined
   const { bundledLanguages, createHighlighter } = await import('shiki')
   if (!Object.hasOwn(bundledLanguages, ext)) return undefined
   const lang = ext as BundledLanguage

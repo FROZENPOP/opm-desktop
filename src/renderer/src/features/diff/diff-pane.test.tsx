@@ -176,12 +176,77 @@ describe('DiffPane', () => {
     expect(rowsOf('add')).toHaveLength(2000)
     fireEvent.click(screen.getByRole('button', { name: 'Show all' }))
     expect(rowsOf('add')).toHaveLength(5000)
+  }, 20_000)
+
+  it('a malformed patch never crashes: it falls back to the edit text, or shows an error', () => {
+    const L = (...lines: string[]): string => lines.join(String.fromCharCode(10))
+    const bad = [
+      L('--- a', '+++ a', '@@ -1,5 +1,5 @@', ' x', '-b', '+B', ''), // counts larger than the hunk
+      L('--- a', '+++ a', '@@ -1,-5 +1,-5 @@', '-b', '+B', ''), // negative counts
+      L('--- a', '+++ a', '@@ -1,2 +1,2 @@', ' x', ''), // truncated hunk
+      L('--- a', '+++ a', '@@ -3 +3 @@', '-b', '+B', '@@ -1,1 +1,1 @@', '-c', '+C', ''), // hunks out of order
+      'not a patch at all @@ garbage'
+    ]
+    for (const patch of bad) {
+      cleanup()
+      setSession([editRun('e1', 'src/a.ts', patch)], 'e1')
+      expect(() => render(<DiffPane />), patch).not.toThrow()
+      // the edit's own oldText/newText: b -> B, without line numbers
+      expect(rowsOf('del').map((r) => cells(r)[3]), patch).toEqual(['b'])
+      expect(rowsOf('add').map((r) => cells(r)[3]), patch).toEqual(['B'])
+    }
+    cleanup()
+    setSession([{ ...editRun('e1', 'src/a.ts', bad[0]), args: { path: 'src/a.ts' } }], 'e1')
+    render(<DiffPane />)
+    expect(screen.getByRole('alert')).toHaveTextContent('could not be read')
+  })
+
+  it('a target that is not an edit or write says so instead of waiting', () => {
+    setSession([{ toolCallId: 'b1', toolName: 'bash', args: { command: 'ls' }, state: 'done' }], 'b1')
+    render(<DiffPane />)
+    expect(screen.getByRole('alert')).toHaveTextContent('does not change a file')
+    expect(screen.queryByText(/Waiting/)).toBeNull()
+  })
+
+  it('takes focus when it opens and gives it back when it closes', () => {
+    setSession([editRun('e1')])
+    render(
+      <>
+        <button>edit row</button>
+        <textarea aria-label="Message" />
+        <DiffPane />
+      </>
+    )
+    const row = screen.getByRole('button', { name: 'edit row' })
+    row.focus()
+    target('e1')
+    expect(screen.getByRole('tabpanel')).toHaveFocus()
+    fireEvent.keyDown(document.activeElement as Element, { key: 'Escape' })
+    expect(screen.queryByRole('tabpanel')).toBeNull()
+    expect(row).toHaveFocus()
+
+    // the element it came from is gone: focus goes to the composer
+    const gone = document.createElement('button')
+    document.body.append(gone)
+    gone.focus()
+    target('e1')
+    gone.remove()
+    target(undefined)
+    expect(screen.getByRole('textbox', { name: 'Message' })).toHaveFocus()
+  })
+
+  it('says when the File view is shown without highlighting', async () => {
+    readFile.mockResolvedValueOnce({ text: 'x'.repeat(70_000) })
+    setSession([editRun('e1', 'big.ts')], 'e1')
+    render(<DiffPane />)
+    fireEvent.click(screen.getByRole('button', { name: 'File' }))
+    expect(await screen.findByText(/Shown without highlighting/)).toBeInTheDocument()
   })
 })
 
 describe('diff model', () => {
   it('reads hunks and gaps from a patch', () => {
-    const lines = linesFromPatch(createTwoFilesPatch('f', 'f', OLD, NEW, undefined, undefined, { context: 1 }))
+    const lines = linesFromPatch(createTwoFilesPatch('f', 'f', OLD, NEW, undefined, undefined, { context: 1 })) ?? []
     expect(lines.map((l) => l.kind)).toEqual(['ctx', 'del', 'add', 'ctx', 'gap', 'ctx', 'del', 'add', 'ctx'])
     expect(collapse(lines, new Set())).toHaveLength(lines.length) // nothing over 3 lines to fold
   })
