@@ -70,10 +70,113 @@
 }
 
 .box {
+  position: relative;
   border: 1px solid var(--border);
   border-radius: var(--radius-composer);
   background: var(--bg-raised);
   padding: var(--space-3) var(--space-3) var(--space-2);
+}
+
+.box[data-dragging] {
+  border-color: var(--accent);
+}
+
+.dropTarget {
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border: 2px dashed var(--accent);
+  border-radius: inherit;
+  background: var(--bg-raised);
+  color: var(--accent);
+  font-size: var(--text-ui);
+  font-weight: 600;
+  pointer-events: none;
+}
+
+.attachments {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+  margin: 0 0 var(--space-2);
+  padding: 0;
+  list-style: none;
+}
+
+.attachment {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  max-width: 100%;
+  min-height: 48px;
+  padding: var(--space-1) var(--space-1) var(--space-1) var(--space-2);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--bg);
+  font-size: var(--text-ui);
+}
+
+.attachment:has(.thumb) {
+  padding-left: var(--space-1);
+}
+
+.attachment[data-warn] {
+  border-color: var(--danger);
+}
+
+.thumb {
+  display: block;
+  width: 40px;
+  height: 40px;
+  object-fit: cover;
+  border-radius: 4px;
+}
+
+.fileIcon,
+.fileSize {
+  flex: none;
+  color: var(--text-muted);
+}
+
+.fileName {
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.warnIcon {
+  flex: none;
+  color: var(--danger);
+}
+
+.remove {
+  flex: none;
+  display: inline-flex;
+  padding: 2px;
+  border: 0;
+  border-radius: 999px;
+  background: transparent;
+  color: var(--text-muted);
+}
+
+.remove:hover {
+  color: var(--text);
+}
+
+.notice {
+  margin: 0 0 var(--space-2);
+  padding: 0 var(--space-1);
+  color: var(--danger);
+  font-size: var(--text-ui);
+}
+
+.notice p {
+  margin: 0;
 }
 
 .box:focus-within {
@@ -108,6 +211,43 @@
   align-items: center;
   gap: var(--space-3);
   margin-top: var(--space-2);
+}
+
+.tool {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  border-radius: var(--radius);
+  color: var(--text-muted);
+  cursor: pointer;
+}
+
+.tool:hover {
+  color: var(--text);
+  background: var(--bg);
+}
+
+.tool:has(:focus-visible) {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.tool[aria-disabled] {
+  opacity: 0.5;
+  cursor: default;
+}
+
+/* Visually hidden but focusable: the label around it is the button. */
+.fileInput {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
 }
 
 .tools {

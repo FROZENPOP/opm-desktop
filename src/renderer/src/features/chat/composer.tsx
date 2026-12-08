@@ -1,7 +1,9 @@
 import { useEffect, useState, type ReactNode } from 'react'
 import { flushSync } from 'react-dom'
-import { ArrowUp, Square, X } from 'lucide-react'
+import { ArrowUp, Paperclip, Square, X } from 'lucide-react'
 import { usePiStore, type SessionState } from '../../store'
+import { AttachmentChips } from './attachment-chips'
+import { inlineFiles, readAttachments, toImages, type Attachment } from './attachments'
 import { Stats } from './stats'
 import styles from './composer.module.css'
 
@@ -11,6 +13,7 @@ const isBusy = (s: SessionState | undefined): boolean =>
   s !== undefined && (s.status === 'running' || s.status === 'compacting' || s.status === 'retrying')
 
 /**
+ * Attachments come from the paperclip, paste and drag-drop; they stay until a send succeeds.
  * Idle: Enter sends, Shift+Enter is a newline. Running: Enter steers, Alt+Enter queues a follow-up,
  * Esc (anywhere) or the Stop button aborts.
  */
@@ -28,6 +31,10 @@ export function Composer({
   const { prompt, steer, followUp, abort, removeQueued } = usePiStore.getState()
   const [draft, setDraft] = useState('')
   const [input, setInput] = useState<HTMLTextAreaElement | null>(null)
+  const [attachments, setAttachments] = useState<Attachment[]>([])
+  const [refused, setRefused] = useState<string[]>([])
+  const [dragging, setDragging] = useState(false)
+  const [sending, setSending] = useState(false)
 
   /** Put text at the caret, with a space on either side where it would touch other text, and focus the box. */
   const insert = (text: string): void => {
@@ -45,6 +52,16 @@ export function Composer({
   const busy = isBusy(session)
   const disabled = !session || session.status === 'exited'
   const key = session?.key
+  const modelInput = session?.model?.input
+  const imagesBlocked = modelInput !== undefined && !modelInput.includes('image')
+  const blocked = imagesBlocked && attachments.some((a) => a.kind === 'image')
+
+  const add = async (files: File[]): Promise<void> => {
+    if (disabled || !files.length) return
+    const { added, errors } = await readAttachments(files, attachments)
+    setRefused(errors)
+    if (added.length) setAttachments((cur) => [...cur, ...added])
+  }
 
   /** Put texts that never reached Pi (or came back out of its queue) back into the draft, one per line. */
   const restore = (texts: string[]): void => setDraft((d) => appendLines(d, texts))
@@ -61,10 +78,21 @@ export function Composer({
 
   const submit = (asFollowUp: boolean): void => {
     const text = draft.trim()
-    if (!key || disabled || !text) return
+    if (!key || disabled || sending || blocked || (!text && !attachments.length)) return
+    const sent = attachments
+    const message = inlineFiles(
+      text,
+      sent.flatMap((a) => (a.kind === 'text' ? [a] : []))
+    )
     setDraft('')
+    setSending(true)
     const send = !busy ? prompt : asFollowUp ? followUp : steer
-    void send(key, text).then((ok) => ok || restore([text]))
+    void send(key, message, toImages(sent)).then((ok) => {
+      setSending(false)
+      if (!ok) return restore([text])
+      setAttachments((cur) => cur.filter((a) => !sent.includes(a)))
+      setRefused([])
+    })
   }
 
   const chips = session
@@ -96,7 +124,47 @@ export function Composer({
           </ul>
         )}
         {dialog}
-        <div className={styles.box}>
+        <div
+          className={styles.box}
+          data-dragging={dragging || undefined}
+          onDragOver={(e) => {
+            if (!e.dataTransfer.types.includes('Files')) return
+            e.preventDefault() // also keeps Electron from opening the dropped file
+            e.dataTransfer.dropEffect = disabled ? 'none' : 'copy'
+            setDragging(!disabled)
+          }}
+          onDragLeave={(e) => {
+            if (!(e.relatedTarget instanceof Node && e.currentTarget.contains(e.relatedTarget))) setDragging(false)
+          }}
+          onDrop={(e) => {
+            if (!e.dataTransfer.types.includes('Files')) return
+            e.preventDefault()
+            setDragging(false)
+            void add([...e.dataTransfer.files])
+          }}
+        >
+          {dragging && (
+            <div className={styles.dropTarget} aria-hidden>
+              Drop files to attach
+            </div>
+          )}
+          {attachments.length > 0 && (
+            <AttachmentChips
+              attachments={attachments}
+              imagesBlocked={imagesBlocked}
+              onRemove={(id) => setAttachments((cur) => cur.filter((a) => a.id !== id))}
+            />
+          )}
+          {(refused.length > 0 || blocked) && (
+            <div role="alert" className={styles.notice}>
+              {blocked && (
+                <p>{`${session?.model?.id ?? 'This model'} can't read images. Remove them to send.`}</p>
+              )}
+              {refused.map((r) => (
+                <p key={r}>{r}</p>
+              ))}
+            </div>
+          )}
           <textarea
             ref={setInput}
             aria-label="Message"
@@ -112,6 +180,13 @@ export function Composer({
                   : 'Message Pi'
             }
             onChange={(e) => setDraft(e.target.value)}
+            onPaste={(e) => {
+              // Files without plain text (a screenshot, files copied in Explorer) attach; anything with text pastes it.
+              const files = [...e.clipboardData.files]
+              if (!files.length || e.clipboardData.types.includes('text/plain')) return
+              e.preventDefault()
+              void add(files)
+            }}
             onKeyDown={(e) => {
               if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
                 e.preventDefault()
@@ -121,6 +196,20 @@ export function Composer({
           />
           <div className={styles.bar}>
             <div className={styles.tools}>
+              <label className={styles.tool} aria-disabled={disabled || undefined} title="Attach images or text files">
+                <Paperclip size={16} aria-hidden />
+                <input
+                  type="file"
+                  multiple
+                  className={styles.fileInput}
+                  aria-label="Attach files"
+                  disabled={disabled}
+                  onChange={(e) => {
+                    void add([...(e.target.files ?? [])])
+                    e.target.value = '' // the same file can be picked again
+                  }}
+                />
+              </label>
               {voice?.(insert)}
               <div className={styles.controls}>{controls}</div>
             </div>
@@ -134,7 +223,7 @@ export function Composer({
                 type="button"
                 className={styles.send}
                 aria-label="Send"
-                disabled={disabled || !draft.trim()}
+                disabled={disabled || sending || blocked || (!draft.trim() && !attachments.length)}
                 onClick={() => submit(false)}
               >
                 <ArrowUp size={16} aria-hidden />
