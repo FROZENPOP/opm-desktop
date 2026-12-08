@@ -1,5 +1,8 @@
 #!/usr/bin/env node
 import { existsSync, readFileSync, writeFileSync } from 'node:fs'
+import { homedir } from 'node:os'
+import { join } from 'node:path'
+import { fileURLToPath } from 'node:url'
 import { createTwoFilesPatch } from 'diff'
 // A dependency-free stand-in for `pi --mode rpc`. Speaks strict JSONL on stdin/stdout.
 // Canned output lives in SCENARIOS; pick one by starting the prompt with its name (e.g. "slow: ...").
@@ -177,6 +180,9 @@ const state = {
   running: false,
   aborted: false,
   permissionLevel: undefined,
+  autoCompaction: true,
+  compacting: false,
+  compacted: false, // 'pending' right after a compact (context use unknown), true once an assistant message follows
   steering: [], // queued { text, images }
   followUp: []
 }
@@ -259,6 +265,7 @@ async function streamAssistant(turn) {
   message.stopReason = turn.tools ? 'toolUse' : 'stop'
   out({ type: 'message_end', message })
   state.messages.push(message)
+  if (state.compacted === 'pending') state.compacted = true
   return message
 }
 
@@ -433,13 +440,13 @@ const handlers = {
       model: state.model,
       thinkingLevel: state.thinkingLevel,
       isStreaming: state.running,
-      isCompacting: false,
+      isCompacting: state.compacting,
       steeringMode: 'one-at-a-time',
       followUpMode: 'one-at-a-time',
       sessionId: 'fake-session',
       ...(state.sessionFile ? { sessionFile: state.sessionFile } : {}),
       ...(state.sessionName ? { sessionName: state.sessionName } : {}),
-      autoCompactionEnabled: true,
+      autoCompactionEnabled: state.autoCompaction,
       messageCount: state.messages.length,
       pendingMessageCount: 0
     })
@@ -474,14 +481,65 @@ const handlers = {
       sessionId: 'fake-session',
       userMessages: state.messages.filter((m) => m.role === 'user').length,
       assistantMessages: state.messages.filter((m) => m.role === 'assistant').length,
-      toolCalls: 0,
-      toolResults: 0,
+      toolCalls: state.messages.filter((m) => m.role === 'assistant').flatMap((m) => m.content.filter((b) => b.type === 'toolCall')).length,
+      toolResults: state.messages.filter((m) => m.role === 'toolResult').length,
       totalMessages: state.messages.length,
-      tokens: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
-      cost: 0,
-      contextUsage: { tokens: 0, contextWindow: MODEL.contextWindow, percent: 0 }
+      ...stats()
     })
+  },
+  // Commands from an extension, a prompt template and a skill, as Pi lists them.
+  get_commands(cmd) {
+    respond(cmd, {
+      commands: [
+        {
+          name: 'opm-permissions',
+          description: 'Set the permission level',
+          source: 'extension',
+          // Loaded with --extension, as the app does.
+          sourceInfo: { path: fileURLToPath(new URL('../../resources/pi-extensions/opm-permissions.ts', import.meta.url)), source: 'cli', scope: 'temporary', origin: 'top-level' }
+        },
+        {
+          name: 'fix-tests',
+          description: 'Fix failing tests',
+          source: 'prompt',
+          sourceInfo: { path: join(process.cwd(), '.pi', 'agent', 'prompts', 'fix-tests.md'), source: 'local', scope: 'project', origin: 'top-level' }
+        },
+        {
+          name: 'skill:review',
+          description: 'Review a diff',
+          source: 'skill',
+          sourceInfo: { path: join(homedir(), '.pi', 'agent', 'skills', 'review', 'SKILL.md'), source: 'local', scope: 'user', origin: 'top-level' }
+        }
+      ]
+    })
+  },
+  set_auto_compaction(cmd) {
+    state.autoCompaction = cmd.enabled === true
+    respond(cmd)
+  },
+  // Manual compaction: compaction_start, about 1 s, compaction_end, then the response (Pi answers when it's done).
+  async compact(cmd) {
+    if (state.running) return fail(cmd, 'Cannot compact while the agent is running.')
+    const before = stats().contextUsage.tokens ?? 0
+    state.compacting = true
+    out({ type: 'compaction_start', reason: 'manual' })
+    await sleep(Number(process.env.FAKE_PI_COMPACT_MS ?? 1000))
+    state.compacting = false
+    state.compacted = 'pending'
+    const result = { summary: 'The user and the fake Pi talked.', firstKeptEntryId: 'fake-entry', tokensBefore: before, estimatedTokensAfter: 3200, details: {} }
+    out({ type: 'compaction_end', reason: 'manual', result, aborted: false, willRetry: false })
+    respond(cmd, result)
   }
+}
+
+// Token stats: zero until an assistant message exists, then fixed numbers. Like Pi, right after a compact the
+// context use is null until the next assistant message, then it is smaller.
+function stats() {
+  const used = state.messages.some((m) => m.role === 'assistant')
+  const tokens = used ? { input: 12000, output: 3400, cacheRead: 8000, cacheWrite: 0, total: 23400 } : { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 }
+  const context = !used ? 0 : state.compacted === 'pending' ? null : state.compacted ? 3200 : 15400
+  const percent = context === null ? null : Math.round((context / MODEL.contextWindow) * 1000) / 10
+  return { tokens, cost: 0, contextUsage: { tokens: context, contextWindow: MODEL.contextWindow, percent } }
 }
 
 function handle(line) {
@@ -496,6 +554,11 @@ function handle(line) {
   h(cmd)
 }
 
+// `--version` answers like Pi's CLI (main/env runs OPM_PI_BIN plus --version).
+if (process.argv.includes('--version')) {
+  process.stdout.write('1.8.0-fake\n')
+  process.exit(0)
+}
 // FAKE_PI_HUNG=1: a Pi that never answers and ignores stdin EOF (only a kill ends it).
 // FAKE_PI_PID_FILE: write this process's pid there, so tests can check it is gone.
 if (process.env.FAKE_PI_PID_FILE) writeFileSync(process.env.FAKE_PI_PID_FILE, String(process.pid))

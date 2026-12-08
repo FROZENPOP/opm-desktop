@@ -184,6 +184,16 @@ describe('store actions', () => {
     expect(usePiStore.getState().sessions.k1.diffTarget).toBeUndefined()
   })
 
+  it('diffRequest counts every openDiff call, also a repeat of the target already shown', async () => {
+    await usePiStore.getState().openSession({ cwd: 'C:/w' })
+    const start = usePiStore.getState().diffRequest
+    usePiStore.getState().openDiff('call_7')
+    usePiStore.getState().openDiff('call_7')
+    expect(usePiStore.getState().diffRequest).toBe(start + 2)
+    usePiStore.getState().closeDiff()
+    expect(usePiStore.getState().diffRequest).toBe(start + 2)
+  })
+
   it('renameSession, listModels and listThinkingLevels send their commands and return the result', async () => {
     await usePiStore.getState().openSession({ cwd: 'C:/w' })
     vi.mocked(pi.send).mockImplementation(async (_k, cmd) => ({ ok: true as const, data: { echo: cmd.type } as never }))

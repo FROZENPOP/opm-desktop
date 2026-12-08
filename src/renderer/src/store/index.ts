@@ -34,6 +34,8 @@ export interface PiStore {
   activeKey?: SessionKey
   /** Errors that belong to no session (e.g. a folder that failed to open). */
   error?: string
+  /** Counts openDiff calls (also repeats of the toolCallId already shown), so the shell can reopen the pane on each. */
+  diffRequest: number
   /** Set while an `open` is pending (Pi is starting), cleared when it resolves or fails. */
   opening?: { cwd: string }
 
@@ -107,6 +109,7 @@ export const usePiStore = create<PiStore>()((set, get) => {
 
   return {
     sessions: {},
+    diffRequest: 0,
 
     async openSession(opts) {
       if (get().opening) return undefined // one Pi starting at a time
@@ -182,7 +185,9 @@ export const usePiStore = create<PiStore>()((set, get) => {
     },
     openDiff(toolCallId) {
       const key = get().activeKey
-      if (key) patch(key, (s) => ({ ...s, diffTarget: toolCallId }))
+      if (!key) return
+      patch(key, (s) => ({ ...s, diffTarget: toolCallId }))
+      set((st) => ({ diffRequest: st.diffRequest + 1 }))
     },
     closeDiff() {
       const key = get().activeKey

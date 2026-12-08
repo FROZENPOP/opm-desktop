@@ -101,4 +101,7 @@ it('imageBlob decodes base64 into a typed blob', async () => {
   const blob = imageBlob({ type: 'image', data: 'iVBORw0KGgo=', mimeType: 'image/png' })
   expect(blob.type).toBe('image/png')
   expect(new Uint8Array(await blob.arrayBuffer())).toEqual(PNG)
+  // The same image again (message_end after message_start: equal data, another object) reuses the decode.
+  expect(imageBlob({ type: 'image', data: 'iVBORw0KGgo=', mimeType: 'image/png' })).toBe(blob)
+  expect(imageBlob({ type: 'image', data: 'iVBORw0KGgo=', mimeType: 'image/gif' })).not.toBe(blob)
 })

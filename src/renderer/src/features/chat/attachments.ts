@@ -105,12 +105,21 @@ export function limitImages(current: Attachment[], added: Attachment[]): { kept:
 export const toImages = (attachments: Attachment[]): ImageContent[] =>
   attachments.flatMap((a) => (a.kind === 'image' ? [{ type: 'image' as const, data: a.data, mimeType: a.mimeType }] : []))
 
+// Recent decodes by data: a user message arrives twice (message_start, message_end) as different objects.
+// ponytail: last 20 images only; older ones decode again if their message re-mounts.
+const blobs = new Map<string, Blob>()
+
 /** A Blob of a base64 image, for an object URL (decoded once per image, not per render). */
 export function imageBlob(image: ImageContent): Blob {
+  const cached = blobs.get(image.data)
+  if (cached?.type === image.mimeType) return cached
   const bin = atob(image.data)
   const out = new Uint8Array(bin.length)
   for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i)
-  return new Blob([out], { type: image.mimeType })
+  const blob = new Blob([out], { type: image.mimeType })
+  blobs.set(image.data, blob)
+  if (blobs.size > 20) blobs.delete(blobs.keys().next().value ?? '')
+  return blob
 }
 
 /** A fence longer than any backtick run in the text, so the text can't close it. */
