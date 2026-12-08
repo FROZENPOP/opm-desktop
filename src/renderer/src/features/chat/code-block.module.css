@@ -50,3 +50,9 @@
     color: var(--shiki-dark);
   }
 }
+
+.failed {
+  margin-left: auto;
+  margin-right: var(--space-2);
+  color: var(--danger);
+}

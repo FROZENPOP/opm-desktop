@@ -1,44 +1,83 @@
-import { useEffect, useState } from 'react'
-import { Check, Copy } from 'lucide-react'
+import { useEffect, useRef, useState } from 'react'
+import { Check, CircleAlert, Copy } from 'lucide-react'
 import { highlight } from './highlight'
 import styles from './code-block.module.css'
 
+/** While a block streams, highlight it at most this often (ms); the latest code always gets a final pass. */
+const THROTTLE_MS = 150
+
+const COPY_LABEL = { idle: 'Copy code', ok: 'Copied', failed: 'Copy failed' }
+
 export function CodeBlock({ code, lang }: { code: string; lang: string }): React.JSX.Element {
-  const [html, setHtml] = useState<{ code: string; html: string }>()
-  const [copied, setCopied] = useState(false)
+  // The last highlighted HTML stays on screen while a newer highlight is pending, so a streaming block never
+  // flickers back to plain text once it has been highlighted.
+  const [html, setHtml] = useState<string>()
+  const [copied, setCopied] = useState<'ok' | 'failed'>()
+  const lastStart = useRef(0)
+  const seq = useRef({ started: 0, shown: 0 })
+  const mounted = useRef(true)
 
   useEffect(() => {
-    let live = true
-    highlight(code, lang).then(
-      (h) => live && setHtml({ code, html: h }),
-      () => live && setHtml(undefined) // unhighlighted text is a fine fallback
-    )
+    mounted.current = true
     return () => {
-      live = false
+      mounted.current = false
     }
+  }, [])
+
+  useEffect(() => {
+    const t = setTimeout(
+      () => {
+        lastStart.current = Date.now()
+        const n = ++seq.current.started
+        highlight(code, lang).then(
+          (h) => {
+            if (!mounted.current || n < seq.current.shown) return
+            seq.current.shown = n
+            setHtml(h)
+          },
+          () => {} // keep what is shown: plain or the last highlight
+        )
+      },
+      Math.max(0, lastStart.current + THROTTLE_MS - Date.now())
+    )
+    return () => clearTimeout(t)
   }, [code, lang])
 
   useEffect(() => {
     if (!copied) return
-    const t = setTimeout(() => setCopied(false), 1500)
+    const t = setTimeout(() => setCopied(undefined), 1500)
     return () => clearTimeout(t)
   }, [copied])
 
   const copy = (): void => {
-    void navigator.clipboard.writeText(code).then(() => setCopied(true))
+    navigator.clipboard.writeText(code).then(
+      () => setCopied('ok'),
+      () => setCopied('failed')
+    )
   }
 
   return (
     <div className={styles.block}>
       <div className={styles.bar}>
         <span>{lang || 'text'}</span>
-        <button type="button" className={styles.copy} aria-label={copied ? 'Copied' : 'Copy code'} onClick={copy}>
-          {copied ? <Check size={14} aria-hidden /> : <Copy size={14} aria-hidden />}
+        {copied === 'failed' && (
+          <span role="status" className={styles.failed}>
+            Copy failed
+          </span>
+        )}
+        <button type="button" className={styles.copy} aria-label={COPY_LABEL[copied ?? 'idle']} onClick={copy}>
+          {copied === 'ok' ? (
+            <Check size={14} aria-hidden />
+          ) : copied === 'failed' ? (
+            <CircleAlert size={14} aria-hidden />
+          ) : (
+            <Copy size={14} aria-hidden />
+          )}
         </button>
       </div>
-      {html?.code === code ? (
+      {html !== undefined ? (
         // shiki's output escapes the code; it is the only HTML ever injected.
-        <div className={styles.code} dangerouslySetInnerHTML={{ __html: html.html }} />
+        <div className={styles.code} dangerouslySetInnerHTML={{ __html: html }} />
       ) : (
         <pre className={styles.code}>
           <code>{code}</code>

@@ -23,11 +23,11 @@ const assistant = (content: AssistantMessage['content'], extra: Partial<Assistan
 const user = (text: string): UiMessage => ({ role: 'user', content: text, timestamp: 1 })
 
 const actions = {
-  prompt: vi.fn(async () => {}),
+  prompt: vi.fn(async (_k: string, _t: string): Promise<boolean> => true),
   steer: vi.fn(async () => {}),
   followUp: vi.fn(async () => {}),
-  abort: vi.fn(async () => {}),
-  removeQueued: vi.fn(async () => {}),
+  abort: vi.fn(async (_k: string): Promise<string[]> => []),
+  removeQueued: vi.fn(async (_k: string, _kind: string, _t: string): Promise<string[]> => []),
   openDiff: vi.fn()
 }
 
@@ -177,6 +177,28 @@ describe('composer', () => {
     expect(actions.abort).toHaveBeenCalledTimes(2)
   })
 
+  it('Stop puts the cleared queue back into the draft, one per line', async () => {
+    show({ status: 'running' })
+    actions.abort.mockResolvedValueOnce(['go left', 'then tests'])
+    await userEvent.type(box(), 'half typed')
+    await userEvent.click(screen.getByRole('button', { name: 'Stop' }))
+    expect(box()).toHaveValue('half typed\ngo left\nthen tests')
+  })
+
+  it('a rejected prompt puts its text back', async () => {
+    show()
+    actions.prompt.mockResolvedValueOnce(false)
+    await userEvent.type(box(), 'try this{Enter}')
+    expect(box()).toHaveValue('try this')
+  })
+
+  it('texts removeQueued could not re-queue go back into the draft', async () => {
+    show({ status: 'running', queue: { steering: ['a', 'b'], followUp: [] } })
+    actions.removeQueued.mockResolvedValueOnce(['b'])
+    await userEvent.click(screen.getByRole('button', { name: 'Remove queued message: a' }))
+    expect(box()).toHaveValue('b')
+  })
+
   it('6. queue chips reflect the queue and removing one calls removeQueued for it', async () => {
     show({ status: 'running', queue: { steering: ['go left'], followUp: ['then tests', 'then docs'] } })
     const list = screen.getByRole('list', { name: 'Queued messages' })
@@ -186,7 +208,7 @@ describe('composer', () => {
       'Follow-upthen docs'
     ])
     await userEvent.click(screen.getByRole('button', { name: 'Remove queued message: then docs' }))
-    expect(actions.removeQueued).toHaveBeenCalledWith('k', 'followUp', 1)
+    expect(actions.removeQueued).toHaveBeenCalledWith('k', 'followUp', 'then docs')
     setSession({ queue: { steering: [], followUp: [] } })
     expect(screen.queryByRole('list', { name: 'Queued messages' })).toBeNull()
   })

@@ -62,7 +62,7 @@ describe('store actions', () => {
   it('a rejected send lands in state.error', async () => {
     await usePiStore.getState().openSession({ cwd: 'C:\\w' })
     vi.mocked(pi.send).mockRejectedValueOnce(new Error('ipc down'))
-    await usePiStore.getState().abort('k1')
+    await usePiStore.getState().steer('k1', 'x')
     expect(usePiStore.getState().sessions.k1.error).toBe('ipc down')
   })
 
@@ -130,21 +130,46 @@ describe('store actions', () => {
     off()
   })
 
-  it('removeQueued clears the queue and re-queues the others in order', async () => {
-    await usePiStore.getState().openSession({ cwd: 'C:/w' })
+  const queueApi = (queue: { steering: string[]; followUp: string[] }, failOn?: string): void => {
+    vi.mocked(pi.send).mockClear()
     vi.mocked(pi.send).mockImplementation(async (_k, cmd) =>
       cmd.type === 'clear_queue'
-        ? { ok: true as const, data: { steering: ['s1', 's2'], followUp: ['f1'] } as never }
-        : { ok: true as const, data: undefined as never }
+        ? { ok: true as const, data: structuredClone(queue) as never }
+        : cmd.message === failOn
+          ? { ok: false as const, error: 'nope' }
+          : { ok: true as const, data: undefined as never }
     )
-    vi.mocked(pi.send).mockClear()
-    await usePiStore.getState().removeQueued('k1', 'steering', 0)
-    const sent = vi.mocked(pi.send).mock.calls.map(([, c]) => c)
-    expect(sent).toEqual([
+  }
+  const sent = (): unknown[] => vi.mocked(pi.send).mock.calls.map(([, c]) => c)
+
+  it('removeQueued matches by text against what clear_queue returned, and re-queues the rest in order', async () => {
+    await usePiStore.getState().openSession({ cwd: 'C:/w' })
+    // Pi delivered 's0' between the click and clear_queue: the UI's index 1 would now point at the wrong text.
+    queueApi({ steering: ['s1', 's2'], followUp: ['f1'] })
+    expect(await usePiStore.getState().removeQueued('k1', 'steering', 's2')).toEqual([])
+    expect(sent()).toEqual([
       { type: 'clear_queue' },
-      { type: 'steer', message: 's2' },
+      { type: 'steer', message: 's1' },
       { type: 'follow_up', message: 'f1' }
     ])
+  })
+
+  it('removeQueued returns the texts it could not re-queue', async () => {
+    await usePiStore.getState().openSession({ cwd: 'C:/w' })
+    queueApi({ steering: ['s1', 's2'], followUp: ['f1'] }, 's2')
+    expect(await usePiStore.getState().removeQueued('k1', 'steering', 's1')).toEqual(['s2', 'f1'])
+  })
+
+  it('abort sends clear_queue before abort and returns the cleared texts', async () => {
+    await usePiStore.getState().openSession({ cwd: 'C:/w' })
+    queueApi({ steering: ['s1'], followUp: ['f1', 'f2'] })
+    expect(await usePiStore.getState().abort('k1')).toEqual(['s1', 'f1', 'f2'])
+    expect(sent()).toEqual([{ type: 'clear_queue' }, { type: 'abort' }])
+  })
+
+  it('prompt resolves false when Pi rejects it', async () => {
+    await usePiStore.getState().openSession({ cwd: 'C:/w' })
+    expect(await usePiStore.getState().prompt('k1', 'hi')).toBe(false)
   })
 
   it('openDiff and closeDiff set and clear diffTarget on the active session', async () => {

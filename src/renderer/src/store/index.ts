@@ -18,6 +18,8 @@ export { reduce } from './reduce'
 /** A model as Pi reports it (get_state, get_available_models). */
 export type PiModel = NonNullable<RpcSessionState['model']>
 
+type QueueData = { steering: string[]; followUp: string[] }
+
 export interface PiStore {
   sessions: Record<SessionKey, SessionState>
   activeKey?: SessionKey
@@ -29,12 +31,17 @@ export interface PiStore {
   openSession(opts: OpenOptions): Promise<SessionKey | undefined>
   closeSession(key: SessionKey): Promise<void>
   setActive(key: SessionKey | undefined): void
-  prompt(key: SessionKey, text: string): Promise<void>
+  /** Resolves false when Pi rejected the prompt (the error is in the session). */
+  prompt(key: SessionKey, text: string): Promise<boolean>
   steer(key: SessionKey, text: string): Promise<void>
   followUp(key: SessionKey, text: string): Promise<void>
-  abort(key: SessionKey): Promise<void>
-  /** Remove one queued message. Pi can only clear the whole queue, so this clears it and re-queues the rest. */
-  removeQueued(key: SessionKey, kind: 'steering' | 'followUp', index: number): Promise<void>
+  /** Stop: clear_queue, then abort (Pi keeps the queue on abort). Resolves to the cleared texts, steering first. */
+  abort(key: SessionKey): Promise<string[]>
+  /**
+   * Remove one queued message, matched by text. Pi can only clear the whole queue, so this clears it and re-queues
+   * the rest. Resolves to texts it could not re-queue.
+   */
+  removeQueued(key: SessionKey, kind: 'steering' | 'followUp', text: string): Promise<string[]>
   /** Show an edit/write tool call (by toolCallId) in the right pane of the active session. */
   openDiff(toolCallId: string): void
   closeDiff(): void
@@ -133,7 +140,7 @@ export const usePiStore = create<PiStore>()((set, get) => {
 
     async prompt(key, text) {
       patch(key, (s) => ({ ...s, error: undefined }))
-      await send(key, { type: 'prompt', message: text })
+      return (await send(key, { type: 'prompt', message: text })).ok
     },
     async steer(key, text) {
       await send(key, { type: 'steer', message: text })
@@ -142,16 +149,25 @@ export const usePiStore = create<PiStore>()((set, get) => {
       await send(key, { type: 'follow_up', message: text })
     },
     async abort(key) {
+      const r = await send<QueueData>(key, { type: 'clear_queue' })
       await send(key, { type: 'abort' })
+      return r.ok ? [...r.data.steering, ...r.data.followUp] : []
     },
-    async removeQueued(key, kind, index) {
-      const r = await send<{ steering: string[]; followUp: string[] }>(key, { type: 'clear_queue' })
-      if (!r.ok) return
+    async removeQueued(key, kind, text) {
+      const r = await send<QueueData>(key, { type: 'clear_queue' })
+      if (!r.ok) return []
       const { steering, followUp } = r.data
-      if (kind === 'steering') steering.splice(index, 1)
-      else followUp.splice(index, 1)
-      for (const message of steering) await send(key, { type: 'steer', message })
-      for (const message of followUp) await send(key, { type: 'follow_up', message })
+      const list = kind === 'steering' ? steering : followUp
+      const i = list.indexOf(text)
+      if (i !== -1) list.splice(i, 1)
+      const rest = [
+        ...steering.map((message) => ({ type: 'steer', message })),
+        ...followUp.map((message) => ({ type: 'follow_up', message }))
+      ]
+      for (const [n, command] of rest.entries()) {
+        if (!(await send(key, command)).ok) return rest.slice(n).map((c) => c.message)
+      }
+      return []
     },
     openDiff(toolCallId) {
       const key = get().activeKey

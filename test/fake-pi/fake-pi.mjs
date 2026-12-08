@@ -274,10 +274,8 @@ const handlers = {
   async abort(cmd) {
     state.aborted = true
     await current
-    state.steering = []
-    state.followUp = []
-    emitQueue()
-    respond(cmd)
+    respond(cmd) // like Pi, abort leaves the queue alone; clients send clear_queue first
+
   },
   clear_queue(cmd) {
     const data = { steering: state.steering, followUp: state.followUp }

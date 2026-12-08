@@ -4,7 +4,9 @@ import { usePiStore, type SessionState } from '../../store'
 import { Stats } from './stats'
 import styles from './composer.module.css'
 
-const isBusy = (s: SessionState | undefined): boolean =>
+const appendLines = (draft: string, texts: string[]): string => [draft, ...texts].filter(Boolean).join('\n')
+
+const isBusy =(s: SessionState | undefined): boolean =>
   s !== undefined && (s.status === 'running' || s.status === 'compacting' || s.status === 'retrying')
 
 /**
@@ -18,10 +20,14 @@ export function Composer({ session, controls }: { session?: SessionState; contro
   const disabled = !session || session.status === 'exited'
   const key = session?.key
 
+  /** Put texts that never reached Pi (or came back out of its queue) back into the draft, one per line. */
+  const restore = (texts: string[]): void => setDraft((d) => appendLines(d, texts))
+  const stop = (k: string): void => void abort(k).then(restore)
+
   useEffect(() => {
     if (!busy || !key) return
     const onKey = (e: KeyboardEvent): void => {
-      if (e.key === 'Escape' && !e.defaultPrevented) void abort(key)
+      if (e.key === 'Escape' && !e.defaultPrevented) void abort(key).then((t) => setDraft((d) => appendLines(d, t)))
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
@@ -31,7 +37,7 @@ export function Composer({ session, controls }: { session?: SessionState; contro
     const text = draft.trim()
     if (!key || disabled || !text) return
     setDraft('')
-    if (!busy) void prompt(key, text)
+    if (!busy) void prompt(key, text).then((ok) => ok || restore([text]))
     else if (asFollowUp) void followUp(key, text)
     else void steer(key, text)
   }
@@ -56,7 +62,7 @@ export function Composer({ session, controls }: { session?: SessionState; contro
                   type="button"
                   className={styles.icon}
                   aria-label={`Remove queued message: ${c.text}`}
-                  onClick={() => key && void removeQueued(key, c.kind, c.index)}
+                  onClick={() => key && void removeQueued(key, c.kind, c.text).then(restore)}
                 >
                   <X size={12} aria-hidden />
                 </button>
@@ -90,7 +96,7 @@ export function Composer({ session, controls }: { session?: SessionState; contro
             <div className={styles.controls}>{controls}</div>
             {session && <Stats session={session} />}
             {busy ? (
-              <button type="button" className={styles.send} aria-label="Stop" onClick={() => key && void abort(key)}>
+              <button type="button" className={styles.send} aria-label="Stop" onClick={() => key && stop(key)}>
                 <Square size={14} aria-hidden fill="currentColor" />
               </button>
             ) : (

@@ -87,6 +87,7 @@ test('prompt streams markdown and tool output, steer while running, then stop', 
     await stop.click()
     await expect(send).toBeVisible()
     await expect(chips).toHaveCount(0)
+    await expect(box).toHaveValue('turn left') // the cleared queue comes back into the draft
     await expect(log.locator('[data-label="Pi"]').last()).not.toContainText('word999')
 
     expect(errors).toEqual([])
