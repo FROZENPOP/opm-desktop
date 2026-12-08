@@ -176,6 +176,12 @@ function pointer(file: string, pattern: RegExp, bases: string[]): string[] | und
   return m ? [...new Set(bases.map((base) => resolve(base, m[1])))] : undefined
 }
 
+const fold = (s: string): string => (process.platform === 'win32' ? s.toLowerCase() : s)
+
+/** True when `gitdir/info` or `gitdir/info/exclude` (a local git folder rg and fd read) is a link to a network path. */
+const infoLinksToNetwork = (gitdir: string): boolean =>
+  [join(gitdir, 'info'), join(gitdir, 'info', 'exclude')].some(linksToNetwork)
+
 /**
  * True when `dir/.git` is a regular file whose `gitdir:` is a network path, or whose local gitdir has a `commondir`
  * that is one: rg and fd follow both to read info/exclude. Read as text; nothing on a share is ever opened.
@@ -188,21 +194,57 @@ function gitFileToNetwork(dir: string, bases: string[]): boolean {
   if (typeof st === 'string' || !st.isFile()) return false
   const gitdirs = pointer(gitFile, /^gitdir:[ \t]*(\S.*?)[ \t]*\r?$/m, [dir, ...bases]) ?? []
   if (gitdirs.some(isNetwork)) return true
-  return gitdirs.some((gitdir) =>
-    (pointer(join(gitdir, 'commondir'), /^[ \t]*(\S.*?)[ \t]*\r?$/m, [gitdir, ...bases]) ?? []).some(isNetwork)
-  )
+  return gitdirs.some((gitdir) => {
+    const common = pointer(join(gitdir, 'commondir'), /^[ \t]*(\S.*?)[ \t]*\r?$/m, [gitdir, ...bases]) ?? []
+    return common.some(isNetwork) || [gitdir, ...common].some(infoLinksToNetwork)
+  })
+}
+
+/** The tree scan's budget: past it, a grep/find asks with TOO_LARGE. Mutable for tests only. */
+export const SCAN_BUDGET = { entries: 200_000, ms: 2_000 }
+export const TOO_LARGE = 'this folder is too large to check for links to network shares'
+export type TreeScan = 'ok' | 'network' | 'too-large'
+
+/**
+ * rg and fd read every walked folder's `.git` file (following its gitdir and commondir) and ignore files through
+ * links, so the whole tree under a grep/find's search folder is scanned: readdir with file types only, never stat,
+ * never following a link or junction (rg and fd don't either). The per-folder checks are the ones above.
+ */
+export function scanTree(top: string, bases: string[]): TreeScan {
+  const start = Date.now()
+  let count = 0
+  const stack = [top]
+  for (let dir = stack.pop(); dir !== undefined; dir = stack.pop()) {
+    let entries: Dirent[]
+    try {
+      entries = readdirSync(dir, { withFileTypes: true })
+    } catch {
+      continue // a file, missing, or unreadable: rg and fd skip it too
+    }
+    count += entries.length
+    if (count > SCAN_BUDGET.entries || Date.now() - start > SCAN_BUDGET.ms) return 'too-large'
+    for (const e of entries) {
+      const name = fold(e.name)
+      const full = join(dir, e.name)
+      if (e.isDirectory()) {
+        if (name === '.git' && infoLinksToNetwork(full)) return 'network'
+        stack.push(full)
+      } else if (e.isSymbolicLink()) {
+        if (IGNORE_FILES.includes(name) && isNetwork(full)) return 'network'
+      } else if (name === '.git' && e.isFile() && gitFileToNetwork(dir, bases)) return 'network'
+    }
+  }
+  return 'ok'
 }
 
 /**
  * rg and fd don't follow links while walking, but they read ignore files (and .git/info/exclude) through links,
  * in the search folder and its parents. Checked from the search folder up to and including cwd (up to the root
  * when the search is outside cwd).
- * ponytail: links deeper in the tree than the search folder aren't checked; that needs a full walk of the tree.
  */
 function ignoreFileLinksToNetwork(path: string, cwd: string): boolean {
-  const fold = (s: string): string => (process.platform === 'win32' ? s.toLowerCase() : s)
   const top = fold(resolve(cwd))
-  // isNetwork(path) is false here, so stat can't reach a share.
+  // isNetwork(path) is false here, so stat can't reach a share. Deeper folders: scanTree.
   let dir = statSync(path, { throwIfNoEntry: false })?.isDirectory() === false ? dirname(path) : path
   // Every working directory rg or fd could resolve a relative gitdir or commondir against.
   const bases = [path, dir, resolve(cwd)]
@@ -218,7 +260,6 @@ function ignoreFileLinksToNetwork(path: string, cwd: string): boolean {
 /** True when `path` (already absolute) is the real cwd or inside it, compared on real paths. Network, `.git` and `.pi` paths count as outside. */
 export function isInside(cwd: string, path: string): boolean {
   if (isNetwork(path) || isProtectedPath(path)) return false
-  const fold = (s: string): string => (process.platform === 'win32' ? s.toLowerCase() : s)
   const rel = relative(fold(realish(resolve(cwd))), fold(realish(path)))
   return rel === '' || (rel !== '..' && !rel.startsWith(`..${sep}`) && !isAbsolute(rel))
 }
@@ -250,6 +291,16 @@ export default function opmPermissions(pi: ExtensionAPI): void {
   const start = process.env.OPM_PERMISSION_LEVEL
   let level: Level = isLevel(start) ? start : 'ask'
   const allowed = new Set<string>() // "Allow <tool> for this session": until this Pi process ends
+  // Tree scans by search folder; dropped when any tool but read, grep, find, ls runs (it could change the tree), or after 5 minutes.
+  const scans = new Map<string, { at: number; result: TreeScan }>()
+  const scan = (path: string, cwd: string): TreeScan => {
+    const key = `${fold(resolve(cwd))}\0${fold(path)}`
+    const hit = scans.get(key)
+    if (hit && Date.now() - hit.at < 5 * 60_000) return hit.result
+    const result = scanTree(path, [path, resolve(cwd)])
+    scans.set(key, { at: Date.now(), result })
+    return result
+  }
 
   pi.registerCommand('opm-permissions', {
     description: `Set the permission level: ${LEVELS.join(', ')}`,
@@ -263,25 +314,31 @@ export default function opmPermissions(pi: ExtensionAPI): void {
   pi.on('tool_call', async (event: ToolCallEvent, ctx: ExtensionContext): Promise<ToolCallEventResult | undefined> => {
     const tool = event.toolName
     const input: Record<string, unknown> = event.input
+    if (!READ_PATH_TOOLS.has(tool)) scans.clear()
     let path: string | undefined
     if (EDIT_TOOLS.has(tool) && typeof input.path === 'string') path = resolveToolPath(input.path, ctx.cwd)
     // grep, find and ls search cwd when `path` is absent or empty, as Pi's tools do.
     else if (READ_PATH_TOOLS.has(tool)) path = resolveToolPath(typeof input.path === 'string' && input.path ? input.path : '.', ctx.cwd)
-    const decision = decide(level, tool, path, ctx.cwd)
+    let decision = decide(level, tool, path, ctx.cwd)
+    // Below full, a grep/find that passed the path checks still asks when its tree holds a way to a share.
+    const tree = decision === 'run' && level !== 'full' && (tool === 'grep' || tool === 'find') && path !== undefined ? scan(path, ctx.cwd) : 'ok'
+    if (tree !== 'ok') decision = 'ask'
     if (decision === 'run') return undefined
     if (decision === 'block') {
       return { block: true, reason: `The ${tool} call was blocked: the permission level is read-only.` }
     }
+    const why = tree === 'too-large' ? ` (${TOO_LARGE})` : ''
     if (!ctx.hasUI) {
-      return { block: true, reason: `The ${tool} call was blocked: it needs the user's approval, and this Pi has no way to ask.` }
+      return { block: true, reason: `The ${tool} call was blocked: it needs the user's approval, and this Pi has no way to ask${why}.` }
     }
     // "Allow <tool> for this session" never covers network, .git or .pi paths: those ask every time.
     const special =
-      path !== undefined &&
-      (READ_PATH_TOOLS.has(tool) ? touchesNetwork(tool, path, ctx.cwd) : isNetwork(path) || isProtectedPath(path))
+      tree !== 'ok' ||
+      (path !== undefined &&
+        (READ_PATH_TOOLS.has(tool) ? touchesNetwork(tool, path, ctx.cwd) : isNetwork(path) || isProtectedPath(path)))
     if (allowed.has(tool) && !special) return undefined
     const forSession = allowForSession(tool)
-    const choice = await ctx.ui.select(`Allow ${tool}: ${summary(input, path)}`, [ALLOW_ONCE, forSession, DENY])
+    const choice = await ctx.ui.select(`Allow ${tool}: ${summary(input, path)}${why}`, [ALLOW_ONCE, forSession, DENY])
     if (choice === ALLOW_ONCE) return undefined
     if (choice === forSession) {
       allowed.add(tool)
