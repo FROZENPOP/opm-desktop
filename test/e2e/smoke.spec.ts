@@ -184,8 +184,9 @@ test('attach an image and a text file, send, and the fake Pi reports the image',
 
     // A model without image input: the composer warns and won't send.
     await win.getByRole('button', { name: /^Model: / }).click()
+    await win.getByRole('menuitem', { name: 'More models' }).click()
     await win.getByRole('option', { name: /Fake Model 2/ }).click()
-    await expect(win.getByRole('button', { name: 'Model: Fake Model 2' })).toBeVisible()
+    await expect(win.getByRole('button', { name: /^Model: Fake Model 2/ })).toBeVisible()
     await win.getByLabel('Attach files').setInputFiles(shot)
     await expect(win.getByRole('alert')).toContainText("fake-model-2 can't read images")
     await expect(win.getByRole('button', { name: 'Send' })).toBeDisabled()

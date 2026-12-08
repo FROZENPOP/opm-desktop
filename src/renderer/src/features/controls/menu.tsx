@@ -1,5 +1,6 @@
-import { Fragment, useEffect, useId, useLayoutEffect, useRef, useState, type KeyboardEvent, type ReactNode } from 'react'
+import { Fragment, useEffect, useId, useRef, useState, type KeyboardEvent, type ReactNode } from 'react'
 import { ChevronDown } from 'lucide-react'
+import { useKeepInWindow } from './keep-in-window'
 import styles from './menu.module.css'
 
 export interface MenuItem {
@@ -71,21 +72,7 @@ export function Menu(p: MenuProps): React.JSX.Element {
     return () => document.removeEventListener('mousedown', onDown)
   }, [open])
 
-  // Keep the popover inside the window: shift it left when it would run past the right edge.
-  useLayoutEffect(() => {
-    if (!open) return
-    const clamp = (): void => {
-      const el = popover.current
-      if (!el) return
-      el.style.left = ''
-      const r = el.getBoundingClientRect()
-      const over = r.right - (window.innerWidth - 8)
-      if (over > 0) el.style.left = `${-Math.min(over, Math.max(0, r.left - 8))}px`
-    }
-    clamp()
-    window.addEventListener('resize', clamp)
-    return () => window.removeEventListener('resize', clamp)
-  }, [open, p.items])
+  useKeepInWindow(popover, open, p.items)
 
   useEffect(() => {
     if (open) document.getElementById(optionId(active))?.scrollIntoView?.({ block: 'nearest' })
