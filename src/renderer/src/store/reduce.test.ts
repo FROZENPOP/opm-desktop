@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { AssistantMessage, PiEvent, Usage } from '../../../shared/ipc'
-import { reduce } from './reduce'
+import { reduce, reduceExit } from './reduce'
 import { emptySession, type SessionState } from './types'
 
 const usage = (output = 0): Usage => ({
@@ -165,5 +165,49 @@ describe('reduce', () => {
     expect(s.thinkingTimes).toEqual({ '1000:0': { start: 1500 } })
     s = reduce(s, update({ type: 'thinking_end', contentIndex: 0, content: 'x' }), 4000)
     expect(s.thinkingTimes).toEqual({ '1000:0': { start: 1500, end: 4000 } })
+  })
+})
+
+describe('reduceExit', () => {
+  it('keeps the exit reason, and leaves no tool running and no message or thinking streaming', () => {
+    const s = run([
+      { type: 'agent_start' },
+      { type: 'message_start', message: assistant([]) },
+      { type: 'tool_execution_start', toolCallId: 'done', toolName: 'ls', args: {} },
+      { type: 'tool_execution_end', toolCallId: 'done', toolName: 'ls', result: 'a', isError: false, durationMs: 5 },
+      { type: 'tool_execution_start', toolCallId: 'live', toolName: 'bash', args: { command: 'npm run build' } },
+      {
+        type: 'tool_execution_update',
+        toolCallId: 'live',
+        toolName: 'bash',
+        args: {},
+        partialResult: { content: [{ type: 'text', text: 'step 1' }] }
+      },
+      { type: 'tool_execution_start', toolCallId: 'quiet', toolName: 'ls', args: {} },
+      update({ type: 'thinking_start', contentIndex: 0 })
+    ])
+    const out = reduceExit(s, { code: 3, stderrTail: 'out of memory\n' }, 5000)
+    expect(out.status).toBe('exited')
+    expect(out.error).toBe('Pi exited (code 3).\nout of memory')
+    expect(out.tools.done).toEqual(s.tools.done)
+    const reason = { type: 'text', text: 'Pi exited before this finished' }
+    expect(out.tools.live).toMatchObject({
+      state: 'error',
+      isError: true,
+      result: { content: [{ type: 'text', text: 'step 1' }, reason] }
+    })
+    expect(out.tools.quiet).toMatchObject({ state: 'error', result: { content: [reason] } })
+    expect(Object.values(out.tools).some((t) => t.state === 'running')).toBe(false)
+    expect(out.messages.at(-1)).toMatchObject({ role: 'assistant', stopReason: 'error' })
+    expect(out.thinkingTimes).toEqual({ '1000:0': { start: 3000, end: 5000 } })
+  })
+
+  it('leaves finished messages alone', () => {
+    const done = assistant([{ type: 'text', text: 'hi' }], { stopReason: 'stop' })
+    const s = run([{ type: 'message_start', message: done }])
+    expect(reduceExit(s, { code: null, stderrTail: '' }, 5000)).toMatchObject({
+      messages: [done],
+      error: 'Pi exited (code none).'
+    })
   })
 })

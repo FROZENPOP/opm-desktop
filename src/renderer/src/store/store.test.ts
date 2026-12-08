@@ -77,6 +77,30 @@ describe('store actions', () => {
     expect(usePiStore.getState().sessions.k1.error).toContain('model not found')
   })
 
+  it('after an exit, a failed action keeps the exit reason in error and puts its own message in actionError', async () => {
+    await usePiStore.getState().openSession({ cwd: 'C:\\w' })
+    usePiStore.getState().applyExit('k1', { code: 3, stderrTail: 'out of memory' })
+    vi.mocked(pi.send).mockResolvedValueOnce({ ok: false, error: 'This session is not running' })
+    expect(await usePiStore.getState().prompt('k1', 'hi')).toBe(false)
+    expect(usePiStore.getState().sessions.k1).toMatchObject({
+      error: 'Pi exited (code 3).\nout of memory',
+      actionError: 'This session is not running'
+    })
+  })
+
+  it('renames an exited session through its file, and a live one through Pi', async () => {
+    await usePiStore.getState().openSession({ cwd: 'C:\\w', sessionFile: 'C:\\s.jsonl' })
+    vi.mocked(pi.send).mockClear()
+    pi.renameSession = vi.fn(async () => {})
+    usePiStore.getState().applyExit('k1', { code: 1, stderrTail: '' })
+    expect(await usePiStore.getState().renameSession('k1', 'Dead name')).toEqual({ ok: true, data: undefined })
+    expect(pi.renameSession).toHaveBeenCalledWith('C:\\s.jsonl', 'Dead name')
+    expect(pi.send).not.toHaveBeenCalled()
+    expect(usePiStore.getState().sessions.k1).toMatchObject({ name: 'Dead name', error: 'Pi exited (code 1).' })
+    vi.mocked(pi.renameSession).mockRejectedValueOnce(new Error('disk full'))
+    expect(await usePiStore.getState().renameSession('k1', 'x')).toEqual({ ok: false, error: 'disk full' })
+  })
+
   it('connectPi routes events through the reducer', async () => {
     await usePiStore.getState().openSession({ cwd: 'C:\\w' })
     const off = connectPi(pi)
@@ -199,6 +223,7 @@ describe('store actions', () => {
     vi.mocked(pi.send).mockImplementation(async (_k, cmd) => ({ ok: true as const, data: { echo: cmd.type } as never }))
     expect(await usePiStore.getState().renameSession('k1', 'New name')).toEqual({ ok: true, data: { echo: 'set_session_name' } })
     expect(usePiStore.getState().sessions.k1.name).toBe('New name')
+    expect(pi.send).toHaveBeenCalledWith('k1', { type: 'set_session_name', name: 'New name' }) // live: through Pi
     expect(await usePiStore.getState().listModels('k1')).toEqual({ ok: true, data: { echo: 'get_available_models' } })
     expect(await usePiStore.getState().listThinkingLevels('k1')).toEqual({
       ok: true,

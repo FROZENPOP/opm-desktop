@@ -9,7 +9,7 @@ import type {
   RpcResult,
   SessionKey
 } from '../../../shared/ipc'
-import { reduce } from './reduce'
+import { reduce, reduceExit } from './reduce'
 import { emptySession, type ImageContent, type ModelInput, type SessionState, type UiMessage } from './types'
 
 export * from './types'
@@ -61,6 +61,7 @@ export interface PiStore {
   setThinkingLevel(key: SessionKey, level: string): Promise<RpcResult<unknown>>
   listModels(key: SessionKey): Promise<RpcResult<{ models: PiModel[] }>>
   listThinkingLevels(key: SessionKey): Promise<RpcResult<{ levels: string[] }>>
+  /** Through Pi (set_session_name) while it runs; once it has exited, straight to the session file. */
   renameSession(key: SessionKey, name: string): Promise<RpcResult<unknown>>
   refreshState(key: SessionKey, withMessages?: boolean): Promise<void>
 
@@ -80,12 +81,6 @@ export function errorMessage(e: unknown): string {
 // session (openSession picks it up), or the exit of a session closeSession already removed (closeSession drops it).
 const earlyExits = new Map<SessionKey, ExitInfo>()
 
-function exitedState(s: SessionState, info: ExitInfo): SessionState {
-  const tail = info.stderrTail.trim()
-  const error = `Pi exited (code ${info.code ?? 'none'}).` + (tail ? `\n${tail}` : '')
-  return { ...s, status: 'exited', error }
-}
-
 export const usePiStore = create<PiStore>()((set, get) => {
   const patch = (key: SessionKey, fn: (s: SessionState) => SessionState): void =>
     set((st) => {
@@ -95,7 +90,11 @@ export const usePiStore = create<PiStore>()((set, get) => {
       return next === s ? st : { sessions: { ...st.sessions, [key]: next } }
     })
 
-  /** Send a command; a failure lands in the session's error instead of being thrown. */
+  /** Set why an action failed: in `error`, or in `actionError` once exited, so the exit reason stays. */
+  const fail = (key: SessionKey, message: string): void =>
+    patch(key, (s) => (s.status === 'exited' ? { ...s, actionError: message } : { ...s, error: message }))
+
+  /** Send a command; a failure lands in the session (see fail) instead of being thrown. */
   const send = async <T>(key: SessionKey, command: RpcCommandInput): Promise<RpcResult<T>> => {
     let r: RpcResult<T>
     try {
@@ -103,7 +102,7 @@ export const usePiStore = create<PiStore>()((set, get) => {
     } catch (e) {
       r = { ok: false, error: errorMessage(e) }
     }
-    if (!r.ok) patch(key, (s) => ({ ...s, error: r.error }))
+    if (!r.ok) fail(key, r.error)
     return r
   }
 
@@ -120,7 +119,7 @@ export const usePiStore = create<PiStore>()((set, get) => {
         earlyExits.delete(key)
         const fresh = emptySession(key, opts.cwd, opts.sessionFile)
         set((st) => ({
-          sessions: { ...st.sessions, [key]: early ? exitedState(fresh, early) : fresh },
+          sessions: { ...st.sessions, [key]: early ? reduceExit(fresh, early, Date.now()) : fresh },
           activeKey: key,
           error: undefined,
           opening: undefined
@@ -153,7 +152,7 @@ export const usePiStore = create<PiStore>()((set, get) => {
     },
 
     async prompt(key, text, images) {
-      patch(key, (s) => ({ ...s, error: undefined }))
+      patch(key, (s) => (s.status === 'exited' ? s : { ...s, error: undefined })) // the exit reason stays
       return (await send(key, withImages('prompt', text, images))).ok
     },
     async steer(key, text, images) {
@@ -210,6 +209,17 @@ export const usePiStore = create<PiStore>()((set, get) => {
       return send(key, { type: 'get_available_thinking_levels' })
     },
     async renameSession(key, name) {
+      const s = get().sessions[key]
+      // A dead Pi can't rename; with nothing running on the file, write the name to it directly.
+      if (s?.status === 'exited' && s.sessionFile) {
+        try {
+          await api().renameSession(s.sessionFile, name)
+        } catch (e) {
+          return { ok: false, error: errorMessage(e) }
+        }
+        patch(key, (s) => ({ ...s, name }))
+        return { ok: true, data: undefined }
+      }
       const r = await send(key, { type: 'set_session_name', name })
       if (r.ok) patch(key, (s) => ({ ...s, name }))
       return r
@@ -240,7 +250,7 @@ export const usePiStore = create<PiStore>()((set, get) => {
 
     applyExit(key, info) {
       if (!get().sessions[key]) earlyExits.set(key, info)
-      else patch(key, (s) => exitedState(s, info))
+      else patch(key, (s) => reduceExit(s, info, Date.now()))
     }
   }
 })

@@ -1,4 +1,4 @@
-import type { AssistantBlock, AssistantMessage, KnownPiEvent, PiEvent, Usage } from '../../../shared/ipc'
+import type { AssistantBlock, AssistantMessage, ExitInfo, KnownPiEvent, PiEvent, Usage } from '../../../shared/ipc'
 import { thinkingKey, type SessionState, type StreamingToolCallBlock, type UiMessage } from './types'
 
 type UpdateEvent = Extract<KnownPiEvent, { type: 'message_update' }>['assistantMessageEvent']
@@ -157,4 +157,39 @@ export function reduce(state: SessionState, event: PiEvent, now: number): Sessio
     default:
       return state
   }
+}
+
+const EXITED_MID_RUN = 'Pi exited before this finished'
+
+/**
+ * A session whose Pi exited: `error` says why (code and stderr tail). Nothing is left spinning: running tool runs
+ * become errors, and a streaming assistant message and its open thinking blocks are closed at `now`.
+ */
+export function reduceExit(state: SessionState, info: ExitInfo, now: number): SessionState {
+  const tail = info.stderrTail.trim()
+  const error = `Pi exited (code ${info.code ?? 'none'}).` + (tail ? `\n${tail}` : '')
+  // The output so far stays, followed by the reason.
+  const ended = (partial: unknown): unknown => ({
+    content: [
+      ...(typeof partial === 'object' && partial !== null && 'content' in partial && Array.isArray(partial.content)
+        ? partial.content
+        : []),
+      { type: 'text', text: EXITED_MID_RUN }
+    ]
+  })
+  const tools = Object.fromEntries(
+    Object.entries(state.tools).map(([id, run]) => [
+      id,
+      run.state === 'running' ? { ...run, state: 'error' as const, isError: true, result: ended(run.partialResult) } : run
+    ])
+  )
+  let { messages, thinkingTimes } = state
+  const last = messages.at(-1)
+  if (last?.role === 'assistant' && last.stopReason === 'pending') {
+    messages = replaceLast(messages, { ...last, stopReason: 'error', errorMessage: EXITED_MID_RUN })
+    thinkingTimes =
+      thinkingTimes &&
+      Object.fromEntries(Object.entries(thinkingTimes).map(([k, t]) => [k, t.end === undefined ? { ...t, end: now } : t]))
+  }
+  return { ...state, status: 'exited', error, tools, messages, thinkingTimes }
 }

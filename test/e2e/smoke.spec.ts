@@ -391,6 +391,45 @@ test('a 5,000-line write row stays expanded while text streams, without blocking
   expect(Math.max(0, ...longs)).toBeLessThan(500)
 })
 
+test('a Pi that dies mid-tool: the tool row stops spinning and the exit reason shows', async () => {
+  const folder = temp()
+  const app = await launch({ FAKE_PI_DELTA_MS: '30' })
+  await app.evaluate(({ dialog }, dir) => {
+    dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [dir] })
+  }, folder)
+  const win = await app.firstWindow()
+  const errors: string[] = []
+  win.on('pageerror', (e) => errors.push(e.message))
+  win.on('console', (m) => (m.type() === 'error' || m.type() === 'warning') && errors.push(m.text()))
+  await win.setViewportSize({ width: 1100, height: 800 })
+  await win.getByRole('button', { name: 'Choose folder' }).click()
+  const box = win.getByRole('textbox', { name: 'Message' })
+  await box.fill('crash: build it')
+  await box.press('Enter')
+
+  const log = win.getByRole('log')
+  const tool = log.getByRole('button', { name: /bash/ })
+  await expect(tool.getByRole('img', { name: 'Running' })).toBeVisible()
+  const reason = log.getByRole('alert')
+  await expect(reason).toContainText('Pi exited (code 3).')
+  await expect(reason).toContainText('fatal: the fake Pi ran out of memory')
+  await expect(tool.getByRole('img', { name: 'Error' })).toBeVisible()
+  await expect(log.getByRole('img', { name: 'Running' })).toHaveCount(0)
+  await tool.click()
+  await expect(log.getByTestId('tool-output')).toContainText('build step 5/40') // the output so far stays
+  await expect(log.getByTestId('tool-output')).toContainText('Pi exited before this finished')
+  await expect(win.getByRole('button', { name: 'Stop' })).toHaveCount(0)
+  await expect(box).toBeDisabled()
+  for (const scheme of ['dark', 'light'] as const) {
+    await win.emulateMedia({ colorScheme: scheme })
+    await win.screenshot({ path: `test-results/screens/exited-${scheme}.png` })
+  }
+  await win.keyboard.press('Control+b')
+  await win.setViewportSize({ width: 390, height: 800 })
+  await win.screenshot({ path: 'test-results/screens/exited-phone.png' })
+  expect(errors).toEqual([])
+})
+
 function alive(pid: number): boolean {
   try {
     process.kill(pid, 0)
