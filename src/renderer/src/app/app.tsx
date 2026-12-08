@@ -1,5 +1,6 @@
-import { useEffect, useState } from 'react'
-import { connectPi } from '../store'
+import { useEffect, useRef, useState } from 'react'
+import { PanelLeftClose, PanelLeftOpen } from 'lucide-react'
+import { connectPi, usePiStore } from '../store'
 import { Sidebar } from '../features/sidebar'
 import { Conversation } from '../features/chat'
 import { Controls } from '../features/controls'
@@ -29,8 +30,46 @@ export function App(): React.JSX.Element {
     if (narrow) setLayout(becameNarrow)
   }
   const sidebarOpen = sidebarVisible(layout, narrow)
+  const overlayOpen = narrow && sidebarOpen
+  const activeKey = usePiStore((st) => st.activeKey)
+  const toggleRef = useRef<HTMLButtonElement>(null)
+  const asideRef = useRef<HTMLElement>(null)
 
   useEffect(() => connectPi(), [])
+
+  // The overlay closes once a session is picked or a new one starts opening (sidebar rows and "New session").
+  useEffect(
+    () =>
+      usePiStore.subscribe((st, prev) => {
+        if (st.activeKey !== prev.activeKey || (st.opening && !prev.opening)) setLayout((l) => ({ ...l, narrowOpen: false }))
+      }),
+    []
+  )
+
+  // Esc closes the overlay. On document, so the sidebar's own Esc handlers (rename, menus) run first, and
+  // preventDefault so chat's window-level Esc doesn't also abort a run.
+  useEffect(() => {
+    if (!overlayOpen) return
+    const onKey = (e: KeyboardEvent): void => {
+      if (e.key !== 'Escape' || e.defaultPrevented) return
+      e.preventDefault()
+      setLayout((l) => ({ ...l, narrowOpen: false }))
+    }
+    document.addEventListener('keydown', onKey)
+    return () => document.removeEventListener('keydown', onKey)
+  }, [overlayOpen])
+
+  // Focus moves into the overlay when it opens and back to the toggle when it closes.
+  const wasOverlayOpen = useRef(false)
+  useEffect(() => {
+    if (overlayOpen && !wasOverlayOpen.current) {
+      const aside = asideRef.current
+      ;(aside?.querySelector<HTMLElement>('button, [href], input, [tabindex]:not([tabindex="-1"])') ?? aside)?.focus()
+    } else if (!overlayOpen && wasOverlayOpen.current && narrow) {
+      toggleRef.current?.focus()
+    }
+    wasOverlayOpen.current = overlayOpen
+  }, [overlayOpen, narrow])
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent): void => handleShellKey(e, () => setLayout((l) => toggleSidebar(l, narrow)))
@@ -44,25 +83,39 @@ export function App(): React.JSX.Element {
       data-sidebar={sidebarOpen ? 'open' : 'closed'}
       data-layout={narrow ? 'narrow' : 'wide'}
     >
+      {narrow && (
+        <button
+          ref={toggleRef}
+          type="button"
+          className={styles.toggle}
+          aria-label={overlayOpen ? 'Hide sessions' : 'Show sessions'}
+          aria-expanded={overlayOpen}
+          aria-controls="sessions-sidebar"
+          title="Sessions (Ctrl+B)"
+          onClick={() => setLayout((l) => toggleSidebar(l, true))}
+        >
+          {overlayOpen ? <PanelLeftClose size={16} aria-hidden /> : <PanelLeftOpen size={16} aria-hidden />}
+        </button>
+      )}
       {sidebarOpen && (
-        <aside className={styles.sidebar} aria-label="Sessions">
+        <aside ref={asideRef} id="sessions-sidebar" tabIndex={-1} className={styles.sidebar} aria-label="Sessions">
           <FeatureBoundary name="Sidebar">
             <Sidebar />
           </FeatureBoundary>
         </aside>
       )}
       <main className={styles.center}>
-        <FeatureBoundary name="Conversation">
+        <FeatureBoundary name="Conversation" resetKey={activeKey}>
           <Conversation
             controls={
-              <FeatureBoundary name="Controls">
+              <FeatureBoundary name="Controls" resetKey={activeKey}>
                 <Controls />
               </FeatureBoundary>
             }
           />
         </FeatureBoundary>
       </main>
-      <FeatureBoundary name="Diff pane">
+      <FeatureBoundary name="Diff pane" resetKey={activeKey}>
         <DiffPane />
       </FeatureBoundary>
     </div>

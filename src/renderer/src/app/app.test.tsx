@@ -5,11 +5,39 @@ import type { PiApi } from '../../../shared/ipc'
 import { emptySession, usePiStore } from '../store'
 import { App } from './app'
 
-// The shell is under test, not the features.
-vi.mock('../features/sidebar', () => ({ Sidebar: () => <div data-testid="sidebar" /> }))
-vi.mock('../features/chat', () => ({ Conversation: () => <div /> }))
-vi.mock('../features/controls', () => ({ Controls: () => null }))
-vi.mock('../features/diff', () => ({ DiffPane: () => null }))
+// The shell is under test, not the features. Setting `boom.section` makes that feature throw while rendering.
+const boom = vi.hoisted(() => ({ section: '' }))
+const maybeThrow = (name: string): void => {
+  if (boom.section === name) throw new Error(`${name} exploded`)
+}
+vi.mock('../features/sidebar', () => ({
+  Sidebar: () => {
+    maybeThrow('Sidebar')
+    return (
+      <div data-testid="sidebar">
+        <button type="button">first row</button>
+      </div>
+    )
+  }
+}))
+vi.mock('../features/chat', () => ({
+  Conversation: ({ controls }: { controls?: React.ReactNode }) => {
+    maybeThrow('Conversation')
+    return <div data-testid="conversation">{controls}</div>
+  }
+}))
+vi.mock('../features/controls', () => ({
+  Controls: () => {
+    maybeThrow('Controls')
+    return <div data-testid="controls" />
+  }
+}))
+vi.mock('../features/diff', () => ({
+  DiffPane: () => {
+    maybeThrow('Diff pane')
+    return <div data-testid="diff" />
+  }
+}))
 
 let open: ReturnType<typeof vi.fn<PiApi['open']>>
 
@@ -29,6 +57,7 @@ beforeEach(() => {
   const send = vi.fn(async () => ({ ok: false as const, error: 'not in this test' }))
   vi.stubGlobal('pi', { open, send, onEvent: () => () => {}, onExit: () => () => {} })
   narrow = false
+  boom.section = ''
   mqListeners = []
   vi.stubGlobal('matchMedia', () => ({
     get matches() {
@@ -43,6 +72,7 @@ beforeEach(() => {
 afterEach(() => {
   cleanup()
   vi.unstubAllGlobals()
+  vi.restoreAllMocks()
 })
 
 describe('shell shortcuts', () => {
@@ -111,5 +141,90 @@ describe('narrow windows', () => {
     setNarrow(true)
     setNarrow(false)
     expect(sidebarShown()).toBe(false)
+  })
+})
+
+describe('narrow overlay', () => {
+  const sidebarShown = (): boolean => screen.queryByTestId('sidebar') !== null
+
+  it('has a keyboard-reachable toggle only in the narrow layout, and moves focus in and back', () => {
+    render(<App />)
+    expect(screen.queryByRole('button', { name: 'Show sessions' })).toBeNull()
+    setNarrow(true)
+    const toggle = screen.getByRole('button', { name: 'Show sessions' })
+    expect(toggle.getAttribute('aria-expanded')).toBe('false')
+    act(() => void fireEvent.click(toggle))
+    expect(sidebarShown()).toBe(true)
+    expect(document.activeElement?.textContent).toBe('first row')
+    act(() => void fireEvent.click(screen.getByRole('button', { name: 'Hide sessions' })))
+    expect(sidebarShown()).toBe(false)
+    expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Show sessions' }))
+  })
+
+  it('Esc closes it without reaching chat’s window Esc (no abort)', () => {
+    render(<App />)
+    setNarrow(true)
+    act(() => void press('b'))
+    let reachedWindowUnprevented = false
+    const onWindowKey = (e: KeyboardEvent): void => void (reachedWindowUnprevented ||= !e.defaultPrevented)
+    window.addEventListener('keydown', onWindowKey)
+    act(() => void fireEvent.keyDown(document.activeElement ?? document.body, { key: 'Escape' }))
+    window.removeEventListener('keydown', onWindowKey)
+    expect(sidebarShown()).toBe(false)
+    expect(reachedWindowUnprevented).toBe(false)
+  })
+
+  it('Esc already handled inside the sidebar (rename, menu) leaves the overlay open', () => {
+    render(<App />)
+    setNarrow(true)
+    act(() => void press('b'))
+    const row = screen.getByRole('button', { name: 'first row' })
+    row.addEventListener('keydown', (e) => e.preventDefault())
+    act(() => void fireEvent.keyDown(row, { key: 'Escape' }))
+    expect(sidebarShown()).toBe(true)
+  })
+
+  it('closes when a session is picked or a new one starts opening', () => {
+    render(<App />)
+    setNarrow(true)
+    act(() => void press('b'))
+    act(() => usePiStore.setState({ sessions: { ...usePiStore.getState().sessions, k3: emptySession('k3', 'C:/other') }, activeKey: 'k3' }))
+    expect(sidebarShown()).toBe(false)
+    act(() => void press('b'))
+    act(() => usePiStore.setState({ opening: { cwd: 'C:/work' } }))
+    expect(sidebarShown()).toBe(false)
+  })
+})
+
+describe('feature boundaries in the shell', () => {
+  const sections = [
+    ['Sidebar', 'sidebar'],
+    ['Conversation', 'conversation'],
+    ['Controls', 'controls'],
+    ['Diff pane', 'diff']
+  ] as const
+
+  it.each(sections)('a throw in %s shows its alert and leaves the other sections mounted', (name) => {
+    vi.spyOn(console, 'error').mockImplementation(() => {})
+    boom.section = name
+    render(<App />)
+    expect(screen.getByRole('alert').textContent).toContain(`${name} failed to render.`)
+    for (const [other, testId] of sections) {
+      if (other === name) continue
+      // Controls live inside Conversation, so they go down with it.
+      if (name === 'Conversation' && other === 'Controls') continue
+      expect(screen.getByTestId(testId)).toBeTruthy()
+    }
+  })
+
+  it('a Conversation that failed on one session recovers when another session becomes active', () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {})
+    boom.section = 'Conversation'
+    render(<App />)
+    expect(screen.getByRole('alert')).toBeTruthy()
+    boom.section = ''
+    act(() => usePiStore.setState({ sessions: { ...usePiStore.getState().sessions, k3: emptySession('k3', 'C:/ok') }, activeKey: 'k3' }))
+    expect(screen.queryByRole('alert')).toBeNull()
+    expect(screen.getByTestId('conversation')).toBeTruthy()
   })
 })

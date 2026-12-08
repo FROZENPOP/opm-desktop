@@ -27,3 +27,21 @@
   display: flex;
   flex-direction: column;
 }
+
+/* Narrow windows: a strip at the top holds the sessions toggle, above both the overlay and the conversation. */
+.toggle {
+  position: absolute;
+  top: var(--space-1);
+  left: var(--space-1);
+  z-index: 11;
+  display: grid;
+  place-items: center;
+  width: 32px;
+  height: 32px;
+  padding: 0;
+}
+
+.shell[data-layout='narrow'] .center,
+.shell[data-layout='narrow'] .sidebar {
+  padding-top: 40px;
+}
