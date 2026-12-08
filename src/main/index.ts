@@ -7,6 +7,9 @@ import { allowPermission, isExternalUrl, isHeadless, windowOptions } from './web
 
 let win: BrowserWindow | null = null
 
+// Without an app user model ID, Windows often drops notifications from an unpackaged Electron app.
+app.setAppUserModelId('OPM Desktop')
+
 const devUrl = !app.isPackaged ? process.env['ELECTRON_RENDERER_URL'] : undefined
 const indexFile = join(__dirname, '../renderer/index.html')
 /** The page the window loads; the only page that may use the microphone. */

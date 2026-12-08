@@ -12,6 +12,7 @@ const h = vi.hoisted(() => ({
   respond: vi.fn(),
   send: vi.fn(),
   startPi: vi.fn(),
+  setAppUserModelId: vi.fn(),
   quitting: false,
   focused: true,
   shown: [] as { title: string; body: string; onClick: () => void; close: ReturnType<typeof vi.fn> }[],
@@ -19,6 +20,7 @@ const h = vi.hoisted(() => ({
 }))
 
 vi.mock('electron', () => ({
+  app: { setAppUserModelId: h.setAppUserModelId, whenReady: () => new Promise(() => {}), on: vi.fn(), isPackaged: true },
   BrowserWindow: class {},
   dialog: {},
   ipcMain: { handle: (channel: string, fn: (...args: unknown[]) => unknown) => h.handlers.set(channel, fn) }
@@ -353,6 +355,11 @@ describe('done notifications', () => {
     expect(h.win.show).toHaveBeenCalledTimes(1)
     expect(h.win.focus).toHaveBeenCalledTimes(1)
     expect(h.send).toHaveBeenCalledWith(Channels.focusSession, key)
+  })
+
+  it("main sets the app user model ID Windows needs to show an unpackaged app's notifications", async () => {
+    await import('./index')
+    expect(h.setAppUserModelId).toHaveBeenCalledWith('OPM Desktop')
   })
 
   it('never carries prompt, output or command text', async () => {

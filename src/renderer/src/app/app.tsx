@@ -94,7 +94,7 @@ export function App(): React.JSX.Element {
   // A clicked done notification brings its session forward (main has already shown and focused the window).
   useEffect(
     () =>
-      window.pi.onFocusSession((key) => {
+      window.pi.onFocusSession?.((key) => {
         const st = usePiStore.getState()
         if (st.sessions[key]) st.setActive(key)
       }),
