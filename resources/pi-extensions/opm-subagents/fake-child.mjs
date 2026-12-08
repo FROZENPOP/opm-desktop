@@ -1,5 +1,5 @@
 // Test stand-in for Pi's CLI script: the subagent tests put this path in process.argv[1].
-// FAKE_CHILD picks the behaviour (ok, slow, fail, hang, big); FAKE_CHILD_LOG gets one JSON line per event.
+// FAKE_CHILD picks the behaviour (ok, slow, fail, hang, big, split); FAKE_CHILD_LOG gets one JSON line per event.
 import { appendFileSync } from 'node:fs'
 import { spawn } from 'node:child_process'
 
@@ -28,7 +28,20 @@ if (mode === 'fail') {
   const grandchild = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore' })
   log({ event: 'hang', pid: process.pid, grandchild: grandchild.pid })
   setInterval(() => {}, 1000)
-} else if (mode === 'big') {
+} else if (mode === 'split') {
+  // One JSON line written in two chunks that split the euro sign's three bytes.
+  const message = {
+    role: 'assistant',
+    content: [{ type: 'text', text: 'price: 5 €' }],
+    usage: { input: 1, output: 1, cacheRead: 0, cacheWrite: 0, totalTokens: 2, cost: { total: 0 } },
+    model: 'fake',
+    stopReason: 'stop'
+  }
+  const line = Buffer.from(JSON.stringify({ type: 'message_end', message }) + '\n')
+  const cut = line.indexOf(Buffer.from('€')) + 1
+  process.stdout.write(line.subarray(0, cut))
+  setTimeout(() => process.stdout.write(line.subarray(cut)), 100)
+} else if (mode === 'big' && process.argv.at(-1) === 'Task: big') {
   reply(Array.from({ length: 3000 }, (_, i) => `line ${i} ${'x'.repeat(30)}`).join('\n'))
 } else {
   const finish = () => {

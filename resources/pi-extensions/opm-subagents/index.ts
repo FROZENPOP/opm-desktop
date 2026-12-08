@@ -40,6 +40,8 @@ const MAX_LINES = 2000
 const MAX_BYTES = 50 * 1024
 const STDERR_TAIL = 4000
 const KILL_GRACE_MS = 5000
+/** {previous} goes on the next child's command line; Windows caps that near 32K. */
+const MAX_PREVIOUS = 8000
 
 export interface AgentConfig {
   name: string
@@ -123,6 +125,12 @@ export function capOutput(output: string): string {
   while (Buffer.byteLength(kept, 'utf8') > budget) kept = kept.slice(0, Math.floor(kept.length * 0.9))
   const omitted = totalBytes - Buffer.byteLength(kept, 'utf8')
   return `${kept}\n\n[Output truncated: ${omitted} bytes omitted.]`
+}
+
+/** Keeps the last MAX_PREVIOUS characters of a chain step's output for {previous}. */
+export function capPrevious(output: string): string {
+  if (output.length <= MAX_PREVIOUS) return output
+  return `[Earlier output cut: ${output.length - MAX_PREVIOUS} characters.]\n${output.slice(-MAX_PREVIOUS)}`
 }
 
 /** Pi's own CLI script, run by the same Node that runs this Pi (never pi.cmd, never a shell). */
@@ -232,14 +240,17 @@ function runAgent(
         aborted = true
         killTree(proc)
       }
-      proc.stdout?.on('data', (data: Buffer) => {
-        const lines = data.toString().split('\n')
+      // Decode as a stream so a character split across chunks stays whole.
+      proc.stdout?.setEncoding('utf8')
+      proc.stderr?.setEncoding('utf8')
+      proc.stdout?.on('data', (data: string) => {
+        const lines = data.split('\n')
         lines[0] = buffer + lines[0]
         buffer = lines.pop() ?? ''
         for (const line of lines) processLine(line.replace(/\r$/, ''))
       })
-      proc.stderr?.on('data', (data: Buffer) => {
-        result.stderr = (result.stderr + data.toString()).slice(-STDERR_TAIL * 4)
+      proc.stderr?.on('data', (data: string) => {
+        result.stderr = (result.stderr + data).slice(-STDERR_TAIL * 4)
       })
       proc.on('error', (error) => {
         signal?.removeEventListener('abort', onAbort)
@@ -349,7 +360,7 @@ export default function opmSubagents(pi: ExtensionAPI): void {
       const results: SingleResult[] = []
       let previous = ''
       for (let i = 0; i < steps.length; i++) {
-        const task = steps[i].task.replace(/\{previous\}/g, previous)
+        const task = steps[i].task.replace(/\{previous\}/g, () => capPrevious(previous))
         const result = await runAgent(dispatch, resolved[i], task, mode === 'chain' ? i + 1 : undefined, signal, (current) =>
           onUpdate?.({
             content: [{ type: 'text', text: getFinalOutput(current.messages) || '(running...)' }],

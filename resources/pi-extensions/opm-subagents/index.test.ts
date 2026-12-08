@@ -150,6 +150,33 @@ describe('opm-subagents', () => {
     expect(text(r)).toContain('Error: model not found')
   })
 
+  it('caps {previous} at 8,000 characters, keeping the end, so the command line stays short', async () => {
+    process.env.FAKE_CHILD = 'big'
+    const r = await run({ chain: [{ agent: 'scout', task: 'big' }, { agent: 'researcher', task: 'next {previous}' }] })
+    expect(r.isError).toBeUndefined()
+    const task = readLog()[1].argv?.at(-1) ?? ''
+    expect(task.length).toBeLessThan(8200)
+    expect(task).toMatch(/^Task: next \[Earlier output cut: \d+ characters\.\]\n/)
+    expect(task.endsWith(`line 2999 ${'x'.repeat(30)}`)).toBe(true)
+  })
+
+  it('keeps a non-ASCII character whole when it is split across stdout chunks', async () => {
+    process.env.FAKE_CHILD = 'split'
+    expect(text(await run({ agent: 'scout', task: 'q' }))).toBe('price: 5 €')
+  })
+
+  it("says plainly when Pi's CLI script can't be found", async () => {
+    process.argv[1] = path.join(tmp, 'missing-cli.js')
+    try {
+      await expect(run({ agent: 'scout', task: 'q' })).rejects.toThrow(
+        `Cannot find Pi's CLI script (process.argv[1] = ${path.join(tmp, 'missing-cli.js')}).`
+      )
+    } finally {
+      process.argv[1] = FAKE_CHILD
+    }
+    expect(vi.mocked(spawn)).not.toHaveBeenCalled()
+  })
+
   it('truncates output over the cap with a notice', async () => {
     process.env.FAKE_CHILD = 'big'
     const r = await run({ agent: 'scout', task: 'big' })
