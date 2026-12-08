@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import '@testing-library/jest-dom/vitest'
-import { act, cleanup, render, screen, waitFor, within } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { PiApi, SessionSummary } from '../../../../shared/ipc'
@@ -259,6 +259,42 @@ describe('Sidebar', () => {
     } finally {
       window.removeEventListener('keydown', onKey)
     }
+  })
+
+  // The cause of the flaky test above: closing put focus back on the row a frame later, and that focus could
+  // land after the menu had reopened, blur it and close it.
+  it.each([
+    ['Esc in the menu', async (user: ReturnType<typeof userEvent.setup>) => user.keyboard('{Escape}')],
+    ['Esc in the rename field', async (user: ReturnType<typeof userEvent.setup>) => {
+      await user.click(screen.getByRole('menuitem', { name: 'Rename' }))
+      await user.keyboard('{Escape}')
+    }],
+    ['Cancel in the delete confirm', async (user: ReturnType<typeof userEvent.setup>) => {
+      await user.click(screen.getByRole('menuitem', { name: 'Delete' }))
+      await user.click(screen.getByRole('button', { name: 'Cancel' }))
+    }]
+  ])('after %s the row has focus, and a menu reopened at once stays open over the next frames', async (_, close) => {
+    const user = userEvent.setup()
+    render(<Sidebar />)
+    await user.pointer({ keys: '[MouseRight]', target: (await rows())[0] })
+    await close(user)
+    const row = (): HTMLElement => screen.getByText('Newest alpha').closest('button') as HTMLElement
+    expect(row()).toHaveFocus()
+    act(() => void fireEvent.contextMenu(row())) // in the same frame as the close
+    for (let i = 0; i < 3; i++) await act(() => new Promise((r) => requestAnimationFrame(r)))
+    expect(screen.getByRole('menuitem', { name: 'Rename' })).toHaveFocus()
+  })
+
+  it('an open menu stays open across a list refresh', async () => {
+    const user = userEvent.setup()
+    render(<Sidebar />)
+    await user.pointer({ keys: '[MouseRight]', target: (await rows())[0] })
+    const n = pi.listSessions.mock.calls.length
+    pi.listSessions.mockResolvedValue({ sessions: list.map((s) => ({ ...s })), unreadable: 0 })
+    act(() => window.dispatchEvent(new Event('focus')))
+    await waitFor(() => expect(pi.listSessions.mock.calls.length).toBe(n + 1))
+    await act(() => Promise.resolve())
+    expect(screen.getByRole('menuitem', { name: 'Rename' })).toHaveFocus()
   })
 
   it('refreshes when the window gains focus and when a run settles', async () => {
