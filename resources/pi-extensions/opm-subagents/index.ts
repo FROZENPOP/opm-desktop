@@ -1,6 +1,372 @@
-// Stub from the architect: the subagents task replaces it. Contract in ARCHITECTURE.md ("Bundled Pi extensions").
-import type { ExtensionAPI } from '@earendil-works/pi-coding-agent'
+/**
+ * opm-subagents: a `subagent` tool that hands a search or research job to a read-only helper agent
+ * running in a child Pi with its own clean context. Modes single and chain, one child at a time.
+ *
+ * Adapted from Pi's example examples/extensions/subagent (@earendil-works/pi-coding-agent 1.8.0),
+ * which is under the MIT licence:
+ *
+ *   Copyright (c) Mario Zechner
+ *
+ *   Permission is hereby granted, free of charge, to any person obtaining a copy of this software and
+ *   associated documentation files (the "Software"), to deal in the Software without restriction,
+ *   including without limitation the rights to use, copy, modify, merge, publish, distribute,
+ *   sublicense, and/or sell copies of the Software, and to permit persons to whom the Software is
+ *   furnished to do so, subject to the following conditions:
+ *
+ *   The above copyright notice and this permission notice shall be included in all copies or
+ *   substantial portions of the Software.
+ *
+ *   THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT
+ *   NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND
+ *   NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM,
+ *   DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+ *   OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+ *
+ * Changes: no parallel mode, no user/project agent scopes (agents come only from ./agents), no TUI
+ * renderers, children spawned as process.execPath + Pi's CLI script with shell: false and no
+ * extensions, one child at a time, the process tree killed on abort.
+ */
 
-export default function opmSubagents(_pi: ExtensionAPI): void {
-  // Replaced by the owning task.
+import { type ChildProcess, spawn } from 'node:child_process'
+import * as fs from 'node:fs'
+import * as path from 'node:path'
+import { fileURLToPath } from 'node:url'
+import type { ExtensionAPI, JsonAgentSessionEvent } from '@earendil-works/pi-coding-agent'
+
+type Message = Extract<JsonAgentSessionEvent, { type: 'message_end' }>['message']
+
+const AGENTS_DIR = fileURLToPath(new URL('./agents', import.meta.url))
+const MAX_LINES = 2000
+const MAX_BYTES = 50 * 1024
+const STDERR_TAIL = 4000
+const KILL_GRACE_MS = 5000
+
+export interface AgentConfig {
+  name: string
+  description: string
+  tools: string[]
+  systemPrompt: string
+}
+
+interface UsageStats {
+  input: number
+  output: number
+  cost: number
+  contextTokens: number
+  turns: number
+}
+
+type ChildStatus = 'running' | 'completed' | 'failed' | 'aborted'
+
+interface SingleResult {
+  agent: string
+  task: string
+  status: ChildStatus
+  exitCode: number | null
+  messages: Message[]
+  stderr: string
+  usage: UsageStats
+  model?: string
+  stopReason?: string
+  errorMessage?: string
+  step?: number
+}
+
+interface SubagentDetails {
+  mode: 'single' | 'chain'
+  results: SingleResult[]
+  isError: boolean
+}
+
+type ToolResult = { content: { type: 'text'; text: string }[]; details: SubagentDetails; isError?: boolean }
+
+/** Bundled agents only: never ~/.pi/agent/agents or the project's .pi/agents. */
+export function loadAgents(dir = AGENTS_DIR): AgentConfig[] {
+  const agents: AgentConfig[] = []
+  for (const file of fs.readdirSync(dir).filter((f) => f.endsWith('.md')).sort()) {
+    const text = fs.readFileSync(path.join(dir, file), 'utf-8').replace(/\r\n/g, '\n')
+    const m = /^---\n([\s\S]*?)\n---\n?([\s\S]*)$/.exec(text)
+    if (!m) continue
+    const fields = Object.fromEntries(
+      m[1].split('\n').map((l) => [l.slice(0, l.indexOf(':')).trim(), l.slice(l.indexOf(':') + 1).trim()])
+    )
+    if (!fields.name || !fields.description) continue
+    const tools = (fields.tools ?? '').split(',').map((t) => t.trim()).filter(Boolean)
+    agents.push({ name: fields.name, description: fields.description, tools, systemPrompt: m[2].trim() })
+  }
+  return agents
+}
+
+function getFinalOutput(messages: Message[]): string {
+  for (let i = messages.length - 1; i >= 0; i--) {
+    const msg = messages[i]
+    if (msg.role !== 'assistant') continue
+    for (const part of msg.content) if (part.type === 'text') return part.text
+  }
+  return ''
+}
+
+const isFailed = (r: SingleResult): boolean => r.status === 'failed' || r.status === 'aborted'
+
+function failureText(r: SingleResult): string {
+  const tail = r.stderr.trim().slice(-STDERR_TAIL)
+  return [r.errorMessage, tail && `stderr: ${tail}`, getFinalOutput(r.messages)].filter(Boolean).join('\n\n') || '(no output)'
+}
+
+/** Keeps the first MAX_LINES lines / MAX_BYTES bytes and says what was cut. */
+export function capOutput(output: string): string {
+  const totalBytes = Buffer.byteLength(output, 'utf8')
+  const lines = output.split('\n')
+  if (totalBytes <= MAX_BYTES && lines.length <= MAX_LINES) return output
+  let kept = lines.slice(0, MAX_LINES - 2).join('\n')
+  const budget = MAX_BYTES - 256
+  while (Buffer.byteLength(kept, 'utf8') > budget) kept = kept.slice(0, Math.floor(kept.length * 0.9))
+  const omitted = totalBytes - Buffer.byteLength(kept, 'utf8')
+  return `${kept}\n\n[Output truncated: ${omitted} bytes omitted.]`
+}
+
+/** Pi's own CLI script, run by the same Node that runs this Pi (never pi.cmd, never a shell). */
+function piCliScript(): string {
+  const script = process.argv[1]
+  if (!script || !fs.existsSync(script)) throw new Error(`Cannot find Pi's CLI script (process.argv[1] = ${script ?? 'undefined'}).`)
+  return script
+}
+
+function killTree(proc: ChildProcess): void {
+  if (proc.pid === undefined) return
+  if (process.platform === 'win32') {
+    // The pid is a number we own, so the command line is constant.
+    spawn('taskkill', ['/pid', String(proc.pid), '/T', '/F'], { shell: false, stdio: 'ignore', windowsHide: true }).on(
+      'error',
+      () => proc.kill()
+    )
+  } else {
+    proc.kill('SIGTERM')
+    setTimeout(() => proc.exitCode === null && proc.signalCode === null && proc.kill('SIGKILL'), KILL_GRACE_MS).unref()
+  }
+}
+
+// ponytail: one child per Pi process; the GPU fits one model, so helpers queue behind each other.
+let queueTail: Promise<unknown> = Promise.resolve()
+function oneAtATime<T>(fn: () => Promise<T>): Promise<T> {
+  const run = queueTail.then(fn, fn)
+  queueTail = run.catch(() => undefined)
+  return run
+}
+
+interface Dispatch {
+  cwd: string
+  model?: string
+  thinkingLevel?: string
+}
+
+function runAgent(
+  dispatch: Dispatch,
+  agent: AgentConfig,
+  task: string,
+  step: number | undefined,
+  signal: AbortSignal | undefined,
+  emit: (r: SingleResult) => void
+): Promise<SingleResult> {
+  const result: SingleResult = {
+    agent: agent.name,
+    task,
+    status: 'running',
+    exitCode: null,
+    messages: [],
+    stderr: '',
+    usage: { input: 0, output: 0, cost: 0, contextTokens: 0, turns: 0 },
+    model: dispatch.model,
+    step
+  }
+  return oneAtATime(async () => {
+    if (signal?.aborted) {
+      result.status = 'aborted'
+      result.errorMessage = 'Subagent was aborted before starting'
+      return result
+    }
+    const args = [piCliScript(), '--mode', 'json', '-p', '--no-session', '--no-extensions']
+    if (dispatch.model) args.push('--model', dispatch.model)
+    if (dispatch.thinkingLevel) args.push('--thinking', dispatch.thinkingLevel)
+    if (agent.tools.length > 0) args.push('--tools', agent.tools.join(','))
+    if (agent.systemPrompt) args.push('--append-system-prompt', agent.systemPrompt)
+    args.push(`Task: ${task}`)
+    emit(result)
+
+    let aborted = false
+    const outcome = await new Promise<{ code: number | null; error?: Error }>((resolve) => {
+      let buffer = ''
+      const processLine = (line: string): void => {
+        if (!line.trim()) return
+        let event: JsonAgentSessionEvent
+        try {
+          event = JSON.parse(line) as JsonAgentSessionEvent
+        } catch {
+          return
+        }
+        if (event.type !== 'message_end') return
+        const message = event.message
+        if (message.role !== 'user' && message.role !== 'assistant' && message.role !== 'toolResult') return
+        result.messages.push(message)
+        if (message.role === 'assistant') {
+          result.usage.turns++
+          result.usage.input += message.usage.input
+          result.usage.output += message.usage.output
+          result.usage.cost += message.usage.cost.total
+          result.usage.contextTokens = message.usage.totalTokens
+          result.model ??= message.model
+          result.stopReason = message.stopReason
+          result.errorMessage = message.errorMessage
+        }
+        emit(result)
+      }
+
+      let proc: ChildProcess
+      try {
+        proc = spawn(process.execPath, args, { cwd: dispatch.cwd, shell: false, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true })
+      } catch (error) {
+        resolve({ code: null, error: error instanceof Error ? error : new Error(String(error)) })
+        return
+      }
+      const onAbort = (): void => {
+        aborted = true
+        killTree(proc)
+      }
+      proc.stdout?.on('data', (data: Buffer) => {
+        const lines = data.toString().split('\n')
+        lines[0] = buffer + lines[0]
+        buffer = lines.pop() ?? ''
+        for (const line of lines) processLine(line.replace(/\r$/, ''))
+      })
+      proc.stderr?.on('data', (data: Buffer) => {
+        result.stderr = (result.stderr + data.toString()).slice(-STDERR_TAIL * 4)
+      })
+      proc.on('error', (error) => {
+        signal?.removeEventListener('abort', onAbort)
+        resolve({ code: null, error })
+      })
+      proc.on('close', (code) => {
+        if (buffer.trim()) processLine(buffer)
+        signal?.removeEventListener('abort', onAbort)
+        resolve({ code })
+      })
+      if (signal?.aborted) onAbort()
+      else signal?.addEventListener('abort', onAbort, { once: true })
+    })
+
+    result.exitCode = outcome.code
+    if (aborted) {
+      result.status = 'aborted'
+      result.errorMessage ||= 'Subagent was aborted'
+    } else if (outcome.error) {
+      result.status = 'failed'
+      result.errorMessage = `Failed to start subagent: ${outcome.error.message}`
+    } else if (outcome.code !== 0) {
+      result.status = 'failed'
+      result.errorMessage ||= `Subagent exited with code ${outcome.code}`
+    } else if (result.stopReason === 'aborted') result.status = 'aborted'
+    else if (result.stopReason === 'error') result.status = 'failed'
+    else result.status = 'completed'
+    return result
+  })
+}
+
+interface Step {
+  agent: string
+  task: string
+}
+
+/** Returns the steps to run, or an error message. */
+function parseParams(params: unknown): { mode: 'single' | 'chain'; steps: Step[] } | string {
+  const p = (typeof params === 'object' && params !== null ? params : {}) as Record<string, unknown>
+  const isStep = (s: unknown): s is Step =>
+    typeof s === 'object' && s !== null && typeof (s as Step).agent === 'string' && typeof (s as Step).task === 'string'
+  const hasSingle = typeof p.agent === 'string' && typeof p.task === 'string'
+  const chain = Array.isArray(p.chain) ? p.chain : []
+  if (hasSingle === chain.length > 0) return 'Invalid parameters. Provide exactly one mode: agent + task, or chain.'
+  if (hasSingle) return { mode: 'single', steps: [{ agent: p.agent as string, task: p.task as string }] }
+  if (!chain.every(isStep)) return 'Invalid parameters. Each chain step needs agent and task.'
+  return { mode: 'chain', steps: chain }
+}
+
+const stepSchema = {
+  type: 'object',
+  properties: {
+    agent: { type: 'string', description: 'Name of the agent to invoke' },
+    task: { type: 'string', description: 'Task for the agent; in a chain, {previous} is replaced by the prior step\'s output' }
+  },
+  required: ['agent', 'task']
+}
+
+export const parameters = {
+  type: 'object',
+  properties: {
+    agent: { type: 'string', description: 'Name of the agent to invoke (single mode)' },
+    task: { type: 'string', description: 'Task to delegate (single mode)' },
+    chain: { type: 'array', items: stepSchema, description: 'Steps run one after another (chain mode)' }
+  }
+}
+
+export default function opmSubagents(pi: ExtensionAPI): void {
+  const agents = loadAgents()
+  const agentList = agents.map((a) => `${a.name}: ${a.description}`).join('; ')
+
+  pi.registerTool({
+    name: 'subagent',
+    label: 'Subagent',
+    description: [
+      'Hand a search or research job to a read-only helper agent with its own clean context; it reads this folder and returns a short summary.',
+      'Modes: single (agent + task) or chain (steps run in order; {previous} in a task is replaced by the prior step\'s output).',
+      `Agents: ${agentList}.`
+    ].join(' '),
+    parameters,
+
+    async execute(_toolCallId, params, signal, onUpdate, ctx): Promise<ToolResult> {
+      const parsed = parseParams(params)
+      const fail = (text: string, mode: 'single' | 'chain' = 'single', results: SingleResult[] = []): ToolResult => ({
+        content: [{ type: 'text', text: capOutput(text) }],
+        details: { mode, results, isError: true },
+        isError: true
+      })
+      if (typeof parsed === 'string') return fail(`${parsed}\nAvailable agents: ${agents.map((a) => a.name).join(', ')}`)
+      const { mode, steps } = parsed
+
+      const resolved: AgentConfig[] = []
+      for (const step of steps) {
+        const agent = agents.find((a) => a.name === step.agent)
+        if (!agent) {
+          const available = agents.map((a) => `"${a.name}"`).join(', ')
+          return fail(`Unknown agent: "${step.agent}". Available agents: ${available}.`, mode)
+        }
+        resolved.push(agent)
+      }
+
+      const dispatch: Dispatch = {
+        cwd: ctx.cwd,
+        model: ctx.model ? `${ctx.model.provider}/${ctx.model.id}` : undefined,
+        thinkingLevel: ctx.thinkingLevel
+      }
+      const results: SingleResult[] = []
+      let previous = ''
+      for (let i = 0; i < steps.length; i++) {
+        const task = steps[i].task.replace(/\{previous\}/g, previous)
+        const result = await runAgent(dispatch, resolved[i], task, mode === 'chain' ? i + 1 : undefined, signal, (current) =>
+          onUpdate?.({
+            content: [{ type: 'text', text: getFinalOutput(current.messages) || '(running...)' }],
+            details: { mode, results: [...results, { ...current, messages: [...current.messages] }], isError: false }
+          })
+        )
+        results.push(result)
+        if (isFailed(result)) {
+          const where = mode === 'chain' ? `Chain stopped at step ${i + 1} (${result.agent})` : `Agent ${result.status}`
+          return fail(`${where}: ${failureText(result)}`, mode, results)
+        }
+        previous = getFinalOutput(result.messages)
+      }
+      return {
+        content: [{ type: 'text', text: capOutput(previous || '(no output)') }],
+        details: { mode, results, isError: false }
+      }
+    }
+  })
 }

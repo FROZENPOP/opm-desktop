@@ -1,0 +1,40 @@
+// Test stand-in for Pi's CLI script: the subagent tests put this path in process.argv[1].
+// FAKE_CHILD picks the behaviour (ok, slow, fail, hang, big); FAKE_CHILD_LOG gets one JSON line per event.
+import { appendFileSync } from 'node:fs'
+import { spawn } from 'node:child_process'
+
+const mode = process.env.FAKE_CHILD ?? 'ok'
+const log = (entry) => process.env.FAKE_CHILD_LOG && appendFileSync(process.env.FAKE_CHILD_LOG, JSON.stringify(entry) + '\n')
+const reply = (text) =>
+  process.stdout.write(
+    JSON.stringify({
+      type: 'message_end',
+      message: {
+        role: 'assistant',
+        content: [{ type: 'text', text }],
+        usage: { input: 10, output: 5, cacheRead: 0, cacheWrite: 0, totalTokens: 15, cost: { total: 0 } },
+        model: 'fake',
+        stopReason: 'stop'
+      }
+    }) + '\r\n'
+  )
+
+log({ event: 'start', pid: process.pid, argv: process.argv.slice(2), at: Date.now() })
+
+if (mode === 'fail') {
+  process.stderr.write('loading model...\nError: model not found\n')
+  process.exit(3)
+} else if (mode === 'hang') {
+  const grandchild = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore' })
+  log({ event: 'hang', pid: process.pid, grandchild: grandchild.pid })
+  setInterval(() => {}, 1000)
+} else if (mode === 'big') {
+  reply(Array.from({ length: 3000 }, (_, i) => `line ${i} ${'x'.repeat(30)}`).join('\n'))
+} else {
+  const finish = () => {
+    reply(`echo: ${process.argv[process.argv.length - 1]}`)
+    log({ event: 'end', pid: process.pid, at: Date.now() })
+  }
+  if (mode === 'slow') setTimeout(finish, 300)
+  else finish()
+}
