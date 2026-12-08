@@ -22,8 +22,6 @@ interface MenuProps {
   onSelect(id: string): void
   /** Shows a filter box with this label. */
   searchLabel?: string
-  /** Called before opening; return false to stay closed. */
-  onOpen?(): boolean | void
 }
 
 /** A button with a popover listbox: click/Enter/Space/ArrowDown opens, arrows move, Enter picks, Esc closes. */
@@ -44,7 +42,6 @@ export function Menu(p: MenuProps): React.JSX.Element {
   const optionId = (i: number): string => `${id}-o${i}`
 
   const show = (): void => {
-    if (p.onOpen?.() === false) return
     setQuery('')
     setActive(Math.max(0, p.items.findIndex((i) => i.id === p.selectedId)))
     setOpen(true)

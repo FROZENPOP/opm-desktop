@@ -108,13 +108,19 @@ describe('folder chip', () => {
 
     usePiStore.setState({ activeKey: undefined }) // as after a restart: no session open
     render(<Controls />)
-    await user.click(screen.getByRole('button', { name: 'Choose folder' }))
+    await user.click(screen.getByRole('button', { name: 'Recent folders' }))
     const options = within(screen.getByRole('listbox')).getAllByRole('option')
     expect(options.map((o) => o.textContent)).toEqual(['b/b', 'f/f', 'e/e', 'd/d', 'c/c', 'Choose another folder…'])
 
     await user.click(options[1])
     await waitFor(() => expect(pi.open).toHaveBeenLastCalledWith({ cwd: '/f' }))
     expect(pi.pickFolder).not.toHaveBeenCalled()
+  })
+
+  it('shows no recent-folders menu before any folder was used', () => {
+    render(<Controls />)
+    expect(screen.getByRole('button', { name: 'Choose folder' })).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Recent folders' })).not.toBeInTheDocument()
   })
 
   it('with a session open, the menu starts a new session instead of changing the folder', async () => {
