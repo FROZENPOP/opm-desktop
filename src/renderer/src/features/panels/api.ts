@@ -1,25 +1,10 @@
-// The window.pi calls the panels make: getEnvironment, and `send` for five read-mostly Pi commands only.
-// ponytail: getEnvironment and EnvironmentInfo are typed here until skeleton-v2 merges; then take shared/ipc's.
-import type { RpcResult, SessionKey } from '../../../../shared/ipc'
+// The window.pi calls the panels make: getEnvironment, and `send` for five Pi commands only.
+import type { EnvironmentInfo, RpcResult, SessionKey } from '../../../../shared/ipc'
 
-export interface EnvironmentInfo {
-  cwd: string
-  git?: { branch: string; changedFiles: number }
-  piVersion?: string
-  providers: {
-    name: string
-    baseUrl?: string
-    api?: string
-    models: string[]
-  }[]
-}
-
-type V2 = {
-  getEnvironment(key: SessionKey): Promise<EnvironmentInfo | { error: string }>
-}
+export type { EnvironmentInfo }
 
 export const getEnvironment = async (key: SessionKey): Promise<EnvironmentInfo | { error: string }> =>
-  (window.pi as unknown as V2).getEnvironment(key)
+  window.pi.getEnvironment(key)
 
 type Command =
   | { type: 'get_session_stats' }
@@ -28,5 +13,4 @@ type Command =
   | { type: 'compact' }
   | { type: 'set_auto_compaction'; enabled: boolean }
 
-export const send = async <T>(key: SessionKey, command: Command): Promise<RpcResult<T>> =>
-  window.pi.send<T>(key, command)
+export const send = async <T>(key: SessionKey, command: Command): Promise<RpcResult<T>> => window.pi.send<T>(key, command)

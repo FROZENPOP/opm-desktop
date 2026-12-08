@@ -3,19 +3,7 @@ import { exec, execFile } from 'node:child_process'
 import { readFile } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
-
-// ponytail: local copy of shared/ipc's EnvironmentInfo until skeleton-v2 merges; then import it from there.
-export interface EnvironmentInfo {
-  cwd: string
-  git?: { branch: string; changedFiles: number }
-  piVersion?: string
-  providers: {
-    name: string
-    baseUrl?: string
-    api?: string
-    models: string[]
-  }[]
-}
+import type { EnvironmentInfo } from '../../shared/ipc'
 
 const TIMEOUT_MS = 3000
 
