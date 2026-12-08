@@ -1,0 +1,77 @@
+// Main process: no application menu, and a renderer that reloads or crashes leaves no Pi running.
+import { _electron as electron, expect, test, type ElectronApplication } from '@playwright/test'
+import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join, resolve } from 'node:path'
+
+const created: string[] = []
+const apps: ElectronApplication[] = []
+const temp = (): string => {
+  const dir = mkdtempSync(join(tmpdir(), 'opm-desktop-e2e-'))
+  created.push(dir)
+  return dir
+}
+
+// Own Electron profile, empty Pi sessions dir and the fake Pi: nothing of the owner's is read or written.
+async function launch(env: Record<string, string> = {}): Promise<ElectronApplication> {
+  const app = await electron.launch({
+    args: [resolve('out/main/index.js'), `--user-data-dir=${temp()}`],
+    env: {
+      ...process.env,
+      OPM_PI_BIN: `node "${resolve('test/fake-pi/fake-pi.mjs')}"`,
+      PI_CODING_AGENT_SESSION_DIR: temp(),
+      ...env
+    }
+  })
+  apps.push(app)
+  return app
+}
+test.afterEach(async () => {
+  for (const app of apps.splice(0)) await app.close().catch(() => {})
+  for (const dir of created.splice(0)) rmSync(dir, { recursive: true, force: true, maxRetries: 5 })
+})
+
+function alive(pid: number): boolean {
+  try {
+    process.kill(pid, 0)
+    return true
+  } catch {
+    return false
+  }
+}
+
+/** Launch, open a session in a temp folder and return the app and the fake Pi's pid once it has answered. */
+async function openSession(): Promise<{ app: ElectronApplication; pid: number }> {
+  const folder = temp()
+  const pidFile = join(temp(), 'pi.pid')
+  const app = await launch({ FAKE_PI_PID_FILE: pidFile })
+  await app.evaluate(({ dialog }, d) => {
+    dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [d] })
+  }, folder)
+  const win = await app.firstWindow()
+  await win.getByRole('button', { name: 'Choose folder' }).click()
+  await expect.poll(() => existsSync(pidFile)).toBe(true)
+  await expect(win.getByTestId('session-folder')).toBeVisible()
+  await expect(win.getByText('Starting Pi…')).toBeHidden()
+  const pid = Number(readFileSync(pidFile, 'utf8'))
+  expect(alive(pid)).toBe(true)
+  return { app, pid }
+}
+
+test('the app has no application menu', async () => {
+  const app = await launch()
+  await app.firstWindow()
+  expect(await app.evaluate(({ Menu }) => Menu.getApplicationMenu() === null)).toBe(true)
+})
+
+test('a reload closes every Pi', async () => {
+  const { app, pid } = await openSession()
+  await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].webContents.reload())
+  await expect.poll(() => alive(pid), { timeout: 10_000 }).toBe(false)
+})
+
+test('a renderer crash closes every Pi', async () => {
+  const { app, pid } = await openSession()
+  await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].webContents.forcefullyCrashRenderer())
+  await expect.poll(() => alive(pid), { timeout: 10_000 }).toBe(false)
+})
