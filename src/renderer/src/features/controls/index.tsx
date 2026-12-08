@@ -1,29 +1,21 @@
-import { errorMessage, usePiStore } from '../../store'
+import { usePiStore } from '../../store'
+import { FolderChip } from './folder-chip'
+import { ModelPicker } from './model-picker'
+import { ThinkingPicker } from './thinking-picker'
+import styles from './controls.module.css'
 
-// Placeholder: the controls task replaces this folder.
+/** Folder, model and thinking pickers: one compact row at the composer's bottom-left. */
 export function Controls(): React.JSX.Element {
-  const cwd = usePiStore((s) => (s.activeKey ? s.sessions[s.activeKey]?.cwd : undefined))
-  const openSession = usePiStore((s) => s.openSession)
-  const opening = usePiStore((s) => s.opening)
-
-  const choose = async (): Promise<void> => {
-    let folder: string | null
-    try {
-      folder = await window.pi.pickFolder()
-    } catch (e) {
-      usePiStore.setState({ error: errorMessage(e) })
-      return
-    }
-    if (folder) await openSession({ cwd: folder })
-  }
-
+  const key = usePiStore((s) => s.activeKey)
+  const model = usePiStore((s) => {
+    const m = s.activeKey ? s.sessions[s.activeKey]?.model : undefined
+    return m && `${m.provider}/${m.id}`
+  })
   return (
-    <div>
-      <button type="button" disabled={opening !== undefined} onClick={() => void choose()}>
-        Choose folder
-      </button>{' '}
-      <span data-testid="folder">{cwd ?? 'No folder'}</span>
-      {opening && <span role="status"> Starting Pi… ({opening.cwd})</span>}
+    <div className={styles.row}>
+      <FolderChip />
+      <ModelPicker key={key ?? ''} sessionKey={key} />
+      {key && <ThinkingPicker key={`${key} ${model ?? ''}`} sessionKey={key} />}
     </div>
   )
 }
