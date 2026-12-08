@@ -231,9 +231,6 @@ export const usePiStore = create<PiStore>()((set, get) => {
   }
 })
 
-// Playwright (navigator.webdriver) drives store actions the UI under test doesn't reach yet, e.g. resume.
-if (typeof navigator !== 'undefined' && navigator.webdriver) Object.assign(window, { __opmStore: usePiStore })
-
 /** Route main-process events into the store. Call once; returns an unsubscribe. */
 export function connectPi(pi: PiApi = window.pi): () => void {
   const { applyEvent, applyExit } = usePiStore.getState()

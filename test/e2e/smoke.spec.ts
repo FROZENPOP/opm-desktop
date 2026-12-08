@@ -183,15 +183,8 @@ test('a resumed session shows its history, including an edit tool row', async ()
     const win = await app.firstWindow()
     const errors: string[] = []
     win.on('pageerror', (e) => errors.push(e.message))
-    // Resume through the store (the sidebar drives the same action).
-    await win.waitForFunction(() => '__opmStore' in window)
-    await win.evaluate(
-      ({ cwd, sessionFile }) =>
-        (window as unknown as { __opmStore: { getState(): { openSession(o: object): Promise<unknown> } } }).__opmStore
-          .getState()
-          .openSession({ cwd, sessionFile }),
-      { cwd: folder, sessionFile: file }
-    )
+    // Resume from the sidebar.
+    await win.getByRole('complementary', { name: 'Sessions' }).getByRole('button', { name: /Greeting fix/ }).click()
     const log = win.getByRole('log')
     await expect(log.locator('[data-label="You"]')).toHaveText('Fix the greeting')
     await expect(log.locator('[data-label="Pi"]').first()).toContainText('Updating README.md.')
