@@ -54,15 +54,17 @@
   flex-direction: column;
 }
 
-/* The right pane's wrapper: invisible to layout on wide windows (the pane is a column as before). */
-.pane {
-  display: contents;
+.spacer {
+  flex: 1 1 auto;
 }
 
-/* Narrow windows with a diff open: the pane's wrapper fills the width below the top bar (the shell sets
-   --pane-width on it; the conversation is hidden but kept mounted, see app.tsx). */
-.shell[data-layout='narrow'][data-diff='open'] .pane {
+/* Wide windows: the right edge rail with the pane toggle at the top. */
+.rail {
+  flex: 0 0 40px;
   display: flex;
-  flex: 1 1 auto;
-  min-width: 0;
+  flex-direction: column;
+  align-items: center;
+  padding-top: var(--space-1);
+  border-left: 1px solid var(--border);
+  background: var(--bg-sidebar);
 }

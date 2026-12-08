@@ -37,3 +37,21 @@ export function windowOptions(env: NodeJS.ProcessEnv = process.env): BrowserWind
     webPreferences
   }
 }
+
+/** Whether `url` is the app's own page: same origin for the dev server, the same file for the built app. */
+export function isAppPage(url: string, appPage: string): boolean {
+  try {
+    const u = new URL(url)
+    const a = new URL(appPage)
+    return u.protocol === a.protocol && (a.protocol === 'file:' ? u.pathname === a.pathname : u.origin === a.origin)
+  } catch {
+    return false
+  }
+}
+
+/** The only permission the app grants: the microphone (audio, no video) to its own page. Everything else is denied. */
+export function allowPermission(permission: string, url: string, mediaTypes: readonly string[], appPage: string): boolean {
+  return (
+    permission === 'media' && mediaTypes.length > 0 && mediaTypes.every((t) => t === 'audio') && isAppPage(url, appPage)
+  )
+}

@@ -1,5 +1,5 @@
 // IPC contract between renderer and main. Types only, plus channel names.
-import type { JsonAgentSessionEvent } from '@earendil-works/pi-coding-agent'
+import type { JsonAgentSessionEvent, RpcExtensionUIRequest } from '@earendil-works/pi-coding-agent'
 
 export type SessionKey = string
 
@@ -37,6 +37,27 @@ export interface OpenOptions {
 
 export type RpcCommandInput = { type: string; [k: string]: unknown }
 
+/** Pi's extension UI requests (docs/rpc-extension-ui.md); they arrive through onEvent. Narrow on `method`. */
+export type ExtensionUiRequest = RpcExtensionUIRequest
+
+/** The renderer's answer to a dialog request (select, confirm, input, editor). */
+export type ExtensionUiResponse =
+  | { id: string; value: string } // select, input, editor
+  | { id: string; confirmed: boolean } // confirm
+  | { id: string; cancelled: true } // any dialog
+
+/** `reason` says what to install and where. */
+export type VoiceStatus = { ready: true } | { ready: false; reason: string }
+
+export interface EnvironmentInfo {
+  cwd: string
+  /** Absent when cwd is not a git work tree. */
+  git?: { branch: string; changedFiles: number }
+  piVersion?: string
+  /** From ~/.pi/agent/models.json, never keys or headers. */
+  providers: { name: string; baseUrl?: string; api?: string; models: string[] }[]
+}
+
 export interface PiApi {
   open(opts: OpenOptions): Promise<{ key: SessionKey }>
   close(key: SessionKey): Promise<void>
@@ -48,6 +69,12 @@ export interface PiApi {
   deleteSession(file: string): Promise<void>
   pickFolder(): Promise<string | null>
   readFile(key: SessionKey, path: string): Promise<{ text: string } | { error: string }>
+  /** Writes one extension_ui_response line to that session's Pi. */
+  respondExtensionUi(key: SessionKey, response: ExtensionUiResponse): Promise<void>
+  voiceStatus(): Promise<VoiceStatus>
+  /** 16 kHz mono PCM16 WAV, at most 10 MB. */
+  transcribe(wav: ArrayBuffer): Promise<{ text: string } | { error: string }>
+  getEnvironment(key: SessionKey): Promise<EnvironmentInfo | { error: string }>
 }
 
 export const Channels = {
@@ -60,8 +87,14 @@ export const Channels = {
   renameSession: 'sessions:rename',
   deleteSession: 'sessions:delete',
   pickFolder: 'host:pick-folder',
-  readFile: 'host:read-file'
+  readFile: 'host:read-file',
+  respondExtensionUi: 'pi:respond-extension-ui',
+  voiceStatus: 'voice:status',
+  transcribe: 'voice:transcribe',
+  getEnvironment: 'host:environment'
 } as const
+
+export const MAX_WAV_BYTES = 10 * 1024 * 1024
 
 // Message shapes, derived from the event type so only the declared package is imported.
 export type AgentMessage = Extract<KnownPiEvent, { type: 'message_end' }>['message']

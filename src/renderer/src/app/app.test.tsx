@@ -38,6 +38,31 @@ vi.mock('../features/diff', () => ({
     return <div data-testid="diff" />
   }
 }))
+vi.mock('../features/panels', () => ({
+  ContextPanel: () => {
+    maybeThrow('Context')
+    return <div data-testid="context" />
+  },
+  EnvironmentPanel: () => {
+    maybeThrow('Environment')
+    return <div data-testid="environment" />
+  },
+  ActivityPanel: ({ pendingApprovals }: { pendingApprovals: Record<string, number> }) => {
+    maybeThrow('Activity')
+    return <div data-testid="activity">{JSON.stringify(pendingApprovals)}</div>
+  }
+}))
+vi.mock('../features/permissions', () => ({
+  PermissionPicker: () => {
+    maybeThrow('Permission level')
+    return <div data-testid="permission-picker" />
+  },
+  ExtensionUiHost: () => {
+    maybeThrow('Extension dialogs')
+    return <div data-testid="extension-ui-host" />
+  }
+}))
+vi.mock('../features/permissions/pending', () => ({ usePendingApprovals: () => ({ k1: 2 }) }))
 
 let open: ReturnType<typeof vi.fn<PiApi['open']>>
 
@@ -67,6 +92,7 @@ beforeEach(() => {
     removeEventListener: (_: string, l: () => void) => (mqListeners = mqListeners.filter((x) => x !== l))
   }))
   usePiStore.setState({ sessions: { k1: emptySession('k1', 'C:/work') }, activeKey: 'k1', opening: undefined, error: undefined })
+  localStorage.clear()
 })
 
 afterEach(() => {
@@ -219,18 +245,26 @@ describe('feature boundaries in the shell', () => {
     ['Sidebar', 'sidebar'],
     ['Conversation', 'conversation'],
     ['Controls', 'controls'],
-    ['Diff pane', 'diff']
+    ['Permission level', 'permission-picker'],
+    ['Diff pane', 'diff'],
+    ['Context', 'context'],
+    ['Environment', 'environment'],
+    ['Activity', 'activity'],
+    ['Extension dialogs', 'extension-ui-host']
   ] as const
+
+  // Panes in hidden tabs are still mounted, so query hidden elements too.
+  const alert = (): HTMLElement => screen.getByRole('alert', { hidden: true })
 
   it.each(sections)('a throw in %s shows its alert and leaves the other sections mounted', (name) => {
     vi.spyOn(console, 'error').mockImplementation(() => {})
     boom.section = name
     render(<App />)
-    expect(screen.getByRole('alert').textContent).toContain(`${name} failed to render.`)
+    expect(alert().textContent).toContain(`${name} failed to render.`)
     for (const [other, testId] of sections) {
       if (other === name) continue
-      // Controls live inside Conversation, so they go down with it.
-      if (name === 'Conversation' && other === 'Controls') continue
+      // The pickers live inside Conversation, so they go down with it.
+      if (name === 'Conversation' && (other === 'Controls' || other === 'Permission level')) continue
       expect(screen.getByTestId(testId)).toBeTruthy()
     }
   })
@@ -238,46 +272,166 @@ describe('feature boundaries in the shell', () => {
   it.each([
     ['Conversation', 'conversation'],
     ['Controls', 'controls'],
-    ['Diff pane', 'diff']
+    ['Permission level', 'permission-picker'],
+    ['Diff pane', 'diff'],
+    ['Context', 'context'],
+    ['Environment', 'environment']
   ] as const)('%s, failed on one session, recovers when another session becomes active', (name, testId) => {
     vi.spyOn(console, 'error').mockImplementation(() => {})
     boom.section = name
     render(<App />)
-    expect(screen.getByRole('alert').textContent).toContain(`${name} failed to render.`)
+    expect(alert().textContent).toContain(`${name} failed to render.`)
     boom.section = ''
     act(() => usePiStore.setState({ sessions: { ...usePiStore.getState().sessions, k3: emptySession('k3', 'C:/ok') }, activeKey: 'k3' }))
-    expect(screen.queryByRole('alert')).toBeNull()
+    expect(screen.queryByRole('alert', { hidden: true })).toBeNull()
     expect(screen.getByTestId(testId)).toBeTruthy()
   })
 })
 
-describe('narrow layout with the diff pane open', () => {
-  const main = (): HTMLElement => screen.getByRole('main', { hidden: true })
-  const wrapper = (): HTMLElement => screen.getByTestId('pane-wrapper')
-  const openDiff = (): void =>
-    act(() => usePiStore.setState({ sessions: { k1: { ...emptySession('k1', 'C:/work'), diffTarget: 'call_e' } } }))
+describe('right pane', () => {
+  const pane = (): HTMLElement => document.getElementById('right-pane')!
+  const isOpen = (): boolean => !pane().hidden
+  const toggle = (): HTMLElement => screen.getByRole('button', { name: /right pane/ })
+  const tab = (name: string): HTMLElement => screen.getByRole('tab', { name })
+  const panelOf = (testId: string): HTMLElement => screen.getByTestId(testId).closest<HTMLElement>('[role=tabpanel]')!
+  const setTarget = (diffTarget: string | undefined): void =>
+    act(() => usePiStore.setState({ sessions: { k1: { ...emptySession('k1', 'C:/work'), diffTarget } } }))
 
-  it('hides the conversation without unmounting it and gives the pane the full width', () => {
+  it('the toggle and Ctrl+J open and close it, with aria-expanded', () => {
     render(<App />)
-    setNarrow(true)
-    expect(main().style.visibility).toBe('')
-    expect(wrapper().style.getPropertyValue('--pane-width')).toBe('100%')
-
-    openDiff()
-    expect(main().style.visibility).toBe('hidden')
-    expect(main().style.position).toBe('absolute')
-    expect(screen.getByTestId('conversation', {})).toBeTruthy() // still mounted
-    expect(wrapper().style.getPropertyValue('--pane-width')).toBe('100%')
-    expect(wrapper().contains(screen.getByTestId('diff'))).toBe(true)
-
-    act(() => usePiStore.setState({ sessions: { k1: emptySession('k1', 'C:/work') } }))
-    expect(main().style.visibility).toBe('')
+    expect(isOpen()).toBe(false)
+    expect(toggle().getAttribute('aria-expanded')).toBe('false')
+    expect(toggle().getAttribute('aria-controls')).toBe('right-pane')
+    act(() => void fireEvent.click(toggle()))
+    expect(isOpen()).toBe(true)
+    expect(toggle().getAttribute('aria-expanded')).toBe('true')
+    act(() => void expect(press('j')).toBe(false)) // prevented
+    expect(isOpen()).toBe(false)
+    act(() => void press('j'))
+    expect(isOpen()).toBe(true)
+    act(() => void press('j', { repeat: true }))
+    expect(isOpen()).toBe(true)
   })
 
-  it('leaves the wide layout side by side and --pane-width unset', () => {
+  it('each tab switches content and keeps the others mounted', () => {
     render(<App />)
-    openDiff()
-    expect(main().style.visibility).toBe('')
-    expect(wrapper().style.getPropertyValue('--pane-width')).toBe('')
+    act(() => void press('j'))
+    const ids = { Changes: 'diff', Context: 'context', Environment: 'environment', Activity: 'activity' }
+    for (const [name, testId] of Object.entries(ids)) {
+      act(() => void fireEvent.click(tab(name)))
+      expect(tab(name).getAttribute('aria-selected')).toBe('true')
+      for (const [other, otherId] of Object.entries(ids)) {
+        expect(screen.getByTestId(otherId)).toBeTruthy() // mounted
+        expect(panelOf(otherId).hidden).toBe(other !== name)
+      }
+      expect(panelOf(testId).getAttribute('aria-labelledby')).toBe(tab(name).id)
+    }
+    expect(screen.getByTestId('activity').textContent).toBe('{"k1":2}') // usePendingApprovals reaches ActivityPanel
+  })
+
+  it('remembers the last tab across launches', () => {
+    const first = render(<App />)
+    act(() => void press('j'))
+    act(() => void fireEvent.click(tab('Environment')))
+    first.unmount()
+    render(<App />)
+    act(() => void press('j'))
+    expect(tab('Environment').getAttribute('aria-selected')).toBe('true')
+  })
+
+  it('openDiff opens it on Changes; closing calls closeDiff and returns focus to the toggle', () => {
+    render(<App />)
+    act(() => void press('j'))
+    act(() => void fireEvent.click(tab('Context')))
+    act(() => void press('j'))
+    setTarget('call_e')
+    expect(isOpen()).toBe(true)
+    expect(tab('Changes').getAttribute('aria-selected')).toBe('true')
+    const closeDiff = vi.spyOn(usePiStore.getState(), 'closeDiff')
+    usePiStore.setState({ closeDiff })
+    const close = screen.getByRole('button', { name: 'Close pane' })
+    close.focus()
+    act(() => void fireEvent.click(close))
+    expect(isOpen()).toBe(false)
+    expect(closeDiff).toHaveBeenCalledTimes(1)
+    expect(document.activeElement).toBe(toggle())
+  })
+
+  it('closes when the diff is closed from inside the Changes tab', () => {
+    render(<App />)
+    setTarget('call_e')
+    expect(isOpen()).toBe(true)
+    setTarget(undefined)
+    expect(isOpen()).toBe(false)
+  })
+
+  it('Esc inside the pane closes it without reaching the window un-prevented; a feature’s own Esc wins', () => {
+    render(<App />)
+    act(() => void press('j'))
+    let reachedWindowUnprevented = false
+    const onWindowKey = (e: KeyboardEvent): void => void (reachedWindowUnprevented ||= !e.defaultPrevented)
+    window.addEventListener('keydown', onWindowKey)
+    const env = screen.getByTestId('context')
+    env.addEventListener('keydown', (e) => e.preventDefault(), { once: true })
+    act(() => void fireEvent.keyDown(env, { key: 'Escape' }))
+    expect(isOpen()).toBe(true)
+    act(() => void fireEvent.keyDown(tab('Changes'), { key: 'Escape' }))
+    window.removeEventListener('keydown', onWindowKey)
+    expect(isOpen()).toBe(false)
+    expect(reachedWindowUnprevented).toBe(false)
+  })
+
+  it('is a keyboard tablist: one tab stop, arrows, Home and End move and select', () => {
+    render(<App />)
+    act(() => void press('j'))
+    expect(screen.getByRole('tablist')).toBeTruthy()
+    expect(screen.getAllByRole('tab').map((t) => t.tabIndex)).toEqual([0, -1, -1, -1])
+    tab('Changes').focus()
+    act(() => void fireEvent.keyDown(tab('Changes'), { key: 'ArrowRight' }))
+    expect(document.activeElement).toBe(tab('Context'))
+    expect(tab('Context').getAttribute('aria-selected')).toBe('true')
+    expect(screen.getAllByRole('tab').map((t) => t.tabIndex)).toEqual([-1, 0, -1, -1])
+    act(() => void fireEvent.keyDown(tab('Context'), { key: 'End' }))
+    expect(document.activeElement).toBe(tab('Activity'))
+    act(() => void fireEvent.keyDown(tab('Activity'), { key: 'ArrowRight' }))
+    expect(document.activeElement).toBe(tab('Changes'))
+    act(() => void fireEvent.keyDown(tab('Changes'), { key: 'ArrowLeft' }))
+    expect(document.activeElement).toBe(tab('Activity'))
+    act(() => void fireEvent.keyDown(tab('Activity'), { key: 'Home' }))
+    expect(document.activeElement).toBe(tab('Changes'))
+  })
+
+  it('narrow: the pane takes the width and the conversation is hidden but mounted; the toggle is in the top bar', () => {
+    render(<App />)
+    setNarrow(true)
+    const main = screen.getByRole('main', { hidden: true })
+    expect(screen.getByTestId('shell-topbar').contains(toggle())).toBe(true)
+    expect(main.style.visibility).toBe('')
+    setTarget('call_e')
+    expect(isOpen()).toBe(true)
+    expect(main.style.visibility).toBe('hidden')
+    expect(main.style.position).toBe('absolute')
+    expect(screen.getByTestId('conversation')).toBeTruthy()
+    expect(document.querySelector('[data-layout]')?.getAttribute('data-pane')).toBe('open')
+    act(() => void fireEvent.click(toggle()))
+    expect(isOpen()).toBe(false)
+    expect(main.style.visibility).toBe('')
+  })
+
+  it('wide: the conversation stays visible beside the pane, and the toggle is in the right rail', () => {
+    render(<App />)
+    setTarget('call_e')
+    expect(isOpen()).toBe(true)
+    expect(screen.getByRole('main').style.visibility).toBe('')
+    expect(screen.queryByTestId('shell-topbar')).toBeNull()
+    expect(toggle()).toBeTruthy()
+  })
+
+  it('mounts ExtensionUiHost once and the permission picker beside the controls', () => {
+    render(<App />)
+    expect(screen.getAllByTestId('extension-ui-host')).toHaveLength(1)
+    expect(screen.getByTestId('conversation').contains(screen.getByTestId('permission-picker'))).toBe(true)
+    const order = screen.getByTestId('controls').compareDocumentPosition(screen.getByTestId('permission-picker'))
+    expect(order & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy() // after the other pickers
   })
 })

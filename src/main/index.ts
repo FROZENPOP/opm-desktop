@@ -1,9 +1,16 @@
 import { join } from 'node:path'
-import { app, BrowserWindow, shell } from 'electron'
+import { pathToFileURL } from 'node:url'
+import { app, BrowserWindow, session, shell } from 'electron'
 import { closeAll, openCount, registerIpc } from './ipc'
-import { isExternalUrl, isHeadless, windowOptions } from './web-preferences'
+import { setAppPath } from './pi/pi-process'
+import { allowPermission, isExternalUrl, isHeadless, windowOptions } from './web-preferences'
 
 let win: BrowserWindow | null = null
+
+const devUrl = !app.isPackaged ? process.env['ELECTRON_RENDERER_URL'] : undefined
+const indexFile = join(__dirname, '../renderer/index.html')
+/** The page the window loads; the only page that may use the microphone. */
+const appPage = devUrl ?? pathToFileURL(indexFile).href
 
 function createWindow(): void {
   win = new BrowserWindow(windowOptions())
@@ -23,12 +30,19 @@ function createWindow(): void {
     if (isExternalUrl(url)) void shell.openExternal(url)
   })
 
-  const devUrl = process.env['ELECTRON_RENDERER_URL']
-  if (!app.isPackaged && devUrl) void win.loadURL(devUrl)
-  else void win.loadFile(join(__dirname, '../renderer/index.html'))
+  if (devUrl) void win.loadURL(devUrl)
+  else void win.loadFile(indexFile)
 }
 
 app.whenReady().then(() => {
+  setAppPath(app.getAppPath())
+  session.defaultSession.setPermissionRequestHandler((_wc, permission, callback, details) => {
+    const types = 'mediaTypes' in details ? (details.mediaTypes ?? []) : []
+    callback(allowPermission(permission, details.requestingUrl, types, appPage))
+  })
+  session.defaultSession.setPermissionCheckHandler((_wc, permission, origin, details) =>
+    allowPermission(permission, details.requestingUrl ?? origin, [details.mediaType ?? 'unknown'], appPage)
+  )
   registerIpc(() => win)
   createWindow()
 })
