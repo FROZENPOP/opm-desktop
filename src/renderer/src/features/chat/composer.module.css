@@ -110,13 +110,21 @@
   margin-top: var(--space-2);
 }
 
+.tools {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
+}
+
 .controls {
   flex: 1 1 auto;
   min-width: 0;
   overflow-wrap: anywhere;
 }
 
-.bar > :not(.controls) {
+.bar > :not(.tools) {
   margin-left: auto;
 }
 

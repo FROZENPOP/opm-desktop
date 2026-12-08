@@ -1,4 +1,5 @@
 import { useEffect, useState, type ReactNode } from 'react'
+import { flushSync } from 'react-dom'
 import { ArrowUp, Square, X } from 'lucide-react'
 import { usePiStore, type SessionState } from '../../store'
 import { Stats } from './stats'
@@ -6,16 +7,39 @@ import styles from './composer.module.css'
 
 const appendLines = (draft: string, texts: string[]): string => [draft, ...texts].filter(Boolean).join('\n')
 
-const isBusy =(s: SessionState | undefined): boolean =>
+const isBusy = (s: SessionState | undefined): boolean =>
   s !== undefined && (s.status === 'running' || s.status === 'compacting' || s.status === 'retrying')
 
 /**
  * Idle: Enter sends, Shift+Enter is a newline. Running: Enter steers, Alt+Enter queues a follow-up,
  * Esc (anywhere) or the Stop button aborts.
  */
-export function Composer({ session, controls }: { session?: SessionState; controls: ReactNode }): React.JSX.Element {
+export function Composer({
+  session,
+  controls,
+  voice
+}: {
+  session?: SessionState
+  controls: ReactNode
+  voice?: (insert: (text: string) => void) => ReactNode
+}): React.JSX.Element {
   const { prompt, steer, followUp, abort, removeQueued } = usePiStore.getState()
   const [draft, setDraft] = useState('')
+  const [input, setInput] = useState<HTMLTextAreaElement | null>(null)
+
+  /** Put text at the caret, with a space on either side where it would touch other text, and focus the box. */
+  const insert = (text: string): void => {
+    if (!input || !text) return
+    const { value, selectionStart: start, selectionEnd: end } = input
+    const before = value.slice(0, start)
+    const after = value.slice(end)
+    const head = before && !/\s$/.test(before) ? ' ' : ''
+    const tail = after && !/^\s/.test(after) ? ' ' : ''
+    const caret = start + head.length + text.length + tail.length
+    flushSync(() => setDraft(before + head + text + tail + after))
+    input.focus()
+    input.setSelectionRange(caret, caret)
+  }
   const busy = isBusy(session)
   const disabled = !session || session.status === 'exited'
   const key = session?.key
@@ -71,6 +95,7 @@ export function Composer({ session, controls }: { session?: SessionState; contro
         )}
         <div className={styles.box}>
           <textarea
+            ref={setInput}
             aria-label="Message"
             className={styles.input}
             rows={1}
@@ -92,7 +117,10 @@ export function Composer({ session, controls }: { session?: SessionState; contro
             }}
           />
           <div className={styles.bar}>
-            <div className={styles.controls}>{controls}</div>
+            <div className={styles.tools}>
+              {voice?.(insert)}
+              <div className={styles.controls}>{controls}</div>
+            </div>
             {session && <Stats session={session} />}
             {busy ? (
               <button type="button" className={styles.send} aria-label="Stop" onClick={() => key && stop(key)}>
