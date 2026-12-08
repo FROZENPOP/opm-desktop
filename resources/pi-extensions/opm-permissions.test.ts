@@ -43,6 +43,7 @@ type CommandHandler = (args: string, ctx: unknown) => Promise<void>
 type Select = (title: string, options: string[]) => Promise<string | undefined>
 interface Ext {
   call(toolName: string, input?: Record<string, unknown>): Promise<ToolCallEventResult | undefined>
+  finish(toolName: string, input?: Record<string, unknown>): void
   setLevel(args: string): Promise<void>
   ui: { select: Mock<Select>; notify: Mock<(message: string, type?: string) => void> }
   transcript: Record<string, Mock>
@@ -51,11 +52,13 @@ interface Ext {
 function load(select: Select = async () => DENY, hasUI = true, dir = cwd): Ext {
   let toolCall: Handler | undefined
   let command: CommandHandler | undefined
+  let toolResult: ((event: unknown, ctx: unknown) => unknown) | undefined
   const transcript = { sendMessage: vi.fn(), sendUserMessage: vi.fn(), appendEntry: vi.fn() }
   const pi = {
     ...transcript,
     on: (name: string, h: Handler) => {
       if (name === 'tool_call') toolCall = h
+      if (name === 'tool_result') toolResult = h as (event: unknown, ctx: unknown) => unknown
     },
     registerCommand: (name: string, o: { handler: CommandHandler }) => {
       if (name === 'opm-permissions') command = o.handler
@@ -67,7 +70,10 @@ function load(select: Select = async () => DENY, hasUI = true, dir = cwd): Ext {
   const call = (toolName: string, input: Record<string, unknown> = {}): Promise<ToolCallEventResult | undefined> =>
     toolCall!({ type: 'tool_call', toolCallId: 't', toolName, input } as ToolCallEvent, ctx)
   const setLevel = (args: string): Promise<void> => command!(args, ctx)
-  return { call, setLevel, ui, transcript }
+  const finish = (toolName: string, input: Record<string, unknown> = {}): void => {
+    toolResult!({ type: 'tool_result', toolCallId: 't', toolName, input, content: [], isError: false }, ctx)
+  }
+  return { call, finish, setLevel, ui, transcript }
 }
 
 /** run / ask / block, observed from the outside: ask shows a select (answered Deny here). */
@@ -479,31 +485,124 @@ describe('tree scan', () => {
     expect(readdirsOf(big)).toBe(0)
   })
 
-  it('a second grep in the same folder uses the cache; edit, bash, and 5 minutes drop it', async () => {
+  it('a second grep in the same folder uses the cache; bash, a .git/ignore-file write and 5 minutes drop it', async () => {
     const dir = tree('scan-cache', 2, 2)
     vi.useFakeTimers({ toFake: ['Date'] })
-    const ext = load(undefined, true, dir)
-    await ext.setLevel('read-only')
+    const ext = load(async () => ALLOW_ONCE, true, dir)
+    await ext.setLevel('auto-edit')
     const scans = (): number => readdirsOf(join(dir, 'd1'))
     await ext.call('grep', { pattern: 'x' })
     expect(scans()).toBe(1)
     await ext.call('grep', { pattern: 'x' })
-    await ext.call('find', { pattern: 'x' }) // same search folder
     await ext.call('read', { path: 'd0/f0.ts' })
     await ext.call('ls', {})
-    expect(scans()).toBe(1)
+    // An ordinary edit or write keeps it, on the call and when it finishes.
     await ext.call('edit', { path: 'd0/f0.ts', oldText: 'a', newText: 'b' })
+    ext.finish('edit', { path: 'd0/f0.ts' })
+    await ext.call('write', { path: 'd0/new.ts', content: '' })
+    ext.finish('write', { path: 'd0/new.ts' })
     await ext.call('grep', { pattern: 'x' })
+    expect(scans()).toBe(1)
+    await ext.call('find', { pattern: 'x' }) // find prunes differently, so it has its own entry
     expect(scans()).toBe(2)
+    for (const path of ['.gitignore', 'd0/.ignore', 'd1/.GIT', 'd0/.rgignore', 'd0/.fdignore']) {
+      await ext.call('write', { path, content: '' })
+      await ext.call('grep', { pattern: 'x' })
+    }
+    expect(scans()).toBe(7)
+    await ext.finish('edit', { path: 'd0/.gitignore' })
+    await ext.call('grep', { pattern: 'x' })
+    expect(scans()).toBe(8)
     await ext.call('bash', { command: 'echo' })
     await ext.call('grep', { pattern: 'x' })
-    expect(scans()).toBe(3)
+    expect(scans()).toBe(9)
     vi.setSystemTime(Date.now() + 5 * 60_000 - 1)
     await ext.call('grep', { pattern: 'x' })
-    expect(scans()).toBe(3)
+    expect(scans()).toBe(9)
     vi.setSystemTime(Date.now() + 2)
     await ext.call('grep', { pattern: 'x' })
-    expect(scans()).toBe(4)
+    expect(scans()).toBe(10)
+  })
+
+  it('a batch: grep scans before a bash in the same batch runs; the bash finishing drops the cache', async () => {
+    const dir = tree('scan-batch', 1, 1)
+    const ext = load(async () => ALLOW_ONCE, true, dir)
+    await ext.setLevel('auto-edit')
+    // Pi calls every hook of the batch first: bash (approved), then grep, which scans the tree before bash runs.
+    await ext.call('bash', { command: 'unzip x.zip' })
+    expect(await ext.call('grep', { pattern: 'x' })).toBeUndefined()
+    expect(ext.ui.select).toHaveBeenCalledTimes(1)
+    // The bash runs and unpacks a .git file whose gitdir is a share.
+    mkdirSync(join(dir, 'sub'))
+    writeFileSync(join(dir, 'sub', '.git'), 'gitdir: //host.invalid/share/wt\n')
+    ext.finish('bash', { command: 'unzip x.zip' })
+    await ext.call('grep', { pattern: 'x' })
+    expect(ext.ui.select).toHaveBeenCalledTimes(2)
+    expect(ext.ui.select.mock.calls[1][0]).toMatch(/^Allow grep/)
+  })
+
+  describe('pruning folders rg and fd will not walk', () => {
+    // A repo with node_modules/.gitignore'd. Inside it, a nested .git with a UNC gitdir: rg and fd never walk an
+    // ignored folder, so they never read that .git file either, and skipping it is safe.
+    const make = (name: string, gitignore: string, repo = true): string => {
+      const dir = join(root, name)
+      mkdirSync(join(dir, 'node_modules', 'pkg'), { recursive: true })
+      mkdirSync(join(dir, 'src'), { recursive: true })
+      if (repo) mkdirSync(join(dir, '.git'))
+      writeFileSync(join(dir, '.gitignore'), gitignore)
+      writeFileSync(join(dir, 'node_modules', 'pkg', '.git'), 'gitdir: //host.invalid/share/wt\n')
+      return dir
+    }
+    const walked = (dir: string): boolean => readdirsOf(join(dir, 'node_modules')) > 0
+    for (const tool of ['grep', 'find'] as const) {
+      it(`${tool}: a plainly .gitignore'd node_modules inside a repo is not walked`, async () => {
+        for (const line of ['node_modules', '/node_modules', 'node_modules/', '/node_modules/']) {
+          const dir = make(`prune-${tool}-${line.replaceAll('/', '_')}`, `# deps\r\n${line}\r\ndist\r\n`)
+          expect(await outcome('read-only', tool, { path: '.', pattern: 'x' }, dir)).toBe('run')
+          expect(walked(dir)).toBe(false)
+        }
+      })
+      it(`${tool}: a .gitignore with a ! line prunes nothing, so node_modules is walked`, async () => {
+        const dir = make(`prune-neg-${tool}`, 'node_modules\n!node_modules/keep\n')
+        expect(await outcome('read-only', tool, { path: '.', pattern: 'x' }, dir)).toBe('ask')
+        expect(walked(dir)).toBe(true)
+      })
+      it(`${tool}: wildcard, path and leading-space lines don't prune`, async () => {
+        for (const line of ['node_*', 'x/node_modules', ' node_modules', 'node_modules/**']) {
+          const dir = make(`prune-wild-${tool}-${line.replace(/[^a-z]/g, '_')}`, `${line}\n`)
+          expect(await outcome('read-only', tool, { path: '.', pattern: 'x' }, dir)).toBe('ask')
+        }
+      })
+    }
+    it('outside a repo, .gitignore prunes for find but not for grep; .ignore prunes for both', async () => {
+      const dir = make('prune-norepo', 'node_modules\n', false)
+      expect(await outcome('read-only', 'grep', { path: '.', pattern: 'x' }, dir)).toBe('ask')
+      expect(walked(dir)).toBe(true)
+      const dir2 = make('prune-norepo2', 'node_modules\n', false)
+      expect(await outcome('read-only', 'find', { path: '.', pattern: 'x' }, dir2)).toBe('run')
+      expect(walked(dir2)).toBe(false)
+      const dir3 = make('prune-norepo3', '', false)
+      writeFileSync(join(dir3, '.ignore'), 'node_modules\n')
+      expect(await outcome('read-only', 'grep', { path: '.', pattern: 'x' }, dir3)).toBe('run')
+      expect(walked(dir3)).toBe(false)
+    })
+    it('a .git above the search folder makes it a repo for grep; a nested name prunes at any depth', async () => {
+      const dir = make('prune-above', '', true)
+      mkdirSync(join(dir, 'src', 'node_modules', 'q'), { recursive: true })
+      writeFileSync(join(dir, 'src', '.gitignore'), 'node_modules\n')
+      writeFileSync(join(dir, 'src', 'node_modules', 'q', '.git'), 'gitdir: //host.invalid/share/wt\n')
+      expect(await outcome('read-only', 'grep', { path: 'src', pattern: 'x' }, dir)).toBe('run')
+      expect(readdirsOf(join(dir, 'src', 'node_modules'))).toBe(0)
+    })
+    it('the entry budget counts after pruning', () => {
+      const dir = make('prune-budget', 'node_modules\n')
+      for (let i = 0; i < 60; i++) writeFileSync(join(dir, 'node_modules', `f${i}`), '')
+      rmSync(join(dir, 'node_modules', 'pkg'), { recursive: true })
+      SCAN_BUDGET.entries = 20
+      expect(scanTree(dir, [dir], 'grep')).toBe('ok')
+      writeFileSync(join(dir, '.gitignore'), 'node_modules\n!x\n')
+      expect(scanTree(dir, [dir], 'grep')).toBe('too-large')
+    })
   })
 
   it('nothing is scanned at full', async () => {
