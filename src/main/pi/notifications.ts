@@ -31,6 +31,8 @@ export interface Notifier {
   event(key: SessionKey, e: PiEvent): void
   exited(key: SessionKey): void
   remove(key: SessionKey): void
+  /** Every session closed at once (quit, renderer reset): close every notification and forget them. */
+  clear(): void
 }
 
 const DIALOGS = new Set(['select', 'confirm', 'input', 'editor'])
@@ -87,6 +89,10 @@ export function createNotifier(host: NotifierHost): Notifier {
     remove(key: SessionKey): void {
       sessions.get(key)?.shown?.close()
       sessions.delete(key)
+    },
+    clear(): void {
+      for (const s of sessions.values()) s.shown?.close()
+      sessions.clear()
     }
   }
 }

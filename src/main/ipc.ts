@@ -14,7 +14,7 @@ import {
   type SessionKey
 } from '../shared/ipc'
 import { startPi, type PiProcess } from './pi/pi-process'
-import { createNotifier, type ShowNotification } from './pi/notifications'
+import { createNotifier, type Notifier, type ShowNotification } from './pi/notifications'
 import { isHeadless } from './web-preferences'
 import { deleteSession, listSessions, renameSession } from './sessions'
 import { readFile } from './files'
@@ -27,6 +27,8 @@ interface Open {
 }
 
 const open = new Map<SessionKey, Open>()
+// Set by registerIpc; closeAll clears it.
+let activeNotifier: Notifier | undefined
 // Children spawned whose `open` hasn't resolved yet; tracked so quitting shuts them down too.
 const starting = new Set<PiProcess>()
 
@@ -112,6 +114,7 @@ export function registerIpc(
       win.webContents.send(Channels.focusSession, key)
     }
   })
+  activeNotifier = notifier
 
   ipcMain.handle(Channels.open, async (_e, opts: OpenOptions) => {
     if (isQuitting()) throw new Error('OPM Desktop is quitting.')
@@ -149,9 +152,11 @@ export function registerIpc(
     }
     open.set(key, { pi, cwd: opts.cwd })
     // The name for notifications; later renames arrive as session_info_changed.
-    void pi.send<{ sessionName?: string }>({ type: 'get_state' }).then((r) => {
-      if (r.ok) notifier.setName(key, r.data?.sessionName)
-    })
+    // A Pi that dies before answering rejects this; its exit is reported through onExit.
+    void pi.send<{ sessionName?: string }>({ type: 'get_state' }).then(
+      (r) => r.ok && notifier.setName(key, r.data?.sessionName),
+      () => {}
+    )
     setImmediate(() => {
       const held = early ?? []
       early = undefined
@@ -232,6 +237,7 @@ export function registerIpc(
 export async function closeAll(): Promise<void> {
   const all = [...[...open.values()].map((s) => s.pi), ...starting]
   open.clear()
+  activeNotifier?.clear() // the renderer that could focus these sessions is gone (quit or reset)
   starting.clear()
   await Promise.all(all.map((pi) => pi.close()))
 }

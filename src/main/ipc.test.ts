@@ -52,7 +52,7 @@ const startWith = (fn: (pi: ReturnType<typeof fakePi>) => Promise<void> | void):
     return pi
   }) as Start)
 
-const { registerIpc, isExtensionUiResponse, isNetworkPath, refuseNetworkFolder, closeAllWhenRendererResets } = await import('./ipc')
+const { registerIpc, isExtensionUiResponse, isNetworkPath, refuseNetworkFolder, closeAll, closeAllWhenRendererResets } = await import('./ipc')
 const win = {
   isDestroyed: () => false,
   isFocused: () => h.focused,
@@ -361,6 +361,37 @@ describe('done notifications', () => {
   it("main sets the app user model ID Windows needs to show an unpackaged app's notifications", async () => {
     await import('./index')
     expect(h.setAppUserModelId).toHaveBeenCalledWith('OPM Desktop')
+  })
+
+  it('a Pi that dies before answering the name lookup leaves no unhandled rejection', async () => {
+    const unhandled = vi.fn()
+    process.on('unhandledRejection', unhandled)
+    try {
+      let live: ReturnType<typeof fakePi> | undefined
+      startWith((pi) => {
+        live = pi
+        pi.send.mockRejectedValue(new Error('Pi exited (code 1).'))
+      })
+      await call(Channels.open, { cwd: process.cwd() })
+      await vi.waitFor(() => expect(live!.send).toHaveBeenCalledWith({ type: 'get_state' }))
+      await new Promise((r) => setTimeout(r, 20))
+      expect(unhandled).not.toHaveBeenCalled()
+    } finally {
+      process.off('unhandledRejection', unhandled)
+    }
+  })
+
+  it('closeAll (quit or renderer reset) closes every notification and forgets the sessions', async () => {
+    h.focused = false
+    const a = await openOne('A')
+    const b = await openOne('B')
+    a.pi.emit('event', { type: 'agent_settled' })
+    b.pi.emit('event', gateSelect('ls'))
+    await closeAll()
+    expect(h.shown.map((n) => n.close.mock.calls.length)).toEqual([1, 1])
+    a.pi.emit('event', { type: 'agent_settled' }) // a late event from a closing Pi
+    a.pi.emit('exit', { code: 0, stderrTail: '' })
+    expect(h.shown).toHaveLength(2)
   })
 
   it('never carries prompt, output or command text', async () => {
