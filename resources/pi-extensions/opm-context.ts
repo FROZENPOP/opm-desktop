@@ -2,14 +2,23 @@
 // Contract in ARCHITECTURE.md ("Bundled Pi extensions"). Runs inside Pi's process; Node built-ins only.
 import type { ExtensionAPI, ToolResultEvent, ToolResultEventResult } from '@earendil-works/pi-coding-agent'
 
-/** Most characters of text a read, grep, find, ls or bash result may put in the context. */
+/** Most characters of text a read, grep, find, ls, bash or powershell result may put in the context. */
 export const OUTPUT_CAP = 8_000
+
+/** After a run, compact once context use is above this share of the model's context window. */
+export const COMPACT_AT = 0.7
 
 /** How to narrow a search or listing that was cut. */
 const NARROW: Record<string, string> = {
   grep: 'search a smaller path, add a glob, or use a more specific pattern',
   find: 'search a smaller path or use a more specific pattern',
   ls: 'list a subfolder'
+}
+
+/** Shell tools keep the end of their output; this is how to see another part of it. */
+const PIPE: Record<string, string> = {
+  bash: 'head, tail or findstr',
+  powershell: 'Select-Object -First, Select-Object -Last or Select-String'
 }
 
 const count = (n: number): string => n.toLocaleString('en-US')
@@ -21,22 +30,22 @@ function fullOutputPath(details: unknown): string | undefined {
 
 /**
  * The text a tool result should carry instead of `text`, or undefined to leave it as it is.
- * read, grep, find and ls keep the start (cut at a line end when there is one), bash keeps the end;
+ * read, grep, find and ls keep the start (cut at a line end when there is one), bash and powershell keep the end;
  * each cut text gets one line saying how much was cut and how to see more.
  */
 export function capText(toolName: string, input: Record<string, unknown>, text: string, details: unknown): string | undefined {
   if (text.length <= OUTPUT_CAP) return undefined
   const cut = (kept: string): string => `[opm-context: cut ${count(text.length - kept.length)} of ${count(text.length)} characters.`
 
-  if (toolName === 'bash') {
+  if (Object.hasOwn(PIPE, toolName)) {
     const kept = text.slice(-OUTPUT_CAP)
     const file = fullOutputPath(details)
     const more = file
       ? `The full output is in ${file}; read it with read (offset and limit) or search it with grep.`
-      : 'To see the rest, run the command again piped through head, tail or findstr.'
+      : `To see the rest, run the command again piped through ${PIPE[toolName]}.`
     return `${cut(kept)} Showing the end. ${more}]\n${kept}`
   }
-  if (toolName !== 'read' && !(toolName in NARROW)) return undefined
+  if (toolName !== 'read' && !Object.hasOwn(NARROW, toolName)) return undefined
 
   const lineEnd = text.lastIndexOf('\n', OUTPUT_CAP)
   const kept = lineEnd > 0 ? text.slice(0, lineEnd) : text.slice(0, OUTPUT_CAP)
@@ -66,4 +75,31 @@ export function capResult(event: ToolResultEvent): ToolResultEventResult | undef
 
 export default function opmContext(pi: ExtensionAPI): void {
   pi.on('tool_result', (event) => capResult(event))
+
+  // Early compaction. ctx.compact() aborts a run in progress, so it waits for agent_settled.
+  // armed: a crossing above COMPACT_AT may compact; it re-arms once usage is seen at or below it.
+  let armed = true
+  let compacting = false
+  pi.on('agent_settled', (event, ctx) => {
+    if (event.aborted || compacting) return
+    const usage = ctx.getContextUsage()
+    // tokens is null right after a compaction, until the next reply.
+    if (!usage || usage.tokens === null || usage.contextWindow <= 0) return
+    if (usage.tokens <= usage.contextWindow * COMPACT_AT) {
+      armed = true
+      return
+    }
+    if (!armed || pi.getSettings().compaction?.enabled === false) return
+    armed = false
+    compacting = true
+    ctx.compact({
+      onComplete: () => {
+        compacting = false
+      },
+      onError: (error) => {
+        compacting = false
+        ctx.ui.notify(`Early compaction failed: ${error.message}`, 'error')
+      }
+    })
+  })
 }

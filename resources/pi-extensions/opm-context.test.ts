@@ -1,13 +1,13 @@
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi, type Mock } from 'vitest'
 import type { ExtensionAPI, ToolResultEvent, ToolResultEventResult } from '@earendil-works/pi-coding-agent'
-import opmContext, { OUTPUT_CAP } from './opm-context'
+import opmContext, { COMPACT_AT, OUTPUT_CAP } from './opm-context'
 
 type Handler = (event: unknown, ctx: unknown) => unknown
 
 /** Loads the extension into a fake ExtensionAPI and returns its handlers by event name. */
-function load(): Record<string, Handler> {
+function load(settings: () => unknown = () => ({})): Record<string, Handler> {
   const handlers: Record<string, Handler> = {}
-  const pi = { on: (name: string, h: Handler) => void (handlers[name] = h) }
+  const pi = { on: (name: string, h: Handler) => void (handlers[name] = h), getSettings: settings }
   opmContext(pi as unknown as ExtensionAPI)
   return handlers
 }
@@ -90,6 +90,15 @@ describe('tool output cap', () => {
     expect(out.split('\n')[1]).toBe('z'.repeat(OUTPUT_CAP))
   })
 
+  it('caps powershell like bash, with PowerShell pipes when there is no full-output file', async () => {
+    const text = 'p'.repeat(5_000) + 'q'.repeat(OUTPUT_CAP)
+    const out = textOf(await toolResult('powershell', text))
+    expect(out.split('\n')[1]).toBe('q'.repeat(OUTPUT_CAP))
+    expect(out.split('\n')[0]).toMatch(/piped through Select-Object -First, Select-Object -Last or Select-String\.\]$/)
+    const saved = textOf(await toolResult('powershell', text, { details: { fullOutputPath: 'C:\\Temp\\ps.log' } }))
+    expect(saved.split('\n')[0]).toMatch(/The full output is in C:\\Temp\\ps\.log;/)
+  })
+
   it('keeps the start of grep, find and ls output with a hint to narrow it', async () => {
     const text = Array.from({ length: 2000 }, (_, i) => `src/file-${i}.ts:1: match`).join('\n')
     const hints: Record<string, RegExp> = {
@@ -127,8 +136,114 @@ describe('tool output cap', () => {
     ]
     expect(await toolResult('read', big, { content: image })).toBeUndefined()
     expect(await toolResult('bash', big, { isError: true })).toBeUndefined()
-    for (const tool of ['web_fetch', 'web_search', 'subagent', 'edit', 'write', 'todo']) {
+    for (const tool of ['web_fetch', 'web_search', 'subagent', 'edit', 'write', 'todo', 'constructor', 'toString']) {
       expect(await toolResult(tool, big)).toBeUndefined()
     }
+  })
+})
+
+describe('early compaction', () => {
+  interface Compact {
+    customInstructions?: string
+    onComplete?: (result: unknown) => void
+    onError?: (error: Error) => void
+  }
+
+  interface Session {
+    settle(share: number | null, aborted?: boolean): Promise<void>
+    finish(error?: Error): void
+    compact: Mock<(options?: Compact) => void>
+    notify: Mock<(message: string, type?: string) => void>
+  }
+
+  /** A loaded extension and a fake ctx whose context use the test sets, as a share of a 32k window. */
+  function session(settings: () => unknown = () => ({})): Session {
+    const handlers = load(settings)
+    let tokens: number | null = 0
+    const compact = vi.fn<(options?: Compact) => void>()
+    const notify = vi.fn<(message: string, type?: string) => void>()
+    const ctx = {
+      getContextUsage: () => ({ tokens, contextWindow: 32_000, percent: tokens === null ? null : (tokens / 32_000) * 100 }),
+      compact,
+      ui: { notify }
+    }
+    /** A run settles with context use at `share` of the window (null: unknown). */
+    const settle = async (share: number | null, aborted = false): Promise<void> => {
+      tokens = share === null ? null : Math.round(share * 32_000)
+      await handlers.agent_settled({ type: 'agent_settled', aborted }, ctx)
+    }
+    /** Ends the latest compaction. */
+    const finish = (error?: Error): void => {
+      const options = compact.mock.lastCall![0]
+      if (error) options?.onError?.(error)
+      else options?.onComplete?.({})
+    }
+    return { settle, finish, compact, notify }
+  }
+
+  it("compacts once when usage crosses 70%, with Pi's own format", async () => {
+    const s = session()
+    await s.settle(0.5)
+    await s.settle(COMPACT_AT)
+    expect(s.compact).not.toHaveBeenCalled()
+    await s.settle(0.71)
+    expect(s.compact).toHaveBeenCalledTimes(1)
+    expect(s.compact.mock.lastCall![0]?.customInstructions).toBeUndefined()
+  })
+
+  it('does not compact again while usage stays above, and does after it drops below and crosses again', async () => {
+    const s = session()
+    await s.settle(0.8)
+    s.finish()
+    await s.settle(null) // right after a compaction Pi doesn't know the usage yet
+    await s.settle(0.75)
+    await s.settle(0.9)
+    expect(s.compact).toHaveBeenCalledTimes(1)
+    await s.settle(0.3)
+    await s.settle(0.72)
+    expect(s.compact).toHaveBeenCalledTimes(2)
+  })
+
+  it('does not trigger while its compaction runs', async () => {
+    const s = session()
+    await s.settle(0.8)
+    await s.settle(0.2) // would re-arm, but a compaction is still running
+    await s.settle(0.8)
+    expect(s.compact).toHaveBeenCalledTimes(1)
+    s.finish()
+    await s.settle(0.2)
+    await s.settle(0.8)
+    expect(s.compact).toHaveBeenCalledTimes(2)
+  })
+
+  it('does nothing when auto-compaction is off, and picks up the switch live', async () => {
+    let enabled = false
+    const s = session(() => ({ compaction: { enabled } }))
+    await s.settle(0.9)
+    expect(s.compact).not.toHaveBeenCalled()
+    enabled = true
+    await s.settle(0.9)
+    expect(s.compact).toHaveBeenCalledTimes(1)
+  })
+
+  it('skips a run that was aborted', async () => {
+    const s = session()
+    await s.settle(0.9, true)
+    expect(s.compact).not.toHaveBeenCalled()
+    await s.settle(0.9)
+    expect(s.compact).toHaveBeenCalledTimes(1)
+  })
+
+  it('notifies a compaction error', async () => {
+    const s = session()
+    await s.settle(0.9)
+    s.finish(new Error('Nothing to compact (session too small)'))
+    expect(s.notify).toHaveBeenCalledWith('Early compaction failed: Nothing to compact (session too small)', 'error')
+    // A failure ends the running compaction; it waits for a new crossing like a success.
+    await s.settle(0.9)
+    expect(s.compact).toHaveBeenCalledTimes(1)
+    await s.settle(0.1)
+    await s.settle(0.9)
+    expect(s.compact).toHaveBeenCalledTimes(2)
   })
 })
