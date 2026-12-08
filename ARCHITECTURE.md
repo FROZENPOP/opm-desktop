@@ -68,7 +68,7 @@ interface PiApi {
   onEvent(cb: (key: SessionKey, event: PiEvent) => void): () => void;      // returns unsubscribe
   onExit(cb: (key: SessionKey, info: { code: number | null; stderrTail: string }) => void): () => void;
   // session index
-  listSessions(): Promise<SessionSummary[]>;
+  listSessions(): Promise<SessionList>;       // sessions that loaded, plus how many files or folders hit an I/O error
   renameSession(file: string, name: string): Promise<void>;
   deleteSession(file: string): Promise<void>;  // moves to Recycle Bin (shell.trashItem)
   // host
@@ -78,6 +78,8 @@ interface PiApi {
 
 type RpcResult<T> = { ok: true; data: T } | { ok: false; error: string };
 type PiEvent = { type: string; [k: string]: unknown };   // narrowed with the package's JsonAgentSessionEvent type
+
+interface SessionList { sessions: SessionSummary[]; unreadable: number }   // malformed or empty files are skipped quietly and not counted
 
 interface SessionSummary {
   file: string;            // absolute path of the .jsonl
