@@ -8,5 +8,6 @@ type VoiceApi = {
 // ponytail: cast until skeleton-v2 adds these to PiApi; then call window.pi directly.
 const pi = (): VoiceApi => window.pi as unknown as VoiceApi
 
-export const voiceStatus = (): Promise<VoiceStatus> => pi().voiceStatus()
-export const transcribe = (wav: ArrayBuffer): Promise<{ text: string } | { error: string }> => pi().transcribe(wav)
+// async so a missing bridge method becomes a rejection the caller handles, never a synchronous throw.
+export const voiceStatus = async (): Promise<VoiceStatus> => pi().voiceStatus()
+export const transcribe = async (wav: ArrayBuffer): Promise<{ text: string } | { error: string }> => pi().transcribe(wav)

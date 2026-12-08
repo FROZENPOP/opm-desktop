@@ -57,6 +57,7 @@ export async function transcribe(wav: ArrayBuffer): Promise<{ text: string } | {
   } catch (e) {
     return { error: `Couldn't run whisper-cli: ${e instanceof Error ? e.message : String(e)}` }
   } finally {
-    await rm(dir, { recursive: true, force: true })
+    // A cleanup failure (EBUSY on Windows) must not turn a result into a rejection.
+    await rm(dir, { recursive: true, force: true }).catch(() => {})
   }
 }

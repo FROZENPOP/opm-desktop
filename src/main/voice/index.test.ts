@@ -20,6 +20,19 @@ vi.mock('node:child_process', async (importOriginal) => {
   }
 })
 
+const rmSpy = vi.hoisted(() => ({ fail: false }))
+vi.mock('node:fs/promises', async (importOriginal) => {
+  const real = await importOriginal<typeof import('node:fs/promises')>()
+  return {
+    ...real,
+    rm: (...args: Parameters<typeof real.rm>) => {
+      if (!rmSpy.fail) return real.rm(...args)
+      rmSpy.fail = false
+      return Promise.reject(Object.assign(new Error('EBUSY: resource busy or locked'), { code: 'EBUSY' }))
+    }
+  }
+})
+
 const { voiceStatus, transcribe } = await import('.')
 
 let dir: string
@@ -97,6 +110,12 @@ describe('transcribe', () => {
     const { result, args } = await run('hang')
     expect(result).toEqual({ error: expect.stringContaining('timed out') })
     expect(existsSync(args[args.indexOf('-f') + 1])).toBe(false)
+  })
+  it('still returns the result when deleting the temp folder fails', async () => {
+    rmSpy.fail = true
+    const { result } = await run('ok')
+    expect(result).toEqual({ text: 'Hello from the microphone.' })
+    expect(rmSpy.fail).toBe(false)
   })
   it('refuses oversized input without running anything', async () => {
     expect(await transcribe(new ArrayBuffer(10 * 1024 * 1024 + 1))).toEqual({ error: expect.stringContaining('too long') })
