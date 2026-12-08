@@ -42,7 +42,7 @@ describe('store actions', () => {
   beforeEach(() => {
     pi = fakeApi()
     vi.stubGlobal('window', { pi })
-    usePiStore.setState({ sessions: {}, activeKey: undefined, error: undefined })
+    usePiStore.setState({ sessions: {}, activeKey: undefined, error: undefined, opening: undefined })
   })
 
   it('opens a session, refreshes state and loads messages when resuming', async () => {
@@ -191,5 +191,21 @@ describe('store actions', () => {
       data: { echo: 'get_available_thinking_levels' }
     })
     expect((await usePiStore.getState().setThinkingLevel('k1', 'high')).ok).toBe(true)
+  })
+
+  it('refuses a second openSession while one is pending: exactly one open call', async () => {
+    let finish: (v: { key: string }) => void = () => {}
+    vi.mocked(pi.open).mockImplementationOnce(() => new Promise((r) => (finish = r)))
+    const first = usePiStore.getState().openSession({ cwd: 'C:/w' })
+    expect(await usePiStore.getState().openSession({ cwd: 'C:/other' })).toBeUndefined()
+    finish({ key: 'k1' })
+    expect(await first).toBe('k1')
+    expect(pi.open).toHaveBeenCalledTimes(1)
+  })
+
+  it('steer and followUp resolve false when Pi rejects them', async () => {
+    await usePiStore.getState().openSession({ cwd: 'C:/w' })
+    expect(await usePiStore.getState().steer('k1', 'x')).toBe(false)
+    expect(await usePiStore.getState().followUp('k1', 'x')).toBe(false)
   })
 })

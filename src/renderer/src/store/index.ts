@@ -33,8 +33,9 @@ export interface PiStore {
   setActive(key: SessionKey | undefined): void
   /** Resolves false when Pi rejected the prompt (the error is in the session). */
   prompt(key: SessionKey, text: string): Promise<boolean>
-  steer(key: SessionKey, text: string): Promise<void>
-  followUp(key: SessionKey, text: string): Promise<void>
+  /** Resolves false when Pi rejected it (the error is in the session). */
+  steer(key: SessionKey, text: string): Promise<boolean>
+  followUp(key: SessionKey, text: string): Promise<boolean>
   /** Stop: clear_queue, then abort (Pi keeps the queue on abort). Resolves to the cleared texts, steering first. */
   abort(key: SessionKey): Promise<string[]>
   /**
@@ -99,6 +100,7 @@ export const usePiStore = create<PiStore>()((set, get) => {
     sessions: {},
 
     async openSession(opts) {
+      if (get().opening) return undefined // one Pi starting at a time
       set({ opening: { cwd: opts.cwd } })
       try {
         const { key } = await api().open(opts)
@@ -143,10 +145,10 @@ export const usePiStore = create<PiStore>()((set, get) => {
       return (await send(key, { type: 'prompt', message: text })).ok
     },
     async steer(key, text) {
-      await send(key, { type: 'steer', message: text })
+      return (await send(key, { type: 'steer', message: text })).ok
     },
     async followUp(key, text) {
-      await send(key, { type: 'follow_up', message: text })
+      return (await send(key, { type: 'follow_up', message: text })).ok
     },
     async abort(key) {
       const r = await send<QueueData>(key, { type: 'clear_queue' })
@@ -228,6 +230,9 @@ export const usePiStore = create<PiStore>()((set, get) => {
     }
   }
 })
+
+// Playwright (navigator.webdriver) drives store actions the UI under test doesn't reach yet, e.g. resume.
+if (typeof navigator !== 'undefined' && navigator.webdriver) Object.assign(window, { __opmStore: usePiStore })
 
 /** Route main-process events into the store. Call once; returns an unsubscribe. */
 export function connectPi(pi: PiApi = window.pi): () => void {

@@ -263,6 +263,20 @@ async function run(prompt) {
   out({ type: 'agent_settled', aborted })
 }
 
+// Like Pi: the context is the parent chain from the file's last entry; take its messages and latest name.
+function loadSession(path) {
+  const entries = readFileSync(path, 'utf8')
+    .split('\n')
+    .filter((l) => l.trim())
+    .map((l) => JSON.parse(l))
+    .filter((e) => e.id)
+  const byId = new Map(entries.map((e) => [e.id, e]))
+  const chain = []
+  for (let e = entries.at(-1); e; e = byId.get(e.parentId)) chain.unshift(e)
+  state.messages = chain.filter((e) => e.type === 'message').map((e) => e.message)
+  state.sessionName = chain.filter((e) => e.type === 'session_info').at(-1)?.name
+}
+
 let current = Promise.resolve()
 
 const handlers = {
@@ -300,6 +314,7 @@ const handlers = {
     if (path.includes('missing')) return fail(cmd, `Session file not found: ${path}`)
     if (path.includes('cancel')) return respond(cmd, { cancelled: true })
     state.sessionFile = path
+    if (existsSync(path)) loadSession(path)
     respond(cmd, { cancelled: false })
   },
   get_state(cmd) {

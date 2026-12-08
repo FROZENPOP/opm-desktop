@@ -23,6 +23,15 @@ it('a highlighted block never drops back to plain text while it streams, and hig
   expect(highlight.mock.calls.length).toBeLessThanOrEqual(2) // 20 deltas within one throttle window
 })
 
+it('a failed highlight shows the current code as plain text, not the older highlight', async () => {
+  const { container, rerender } = render(<CodeBlock code="old" lang="ts" />)
+  await waitFor(() => expect(container.querySelector('pre.shiki')).toHaveTextContent('old'))
+  highlight.mockRejectedValueOnce(new Error('no grammar'))
+  rerender(<CodeBlock code="new" lang="ts" />)
+  await waitFor(() => expect(container.querySelector('pre.shiki')).toBeNull())
+  expect(container.querySelector('pre code')).toHaveTextContent('new')
+})
+
 it('shows a failed clipboard write', async () => {
   const user = userEvent.setup()
   vi.spyOn(navigator.clipboard, 'writeText').mockRejectedValueOnce(new Error('denied'))
