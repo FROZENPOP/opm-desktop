@@ -9,18 +9,18 @@ import { handleShellKey } from './shortcuts'
 import { FeatureBoundary } from './feature-boundary'
 import { RightPane } from './right-pane'
 import { rememberedTab, rememberTab, type PaneTab } from './pane-tabs'
-import { becameNarrow, initialSidebar, NARROW_QUERY, sidebarVisible, toggleSidebar } from './sidebar-layout'
+import { becameNarrow, CROWDED_QUERY, initialSidebar, NARROW_QUERY, sidebarVisible, toggleSidebar } from './sidebar-layout'
 import styles from './app.module.css'
 
-function useNarrow(): boolean {
-  const [narrow, setNarrow] = useState(() => window.matchMedia(NARROW_QUERY).matches)
+function useMedia(query: string): boolean {
+  const [matches, setMatches] = useState(() => window.matchMedia(query).matches)
   useEffect(() => {
-    const mq = window.matchMedia(NARROW_QUERY)
-    const onChange = (): void => setNarrow(mq.matches)
+    const mq = window.matchMedia(query)
+    const onChange = (): void => setMatches(mq.matches)
     mq.addEventListener('change', onChange)
     return () => mq.removeEventListener('change', onChange)
-  }, [])
-  return narrow
+  }, [query])
+  return matches
 }
 
 // Narrow windows with the right pane open: the conversation takes no space and can't be seen or focused, but stays
@@ -28,15 +28,9 @@ function useNarrow(): boolean {
 const HIDDEN_KEEP_MOUNTED: React.CSSProperties = { visibility: 'hidden', position: 'absolute', inset: 0 }
 
 export function App(): React.JSX.Element {
-  const narrow = useNarrow()
+  const narrow = useMedia(NARROW_QUERY)
+  const crowded = useMedia(CROWDED_QUERY)
   const [layout, setLayout] = useState(initialSidebar)
-  const [wasNarrow, setWasNarrow] = useState(narrow)
-  if (narrow !== wasNarrow) {
-    setWasNarrow(narrow)
-    if (narrow) setLayout(becameNarrow)
-  }
-  const sidebarOpen = sidebarVisible(layout, narrow)
-  const overlayOpen = narrow && sidebarOpen
   const activeKey = usePiStore((st) => st.activeKey)
   const diffTarget = usePiStore((st) => (st.activeKey ? st.sessions[st.activeKey]?.diffTarget : undefined))
   const toggleRef = useRef<HTMLButtonElement>(null)
@@ -70,6 +64,17 @@ export function App(): React.JSX.Element {
       setPane((p) => ({ ...p, open: false }))
     }
   }
+
+  // Compact: the sidebar is an overlay behind a top-bar toggle. On narrow windows always; on crowded ones while the
+  // right pane is open, so the conversation keeps at least 420 px beside the pane.
+  const compact = narrow || (crowded && pane.open)
+  const [wasCompact, setWasCompact] = useState(compact)
+  if (compact !== wasCompact) {
+    setWasCompact(compact)
+    if (compact) setLayout(becameNarrow)
+  }
+  const sidebarOpen = sidebarVisible(layout, compact)
+  const overlayOpen = compact && sidebarOpen
 
   // Closing the pane while focus is inside it (close button, Esc) puts focus on the pane toggle.
   const wasPaneOpen = useRef(false)
@@ -111,22 +116,22 @@ export function App(): React.JSX.Element {
     if (overlayOpen && !wasOverlayOpen.current) {
       const aside = asideRef.current
       ;(aside?.querySelector<HTMLElement>('button, [href], input, [tabindex]:not([tabindex="-1"])') ?? aside)?.focus()
-    } else if (!overlayOpen && wasOverlayOpen.current && narrow) {
+    } else if (!overlayOpen && wasOverlayOpen.current && compact) {
       toggleRef.current?.focus()
     }
     wasOverlayOpen.current = overlayOpen
-  }, [overlayOpen, narrow])
+  }, [overlayOpen, compact])
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent): void =>
       handleShellKey(
         e,
-        () => setLayout((l) => toggleSidebar(l, narrow)),
+        () => setLayout((l) => toggleSidebar(l, compact)),
         togglePane
       )
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
-  }, [narrow, togglePane])
+  }, [compact, togglePane])
 
   const paneToggle = (
     <button
@@ -147,10 +152,10 @@ export function App(): React.JSX.Element {
     <div
       className={styles.shell}
       data-sidebar={sidebarOpen ? 'open' : 'closed'}
-      data-layout={narrow ? 'narrow' : 'wide'}
+      data-layout={narrow ? 'narrow' : compact ? 'compact' : 'wide'}
       data-pane={pane.open ? 'open' : 'closed'}
     >
-      {narrow && (
+      {compact && (
         // One full-width bar for shell chrome; every column sits in the row below, so no feature renders under it.
         <div className={styles.topbar} data-testid="shell-topbar">
           <button
@@ -194,7 +199,7 @@ export function App(): React.JSX.Element {
           </FeatureBoundary>
         </main>
         <RightPane open={pane.open} tab={pane.tab} onTab={selectTab} onClose={closePane} />
-        {!narrow && (
+        {!compact && (
           // Wide windows: a slim rail on the right edge holds the pane toggle, so it never covers a feature.
           <div className={styles.rail}>{paneToggle}</div>
         )}

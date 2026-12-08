@@ -5,7 +5,7 @@
   overflow: hidden;
 }
 
-/* Narrow windows only: a full-width row for the sessions toggle, above every column. */
+/* Narrow and compact windows only: a full-width row for the sessions toggle, above every column. */
 .topbar {
   flex: 0 0 40px;
   display: flex;
@@ -39,19 +39,26 @@
   overflow-y: auto;
 }
 
-/* Narrow windows: the sidebar floats over the conversation instead of taking width from it. */
-.shell[data-layout='narrow'] .sidebar {
+/* Narrow and compact windows: the sidebar floats over the conversation instead of taking width from it. */
+.shell:not([data-layout='wide']) .sidebar {
   position: absolute;
   inset: 0 auto 0 0;
   z-index: 10;
   width: min(var(--sidebar-width), 85vw);
 }
 
+/* Basis 0: the centre takes what the sidebar and the pane leave, so the pane keeps its 420 px until the centre is
+   down to its minimum. */
 .center {
-  flex: 1 1 auto;
+  flex: 1 1 0;
   min-width: 0;
   display: flex;
   flex-direction: column;
+}
+
+/* Beside an open pane the conversation keeps room for its composer; the pane gives way first (right-pane.css). */
+.shell[data-pane='open']:not([data-layout='narrow']) .center {
+  min-width: 420px;
 }
 
 .spacer {

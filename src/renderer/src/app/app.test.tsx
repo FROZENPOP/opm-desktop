@@ -67,10 +67,16 @@ vi.mock('../features/permissions/pending', () => ({ usePendingApprovals: () => (
 let open: ReturnType<typeof vi.fn<PiApi['open']>>
 
 // A controllable matchMedia: `setNarrow(true)` fires 'change' like a window shrinking past the breakpoint.
+// Widths: narrow (<= 700) is also crowded (<= 1000).
 let narrow = false
+let crowded = false
 let mqListeners: (() => void)[] = []
 const setNarrow = (v: boolean): void => {
   narrow = v
+  act(() => mqListeners.forEach((l) => l()))
+}
+const setCrowded = (v: boolean): void => {
+  crowded = v
   act(() => mqListeners.forEach((l) => l()))
 }
 
@@ -82,11 +88,12 @@ beforeEach(() => {
   const send = vi.fn(async () => ({ ok: false as const, error: 'not in this test' }))
   vi.stubGlobal('pi', { open, send, onEvent: () => () => {}, onExit: () => () => {} })
   narrow = false
+  crowded = false
   boom.section = ''
   mqListeners = []
-  vi.stubGlobal('matchMedia', () => ({
+  vi.stubGlobal('matchMedia', (query: string) => ({
     get matches() {
-      return narrow
+      return query.includes('700px') ? narrow : narrow || crowded
     },
     addEventListener: (_: string, l: () => void) => mqListeners.push(l),
     removeEventListener: (_: string, l: () => void) => (mqListeners = mqListeners.filter((x) => x !== l))
@@ -416,6 +423,25 @@ describe('right pane', () => {
     act(() => void fireEvent.click(toggle()))
     expect(isOpen()).toBe(false)
     expect(main.style.visibility).toBe('')
+  })
+
+  it('crowded (<= 1000 px): opening the pane turns the sidebar into the overlay; closing brings it back', () => {
+    render(<App />)
+    setCrowded(true)
+    expect(screen.getByTestId('sidebar')).toBeTruthy() // pane closed: still three columns
+    expect(screen.queryByTestId('shell-topbar')).toBeNull()
+    act(() => void press('j'))
+    const shell = document.querySelector('[data-layout]')!
+    expect(shell.getAttribute('data-layout')).toBe('compact')
+    expect(screen.queryByTestId('sidebar')).toBeNull()
+    expect(screen.getByRole('main').style.visibility).toBe('') // side by side, not the narrow takeover
+    const bar = screen.getByTestId('shell-topbar')
+    expect(bar.contains(toggle())).toBe(true)
+    act(() => void fireEvent.click(screen.getByRole('button', { name: 'Show sessions' })))
+    expect(screen.getByTestId('sidebar')).toBeTruthy() // as an overlay
+    act(() => void press('j'))
+    expect(shell.getAttribute('data-layout')).toBe('wide')
+    expect(screen.getByTestId('sidebar')).toBeTruthy()
   })
 
   it('wide: the conversation stays visible beside the pane, and the toggle is in the right rail', () => {

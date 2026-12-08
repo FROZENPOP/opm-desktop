@@ -136,12 +136,12 @@ describe('command line', () => {
     setAppPath(process.cwd())
   })
 
-  it('is a constant: binary, --mode rpc and the two quoted bundled extensions, no caller input', () => {
+  it('is a constant: binary, --mode rpc and the three quoted bundled extensions, no caller input', () => {
     const app = resolve('Program Files/OPM & Co')
     setAppPath(app)
     const ext = (p: string): string => `--extension "${resolve(app, 'resources/pi-extensions', p)}"`
     vi.stubEnv('OPM_PI_BIN', 'node fake.mjs')
-    expect(piCommand()).toBe(`node fake.mjs --mode rpc ${ext('opm-permissions.ts')} ${ext('opm-subagents/index.ts')}`)
+    expect(piCommand()).toBe(`node fake.mjs --mode rpc ${ext('opm-permissions.ts')} ${ext('opm-subagents/index.ts')} ${ext('opm-web.ts')}`)
     vi.stubEnv('OPM_PI_BIN', '')
     vi.stubEnv('PATH', resolve('test/fake-bin'))
     expect(() => piCommand()).toThrow(/Could not find `pi`/)

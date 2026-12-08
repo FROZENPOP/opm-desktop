@@ -1,6 +1,6 @@
 // The v2 IPC handlers in src/main/ipc.ts, with Electron, Pi, voice and env mocked.
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { Channels, MAX_WAV_BYTES } from '../../shared/ipc'
+import { Channels, MAX_WAV_BYTES } from '../shared/ipc'
 
 const h = vi.hoisted(() => ({
   handlers: new Map<string, (...args: unknown[]) => unknown>(),
@@ -14,13 +14,13 @@ vi.mock('electron', () => ({
   dialog: {},
   ipcMain: { handle: (channel: string, fn: (...args: unknown[]) => unknown) => h.handlers.set(channel, fn) }
 }))
-vi.mock('../voice', () => ({ voiceStatus: async () => ({ ready: true }), transcribe: h.transcribe }))
-vi.mock('../env', () => ({ getEnvironment: h.getEnvironment }))
-vi.mock('./pi-process', () => ({
+vi.mock('./voice', () => ({ voiceStatus: async () => ({ ready: true }), transcribe: h.transcribe }))
+vi.mock('./env', () => ({ getEnvironment: h.getEnvironment }))
+vi.mock('./pi/pi-process', () => ({
   startPi: async () => ({ on: () => {}, exit: undefined, close: async () => {}, respondExtensionUi: h.respond })
 }))
 
-const { registerIpc, isExtensionUiResponse } = await import('../ipc')
+const { registerIpc, isExtensionUiResponse } = await import('./ipc')
 registerIpc(() => null)
 const call = (channel: string, ...args: unknown[]): unknown => h.handlers.get(channel)!({}, ...args)
 

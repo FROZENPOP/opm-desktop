@@ -157,7 +157,7 @@ export function setAppPath(path: string): void {
   appPath = path
 }
 
-const EXTENSIONS = ['opm-permissions.ts', join('opm-subagents', 'index.ts')]
+const EXTENSIONS = ['opm-permissions.ts', join('opm-subagents', 'index.ts'), 'opm-web.ts']
 
 /**
  * The whole Pi command line. Nothing from the renderer, the model or a session (prompts, session paths, model ids)
