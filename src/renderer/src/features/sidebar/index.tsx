@@ -13,14 +13,17 @@ export function Sidebar(): React.JSX.Element {
   const sessions = usePiStore((s) => s.sessions)
   const activeKey = usePiStore((s) => s.activeKey)
   const [list, setList] = useState<SessionSummary[] | undefined>()
+  const [unreadable, setUnreadable] = useState(0)
   const [error, setError] = useState<string>()
   const listRef = useRef<HTMLDivElement>(null)
 
   const refresh = useCallback(
     (): Promise<void> =>
-      window.pi.listSessions().then(
+      // ponytail: cast until the skeleton's SessionList type merges into src/shared/ipc.ts (contract a196320).
+      (window.pi.listSessions() as unknown as Promise<{ sessions: SessionSummary[]; unreadable: number }>).then(
         (l) => {
-          setList(l)
+          setList(l.sessions)
+          setUnreadable(l.unreadable)
           setError(undefined)
         },
         (e: unknown) => setError(errorMessage(e))
@@ -116,6 +119,11 @@ export function Sidebar(): React.JSX.Element {
       {error && (
         <p role="alert" className={styles.error}>
           {error}
+        </p>
+      )}
+      {unreadable > 0 && (
+        <p role="status" className={styles.error}>
+          {unreadable === 1 ? '1 session could not be read.' : `${unreadable} sessions could not be read.`}
         </p>
       )}
       <div ref={listRef} className={styles.list} onKeyDown={onListKey}>

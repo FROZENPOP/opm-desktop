@@ -94,7 +94,8 @@ async function pool<T, R>(items: T[], limit: number, fn: (item: T) => Promise<R>
   return out
 }
 
-export interface SessionScan {
+// ponytail: mirrors the contract's SessionList (a196320) until the skeleton's src/shared/ipc.ts change merges; then import it.
+export interface SessionList {
   sessions: SessionSummary[]
   /** Files or folders that exist but could not be read (I/O errors, not malformed content). */
   unreadable: number
@@ -104,7 +105,7 @@ export interface SessionScan {
  * Every session under `root` (one folder per cwd), newest first. A missing root is empty; a malformed or empty file
  * is skipped quietly; a file or folder that can't be read is counted in `unreadable` and never cached.
  */
-export async function scanSessions(root = sessionsRoot()): Promise<SessionScan> {
+export async function listSessions(root = sessionsRoot()): Promise<SessionList> {
   let dirs: string[]
   try {
     dirs = (await readdir(root, { withFileTypes: true })).filter((d) => d.isDirectory()).map((d) => join(root, d.name))
@@ -146,10 +147,6 @@ export async function scanSessions(root = sessionsRoot()): Promise<SessionScan> 
   })
   const sessions = out.filter((s): s is SessionSummary => s !== null).sort((a, b) => b.updatedAt - a.updatedAt)
   return { sessions, unreadable }
-}
-
-export async function listSessions(root = sessionsRoot()): Promise<SessionSummary[]> {
-  return (await scanSessions(root)).sessions
 }
 
 /** Resolve `file` and refuse anything that isn't a `.jsonl` inside `root` (traversal, other drives, links out). */

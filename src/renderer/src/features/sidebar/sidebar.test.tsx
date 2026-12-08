@@ -24,7 +24,7 @@ beforeEach(() => {
     send: vi.fn(),
     onEvent: vi.fn(),
     onExit: vi.fn(),
-    listSessions: vi.fn(async () => list),
+    listSessions: vi.fn(async () => ({ sessions: list, unreadable: 0 })),
     renameSession: vi.fn(async () => {}),
     deleteSession: vi.fn(async () => {}),
     pickFolder: vi.fn(),
@@ -84,8 +84,15 @@ describe('Sidebar', () => {
     expect(await screen.findByRole('alert')).toHaveTextContent('EACCES')
   })
 
+  it('shows how many sessions could not be read, next to the ones that loaded', async () => {
+    pi.listSessions.mockResolvedValue({ sessions: list, unreadable: 3 })
+    render(<Sidebar />)
+    expect(await screen.findByRole('status')).toHaveTextContent('3 sessions could not be read.')
+    expect(screen.getByText('Newest alpha')).toBeInTheDocument()
+  })
+
   it('shows the empty state', async () => {
-    pi.listSessions.mockResolvedValue([])
+    pi.listSessions.mockResolvedValue({ sessions: [], unreadable: 0 })
     render(<Sidebar />)
     expect(await screen.findByText('No sessions yet')).toBeInTheDocument()
   })

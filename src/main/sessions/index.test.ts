@@ -2,6 +2,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import type { SessionSummary } from '../../shared/ipc'
 
 const fsCalls = vi.hoisted(() => ({ unlink: 0, failRead: new Set<string>(), failDir: new Set<string>(), open: 0, maxOpen: 0 }))
 vi.mock('node:fs', async (orig) => {
@@ -37,7 +38,9 @@ vi.mock('node:fs/promises', async (orig) => {
   }
 })
 
-import { deleteSession, listSessions, renameSession, scanSessions, sessionsRoot } from '.'
+import { deleteSession, listSessions as scanSessions, renameSession, sessionsRoot } from '.'
+
+const listSessions = async (root: string): Promise<SessionSummary[]> => (await scanSessions(root)).sessions
 
 let root: string
 const header = (id: string, cwd: string): string =>
@@ -90,7 +93,7 @@ describe('listSessions', () => {
     const list = await listSessions(root)
     expect(list.map((s) => s.id)).toEqual(['ok'])
     expect(list[0].firstPrompt).toBe('fine')
-    expect(await listSessions(join(root, 'nope'))).toEqual([])
+    expect(await scanSessions(join(root, 'nope'))).toEqual({ sessions: [], unreadable: 0 })
   })
 
   it('stays fast with a few hundred sessions (cached on repeat)', async () => {
