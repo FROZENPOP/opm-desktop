@@ -27,6 +27,19 @@ export function outputText(result: unknown): string {
     .join('\n')
 }
 
+/**
+ * The head of a long text, so an expanded row never lays out megabytes (laying out a 5,000-line write took seconds
+ * per frame, and following the stream forced that layout on every delta): at most `maxLines` lines and `maxChars`
+ * characters. `hidden` counts the lines left out (a cut inside the last shown line counts it as hidden too).
+ */
+export function clip(text: string, maxLines = 100, maxChars = 10_000): { text: string; hidden: number } {
+  const total = text.split('\n').length
+  let head = text.split('\n', maxLines).join('\n')
+  if (head.length > maxChars) head = head.slice(0, maxChars)
+  if (head.length === text.length) return { text, hidden: 0 }
+  return { text: head, hidden: total - head.split('\n').length + (text[head.length] === '\n' ? 0 : 1) }
+}
+
 export function formatDuration(ms: number): string {
   return ms < 1000 ? `${Math.round(ms)} ms` : `${(ms / 1000).toFixed(1)} s`
 }

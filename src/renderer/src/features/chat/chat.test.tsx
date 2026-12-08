@@ -6,7 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { AssistantMessage, PiApi } from '../../../../shared/ipc'
 import { emptySession, usePiStore, type SessionState, type UiMessage } from '../../store'
 import { Conversation } from '.'
-import { argSummary, outputText } from './tool-info'
+import { argSummary, clip, outputText } from './tool-info'
 
 const usage = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } }
 const assistant = (content: AssistantMessage['content'], extra: Partial<AssistantMessage> = {}): AssistantMessage => ({
@@ -104,6 +104,30 @@ describe('transcript', () => {
     expect(within(row).getByRole('img', { name: 'Error' })).toBeInTheDocument()
     expect(row).toHaveTextContent('1.5 s')
     expect(screen.getByTestId('tool-output')).toHaveTextContent('boom')
+  })
+
+  it('an expanded row shows the head of a huge output, and Show all shows the rest', async () => {
+    const big = Array.from({ length: 5000 }, (_, i) => `line ${i + 1}`).join('\n')
+    const call = { type: 'toolCall' as const, id: 'w1', name: 'write', arguments: { path: 'big.txt', content: big } }
+    show({
+      messages: [assistant([call])],
+      tools: { w1: { toolCallId: 'w1', toolName: 'write', args: call.arguments, state: 'done', result: { content: [{ type: 'text', text: big }] } } }
+    })
+    await userEvent.click(screen.getByRole('button', { name: /write/ }))
+    const out = screen.getByTestId('tool-output')
+    expect(out).toHaveTextContent('line 100')
+    expect(out).not.toHaveTextContent('line 101')
+    const more = out.nextElementSibling as HTMLElement
+    expect(more).toHaveTextContent('Show all (4,900 more lines)')
+    await userEvent.click(more)
+    expect(out).toHaveTextContent('line 5000')
+  })
+
+  it('clip keeps at most N lines and M characters', () => {
+    expect(clip('a\nb\nc', 2)).toEqual({ text: 'a\nb', hidden: 1 })
+    expect(clip('a\nb', 2)).toEqual({ text: 'a\nb', hidden: 0 })
+    expect(clip('x'.repeat(50), 10, 20)).toEqual({ text: 'x'.repeat(20), hidden: 1 })
+    expect(clip('abc\nd', 10, 2)).toEqual({ text: 'ab', hidden: 2 })
   })
 
   it('3. summaries and output text for known and unknown tools', () => {

@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { memo, useMemo, useState } from 'react'
 import {
   Check,
   ChevronRight,
@@ -15,6 +15,7 @@ import {
   type LucideIcon
 } from 'lucide-react'
 import { usePiStore } from '../../store'
+import { ClippedPre } from './clipped-pre'
 import { argSummary, formatDuration, opensDiff, outputText } from './tool-info'
 import styles from './tool-row.module.css'
 
@@ -37,7 +38,8 @@ const STATUS: Record<ToolRowState, { Icon: LucideIcon; label: string }> = {
   stopped: { Icon: Square, label: 'Stopped' }
 }
 
-export function ToolRow({
+// memo: a finished row keeps its props, so streaming elsewhere doesn't re-render it.
+export const ToolRow = memo(function ToolRow({
   id,
   name,
   args,
@@ -57,7 +59,8 @@ export function ToolRow({
   const openDiff = usePiStore((s) => s.openDiff)
   const Icon = ICONS[name] ?? Wrench
   const { Icon: StatusIcon, label } = STATUS[state]
-  const text = outputText(output)
+  const text = useMemo(() => outputText(output), [output])
+  const argsText = useMemo(() => (open ? JSON.stringify(args, null, 2) : ''), [open, args])
 
   const click = (): void => {
     setOpen((o) => !o)
@@ -77,13 +80,11 @@ export function ToolRow({
       {open && (
         <div className={styles.body}>
           <div className={styles.caption}>Arguments</div>
-          <pre className={styles.pre}>{JSON.stringify(args, null, 2)}</pre>
+          <ClippedPre text={argsText} />
           <div className={styles.caption}>Output</div>
-          <pre className={styles.pre} data-testid="tool-output">
-            {text || (state === 'running' ? 'Waiting for output…' : 'No output.')}
-          </pre>
+          <ClippedPre text={text || (state === 'running' ? 'Waiting for output…' : 'No output.')} testId="tool-output" />
         </div>
       )}
     </div>
   )
-}
+})

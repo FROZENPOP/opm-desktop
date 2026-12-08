@@ -120,3 +120,12 @@
     animation: none;
   }
 }
+
+.more {
+  margin-top: var(--space-1);
+  border: 0;
+  padding: 0;
+  background: transparent;
+  color: var(--accent);
+  font-size: var(--text-ui);
+}

@@ -199,6 +199,7 @@ test('a resumed session shows its history, including an edit tool row', async ()
   const app = await launch({ PI_CODING_AGENT_SESSION_DIR: sessions })
   try {
     const win = await app.firstWindow()
+    await win.setViewportSize({ width: 1100, height: 800 }) // wide enough for the sidebar to be open
     const errors: string[] = []
     win.on('pageerror', (e) => errors.push(e.message))
     // Resume from the sidebar.
@@ -211,6 +212,24 @@ test('a resumed session shows its history, including an edit tool row', async ()
     await expect(edit).toContainText('README.md')
     await expect(edit.getByRole('img', { name: 'Done' })).toBeVisible()
     await expect(win.locator('main header')).toContainText('Greeting fix')
+
+    // Opening the diff pane must not scroll the shell sideways while it slides in. Sampled with setTimeout:
+    // requestAnimationFrame barely runs in a hidden (OPM_HEADLESS) window.
+    await expect(win.getByRole('complementary', { name: 'Changes' })).toHaveCount(0)
+    const samples = await win.evaluate(async () => {
+      const row = [...document.querySelectorAll('[role=log] button')].find((b) => /edit/.test(b.textContent ?? '')) as HTMLElement
+      row.click()
+      const out: number[][] = []
+      const t = performance.now()
+      while (performance.now() - t < 300) {
+        const shell = document.querySelector('aside[aria-label=Changes]')?.parentElement
+        if (shell) out.push([shell.scrollLeft, Math.round(shell.firstElementChild!.getBoundingClientRect().left)])
+        await new Promise((r) => setTimeout(r, 10))
+      }
+      return out
+    })
+    expect(samples.length).toBeGreaterThan(0)
+    expect(samples.filter(([scroll, left]) => scroll !== 0 || left !== 0)).toEqual([])
     expect(errors).toEqual([])
   } finally {
     await app.close()

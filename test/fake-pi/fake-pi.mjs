@@ -42,7 +42,26 @@ const MARKDOWN = [
   'See [the docs](https://example.com/docs). <script>alert(1)</script> <img src=x onerror="alert(2)">'
 ].join('\n')
 
+// A large write (5,000 long lines), for performance checks of an expanded tool row and the diff pane.
+const BIG = Array.from({ length: 5000 }, (_, i) => `line ${i + 1}: ${'lorem ipsum dolor sit amet '.repeat(4)}`).join('\n') + '\n'
+
 const SCENARIOS = {
+  bigwrite: [
+    {
+      text: 'Writing a large file.',
+      tools: [
+        {
+          name: 'write',
+          args: { path: 'big.txt', content: BIG },
+          effect: () => {
+            writeFileSync('big.txt', BIG)
+            return { output: ['Successfully wrote to big.txt'], details: undefined }
+          }
+        }
+      ]
+    },
+    { text: 'Done writing big.txt.' }
+  ],
   default: [
     {
       thinking: 'The user wants a short answer. I will check the folder first.',
