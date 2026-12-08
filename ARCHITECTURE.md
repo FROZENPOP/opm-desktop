@@ -191,7 +191,7 @@ All three live in `resources/pi-extensions`, are plain TypeScript that Pi loads 
 | `auto-edit` | run | ask | run | ask | ask |
 | `full` | run | run | run | run | run |
 
-A path with any segment named `.git` (any letter case, whether a folder or a gitdir file) counts as outside cwd even when it sits inside it, because git config and hooks there can run commands later (fsmonitor, hooks, filters). The app's own git calls also pass `-c core.fsmonitor=false`.
+A path with any segment named `.git` (any letter case, whether a folder or a gitdir file) counts as outside cwd even when it sits inside it, because git config and hooks there can run commands later (fsmonitor, hooks, filters). "Allow <tool> for this session" does not cover `.git` paths: below `full`, each one is asked (or blocked at `read-only`) every time. The app's own git calls also pass `-c core.fsmonitor=false`.
 
 "Ask" is `ctx.ui.select(title, ["Allow once", "Allow <tool> for this session", "Deny"])` with no timeout; "Allow <tool> for this session" lasts until the Pi process ends. Deny, cancel, or a blocked tool returns `{ block: true, reason }` with a reason the model can read ("The user denied this bash call."). The `subagent` tool counts as a read tool, because its helpers only get read-only tools. This is a gate on Pi's tool calls, not a sandbox: the UI says so where the level is picked. The level is one app-wide setting: the app remembers it in `localStorage`, sends it to every session right after it opens, and on a change sends it to every open session, so the picker always shows the level in force everywhere.
 
