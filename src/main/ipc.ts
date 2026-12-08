@@ -32,12 +32,13 @@ function isDir(p: unknown): p is string {
 }
 
 /**
- * `\\host\…`, `//host/…`, `\\?\UNC\…`, `\\wsl$\…`, `\\wsl.localhost\…`: any path starting with two slashes, except
- * the local device forms `\\?\C:\…` and `\\.\C:\…`.
+ * `\\host\…`, `//host/…`, `\\?\UNC\…`, `\\?\GLOBALROOT\…`, `\\wsl$\…`, `\\wsl.localhost\…`: any path starting with
+ * two slashes, except the local device forms on a drive letter or volume (`\\?\C:\…`, `\\.\Volume{…}\…`). Every other
+ * device form (UNC, GLOBALROOT, a device name) counts, so it is refused before anything touches it.
  */
 export function isNetworkPath(p: string): boolean {
   const device = /^[\\/]{2}[?.][\\/](.*)$/s.exec(p)
-  if (device) return /^UNC[\\/]/i.test(device[1])
+  if (device) return !/^([a-z]:([\\/]|$)|volume\{[0-9a-f-]+\}([\\/]|$))/i.test(device[1])
   return /^[\\/]{2}/.test(p)
 }
 
@@ -122,9 +123,10 @@ export function registerIpc(getWindow: () => BrowserWindow | null, isQuitting: (
       deliver(() => toRenderer(Channels.exit, key, info))
     })
     if (pi.exit) {
-      // Died between answering and now: report it like any other exit (the store holds exits for keys it hasn't seen yet).
+      // Died between answering and now: report it like any other exit, after the events it sent first.
       open.delete(key)
-      toRenderer(Channels.exit, key, pi.exit)
+      const info = pi.exit
+      deliver(() => toRenderer(Channels.exit, key, info))
     }
     return { key }
   })
@@ -197,14 +199,16 @@ export async function closeAll(): Promise<void> {
 }
 
 /**
- * A renderer that crashes, reloads or navigates loses every session it had open, so their Pis are closed first,
- * exactly as on quit. The first main-frame navigation is the initial load.
+ * A renderer that crashes, reloads or navigates loses every session it had open, so their Pis are closed, exactly as
+ * on quit. Only a navigation that committed counts (did-navigate: main frame, not same-document, reloads included);
+ * one that will-navigate blocked, such as a file dropped outside the composer, leaves the sessions running.
+ * The first committed navigation is the initial load.
  */
 export function closeAllWhenRendererResets(contents: WebContents): void {
   let loads = 0
   contents.on('render-process-gone', () => void closeAll())
-  contents.on('did-start-navigation', (details) => {
-    if (details.isMainFrame && !details.isSameDocument && loads++ > 0) void closeAll()
+  contents.on('did-navigate', () => {
+    if (loads++ > 0) void closeAll()
   })
 }
 

@@ -158,6 +158,34 @@ describe('open', () => {
     expect(isNetworkPath('\\\\?\\C:\\proj')).toBe(false)
     expect(isNetworkPath('\\\\.\\C:\\proj')).toBe(false)
     expect(isNetworkPath('\\\\?\\unc\\host\\share')).toBe(true)
+    expect(isNetworkPath('\\\\?\\Volume{0a1b2c3d-0000-0000-0000-100000000000}\\proj')).toBe(false)
+  })
+
+  it.each([
+    '\\\\?\\GLOBALROOT\\Device\\Mup\\host\\share',
+    '\\\\.\\GLOBALROOT\\Device\\Mup\\host\\share',
+    '\\\\?\\globalroot',
+    '//?/GLOBALROOT/Device/Mup/host/share',
+    '\\\\.\\pipe\\x',
+    '\\\\?\\Device\\Mup\\host\\share'
+  ])('refuses %s from its text alone, before any filesystem call', (cwd) => {
+    const realpath = vi.fn((p: string) => p)
+    expect(() => refuseNetworkFolder(cwd, realpath)).toThrow(`OPM Desktop can't run Pi in a network or WSL folder yet: ${cwd}`)
+    expect(realpath).not.toHaveBeenCalled()
+  })
+
+  it('an exit Pi reported before open resolved goes out after the events it sent first', async () => {
+    startWith((pi) => {
+      pi.emit('event', { type: 'extension_ui_request', id: 'n1', method: 'notify', message: 'bye' })
+      Object.assign(pi, { exit: { code: 1, stderrTail: 'boom' } })
+    })
+    const { key } = (await call(Channels.open, { cwd: process.cwd() })) as { key: string }
+    expect(h.send).not.toHaveBeenCalled()
+    await vi.waitFor(() => expect(h.send).toHaveBeenCalledTimes(2))
+    expect(h.send.mock.calls).toEqual([
+      [Channels.event, key, expect.objectContaining({ id: 'n1' })],
+      [Channels.exit, key, { code: 1, stderrTail: 'boom' }]
+    ])
   })
 
   it('refuses while the app is quitting', async () => {
@@ -169,7 +197,6 @@ describe('open', () => {
 
 describe('renderer resets', () => {
   const contents = (): EventEmitter => new EventEmitter()
-  const nav = (isMainFrame: boolean, isSameDocument = false): object => ({ isMainFrame, isSameDocument })
 
   async function openTwo(): Promise<ReturnType<typeof fakePi>[]> {
     const pis: ReturnType<typeof fakePi>[] = []
@@ -179,15 +206,15 @@ describe('renderer resets', () => {
     return pis
   }
 
-  it('a reload (a main-frame navigation after the first load) closes every Pi', async () => {
+  it('a committed main-frame navigation after the first load closes every Pi; a started one does not', async () => {
     const wc = contents()
     closeAllWhenRendererResets(wc as unknown as WebContents)
-    wc.emit('did-start-navigation', nav(true)) // the first load
+    wc.emit('did-navigate') // the first load
     const pis = await openTwo()
-    wc.emit('did-start-navigation', nav(false))
-    wc.emit('did-start-navigation', nav(true, true))
+    wc.emit('did-start-navigation', { isMainFrame: true, isSameDocument: false }) // then blocked by will-navigate
+    wc.emit('did-navigate-in-page')
     for (const pi of pis) expect(pi.close).not.toHaveBeenCalled()
-    wc.emit('did-start-navigation', nav(true))
+    wc.emit('did-navigate')
     for (const pi of pis) expect(pi.close).toHaveBeenCalledTimes(1)
   })
 

@@ -64,6 +64,26 @@ test('the app has no application menu', async () => {
   expect(await app.evaluate(({ Menu }) => Menu.getApplicationMenu() === null)).toBe(true)
 })
 
+// A blocked navigation (what a file dropped outside the composer does) must not count as a reset.
+test('a navigation that will-navigate blocks leaves every Pi running', async () => {
+  const { app, pid } = await openSession()
+  const win = await app.firstWindow()
+  const url = win.url()
+  await win.evaluate(() => {
+    location.href = 'file:///C:/Windows/win.ini'
+  })
+  await win.waitForTimeout(1500) // long enough for a close to have reached the fake Pi
+  expect(await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].webContents.getURL())).toBe(url)
+  expect(alive(pid)).toBe(true)
+  // Playwright's locators wait on the cancelled navigation, so read the page directly.
+  const page = await app.evaluate(({ BrowserWindow }) =>
+    BrowserWindow.getAllWindows()[0].webContents.executeJavaScript(
+      `({ folder: !!document.querySelector('[data-testid="session-folder"]'), exited: document.body.innerText.includes('Pi exited') })`
+    )
+  )
+  expect(page).toEqual({ folder: true, exited: false })
+})
+
 test('a reload closes every Pi', async () => {
   const { app, pid } = await openSession()
   await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].webContents.reload())
