@@ -1,7 +1,33 @@
 .shell {
-  position: relative;
   display: flex;
+  flex-direction: column;
   height: 100%;
+  overflow: hidden;
+}
+
+/* Narrow windows only: a full-width row for the sessions toggle, above every column. */
+.topbar {
+  flex: 0 0 40px;
+  display: flex;
+  align-items: center;
+  padding: 0 var(--space-1);
+  border-bottom: 1px solid var(--border);
+}
+
+.toggle {
+  display: grid;
+  place-items: center;
+  width: 32px;
+  height: 32px;
+  padding: 0;
+}
+
+/* The columns: sidebar, conversation, diff pane. Positioned so the narrow overlay starts below the top bar. */
+.columns {
+  position: relative;
+  flex: 1 1 auto;
+  min-height: 0;
+  display: flex;
   overflow: hidden;
 }
 
@@ -26,4 +52,17 @@
   min-width: 0;
   display: flex;
   flex-direction: column;
+}
+
+/* The right pane's wrapper: invisible to layout on wide windows (the pane is a column as before). */
+.pane {
+  display: contents;
+}
+
+/* Narrow windows with a diff open: the pane's wrapper fills the width below the top bar (the shell sets
+   --pane-width on it; the conversation is hidden but kept mounted, see app.tsx). */
+.shell[data-layout='narrow'][data-diff='open'] .pane {
+  display: flex;
+  flex: 1 1 auto;
+  min-width: 0;
 }
