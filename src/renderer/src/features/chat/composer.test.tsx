@@ -174,3 +174,42 @@ describe('attachments', () => {
     expect(actions.prompt).toHaveBeenCalledWith('k', '', [IMAGE])
   })
 })
+
+describe('sent messages with attachments', () => {
+  const sent = {
+    role: 'user' as const,
+    content: [
+      { type: 'text' as const, text: 'check\n\nFile: a.ts\n```\nconst a = 1\n```' },
+      { type: 'image' as const, data: 'iVBORw0KGgo=', mimeType: 'image/png' }
+    ],
+    timestamp: 1
+  }
+
+  it('6. the user bubble shows thumbnails; the overlay opens on click and closes with Esc without stopping a run', async () => {
+    const abort = vi.fn(async () => [])
+    act(() => usePiStore.setState({ abort }))
+    show({ messages: [sent], status: 'running' })
+    const bubble = screen.getByRole('log').querySelector('[data-label="You"]') as HTMLElement
+    expect(bubble).toHaveTextContent('check')
+    const thumb = within(bubble).getByRole('button', { name: 'View image 1 of 1' })
+    expect(thumb.querySelector('img')).toHaveAttribute('src', 'data:image/png;base64,iVBORw0KGgo=')
+    await userEvent.click(thumb)
+    const dialog = screen.getByRole('dialog', { name: 'Image 1 of 1' })
+    expect(within(dialog).getByRole('img')).toHaveAttribute('src', 'data:image/png;base64,iVBORw0KGgo=')
+    expect(within(dialog).getByRole('button', { name: 'Close image' })).toHaveFocus()
+    await userEvent.keyboard('{Escape}')
+    expect(screen.queryByRole('dialog')).toBeNull()
+    expect(thumb).toHaveFocus()
+    expect(abort).not.toHaveBeenCalled()
+  })
+
+  it('3. an inlined file shows as a chip with its text collapsed under it', async () => {
+    show({ messages: [sent] })
+    const chip = screen.getByRole('button', { name: /a\.ts/ })
+    expect(chip).toHaveAttribute('aria-expanded', 'false')
+    expect(screen.queryByText('const a = 1')).toBeNull()
+    expect(screen.getByRole('log')).not.toHaveTextContent('File: a.ts')
+    await userEvent.click(chip)
+    expect(screen.getByText('const a = 1')).toBeInTheDocument()
+  })
+})
