@@ -236,6 +236,39 @@ test('a resumed session shows its history, including an edit tool row', async ()
   }
 })
 
+test('a 5,000-line write row stays expanded while text streams, without blocking the main thread', async () => {
+  const folder = temp()
+  const app = await launch({ FAKE_PI_DELTA_MS: '15' })
+  await app.evaluate(({ dialog }, dir) => {
+    dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [dir] })
+  }, folder)
+  const win = await app.firstWindow()
+  await win.setViewportSize({ width: 860, height: 800 }) // conversation under its 760 px max
+  await win.getByRole('button', { name: 'Choose folder' }).click()
+  const box = win.getByRole('textbox', { name: 'Message' })
+  await box.fill('bigwrite: go')
+  await box.press('Enter')
+  await expect(win.getByRole('log').getByText('Done writing big.txt.')).toBeVisible()
+  await win.evaluate(() => {
+    const w = window as unknown as { longs: number[] }
+    w.longs = []
+    new PerformanceObserver((l) => l.getEntries().forEach((e) => w.longs.push(Math.round(e.duration)))).observe({ type: 'longtask' })
+  })
+  await box.fill('slow: keep talking')
+  await box.press('Enter')
+  await expect(win.getByRole('button', { name: 'Stop' })).toBeVisible()
+  // DOM click: Playwright's actionability checks would wait out a blocked main thread instead of measuring it.
+  await win.evaluate(() =>
+    ([...document.querySelectorAll('[role=log] button')].find((b) => /write/.test(b.textContent ?? '')) as HTMLElement).click()
+  )
+  await expect(win.getByTestId('tool-output').last()).toContainText('Successfully wrote to big.txt')
+  await win.waitForTimeout(3000) // the slow stream keeps arriving
+  await win.getByRole('button', { name: 'Stop' }).click()
+  // Measured 150 ms here (the click opens the diff pane); before the fix the thread blocked for minutes.
+  const longs = await win.evaluate(() => (window as unknown as { longs: number[] }).longs)
+  expect(Math.max(0, ...longs)).toBeLessThan(500)
+})
+
 function alive(pid: number): boolean {
   try {
     process.kill(pid, 0)
