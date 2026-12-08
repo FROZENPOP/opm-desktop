@@ -1,8 +1,8 @@
 // Permission levels for OPM Desktop: a gate on Pi's tool calls that asks through extension UI dialogs.
 // A gate, not a sandbox. Contract: ARCHITECTURE.md, "Bundled Pi extensions". Imports only types and Node built-ins.
-import { realpathSync } from 'node:fs'
+import { lstatSync, readdirSync, readFileSync, readlinkSync, realpathSync, statSync, type Dirent, type Stats } from 'node:fs'
 import { homedir } from 'node:os'
-import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
+import { basename, dirname, isAbsolute, join, parse, relative, resolve, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import type { ExtensionAPI, ExtensionContext, ToolCallEvent, ToolCallEventResult } from '@earendil-works/pi-coding-agent'
 
@@ -11,6 +11,8 @@ export type Level = (typeof LEVELS)[number]
 
 // subagent counts as a read tool: its helpers only get read-only tools.
 const READ_TOOLS = new Set(['read', 'grep', 'find', 'ls', 'subagent'])
+// Read tools whose `path` (default: cwd) is checked for network paths.
+const READ_PATH_TOOLS = new Set(['read', 'grep', 'find', 'ls'])
 const EDIT_TOOLS = new Set(['edit', 'write'])
 // Bundled opm-web tools: ask at every level but full, read-only included.
 const WEB_TOOLS = new Set(['web_search', 'web_fetch'])
@@ -33,6 +35,69 @@ export function resolveToolPath(input: string, cwd: string): string {
   return isAbsolute(p) ? resolve(p) : resolve(cwd, p)
 }
 
+/** `\\host\…`, `//host/…`, `\\?\UNC\…` and every other device path except a local drive's (`\\?\C:\…`, `\\.\C:\…`). */
+export const isNetworkPath = (p: string): boolean => /^[\\/]{2}(?![?.][\\/][a-z]:)/i.test(p)
+
+function readlinkOrUndefined(p: string): string | undefined {
+  try {
+    return readlinkSync(p)
+  } catch {
+    return undefined
+  }
+}
+
+const isMissing = (e: unknown): boolean => ['ENOENT', 'ENOTDIR'].includes(String((e as NodeJS.ErrnoException).code))
+
+/**
+ * lstat, or 'missing', or 'unreadable' for an entry that exists but can't be stat'ed. Node can't stat or read a
+ * junction to a share (lstat says ENOENT, readlink EINVAL), while a missing entry fails both as missing.
+ */
+function lstatOrMissing(p: string): Stats | 'missing' | 'unreadable' {
+  try {
+    return lstatSync(p)
+  } catch (e) {
+    if (!isMissing(e)) return 'unreadable'
+    try {
+      readlinkSync(p)
+    } catch (e2) {
+      if (isMissing(e2)) return 'missing'
+    }
+    return 'unreadable'
+  }
+}
+
+/**
+ * True when `path` (already absolute) is a network path, literally or through a link or junction on the way.
+ * Links are followed with lstat/readlink one segment at a time, so a link to a share is caught before anything
+ * opens the share (opening one sends DNS and SMB traffic and the Windows sign-in hash). A mapped drive is
+ * caught by its real path, which touches only a share the user mapped.
+ */
+export function isNetwork(path: string): boolean {
+  let p = path.replace(/^[\\/]{2}[?.][\\/](?=[a-z]:)/i, '')
+  for (let hops = 0; hops < 40; hops++) {
+    if (isNetworkPath(p)) return true
+    const { root } = parse(p)
+    const parts = p.slice(root.length).split(/[\\/]/).filter(Boolean)
+    let cur = root
+    let link: string | undefined
+    for (let i = 0; i < parts.length && link === undefined; i++) {
+      const next = join(cur, parts[i])
+      const st = lstatOrMissing(next)
+      if (st === 'missing') break
+      if (st === 'unreadable') return true
+      if (st.isSymbolicLink()) {
+        const target = readlinkOrUndefined(next)
+        if (target === undefined) return true
+        link = join(resolve(cur, target), ...parts.slice(i + 1))
+      }
+      cur = next
+    }
+    if (link === undefined) return isNetworkPath(realish(p))
+    p = link
+  }
+  return true // a link loop: ask rather than guess
+}
+
 /** Real path of the nearest existing ancestor plus the rest, so a new file under a junction resolves through it. */
 function realish(p: string): string {
   try {
@@ -43,20 +108,116 @@ function realish(p: string): string {
   }
 }
 
-/** A `.git` segment in any case. Windows also opens `.git.`, `.git ` and `.git::$INDEX_ALLOCATION` as `.git`. */
-function isGitName(segment: string): boolean {
-  const s = process.platform === 'win32' ? segment.split(':')[0].replace(/[. ]+$/, '') : segment
-  return s.toLowerCase() === '.git'
+/** A `.git` or `.pi` segment in any case. Windows also opens `.git.`, `.git ` and `.git::$INDEX_ALLOCATION` as `.git`. */
+function isProtectedName(segment: string): boolean {
+  const s = (process.platform === 'win32' ? segment.split(':')[0].replace(/[. ]+$/, '') : segment).toLowerCase()
+  return s === '.git' || s === '.pi'
 }
 
-/** True when the real path of `path` (already absolute) has a `.git` segment: git config and hooks there can run commands later. */
-function isGitPath(path: string): boolean {
-  return realish(path).split(/[\\/]/).some(isGitName)
+/**
+ * True when the real path of `path` (already absolute, not a network path) has a `.git` or `.pi` segment: git
+ * config and hooks there can run commands later, and Pi loads `.pi` extensions and settings as code on its next start.
+ */
+function isProtectedPath(path: string): boolean {
+  // The literal path too: a planted `.pi` junction to a plain folder still names `.pi`.
+  return [path, realish(path)].some((p) => p.split(/[\\/]/).some(isProtectedName))
 }
 
-/** True when `path` (already absolute) is the real cwd or inside it, compared on real paths. A `.git` path counts as outside. */
+/**
+ * The paths Pi's `read` tries, in its order (resolveReadPath in Pi's tools/path-utils.js): as given, a narrow
+ * no-break space before AM/PM, NFD, curly apostrophe, NFD plus curly apostrophe. Pi opens the first that exists.
+ */
+function readVariants(p: string): string[] {
+  const curly = (s: string): string => s.replace(/'/g, '’')
+  const nfd = p.normalize('NFD')
+  return [...new Set([p, p.replace(/ (AM|PM)\./gi, ' $1.'), nfd, curly(p), curly(nfd)])]
+}
+
+/** True when `dir` has a direct entry that links to a network path: Pi's `ls` stats every entry. readdir + lstat/readlink only. */
+function listsNetworkLink(dir: string): boolean {
+  let entries: Dirent[]
+  try {
+    entries = readdirSync(dir, { withFileTypes: true })
+  } catch {
+    return false // not a folder, or missing: ls fails without touching anything
+  }
+  return entries.some((e) => e.isSymbolicLink() && isNetwork(join(dir, e.name)))
+}
+
+/** True when a read tool on `path` (already absolute) would touch a network path, the way Pi's tool resolves and walks it. */
+export function touchesNetwork(tool: string, path: string, cwd: string): boolean {
+  if (tool === 'read') return readVariants(path).some(isNetwork)
+  if (isNetwork(path)) return true
+  if (tool === 'ls') return listsNetworkLink(path)
+  return ignoreFileLinksToNetwork(path, cwd)
+}
+
+/** True when `p` is a link (or an entry Node can't stat) that leads to a network path. lstat/readlink only. */
+function linksToNetwork(p: string): boolean {
+  const st = lstatOrMissing(p)
+  if (st === 'missing') return false
+  return st === 'unreadable' || (st.isSymbolicLink() && isNetwork(p))
+}
+
+const IGNORE_FILES = ['.git', '.gitignore', '.ignore', '.rgignore', '.fdignore']
+
+/**
+ * The first line of a local text file that `pattern` matches, resolved against each of `bases` (a relative value
+ * could be resolved against any of them); undefined when there is none.
+ */
+function pointer(file: string, pattern: RegExp, bases: string[]): string[] | undefined {
+  let text: string
+  try {
+    text = readFileSync(file, 'utf8')
+  } catch {
+    return undefined
+  }
+  const m = pattern.exec(text)
+  return m ? [...new Set(bases.map((base) => resolve(base, m[1])))] : undefined
+}
+
+/**
+ * True when `dir/.git` is a regular file whose `gitdir:` is a network path, or whose local gitdir has a `commondir`
+ * that is one: rg and fd follow both to read info/exclude. Read as text; nothing on a share is ever opened.
+ * A relative value is resolved against `dir` and every one of `bases` (rg resolves it against its own working
+ * directory, the search folder; fd against Pi's cwd), and any network result asks: extra asks are fine, misses aren't.
+ */
+function gitFileToNetwork(dir: string, bases: string[]): boolean {
+  const gitFile = join(dir, '.git')
+  const st = lstatOrMissing(gitFile)
+  if (typeof st === 'string' || !st.isFile()) return false
+  const gitdirs = pointer(gitFile, /^gitdir:[ \t]*(\S.*?)[ \t]*\r?$/m, [dir, ...bases]) ?? []
+  if (gitdirs.some(isNetwork)) return true
+  return gitdirs.some((gitdir) =>
+    (pointer(join(gitdir, 'commondir'), /^[ \t]*(\S.*?)[ \t]*\r?$/m, [gitdir, ...bases]) ?? []).some(isNetwork)
+  )
+}
+
+/**
+ * rg and fd don't follow links while walking, but they read ignore files (and .git/info/exclude) through links,
+ * in the search folder and its parents. Checked from the search folder up to and including cwd (up to the root
+ * when the search is outside cwd).
+ * ponytail: links deeper in the tree than the search folder aren't checked; that needs a full walk of the tree.
+ */
+function ignoreFileLinksToNetwork(path: string, cwd: string): boolean {
+  const fold = (s: string): string => (process.platform === 'win32' ? s.toLowerCase() : s)
+  const top = fold(resolve(cwd))
+  // isNetwork(path) is false here, so stat can't reach a share.
+  let dir = statSync(path, { throwIfNoEntry: false })?.isDirectory() === false ? dirname(path) : path
+  // Every working directory rg or fd could resolve a relative gitdir or commondir against.
+  const bases = [path, dir, resolve(cwd)]
+  for (;;) {
+    const candidates = [...IGNORE_FILES, join('.git', 'info'), join('.git', 'info', 'exclude')].map((n) => join(dir, n))
+    if (candidates.some(linksToNetwork) || gitFileToNetwork(dir, bases)) return true
+    const parent = dirname(dir)
+    if (fold(dir) === top || parent === dir) return false
+    dir = parent
+  }
+}
+
+/** True when `path` (already absolute) is the real cwd or inside it, compared on real paths. Network, `.git` and `.pi` paths count as outside. */
 export function isInside(cwd: string, path: string): boolean {
-  if (isGitPath(path)) return false
+  if (isNetwork(path) || isProtectedPath(path)) return false
   const fold = (s: string): string => (process.platform === 'win32' ? s.toLowerCase() : s)
   const rel = relative(fold(realish(resolve(cwd))), fold(realish(path)))
   return rel === '' || (rel !== '..' && !rel.startsWith(`..${sep}`) && !isAbsolute(rel))
@@ -65,30 +226,36 @@ export function isInside(cwd: string, path: string): boolean {
 type Decision = 'run' | 'ask' | 'block'
 
 export function decide(level: Level, tool: string, path: string | undefined, cwd: string): Decision {
-  if (READ_TOOLS.has(tool) || level === 'full') return 'run'
+  if (level === 'full') return 'run'
+  // A network path is treated like the web tools: asked below full, read-only included.
+  if (READ_PATH_TOOLS.has(tool) && path !== undefined && touchesNetwork(tool, path, cwd)) return 'ask'
+  if (READ_TOOLS.has(tool)) return 'run'
   if (WEB_TOOLS.has(tool)) return 'ask'
   if (level === 'read-only') return 'block'
   if (level === 'auto-edit' && EDIT_TOOLS.has(tool) && path !== undefined && isInside(cwd, path)) return 'run'
   return 'ask'
 }
 
-/** One line for the approval title: the path for edit/write, else the command, url or query, at most 200 chars. */
+/** The approval title's argument, whole: the path, else the command, url or query, else the input as JSON. Never cut, so padding can't hide a payload. */
 function summary(input: Record<string, unknown>, path: string | undefined): string {
   if (path !== undefined) return path
   const first = [input.command, input.url, input.query].find((v) => typeof v === 'string')
-  const text = typeof first === 'string' ? first : (JSON.stringify(input) ?? '')
-  return text.length > 200 ? `${text.slice(0, 200)}…` : text
+  return typeof first === 'string' ? first : (JSON.stringify(input) ?? '')
 }
 
+const isLevel = (s: string | undefined): s is Level => (LEVELS as readonly (string | undefined)[]).includes(s)
+
 export default function opmPermissions(pi: ExtensionAPI): void {
-  let level: Level = 'ask'
+  // A subagent's child starts at read-only through this env; anything else starts at ask.
+  const start = process.env.OPM_PERMISSION_LEVEL
+  let level: Level = isLevel(start) ? start : 'ask'
   const allowed = new Set<string>() // "Allow <tool> for this session": until this Pi process ends
 
   pi.registerCommand('opm-permissions', {
     description: `Set the permission level: ${LEVELS.join(', ')}`,
     handler: async (args, ctx) => {
       const next = args.trim()
-      if ((LEVELS as readonly string[]).includes(next)) level = next as Level
+      if (isLevel(next)) level = next
       else ctx.ui.notify(`Unknown permission level "${next}". Use one of: ${LEVELS.join(', ')}.`, 'error')
     }
   })
@@ -96,15 +263,23 @@ export default function opmPermissions(pi: ExtensionAPI): void {
   pi.on('tool_call', async (event: ToolCallEvent, ctx: ExtensionContext): Promise<ToolCallEventResult | undefined> => {
     const tool = event.toolName
     const input: Record<string, unknown> = event.input
-    const raw = EDIT_TOOLS.has(tool) ? input.path : undefined
-    const path = typeof raw === 'string' ? resolveToolPath(raw, ctx.cwd) : undefined
+    let path: string | undefined
+    if (EDIT_TOOLS.has(tool) && typeof input.path === 'string') path = resolveToolPath(input.path, ctx.cwd)
+    // grep, find and ls search cwd when `path` is absent or empty, as Pi's tools do.
+    else if (READ_PATH_TOOLS.has(tool)) path = resolveToolPath(typeof input.path === 'string' && input.path ? input.path : '.', ctx.cwd)
     const decision = decide(level, tool, path, ctx.cwd)
     if (decision === 'run') return undefined
     if (decision === 'block') {
       return { block: true, reason: `The ${tool} call was blocked: the permission level is read-only.` }
     }
-    // "Allow <tool> for this session" never covers .git paths: those ask every time.
-    if (allowed.has(tool) && !(path !== undefined && isGitPath(path))) return undefined
+    if (!ctx.hasUI) {
+      return { block: true, reason: `The ${tool} call was blocked: it needs the user's approval, and this Pi has no way to ask.` }
+    }
+    // "Allow <tool> for this session" never covers network, .git or .pi paths: those ask every time.
+    const special =
+      path !== undefined &&
+      (READ_PATH_TOOLS.has(tool) ? touchesNetwork(tool, path, ctx.cwd) : isNetwork(path) || isProtectedPath(path))
+    if (allowed.has(tool) && !special) return undefined
     const forSession = allowForSession(tool)
     const choice = await ctx.ui.select(`Allow ${tool}: ${summary(input, path)}`, [ALLOW_ONCE, forSession, DENY])
     if (choice === ALLOW_ONCE) return undefined

@@ -1,5 +1,5 @@
 // Test stand-in for Pi's CLI script: the subagent tests put this path in process.argv[1].
-// FAKE_CHILD picks the behaviour (ok, slow, fail, hang, big, split); FAKE_CHILD_LOG gets one JSON line per event.
+// FAKE_CHILD picks the behaviour (ok, slow, fail, hang, big, split, many); FAKE_CHILD_LOG gets one JSON line per event.
 import { appendFileSync } from 'node:fs'
 import { spawn } from 'node:child_process'
 
@@ -19,7 +19,7 @@ const reply = (text) =>
     }) + '\r\n'
   )
 
-log({ event: 'start', pid: process.pid, argv: process.argv.slice(2), at: Date.now() })
+log({ event: 'start', pid: process.pid, argv: process.argv.slice(2), level: process.env.OPM_PERMISSION_LEVEL, at: Date.now() })
 
 if (mode === 'fail') {
   process.stderr.write('loading model...\nError: model not found\n')
@@ -41,6 +41,10 @@ if (mode === 'fail') {
   const cut = line.indexOf(Buffer.from('€')) + 1
   process.stdout.write(line.subarray(0, cut))
   setTimeout(() => process.stdout.write(line.subarray(cut)), 100)
+} else if (mode === 'many') {
+  // 200 transcript items with long texts, as a long child run would send.
+  for (let i = 0; i < 199; i++) reply(`step ${i} ${'y'.repeat(3000)}`)
+  reply('done')
 } else if (mode === 'big' && process.argv.at(-1) === 'Task: big') {
   reply(Array.from({ length: 3000 }, (_, i) => `line ${i} ${'x'.repeat(30)}`).join('\n'))
 } else {

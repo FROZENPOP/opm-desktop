@@ -89,16 +89,20 @@ describe('opm-subagents', () => {
     expect(vi.mocked(spawn)).not.toHaveBeenCalled()
   })
 
-  it('spawns Pi without a shell, read-only, no session, no extensions, task as one argument', async () => {
+  it('spawns Pi without a shell, read-only, no session, only the permission gate at read-only, task as one argument', async () => {
     const task = 'find a & b | c "quoted" %PATH% ^& !x!'
     const r = await run({ agent: 'scout', task })
     expect(r.isError).toBeUndefined()
     expect(text(r)).toBe(`echo: Task: ${task}`)
     const [command, args, options] = vi.mocked(spawn).mock.calls[0]
     expect(command).toBe(process.execPath)
-    expect(options).toMatchObject({ shell: false, cwd: tmp })
+    expect(options).toMatchObject({ shell: false, cwd: tmp, env: { OPM_PERMISSION_LEVEL: 'read-only' } })
     expect(args?.[0]).toBe(FAKE_CHILD)
-    expect(args).toEqual(expect.arrayContaining(['--mode', 'json', '-p', '--no-session', '--no-extensions']))
+    expect(args).toEqual(expect.arrayContaining(['--mode', 'json', '-p', '--no-session', '--no-extensions', '--no-approve']))
+    const ext = args?.[args.indexOf('--extension') + 1] ?? ''
+    expect(ext).toBe(path.join(__dirname, '..', 'opm-permissions.ts'))
+    expect(fs.existsSync(ext)).toBe(true)
+    expect(readLog()[0]).toMatchObject({ level: 'read-only' })
     expect(args?.[args.indexOf('--tools') + 1]).toBe('read,grep,find,ls')
     expect(args?.[args.indexOf('--model') + 1]).toBe('ollama/qwen3:8b')
     expect(args?.[args.indexOf('--thinking') + 1]).toBe('low')
@@ -175,6 +179,64 @@ describe('opm-subagents', () => {
       process.argv[1] = FAKE_CHILD
     }
     expect(vi.mocked(spawn)).not.toHaveBeenCalled()
+  })
+
+  it('refuses a task over 8,000 characters without starting a child', async () => {
+    const r = await run({ agent: 'scout', task: 'x'.repeat(9000) })
+    expect(r.isError).toBe(true)
+    expect(text(r)).toContain('9000 characters; the limit is 8000')
+    const chain = await run({ chain: [{ agent: 'scout', task: 'ok' }, { agent: 'researcher', task: 'x'.repeat(8001) }] })
+    expect(chain.isError).toBe(true)
+    expect(vi.mocked(spawn)).not.toHaveBeenCalled()
+    expect((await run({ agent: 'scout', task: 'x'.repeat(8000) })).isError).toBeUndefined()
+  })
+
+  it('refuses a chain step whose {previous} copies would make the command line too long', async () => {
+    process.env.FAKE_CHILD = 'big'
+    const r = await run({ chain: [{ agent: 'scout', task: 'big' }, { agent: 'researcher', task: '{previous}{previous}{previous}' }] })
+    expect(r.isError).toBe(true)
+    expect(text(r)).toContain('Use {previous} once')
+    expect(vi.mocked(spawn)).toHaveBeenCalledTimes(1)
+  })
+
+  it('bounds progress updates: after 200 child messages, at most 20 items, each text at most 2,000 characters', async () => {
+    process.env.FAKE_CHILD = 'many'
+    type Update = { details: { results: { messages: { content: { type: string; text?: string }[] }[] }[] } }
+    const updates: Update[] = []
+    const r = await run({ agent: 'scout', task: 'long' }, undefined, (u) => updates.push(u as Update))
+    expect(text(r)).toBe('done')
+    expect(updates.length).toBeGreaterThan(200)
+    const bounded = (u: Update | Result): void => {
+      for (const res of (u as Update).details.results) {
+        expect(res.messages.length).toBeLessThanOrEqual(20)
+        for (const m of res.messages) for (const c of m.content) expect((c.text ?? '').length).toBeLessThanOrEqual(2000)
+      }
+    }
+    for (const u of updates) bounded(u)
+    bounded(r)
+    expect((updates.at(-1) as Update).details.results[0].messages).toHaveLength(20)
+  })
+
+  it.skipIf(process.platform !== 'win32')('reports a failed taskkill and still stops the child', async () => {
+    process.env.FAKE_CHILD = 'hang'
+    const real = await vi.importActual<typeof import('node:child_process')>('node:child_process')
+    // taskkill stands in as a process that fails with exit code 1.
+    vi.mocked(spawn).mockImplementation(((command: string, args: string[], options: object) =>
+      command === 'taskkill' ? real.spawn(process.execPath, ['-e', 'process.exit(1)'], options) : real.spawn(command, args, options)) as typeof spawn)
+    try {
+      const controller = new AbortController()
+      const pending = run({ agent: 'scout', task: 'forever' }, controller.signal)
+      await until(() => readLog().some((e) => e.event === 'hang'))
+      const hang = readLog().find((e) => e.event === 'hang') as Entry
+      controller.abort()
+      const r = await pending
+      expect(r.isError).toBe(true)
+      expect(text(r)).toContain(`Could not stop the subagent's process tree (pid ${hang.pid}): taskkill exited with code 1`)
+      await until(() => !alive(hang.pid))
+      if (hang.grandchild && alive(hang.grandchild)) process.kill(hang.grandchild)
+    } finally {
+      vi.mocked(spawn).mockImplementation(real.spawn)
+    }
   })
 
   it('truncates output over the cap with a notice', async () => {

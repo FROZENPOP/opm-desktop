@@ -23,8 +23,9 @@
  *   OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
  *
  * Changes: no parallel mode, no user/project agent scopes (agents come only from ./agents), no TUI
- * renderers, children spawned as process.execPath + Pi's CLI script with shell: false and no
- * extensions, one child at a time, the process tree killed on abort.
+ * renderers, children spawned as process.execPath + Pi's CLI script with shell: false, no discovered
+ * extensions or project-local files, and only opm-permissions at read-only, one child at a time, the
+ * process tree killed on abort, tasks capped at 8,000 characters, progress updates bounded.
  */
 
 import { type ChildProcess, spawn } from 'node:child_process'
@@ -36,6 +37,12 @@ import type { ExtensionAPI, JsonAgentSessionEvent } from '@earendil-works/pi-cod
 type Message = Extract<JsonAgentSessionEvent, { type: 'message_end' }>['message']
 
 const AGENTS_DIR = fileURLToPath(new URL('./agents', import.meta.url))
+const PERMISSIONS_EXT = fileURLToPath(new URL('../opm-permissions.ts', import.meta.url))
+/** The task goes on the child's command line, which Windows caps near 32K. */
+export const MAX_TASK = 8000
+/** Progress updates carry at most this many of the child's latest transcript items, each text cut to MAX_ITEM_TEXT. */
+const MAX_ITEMS = 20
+const MAX_ITEM_TEXT = 2000
 const MAX_LINES = 2000
 const MAX_BYTES = 50 * 1024
 const STDERR_TAIL = 4000
@@ -71,6 +78,7 @@ interface SingleResult {
   model?: string
   stopReason?: string
   errorMessage?: string
+  killError?: string
   step?: number
 }
 
@@ -112,7 +120,7 @@ const isFailed = (r: SingleResult): boolean => r.status === 'failed' || r.status
 
 function failureText(r: SingleResult): string {
   const tail = r.stderr.trim().slice(-STDERR_TAIL)
-  return [r.errorMessage, tail && `stderr: ${tail}`, getFinalOutput(r.messages)].filter(Boolean).join('\n\n') || '(no output)'
+  return [r.errorMessage, r.killError, tail && `stderr: ${tail}`, getFinalOutput(r.messages)].filter(Boolean).join('\n\n') || '(no output)'
 }
 
 /** Keeps the first MAX_LINES lines / MAX_BYTES bytes and says what was cut. */
@@ -125,6 +133,31 @@ export function capOutput(output: string): string {
   while (Buffer.byteLength(kept, 'utf8') > budget) kept = kept.slice(0, Math.floor(kept.length * 0.9))
   const omitted = totalBytes - Buffer.byteLength(kept, 'utf8')
   return `${kept}\n\n[Output truncated: ${omitted} bytes omitted.]`
+}
+
+const cutText = (s: string): string => (s.length > MAX_ITEM_TEXT ? `${s.slice(0, MAX_ITEM_TEXT - 1)}…` : s)
+
+/** A transcript item for details: texts cut to MAX_ITEM_TEXT, images replaced by a marker. */
+function boundMessage(m: Message): Message {
+  if (!('content' in m)) return m
+  const content: unknown = m.content
+  if (typeof content === 'string') return { ...m, content: cutText(content) } as Message
+  if (!Array.isArray(content)) return m
+  return { ...m, content: content.map(boundPart) } as Message
+}
+
+function boundPart(part: unknown): unknown {
+  if (typeof part !== 'object' || part === null) return part
+  const p = part as { type?: unknown; text?: unknown; thinking?: unknown; mimeType?: unknown }
+  if (p.type === 'text' && typeof p.text === 'string') return { ...p, text: cutText(p.text) }
+  if (p.type === 'thinking' && typeof p.thinking === 'string') return { ...p, thinking: cutText(p.thinking) }
+  if (p.type === 'image') return { type: 'text', text: `[image ${String(p.mimeType)}]` }
+  return part
+}
+
+/** A result for details: the child's last MAX_ITEMS transcript items, bounded, so updates stay small however long the child runs. */
+export function boundResult(r: SingleResult): SingleResult {
+  return { ...r, messages: r.messages.slice(-MAX_ITEMS).map(boundMessage) }
 }
 
 /** Keeps the last MAX_PREVIOUS characters of a chain step's output for {previous}. */
@@ -140,18 +173,30 @@ function piCliScript(): string {
   return script
 }
 
-function killTree(proc: ChildProcess): void {
-  if (proc.pid === undefined) return
-  if (process.platform === 'win32') {
-    // The pid is a number we own, so the command line is constant.
-    spawn('taskkill', ['/pid', String(proc.pid), '/T', '/F'], { shell: false, stdio: 'ignore', windowsHide: true }).on(
-      'error',
-      () => proc.kill()
-    )
-  } else {
+/**
+ * Kills the child and its tree. A failed taskkill is reported through `onFail`, then the child itself is killed.
+ * Resolves once taskkill has finished, so the report lands before the result is returned.
+ */
+function killTree(proc: ChildProcess, onFail: (message: string) => void): Promise<void> {
+  if (proc.pid === undefined) return Promise.resolve()
+  if (process.platform !== 'win32') {
     proc.kill('SIGTERM')
     setTimeout(() => proc.exitCode === null && proc.signalCode === null && proc.kill('SIGKILL'), KILL_GRACE_MS).unref()
+    return Promise.resolve()
   }
+  const pid = proc.pid
+  return new Promise((done) => {
+    const failed = (why: string): void => {
+      onFail(`Could not stop the subagent's process tree (pid ${pid}): ${why}. Its helpers may still be running.`)
+      proc.kill()
+      done()
+    }
+    // The pid is a number we own, so the command line is constant.
+    spawn('taskkill', ['/pid', String(pid), '/T', '/F'], { shell: false, stdio: 'ignore', windowsHide: true })
+      .on('error', (error) => failed(`taskkill failed to start (${error.message})`))
+      // 128: no such process, so it had already exited.
+      .on('exit', (code) => (code !== 0 && code !== 128 ? failed(`taskkill exited with code ${code}`) : done()))
+  })
 }
 
 // ponytail: one child per Pi process; the GPU fits one model, so helpers queue behind each other.
@@ -193,7 +238,8 @@ function runAgent(
       result.errorMessage = 'Subagent was aborted before starting'
       return result
     }
-    const args = [piCliScript(), '--mode', 'json', '-p', '--no-session', '--no-extensions']
+    // No discovered extensions and no project-local files (--no-approve), only the permission gate, read-only.
+    const args = [piCliScript(), '--mode', 'json', '-p', '--no-session', '--no-extensions', '--no-approve', '--extension', PERMISSIONS_EXT]
     if (dispatch.model) args.push('--model', dispatch.model)
     if (dispatch.thinkingLevel) args.push('--thinking', dispatch.thinkingLevel)
     if (agent.tools.length > 0) args.push('--tools', agent.tools.join(','))
@@ -202,6 +248,7 @@ function runAgent(
     emit(result)
 
     let aborted = false
+    let killing: Promise<void> | undefined
     const outcome = await new Promise<{ code: number | null; error?: Error }>((resolve) => {
       let buffer = ''
       const processLine = (line: string): void => {
@@ -231,14 +278,20 @@ function runAgent(
 
       let proc: ChildProcess
       try {
-        proc = spawn(process.execPath, args, { cwd: dispatch.cwd, shell: false, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true })
+        proc = spawn(process.execPath, args, {
+          cwd: dispatch.cwd,
+          env: { ...process.env, OPM_PERMISSION_LEVEL: 'read-only' },
+          shell: false,
+          stdio: ['ignore', 'pipe', 'pipe'],
+          windowsHide: true
+        })
       } catch (error) {
         resolve({ code: null, error: error instanceof Error ? error : new Error(String(error)) })
         return
       }
       const onAbort = (): void => {
         aborted = true
-        killTree(proc)
+        killing = killTree(proc, (message) => (result.killError = message))
       }
       // Decode as a stream so a character split across chunks stays whole.
       proc.stdout?.setEncoding('utf8')
@@ -265,6 +318,7 @@ function runAgent(
       else signal?.addEventListener('abort', onAbort, { once: true })
     })
 
+    await killing
     result.exitCode = outcome.code
     if (aborted) {
       result.status = 'aborted'
@@ -350,6 +404,12 @@ export default function opmSubagents(pi: ExtensionAPI): void {
           return fail(`Unknown agent: "${step.agent}". Available agents: ${available}.`, mode)
         }
         resolved.push(agent)
+        if (step.task.length > MAX_TASK) {
+          return fail(
+            `The task for ${step.agent} is ${step.task.length} characters; the limit is ${MAX_TASK}. Shorten it and point the helper at files instead of pasting them.`,
+            mode
+          )
+        }
       }
 
       const dispatch: Dispatch = {
@@ -361,13 +421,17 @@ export default function opmSubagents(pi: ExtensionAPI): void {
       let previous = ''
       for (let i = 0; i < steps.length; i++) {
         const task = steps[i].task.replace(/\{previous\}/g, () => capPrevious(previous))
+        // One {previous} fits the command line; several could pass Windows' 32K cap.
+        if (task.length > MAX_TASK + MAX_PREVIOUS + 100) {
+          return fail(`Chain step ${i + 1}'s task is ${task.length} characters once {previous} is filled in. Use {previous} once.`, mode, results)
+        }
         const result = await runAgent(dispatch, resolved[i], task, mode === 'chain' ? i + 1 : undefined, signal, (current) =>
           onUpdate?.({
             content: [{ type: 'text', text: getFinalOutput(current.messages) || '(running...)' }],
-            details: { mode, results: [...results, { ...current, messages: [...current.messages] }], isError: false }
+            details: { mode, results: [...results, boundResult(current)], isError: false }
           })
         )
-        results.push(result)
+        results.push(boundResult(result))
         if (isFailed(result)) {
           const where = mode === 'chain' ? `Chain stopped at step ${i + 1} (${result.agent})` : `Agent ${result.status}`
           return fail(`${where}: ${failureText(result)}`, mode, results)
