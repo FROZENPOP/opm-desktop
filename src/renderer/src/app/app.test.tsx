@@ -13,6 +13,14 @@ vi.mock('../features/diff', () => ({ DiffPane: () => null }))
 
 let open: ReturnType<typeof vi.fn<PiApi['open']>>
 
+// A controllable matchMedia: `setNarrow(true)` fires 'change' like a window shrinking past the breakpoint.
+let narrow = false
+let mqListeners: (() => void)[] = []
+const setNarrow = (v: boolean): void => {
+  narrow = v
+  act(() => mqListeners.forEach((l) => l()))
+}
+
 const press = (key: string, init: KeyboardEventInit = {}): boolean =>
   fireEvent.keyDown(window, { key, ctrlKey: true, ...init })
 
@@ -20,6 +28,15 @@ beforeEach(() => {
   open = vi.fn<PiApi['open']>(async () => ({ key: 'k2' }))
   const send = vi.fn(async () => ({ ok: false as const, error: 'not in this test' }))
   vi.stubGlobal('pi', { open, send, onEvent: () => () => {}, onExit: () => () => {} })
+  narrow = false
+  mqListeners = []
+  vi.stubGlobal('matchMedia', () => ({
+    get matches() {
+      return narrow
+    },
+    addEventListener: (_: string, l: () => void) => mqListeners.push(l),
+    removeEventListener: (_: string, l: () => void) => (mqListeners = mqListeners.filter((x) => x !== l))
+  }))
   usePiStore.setState({ sessions: { k1: emptySession('k1', 'C:/work') }, activeKey: 'k1', opening: undefined, error: undefined })
 })
 
@@ -68,5 +85,31 @@ describe('shell shortcuts', () => {
     render(<App />)
     await act(async () => void press('n'))
     expect(open).not.toHaveBeenCalled()
+  })
+})
+
+describe('narrow windows', () => {
+  const sidebarShown = (): boolean => screen.queryByTestId('sidebar') !== null
+
+  it('collapses below the breakpoint, opens as an overlay with Ctrl+B, and returns when wide again', () => {
+    render(<App />)
+    expect(sidebarShown()).toBe(true)
+    setNarrow(true)
+    expect(sidebarShown()).toBe(false)
+    act(() => void press('b'))
+    expect(sidebarShown()).toBe(true)
+    expect(document.querySelector('[data-layout]')?.getAttribute('data-layout')).toBe('narrow')
+    setNarrow(false)
+    expect(sidebarShown()).toBe(true)
+    setNarrow(true)
+    expect(sidebarShown()).toBe(false) // the overlay doesn't reopen by itself
+  })
+
+  it('stays closed when wide again if the user closed it', () => {
+    render(<App />)
+    act(() => void press('b'))
+    setNarrow(true)
+    setNarrow(false)
+    expect(sidebarShown()).toBe(false)
   })
 })

@@ -27,7 +27,7 @@ export function windowOptions(env: NodeJS.ProcessEnv = process.env): BrowserWind
   return {
     width: 1280,
     height: 820,
-    minWidth: 720,
+    minWidth: 360, // below 700 px the shell switches to its narrow layout
     minHeight: 480,
     show: false, // revealed on ready-to-show unless headless
     focusable: !headless,
