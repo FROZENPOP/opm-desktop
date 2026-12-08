@@ -314,6 +314,35 @@ describe('network paths are treated like the web tools', () => {
     expect(await outcome('read-only', 'grep', { path: 'gi', pattern: 'x' })).toBe('ask')
     expect(await outcome('read-only', 'find', { path: 'gi', pattern: 'x' })).toBe('ask')
   })
+  // A plain .git file (any extracted archive can carry one): rg and fd follow its gitdir and that gitdir's commondir.
+  const gitFile = (name: string, gitdir: string, commondir?: string): string => {
+    const dir = join(root, name)
+    mkdirSync(join(dir, 'src'), { recursive: true })
+    writeFileSync(join(dir, '.git'), `gitdir: ${gitdir}\n`)
+    if (commondir !== undefined) {
+      mkdirSync(join(dir, gitdir), { recursive: true })
+      writeFileSync(join(dir, gitdir, 'commondir'), `${commondir}\n`)
+    }
+    return dir
+  }
+  const uncGitdir = gitFile('gf-unc', '//host.invalid/share/wt')
+  const uncCommon = gitFile('gf-common', 'main-git/worktrees/wt', String.raw`\\host.invalid\share\common`)
+  const normal = gitFile('gf-normal', 'main-git/worktrees/wt', '../..')
+  for (const tool of ['grep', 'find']) {
+    it(`${tool} asks when cwd's .git file has a network gitdir`, async () => {
+      expect(await outcome('read-only', tool, { pattern: 'x' }, uncGitdir)).toBe('ask')
+      expect(await outcome('read-only', tool, { path: 'src', pattern: 'x' }, uncGitdir)).toBe('ask')
+      expect(await outcome('full', tool, { pattern: 'x' }, uncGitdir)).toBe('run')
+    })
+    it(`${tool} asks when a local gitdir's commondir is a network path`, async () => {
+      expect(await outcome('read-only', tool, { path: 'src', pattern: 'x' }, uncCommon)).toBe('ask')
+    })
+    it(`${tool} runs for a normal worktree .git file`, async () => {
+      expect(await outcome('read-only', tool, { path: 'src', pattern: 'x' }, normal)).toBe('run')
+      expect(await outcome('read-only', tool, { path: 'wt', pattern: 'x' })).toBe('run')
+    })
+  }
+
   it.skipIf(!deepLink)('known limit: an ignore-file link deeper than the search folder is not caught', async () => {
     // rg would read ign2/a/b/.gitignore while walking ign2; catching it needs a walk of the whole tree.
     expect(await outcome('read-only', 'grep', { path: 'ign2', pattern: 'x' })).toBe('run')

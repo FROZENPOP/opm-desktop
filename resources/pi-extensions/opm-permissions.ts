@@ -1,6 +1,6 @@
 // Permission levels for OPM Desktop: a gate on Pi's tool calls that asks through extension UI dialogs.
 // A gate, not a sandbox. Contract: ARCHITECTURE.md, "Bundled Pi extensions". Imports only types and Node built-ins.
-import { lstatSync, readdirSync, readlinkSync, realpathSync, statSync, type Dirent, type Stats } from 'node:fs'
+import { lstatSync, readdirSync, readFileSync, readlinkSync, realpathSync, statSync, type Dirent, type Stats } from 'node:fs'
 import { homedir } from 'node:os'
 import { basename, dirname, isAbsolute, join, parse, relative, resolve, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -161,6 +161,33 @@ function linksToNetwork(p: string): boolean {
 
 const IGNORE_FILES = ['.git', '.gitignore', '.ignore', '.rgignore', '.fdignore']
 
+/** The first line of a local text file that `pattern` matches, resolved against `base`; undefined when there is none. */
+function pointer(file: string, pattern: RegExp, base: string): string | undefined {
+  let text: string
+  try {
+    text = readFileSync(file, 'utf8')
+  } catch {
+    return undefined
+  }
+  const m = pattern.exec(text)
+  return m ? resolve(base, m[1]) : undefined
+}
+
+/**
+ * True when `dir/.git` is a regular file whose `gitdir:` is a network path, or whose local gitdir has a `commondir`
+ * that is one: rg and fd follow both to read info/exclude. Read as text; nothing on a share is ever opened.
+ */
+function gitFileToNetwork(dir: string): boolean {
+  const gitFile = join(dir, '.git')
+  const st = lstatOrMissing(gitFile)
+  if (typeof st === 'string' || !st.isFile()) return false
+  const gitdir = pointer(gitFile, /^gitdir:[ \t]*(\S.*?)[ \t]*\r?$/m, dir)
+  if (gitdir === undefined) return false
+  if (isNetwork(gitdir)) return true
+  const common = pointer(join(gitdir, 'commondir'), /^[ \t]*(\S.*?)[ \t]*\r?$/m, gitdir)
+  return common !== undefined && isNetwork(common)
+}
+
 /**
  * rg and fd don't follow links while walking, but they read ignore files (and .git/info/exclude) through links,
  * in the search folder and its parents. Checked from the search folder up to and including cwd (up to the root
@@ -174,7 +201,7 @@ function ignoreFileLinksToNetwork(path: string, cwd: string): boolean {
   let dir = statSync(path, { throwIfNoEntry: false })?.isDirectory() === false ? dirname(path) : path
   for (;;) {
     const candidates = [...IGNORE_FILES, join('.git', 'info'), join('.git', 'info', 'exclude')].map((n) => join(dir, n))
-    if (candidates.some(linksToNetwork)) return true
+    if (candidates.some(linksToNetwork) || gitFileToNetwork(dir)) return true
     const parent = dirname(dir)
     if (fold(dir) === top || parent === dir) return false
     dir = parent
