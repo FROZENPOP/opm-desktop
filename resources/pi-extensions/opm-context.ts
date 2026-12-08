@@ -21,6 +21,9 @@ const PIPE: Record<string, string> = {
   powershell: 'Select-Object -First, Select-Object -Last or Select-String'
 }
 
+/** The note Pi's read appends when it stops early: "[Showing lines a-b of n…]" or "[k more lines in file…]". */
+const PI_READ_NOTE = /\n\n\[(?:Showing lines \d+-\d+ of \d+|\d+ more lines in file)[^\n\]]*Use offset=\d+ to continue\.\]$/
+
 const count = (n: number): string => n.toLocaleString('en-US')
 
 function fullOutputPath(details: unknown): string | undefined {
@@ -33,7 +36,10 @@ function fullOutputPath(details: unknown): string | undefined {
  * read, grep, find and ls keep the start (cut at a line end when there is one), bash and powershell keep the end;
  * each cut text gets one line saying how much was cut and how to see more.
  */
-export function capText(toolName: string, input: Record<string, unknown>, text: string, details: unknown): string | undefined {
+export function capText(toolName: string, input: Record<string, unknown>, result: string, details: unknown): string | undefined {
+  // Pi's own read note after the file text says how to read on already. It doesn't count toward the
+  // cap, and it comes off before the kept lines are counted (its "\n\n" isn't a file line).
+  const text = toolName === 'read' ? result.replace(PI_READ_NOTE, '') : result
   if (text.length <= OUTPUT_CAP) return undefined
   const cut = (kept: string): string => `[opm-context: cut ${count(text.length - kept.length)} of ${count(text.length)} characters.`
 

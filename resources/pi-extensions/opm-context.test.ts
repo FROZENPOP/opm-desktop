@@ -67,6 +67,27 @@ describe('tool output cap', () => {
     expect(out).toMatch(/Showing lines 301-380\. To read on, call read with offset=381 and limit=80\.\]$/)
   })
 
+  it("leaves a read alone when only Pi's own trailing note crosses the cap", async () => {
+    // offset=81 limit=80 of 99-char lines: 7,999 characters of file, then Pi's note.
+    for (const note of [
+      '\n\n[420 more lines in file. Use offset=161 to continue.]',
+      '\n\n[Showing lines 81-160 of 500. Use offset=161 to continue.]',
+      '\n\n[Showing lines 81-160 of 500 (50KB limit). Use offset=161 to continue.]'
+    ]) {
+      const text = fileLines(80, 81) + note
+      expect(text.length).toBeGreaterThan(OUTPUT_CAP)
+      expect(await toolResult('read', text, { input: { path: 'big.txt', offset: 81, limit: 80 } })).toBeUndefined()
+    }
+  })
+
+  it("does not count Pi's read note as a file line when the file text itself is over the cap", async () => {
+    const text = fileLines(100) + '\n\n[Showing lines 1-100 of 500. Use offset=101 to continue.]'
+    const out = textOf(await toolResult('read', text, { input: { path: 'big.txt' } }))
+    expect(out).not.toContain('Use offset=101')
+    expect(out.split('\n').at(-2)).toMatch(/^line 80 /)
+    expect(out).toMatch(/Showing lines 1-80\. To read on, call read with offset=81 and limit=80\.\]$/)
+  })
+
   it('cuts a single read line longer than the cap and points past it', async () => {
     const out = textOf(await toolResult('read', 'y'.repeat(20_000) + '\nnext', { input: { offset: 7 } }))
     expect(out.startsWith('y'.repeat(OUTPUT_CAP) + '\n')).toBe(true)
