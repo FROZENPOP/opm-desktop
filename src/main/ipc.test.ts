@@ -1,5 +1,6 @@
 // The v2 IPC handlers in src/main/ipc.ts, with Electron, Pi, voice and env mocked.
 import { EventEmitter } from 'node:events'
+import { basename } from 'node:path'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import type { WebContents } from 'electron'
 import { Channels, MAX_WAV_BYTES } from '../shared/ipc'
@@ -11,10 +12,15 @@ const h = vi.hoisted(() => ({
   respond: vi.fn(),
   send: vi.fn(),
   startPi: vi.fn(),
-  quitting: false
+  setAppUserModelId: vi.fn(),
+  quitting: false,
+  focused: true,
+  shown: [] as { title: string; body: string; onClick: () => void; close: ReturnType<typeof vi.fn> }[],
+  win: { show: vi.fn(), focus: vi.fn(), restore: vi.fn(), minimized: false }
 }))
 
 vi.mock('electron', () => ({
+  app: { setAppUserModelId: h.setAppUserModelId, whenReady: () => new Promise(() => {}), on: vi.fn(), isPackaged: true },
   BrowserWindow: class {},
   dialog: {},
   ipcMain: { handle: (channel: string, fn: (...args: unknown[]) => unknown) => h.handlers.set(channel, fn) }
@@ -23,9 +29,19 @@ vi.mock('./voice', () => ({ voiceStatus: async () => ({ ready: true }), transcri
 vi.mock('./env', () => ({ getEnvironment: h.getEnvironment }))
 vi.mock('./pi/pi-process', () => ({ startPi: h.startPi }))
 
-/** A fake PiProcess: an emitter with the methods ipc.ts calls. */
-function fakePi(): EventEmitter & { exit: undefined; close: ReturnType<typeof vi.fn>; respondExtensionUi: typeof h.respond } {
-  return Object.assign(new EventEmitter(), { exit: undefined, close: vi.fn(async () => {}), respondExtensionUi: h.respond })
+/** A fake PiProcess: an emitter with the methods ipc.ts calls. Its get_state answers with `sessionName`. */
+function fakePi(sessionName?: string): EventEmitter & {
+  exit: undefined
+  close: ReturnType<typeof vi.fn>
+  respondExtensionUi: typeof h.respond
+  send: ReturnType<typeof vi.fn>
+} {
+  return Object.assign(new EventEmitter(), {
+    exit: undefined,
+    close: vi.fn(async () => {}),
+    respondExtensionUi: h.respond,
+    send: vi.fn(async () => ({ ok: true, data: { sessionName } }))
+  })
 }
 type Start = (cwd: string, file: string | undefined, opts: { onSpawn?: (p: unknown) => void }) => Promise<unknown>
 const startWith = (fn: (pi: ReturnType<typeof fakePi>) => Promise<void> | void): void =>
@@ -36,17 +52,35 @@ const startWith = (fn: (pi: ReturnType<typeof fakePi>) => Promise<void> | void):
     return pi
   }) as Start)
 
-const { registerIpc, isExtensionUiResponse, isNetworkPath, refuseNetworkFolder, closeAllWhenRendererResets } = await import('./ipc')
-const win = { isDestroyed: () => false, webContents: { send: h.send } }
+const { registerIpc, isExtensionUiResponse, isNetworkPath, refuseNetworkFolder, closeAll, closeAllWhenRendererResets } = await import('./ipc')
+const win = {
+  isDestroyed: () => false,
+  isFocused: () => h.focused,
+  isMinimized: () => h.win.minimized,
+  show: h.win.show,
+  focus: h.win.focus,
+  restore: h.win.restore,
+  webContents: { send: h.send }
+}
 registerIpc(
   () => win as never,
-  () => h.quitting
+  () => h.quitting,
+  (n) => {
+    const shown = { ...n, close: vi.fn() }
+    h.shown.push(shown)
+    return shown
+  }
 )
 const call = (channel: string, ...args: unknown[]): unknown => h.handlers.get(channel)!({}, ...args)
 
 beforeEach(() => {
   vi.clearAllMocks()
+  vi.unstubAllEnvs()
+  vi.stubEnv('OPM_HEADLESS', '') // the gate runs with OPM_HEADLESS=1; tests set it themselves
   h.quitting = false
+  h.focused = true
+  h.shown = []
+  h.win.minimized = false
   startWith(() => {})
 })
 
@@ -224,5 +258,155 @@ describe('renderer resets', () => {
     const pis = await openTwo()
     wc.emit('render-process-gone', {}, { reason: 'crashed' })
     for (const pi of pis) expect(pi.close).toHaveBeenCalledTimes(1)
+  })
+})
+
+describe('done notifications', () => {
+  const folder = basename(process.cwd())
+  const bodies = (): string[] => h.shown.map((n) => n.body)
+  const assistant = (stopReason: string, text = 'done'): unknown => ({
+    type: 'message_end',
+    message: { role: 'assistant', content: [{ type: 'text', text }], stopReason }
+  })
+  const gateSelect = (command: string): unknown => ({
+    type: 'extension_ui_request',
+    id: 'g1',
+    method: 'select',
+    title: `Allow bash: ${command}`,
+    options: ['Allow once', 'Allow bash for this session', 'Deny']
+  })
+
+  async function openOne(sessionName?: string): Promise<{ key: string; pi: ReturnType<typeof fakePi> }> {
+    let live: ReturnType<typeof fakePi> | undefined
+    startWith((pi) => {
+      live = pi
+      pi.send.mockResolvedValue({ ok: true, data: { sessionName } })
+    })
+    const { key } = (await call(Channels.open, { cwd: process.cwd() })) as { key: string }
+    await vi.waitFor(() => expect(live!.send).toHaveBeenCalledWith({ type: 'get_state' }))
+    await new Promise((r) => setImmediate(r))
+    return { key, pi: live! }
+  }
+
+  it('a settle while unfocused shows one notification named after the session; focused or headless shows none', async () => {
+    const { pi } = await openOne('Refactor parser')
+    pi.emit('event', { type: 'agent_settled' })
+    expect(h.shown).toHaveLength(0) // focused
+
+    h.focused = false
+    pi.emit('event', { type: 'agent_start' })
+    pi.emit('event', assistant('stop'))
+    pi.emit('event', { type: 'agent_settled' })
+    expect(h.shown.map(({ title, body }) => ({ title, body }))).toEqual([{ title: 'OPM Desktop', body: 'Refactor parser: finished' }])
+
+    vi.stubEnv('OPM_HEADLESS', '1')
+    pi.emit('event', { type: 'agent_settled' })
+    expect(h.shown).toHaveLength(1)
+  })
+
+  it('uses the folder name without a session name, follows renames, and says when the run ended in an error', async () => {
+    h.focused = false
+    const { pi } = await openOne()
+    pi.emit('event', { type: 'agent_start' })
+    pi.emit('event', assistant('error'))
+    pi.emit('event', { type: 'agent_settled' })
+    pi.emit('event', { type: 'session_info_changed', name: 'Renamed' })
+    pi.emit('event', { type: 'agent_start' })
+    pi.emit('event', assistant('stop'))
+    pi.emit('event', { type: 'agent_settled' })
+    expect(bodies()).toEqual([`${folder}: stopped with an error`, 'Renamed: finished'])
+  })
+
+  it("a dialog asks for approval (gate select) or an answer (others); a newer one replaces the session's last", async () => {
+    h.focused = false
+    const a = await openOne('A')
+    const b = await openOne('B')
+    a.pi.emit('event', gateSelect('ls'))
+    b.pi.emit('event', { type: 'extension_ui_request', id: 'c1', method: 'confirm', title: 'Undo?', message: 'x' })
+    a.pi.emit('event', { type: 'extension_ui_request', id: 'i1', method: 'input', title: 'Name?' })
+    a.pi.emit('event', { type: 'extension_ui_request', id: 'n1', method: 'notify', message: 'hi' }) // not a dialog
+    expect(bodies()).toEqual(['A: needs your approval', 'B: needs an answer', 'A: needs an answer'])
+    expect(h.shown[0].close).toHaveBeenCalledTimes(1) // A's first, replaced
+    expect(h.shown[1].close).not.toHaveBeenCalled()
+    expect(h.shown[2].close).not.toHaveBeenCalled()
+  })
+
+  it('Pi exiting on its own while unfocused says it stopped with an error; a session the app closed says nothing', async () => {
+    h.focused = false
+    const a = await openOne('A')
+    a.pi.emit('exit', { code: 1, stderrTail: 'boom' })
+    expect(bodies()).toEqual(['A: stopped with an error'])
+
+    const b = await openOne('B')
+    b.pi.emit('event', gateSelect('ls'))
+    await call(Channels.close, b.key)
+    b.pi.emit('exit', { code: 0, stderrTail: '' })
+    expect(bodies()).toEqual(['A: stopped with an error', 'B: needs your approval'])
+    expect(h.shown[1].close).toHaveBeenCalledTimes(1) // closing the session takes its notification away
+  })
+
+  it('clicking restores, shows and focuses the window and sends focusSession(key)', async () => {
+    h.focused = false
+    h.win.minimized = true
+    const { key, pi } = await openOne('A')
+    pi.emit('event', { type: 'agent_settled' })
+    h.send.mockClear()
+    h.shown[0].onClick()
+    expect(h.win.restore).toHaveBeenCalledTimes(1)
+    expect(h.win.show).toHaveBeenCalledTimes(1)
+    expect(h.win.focus).toHaveBeenCalledTimes(1)
+    expect(h.send).toHaveBeenCalledWith(Channels.focusSession, key)
+  })
+
+  it("main sets the app user model ID Windows needs to show an unpackaged app's notifications", async () => {
+    await import('./index')
+    expect(h.setAppUserModelId).toHaveBeenCalledWith('OPM Desktop')
+  })
+
+  it('a Pi that dies before answering the name lookup leaves no unhandled rejection', async () => {
+    const unhandled = vi.fn()
+    process.on('unhandledRejection', unhandled)
+    try {
+      let live: ReturnType<typeof fakePi> | undefined
+      startWith((pi) => {
+        live = pi
+        pi.send.mockRejectedValue(new Error('Pi exited (code 1).'))
+      })
+      await call(Channels.open, { cwd: process.cwd() })
+      await vi.waitFor(() => expect(live!.send).toHaveBeenCalledWith({ type: 'get_state' }))
+      await new Promise((r) => setTimeout(r, 20))
+      expect(unhandled).not.toHaveBeenCalled()
+    } finally {
+      process.off('unhandledRejection', unhandled)
+    }
+  })
+
+  it('closeAll (quit or renderer reset) closes every notification and forgets the sessions', async () => {
+    h.focused = false
+    const a = await openOne('A')
+    const b = await openOne('B')
+    a.pi.emit('event', { type: 'agent_settled' })
+    b.pi.emit('event', gateSelect('ls'))
+    await closeAll()
+    expect(h.shown.map((n) => n.close.mock.calls.length)).toEqual([1, 1])
+    a.pi.emit('event', { type: 'agent_settled' }) // a late event from a closing Pi
+    a.pi.emit('exit', { code: 0, stderrTail: '' })
+    expect(h.shown).toHaveLength(2)
+  })
+
+  it('never carries prompt, output or command text', async () => {
+    h.focused = false
+    const marker = 'MARKER-7f3a'
+    const { pi } = await openOne()
+    pi.emit('event', { type: 'agent_start' })
+    pi.emit('event', { type: 'message_end', message: { role: 'user', content: `do ${marker}`, timestamp: 1 } })
+    pi.emit('event', { type: 'tool_execution_start', toolCallId: 't', toolName: 'bash', args: { command: `echo ${marker}` } })
+    pi.emit('event', gateSelect(`echo ${marker}`))
+    pi.emit('event', { type: 'extension_ui_request', id: 'e1', method: 'editor', title: marker, prefill: marker })
+    pi.emit('event', assistant('error', marker))
+    pi.emit('event', { type: 'agent_settled' })
+    pi.emit('exit', { code: 1, stderrTail: marker })
+    expect(h.shown).toHaveLength(4)
+    for (const n of h.shown) expect(`${n.title} ${n.body}`).not.toContain(marker)
   })
 })

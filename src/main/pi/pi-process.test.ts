@@ -193,12 +193,12 @@ describe('command line', () => {
     setAppPath(process.cwd())
   })
 
-  it('is a constant: binary, --mode rpc and the five quoted bundled extensions, no caller input', () => {
+  it('is a constant: binary, --mode rpc and the six quoted bundled extensions, no caller input', () => {
     const app = resolve('Program Files/OPM & Co')
     setAppPath(app)
     const ext = (p: string): string => `--extension "${resolve(app, 'resources/pi-extensions', p)}"`
     vi.stubEnv('OPM_PI_BIN', 'node fake.mjs')
-    const names = ['opm-permissions.ts', 'opm-subagents/index.ts', 'opm-web.ts', 'opm-context.ts', 'opm-todo.ts']
+    const names = ['opm-permissions.ts', 'opm-subagents/index.ts', 'opm-web.ts', 'opm-context.ts', 'opm-todo.ts', 'opm-undo.ts']
     expect(piCommand()).toBe(`node fake.mjs --mode rpc ${names.map(ext).join(' ')}`)
     for (const n of names) expect(existsSync(resolve('resources/pi-extensions', n))).toBe(true)
     vi.stubEnv('OPM_PI_BIN', '')

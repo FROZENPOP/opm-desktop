@@ -21,7 +21,8 @@ const api: PiApi = {
   respondExtensionUi: (key, response) => ipcRenderer.invoke(Channels.respondExtensionUi, key, response),
   voiceStatus: () => ipcRenderer.invoke(Channels.voiceStatus),
   transcribe: (wav) => ipcRenderer.invoke(Channels.transcribe, wav),
-  getEnvironment: (key) => ipcRenderer.invoke(Channels.getEnvironment, key)
+  getEnvironment: (key) => ipcRenderer.invoke(Channels.getEnvironment, key),
+  onFocusSession: (cb) => listen<[SessionKey]>(Channels.focusSession, cb)
 }
 
 contextBridge.exposeInMainWorld('pi', api)
