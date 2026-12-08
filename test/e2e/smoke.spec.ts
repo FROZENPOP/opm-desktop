@@ -196,6 +196,57 @@ test('attach an image and a text file, send, and the fake Pi reports the image',
   }
 })
 
+test('an approval card answers Pi: allow, deny and Esc, then focus returns to the composer', async () => {
+  const folder = temp()
+  const app = await launch({})
+  try {
+    await app.evaluate(({ dialog }, dir) => {
+      dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [dir] })
+    }, folder)
+    const win = await app.firstWindow()
+    const errors: string[] = []
+    win.on('pageerror', (e) => errors.push(e.message))
+    win.on('console', (m) => (m.type() === 'error' || m.type() === 'warning') && errors.push(m.text()))
+    await win.setViewportSize({ width: 1100, height: 800 })
+    await win.getByRole('button', { name: 'Choose folder' }).click()
+    await expect(win.getByTestId('session-folder')).toHaveText(folder)
+
+    const box = win.getByRole('textbox', { name: 'Message' })
+    const log = win.getByRole('log')
+    const card = win.getByRole('dialog', { name: 'Allow bash: rm -rf build?' })
+    const cases = [
+      { answer: () => card.getByRole('button', { name: 'Allow once' }).click(), reply: 'value=Allow once' },
+      { answer: () => card.getByRole('button', { name: 'Deny' }).click(), reply: 'value=Deny' },
+      { answer: () => win.keyboard.press('Escape'), reply: 'cancelled' }
+    ]
+    for (const [i, c] of cases.entries()) {
+      await box.fill(`select: case ${i}`)
+      await box.press('Enter')
+      await expect(card).toBeVisible()
+      await expect(card).toBeFocused() // the card takes focus, never a button
+      await expect(win.getByRole('button', { name: 'Stop' })).toBeVisible()
+      if (i === 0) {
+        for (const scheme of ['dark', 'light'] as const) {
+          await win.emulateMedia({ colorScheme: scheme })
+          await win.screenshot({ path: `test-results/screens/approval-${scheme}.png` })
+        }
+        await win.emulateMedia({ colorScheme: 'dark' })
+        await win.setViewportSize({ width: 390, height: 800 })
+        await win.screenshot({ path: 'test-results/screens/approval-phone.png' })
+        await win.setViewportSize({ width: 1100, height: 800 })
+      }
+      await c.answer()
+      await expect(card).toBeHidden()
+      await expect(log.locator('[data-label="Pi"]').last()).toHaveText(`Extension UI answer: ${c.reply}.`)
+      await expect(win.getByRole('button', { name: 'Send' })).toBeVisible() // the run ended
+      await expect(box).toBeFocused()
+    }
+    expect(errors).toEqual([])
+  } finally {
+    await app.close()
+  }
+})
+
 test('quitting while open is pending shuts the starting Pi down', async () => {
   const dir = temp()
   const pidFile = join(dir, 'pi.pid')
