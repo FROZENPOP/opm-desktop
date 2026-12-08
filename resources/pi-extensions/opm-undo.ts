@@ -1,9 +1,9 @@
 // opm-undo: saves each file before the run's first edit/write of it, and `/opm-undo` puts the last run's files back.
 // Contract in ARCHITECTURE.md ("v4 (add-ons)", "Undo the last run").
 import { createHash } from 'node:crypto'
-import { copyFile, mkdir, mkdtemp, readFile, rename, rm, unlink, writeFile } from 'node:fs/promises'
+import { copyFile, mkdir, mkdtemp, readdir, readFile, rename, rm, unlink, writeFile } from 'node:fs/promises'
 import { homedir, tmpdir } from 'node:os'
-import { isAbsolute, join, relative, resolve } from 'node:path'
+import { dirname, isAbsolute, join, relative, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import type { ExtensionAPI, ExtensionContext } from '@earendil-works/pi-coding-agent'
 
@@ -60,8 +60,39 @@ async function move(from: string, to: string): Promise<void> {
   }
 }
 
+/** True while a process with this pid exists (EPERM: it exists but belongs to someone else). */
+function alive(pid: number): boolean {
+  try {
+    process.kill(pid, 0)
+    return true
+  } catch (e) {
+    return (e as NodeJS.ErrnoException).code === 'EPERM'
+  }
+}
+
+/**
+ * Removes the checkpoint folders (`<base>/<pid>`) of Pi processes that are gone (a crash or a kill skips
+ * session_shutdown). Folders that aren't a bare pid, such as `removed-*`, are never touched.
+ */
+export async function sweep(base: string): Promise<void> {
+  let names: string[]
+  try {
+    names = await readdir(base)
+  } catch {
+    return // no folder yet: nothing to sweep
+  }
+  for (const name of names) {
+    if (!/^\d+$/.test(name) || Number(name) === process.pid || alive(Number(name))) continue
+    await rm(join(base, name), { recursive: true, force: true })
+  }
+}
+
 export default function opmUndo(pi: ExtensionAPI): void {
-  const root = join(tmpdir(), 'opm-undo', String(process.pid))
+  const base = join(tmpdir(), 'opm-undo')
+  const root = join(base, String(process.pid))
+  let copies = 0
+  // ponytail: best effort; a folder still locked by another program is swept on a later start.
+  void sweep(base).catch(() => undefined)
   /** The latest run that changed a file. */
   let checkpoint: Checkpoint | undefined
   /** The current run's saves, until its first edit/write succeeds; then it replaces `checkpoint`. */
@@ -87,11 +118,21 @@ export default function opmUndo(pi: ExtensionAPI): void {
     if (current.files.has(path)) return
     const bytes = await bytesOf(path)
     const saved: Saved = { before: hashOf(bytes) }
-    current.files.set(path, saved)
     if (bytes) {
-      saved.copy = join(current.dir, String(current.files.size))
-      await writeFile(saved.copy, bytes)
+      // Written under a temporary name and renamed when complete, and only then recorded: a failed copy (disk
+      // full) throws, Pi blocks the edit, and the next edit of this path tries the copy again.
+      const copy = join(current.dir, String(++copies))
+      const part = `${copy}.part`
+      try {
+        await writeFile(part, bytes)
+        await rename(part, copy)
+      } catch (e) {
+        await rm(part, { force: true })
+        throw new Error(`opm-undo could not save a copy of ${raw} before changing it, so the change was stopped: ${e instanceof Error ? e.message : String(e)}`, { cause: e })
+      }
+      saved.copy = copy
     }
+    if (!current.files.has(path)) current.files.set(path, saved)
   })
 
   pi.on('tool_result', async (event, ctx) => {
@@ -133,12 +174,17 @@ export default function opmUndo(pi: ExtensionAPI): void {
         `This puts back ${files.length === 1 ? '1 file' : `${files.length} files`}:\n${files.map(([p]) => `- ${show(p)}`).join('\n')}\n\n${NOT_COVERED}`
       )
       if (!ok) return
+      // The card may have waited while another run changed files: that run's checkpoint is not this one.
+      if (checkpoint !== cp || !ctx.isIdle()) {
+        ctx.ui.notify('Nothing was undone: another run changed files while this was being asked. Undo again to put that run back.', 'warning')
+        return
+      }
 
       const restored: string[] = []
       const removed: string[] = []
       const skipped: string[] = []
       const failed: string[] = []
-      const removedDir = join(tmpdir(), 'opm-undo', `removed-${Date.now()}`)
+      const removedDir = join(base, `removed-${process.pid}-${Date.now()}`)
       for (const [path, saved] of files) {
         try {
           if (hashOf(await bytesOf(path)) !== saved.after) {
@@ -147,15 +193,18 @@ export default function opmUndo(pi: ExtensionAPI): void {
             await writeFile(path, await readFile(saved.copy))
             restored.push(show(path))
           } else {
-            await mkdir(removedDir, { recursive: true })
-            await move(path, join(removedDir, `${removed.length + 1}-${path.replace(/^.*[\\/]/, '')}`))
+            // Kept at its path relative to cwd (outside cwd: its absolute path without the drive colon), so two
+            // created files with the same name never collide.
+            const to = join(removedDir, show(path).replace(/^([a-z]):/i, '$1').replace(/^[\\/]+/, ''))
+            await mkdir(dirname(to), { recursive: true })
+            await move(path, to)
             removed.push(show(path))
           }
         } catch (e) {
           failed.push(`${show(path)} (${e instanceof Error ? e.message : String(e)})`)
         }
       }
-      checkpoint = undefined
+      if (checkpoint === cp) checkpoint = undefined
       await rm(cp.dir, { recursive: true, force: true })
 
       const lines = ['The user undid the last run. Files are now as they were before it:']

@@ -1,9 +1,26 @@
-import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { ExtensionAPI } from '@earendil-works/pi-coding-agent'
-import opmUndo, { MESSAGE_TYPE, NOT_COVERED } from './opm-undo'
+import opmUndo, { MESSAGE_TYPE, NOT_COVERED, sweep } from './opm-undo'
+
+// The extension's writeFile, with a switch that makes the next saved copy fail after 3 bytes (disk full).
+const disk = vi.hoisted(() => ({ failNextCopy: false }))
+vi.mock('node:fs/promises', async (importOriginal) => {
+  const fs = await importOriginal<typeof import('node:fs/promises')>()
+  return {
+    ...fs,
+    writeFile: async (path: string, data: Buffer): Promise<void> => {
+      if (disk.failNextCopy && path.endsWith('.part')) {
+        disk.failNextCopy = false
+        await fs.writeFile(path, data.subarray(0, 3))
+        throw Object.assign(new Error('ENOSPC: no space left on device'), { code: 'ENOSPC' })
+      }
+      await fs.writeFile(path, data)
+    }
+  }
+})
 
 type Handler = (event: unknown, ctx: unknown) => unknown
 type Command = { handler: (args: string, ctx: unknown) => Promise<void> }
@@ -22,8 +39,9 @@ interface Fake {
   notify: Fn
   confirm: Fn
   sendMessage: Fn
-  edit: (path: string, content: string, isError?: boolean) => Promise<void>
-  write: (path: string, content: string) => Promise<void>
+  /** Like Pi: when a tool_call handler throws, the tool is blocked (no write, no tool_result); returns that error. */
+  edit: (path: string, content: string, isError?: boolean, onDisk?: string) => Promise<unknown>
+  write: (path: string, content: string) => Promise<unknown>
   settle: () => Promise<void>
   undo: () => Promise<void>
   setIdle: (v: boolean) => void
@@ -47,18 +65,22 @@ function load(): Fake {
   const confirm = vi.fn(async () => answer)
   const ctx = { cwd, isIdle: () => idle, ui: { notify, confirm }, hasUI: true }
 
-  const tool = async (toolName: 'edit' | 'write', path: string, content: string, isError = false): Promise<void> => {
+  const tool = async (toolName: 'edit' | 'write', path: string, content: string, isError = false, onDisk = path): Promise<unknown> => {
     const input = { path, content }
-    await handlers.tool_call({ type: 'tool_call', toolCallId: 't', toolName, input }, ctx)
-    if (!isError) writeFileSync(join(cwd, path), content)
+    try {
+      await handlers.tool_call({ type: 'tool_call', toolCallId: 't', toolName, input }, ctx)
+    } catch (e) {
+      return e
+    }
+    if (!isError) writeFileSync(join(cwd, onDisk), content)
     await handlers.tool_result({ type: 'tool_result', toolCallId: 't', toolName, input, content: [], isError }, ctx)
+    return undefined
   }
   return {
-
     notify,
     confirm,
     sendMessage,
-    edit: (p: string, c: string, isError?: boolean) => tool('edit', p, c, isError),
+    edit: (p: string, c: string, isError?: boolean, onDisk?: string) => tool('edit', p, c, isError, onDisk),
     write: (p: string, c: string) => tool('write', p, c),
     settle: async () => void (await handlers.agent_settled({ type: 'agent_settled', aborted: false }, ctx)),
     undo: async () => command!.handler('', ctx),
@@ -82,6 +104,8 @@ describe('opm-undo', () => {
     await x.edit('a.txt', 'broken twice')
     await x.write('b.txt', 'wrecked')
     await x.write('new.txt', 'created')
+    mkdirSync(join(cwd, 'sub'))
+    await x.write('sub/new.txt', 'created too') // same name: both kept in the removed folder
     await x.settle()
 
     await x.undo()
@@ -96,6 +120,7 @@ describe('opm-undo', () => {
     expect(readFileSync(join(cwd, 'a.txt')).equals(Buffer.from(a))).toBe(true)
     expect(file('b.txt')).toBe('bee\n')
     expect(existsSync(join(cwd, 'new.txt'))).toBe(false)
+    expect(existsSync(join(cwd, 'sub', 'new.txt'))).toBe(false)
 
     const msg = x.sendMessage.mock.calls[0][0] as { customType: string; content: string; display: boolean }
     expect(msg.customType).toBe(MESSAGE_TYPE)
@@ -104,8 +129,10 @@ describe('opm-undo', () => {
     const removedLine = msg.content.split('\n').find((l) => l.startsWith('Removed'))!
     expect(removedLine).toContain('new.txt')
     const dir = removedLine.match(/moved to (.*)\):/)![1]
-    expect(dir).toMatch(/opm-undo[\\/]removed-\d+$/)
-    expect(readdirSync(dir).map((f) => readFileSync(join(dir, f), 'utf8'))).toEqual(['created'])
+    expect(dir).toBe(join(tmpdir(), 'opm-undo', `removed-${process.pid}-${dir.split('-').at(-1)}`))
+    expect(dir.split('-').at(-1)).toMatch(/^\d+$/)
+    expect(readFileSync(join(dir, 'new.txt'), 'utf8')).toBe('created')
+    expect(readFileSync(join(dir, 'sub', 'new.txt'), 'utf8')).toBe('created too')
     rmSync(dir, { recursive: true, force: true })
     expect(lastText(x.notify)).toMatch(/a\.txt, b\.txt/)
     expect(lastText(x.notify)).toContain('new.txt')
@@ -167,10 +194,60 @@ describe('opm-undo', () => {
   it('resolves paths as Pi does: relative to cwd, a leading @ stripped', async () => {
     const x = load()
     put('a.txt', 'a0')
-    await x.edit('@a.txt', 'a1')
+    await x.edit('@a.txt', 'a1', false, 'a.txt') // Pi's tool writes a.txt
     await x.settle()
     await x.undo()
     expect(file('a.txt')).toBe('a0')
+  })
+
+  it('a failed copy blocks the edit, is not kept, and the next edit of the path saves it again', async () => {
+    const x = load()
+    put('a.txt', 'ORIGINAL CONTENT')
+    disk.failNextCopy = true
+    const err = await x.edit('a.txt', 'never written')
+    expect(String(err)).toMatch(/could not save a copy of a\.txt.*ENOSPC/)
+    expect(file('a.txt')).toBe('ORIGINAL CONTENT')
+    await x.edit('a.txt', 'wrecked') // the retry
+    await x.settle()
+    await x.undo()
+    expect(file('a.txt')).toBe('ORIGINAL CONTENT')
+    expect((x.sendMessage.mock.calls[0][0] as { content: string }).content).toMatch(/Restored: a\.txt/)
+    // No partial copy left behind in the checkpoint folders.
+    const root = join(tmpdir(), 'opm-undo', String(process.pid))
+    const left = existsSync(root) ? readdirSync(root, { recursive: true }).map(String) : []
+    expect(left.filter((f) => f.endsWith('.part'))).toEqual([])
+  })
+
+  it('a confirm answered after a newer run changed files undoes nothing and keeps the newer checkpoint', async () => {
+    const x = load()
+    put('a.txt', 'a0')
+    put('b.txt', 'b0')
+    await x.edit('a.txt', 'a1')
+    await x.settle()
+    x.confirm.mockImplementationOnce(async () => {
+      await x.edit('b.txt', 'b1') // a newer run while the card waits
+      await x.settle()
+      return true
+    })
+    await x.undo()
+    expect(file('a.txt')).toBe('a1')
+    expect(x.sendMessage).not.toHaveBeenCalled()
+    expect(lastText(x.notify)).toMatch(/Nothing was undone/)
+    await x.undo()
+    expect(file('b.txt')).toBe('b0')
+    expect(file('a.txt')).toBe('a1')
+  })
+
+  it('sweeps checkpoint folders of Pi processes that are gone, never removed-* or a live one', async () => {
+    const base = mkdtempSync(join(tmpdir(), 'opm-undo-sweep-'))
+    try {
+      const dead = '2147483646' // no such pid
+      for (const d of [dead, String(process.pid), String(process.ppid), `removed-${dead}-1`]) mkdirSync(join(base, d, 'run-x'), { recursive: true })
+      await sweep(base)
+      expect(readdirSync(base).sort()).toEqual([String(process.pid), String(process.ppid), `removed-${dead}-1`].sort())
+    } finally {
+      rmSync(base, { recursive: true, force: true })
+    }
   })
 
   it('refuses while a run is going and when there is nothing to undo', async () => {
