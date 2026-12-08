@@ -274,3 +274,18 @@ describe('keyboard', () => {
     expect(screen.queryByRole('listbox')).not.toBeInTheDocument()
   })
 })
+
+describe('menu placement', () => {
+  it('shifts a menu left so it stays inside a narrow window', async () => {
+    const user = userEvent.setup()
+    render(<Controls />)
+    await openIn('/a')
+    vi.spyOn(window, 'innerWidth', 'get').mockReturnValue(300)
+    vi
+      .spyOn(HTMLElement.prototype, 'getBoundingClientRect')
+      .mockReturnValue({ left: 200, right: 420, top: 0, bottom: 0, width: 220, height: 0, x: 200, y: 0, toJSON: () => ({}) })
+    await user.click(await screen.findByRole('button', { name: /^Thinking/ }))
+    expect(screen.getByRole('listbox').parentElement).toHaveStyle({ left: '-128px' })
+    vi.restoreAllMocks()
+  })
+})

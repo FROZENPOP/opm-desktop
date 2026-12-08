@@ -1,4 +1,4 @@
-import { Fragment, useEffect, useId, useRef, useState, type KeyboardEvent, type ReactNode } from 'react'
+import { Fragment, useEffect, useId, useLayoutEffect, useRef, useState, type KeyboardEvent, type ReactNode } from 'react'
 import { ChevronDown } from 'lucide-react'
 import styles from './menu.module.css'
 
@@ -33,6 +33,7 @@ export function Menu(p: MenuProps): React.JSX.Element {
   const button = useRef<HTMLButtonElement>(null)
   const input = useRef<HTMLInputElement>(null)
   const list = useRef<HTMLDivElement>(null)
+  const popover = useRef<HTMLDivElement>(null)
   const id = useId()
 
   const q = query.trim().toLowerCase()
@@ -63,6 +64,16 @@ export function Menu(p: MenuProps): React.JSX.Element {
     }
     document.addEventListener('mousedown', onDown)
     return () => document.removeEventListener('mousedown', onDown)
+  }, [open])
+
+  // Keep the popover inside the window: shift it left when it would run past the right edge.
+  useLayoutEffect(() => {
+    const el = popover.current
+    if (!el) return
+    el.style.left = ''
+    const r = el.getBoundingClientRect()
+    const over = r.right - (window.innerWidth - 8)
+    if (over > 0) el.style.left = `${-Math.min(over, Math.max(0, r.left - 8))}px`
   }, [open])
 
   useEffect(() => {
@@ -115,7 +126,7 @@ export function Menu(p: MenuProps): React.JSX.Element {
         <ChevronDown size={12} aria-hidden />
       </button>
       {open && (
-        <div className={styles.popover}>
+        <div ref={popover} className={styles.popover}>
           {p.searchLabel && (
             <input
               ref={input}
