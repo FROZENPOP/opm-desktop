@@ -1,0 +1,26 @@
+.stats {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  color: var(--text-muted);
+  font-size: var(--text-ui);
+  font-variant-numeric: tabular-nums;
+}
+
+.ring circle {
+  fill: none;
+  stroke-width: 2.5;
+}
+
+.track {
+  stroke: var(--border);
+}
+
+.fill {
+  stroke: var(--accent);
+  stroke-linecap: round;
+}
+
+.fill[data-full] {
+  stroke: var(--danger);
+}

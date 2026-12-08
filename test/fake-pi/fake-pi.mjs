@@ -19,17 +19,72 @@ const MODEL = {
 }
 
 // ---- Canned scenarios: add new ones here. Each is a list of assistant turns.
-// A turn has optional `thinking`, `text` (streamed word by word) and `bash` (one tool call: command + output lines).
+// A turn has optional `thinking`, `text` (streamed word by word) and `tools`: calls run after the text, each
+// { name, args, output: lines (streamed one line per tick), isError }.
+const MARKDOWN = [
+  '# Plan',
+  '',
+  'Steps, with `inline code`:',
+  '',
+  '- read the **README**',
+  '- run the tests',
+  '',
+  '| File | Lines |',
+  '|---|---|',
+  '| README.md | 12 |',
+  '',
+  '```ts',
+  'const answer: number = 42',
+  '```',
+  '',
+  'See [the docs](https://example.com/docs). <script>alert(1)</script> <img src=x onerror="alert(2)">'
+].join('\n')
+
 const SCENARIOS = {
   default: [
     {
       thinking: 'The user wants a short answer. I will check the folder first.',
       text: 'Hello from the fake Pi. Let me look at the folder.',
-      bash: { command: 'ls', output: ['README.md', 'src'] }
+      tools: [{ name: 'bash', args: { command: 'ls' }, output: ['README.md', 'src'] }]
     },
     { text: 'All done: the folder has a README and a src directory.' }
   ],
-  slow: [{ thinking: 'Taking my time.', text: Array.from({ length: 200 }, (_, i) => `word${i}`).join(' ') }]
+  slow: [{ thinking: 'Taking my time.', text: Array.from({ length: 1000 }, (_, i) => `word${i}`).join(' ') }],
+  md: [
+    {
+      thinking: 'I will answer in markdown and run the tests.',
+      text: MARKDOWN,
+      tools: [
+        {
+          name: 'bash',
+          args: { command: 'npm test' },
+          output: Array.from({ length: 60 }, (_, i) => `test ${i + 1} passed`)
+        }
+      ]
+    },
+    { text: 'All **60** tests pass.' }
+  ],
+  fail: [
+    {
+      text: 'Running a command that fails.',
+      tools: [{ name: 'bash', args: { command: 'nope --version' }, output: ["'nope' is not recognized as a command"], isError: true }]
+    },
+    { text: 'That command does not exist.' }
+  ],
+  edit: [
+    {
+      text: 'Editing two files.',
+      tools: [
+        {
+          name: 'edit',
+          args: { path: 'README.md', edits: [{ oldText: 'Hello', newText: 'Hello, world' }] },
+          output: ['Successfully replaced 1 block in README.md.']
+        },
+        { name: 'write', args: { path: 'notes.txt', content: 'first line\nsecond line\n' }, output: ['Wrote 2 lines to notes.txt.'] }
+      ]
+    },
+    { text: 'Both files are updated.' }
+  ]
 }
 
 // ---- State
@@ -104,12 +159,12 @@ async function streamAssistant(turn) {
       }
       update({ type: 'text_end', contentIndex: i, content: turn.text })
     }
-    if (turn.bash) {
+    for (const tool of turn.tools ?? []) {
       const i = message.content.length
-      const toolCall = { type: 'toolCall', id: `call_${nextCallId++}`, name: 'bash', arguments: { command: turn.bash.command } }
+      const toolCall = { type: 'toolCall', id: `call_${nextCallId++}`, name: tool.name, arguments: tool.args }
       message.content.push(toolCall)
-      update({ type: 'toolcall_start', contentIndex: i, id: toolCall.id, toolName: 'bash' })
-      update({ type: 'toolcall_delta', contentIndex: i, delta: JSON.stringify(toolCall.arguments) })
+      update({ type: 'toolcall_start', contentIndex: i, id: toolCall.id, toolName: tool.name })
+      update({ type: 'toolcall_delta', contentIndex: i, delta: JSON.stringify(tool.args) })
       update({ type: 'toolcall_end', contentIndex: i, toolCall })
     }
   } catch (e) {
@@ -120,25 +175,39 @@ async function streamAssistant(turn) {
   }
   usage.input = 100
   usage.totalTokens = usage.input + usage.output
-  message.stopReason = turn.bash ? 'toolUse' : 'stop'
+  message.stopReason = turn.tools ? 'toolUse' : 'stop'
   out({ type: 'message_end', message })
   state.messages.push(message)
   return message
 }
 
-async function runTool(toolCall, lines) {
+async function runTool(toolCall, tool) {
   const { id: toolCallId, name: toolName, arguments: args } = toolCall
+  const lines = tool.output
+  const isError = tool.isError === true
   const started = Date.now()
   out({ type: 'tool_execution_start', toolCallId, toolName, args })
   const text = (n) => ({ content: [{ type: 'text', text: lines.slice(0, n).join('\n') }], details: {} })
-  out({ type: 'tool_execution_update', toolCallId, toolName, args, partialResult: text(1) })
+  for (let n = 1; n < lines.length; n++) {
+    out({ type: 'tool_execution_update', toolCallId, toolName, args, partialResult: text(n) })
+    await tick()
+  }
   await tick()
   const result = text(lines.length)
-  out({ type: 'tool_execution_end', toolCallId, toolName, result, isError: false, durationMs: Date.now() - started })
-  const msg = { role: 'toolResult', toolCallId, toolName, ...result, isError: false, timestamp: Date.now() }
+  out({ type: 'tool_execution_end', toolCallId, toolName, result, isError, durationMs: Date.now() - started })
+  const msg = { role: 'toolResult', toolCallId, toolName, ...result, isError, timestamp: Date.now() }
   out({ type: 'message_start', message: msg })
   out({ type: 'message_end', message: msg })
   state.messages.push(msg)
+}
+
+const emitQueue = () => out({ type: 'queue_update', steering: [...state.steering], followUp: [...state.followUp] })
+
+function userMessage(content) {
+  const user = { role: 'user', content, timestamp: Date.now() }
+  out({ type: 'message_start', message: user })
+  out({ type: 'message_end', message: user })
+  state.messages.push(user)
 }
 
 async function run(prompt) {
@@ -146,17 +215,25 @@ async function run(prompt) {
   state.running = true
   state.aborted = false
   out({ type: 'agent_start' })
-  const user = { role: 'user', content: prompt, timestamp: Date.now() }
-  out({ type: 'message_start', message: user })
-  out({ type: 'message_end', message: user })
-  state.messages.push(user)
+  userMessage(prompt)
   let aborted = false
   try {
-    for (const turn of SCENARIOS[name]) {
+    const turns = [...SCENARIOS[name]]
+    while (turns.length) {
+      const turn = turns.shift()
       out({ type: 'turn_start' })
       const message = await streamAssistant(turn)
-      if (turn.bash) await runTool(message.content.at(-1), turn.bash.output)
+      const calls = message.content.filter((b) => b.type === 'toolCall')
+      for (const [i, tool] of (turn.tools ?? []).entries()) await runTool(calls[i], tool)
       out({ type: 'turn_end', message, toolResults: [] })
+      // Deliver steering after the turn, follow-ups once the scenario is done; each gets a short reply.
+      const queue = state.steering.length ? state.steering : turns.length ? [] : state.followUp
+      if (queue.length) {
+        const text = queue.shift()
+        emitQueue()
+        userMessage(text)
+        turns.unshift({ text: `Noted: ${text}` })
+      }
     }
   } catch (e) {
     if (!(e instanceof Aborted)) throw e
@@ -178,17 +255,27 @@ const handlers = {
   async abort(cmd) {
     state.aborted = true
     await current
+    state.steering = []
+    state.followUp = []
+    emitQueue()
     respond(cmd)
+  },
+  clear_queue(cmd) {
+    const data = { steering: state.steering, followUp: state.followUp }
+    state.steering = []
+    state.followUp = []
+    respond(cmd, data)
+    emitQueue()
   },
   steer(cmd) {
     state.steering.push(String(cmd.message ?? ''))
     respond(cmd, { disposition: 'queued' })
-    out({ type: 'queue_update', steering: [...state.steering], followUp: [...state.followUp] })
+    emitQueue()
   },
   follow_up(cmd) {
     state.followUp.push(String(cmd.message ?? ''))
     respond(cmd, { disposition: 'queued' })
-    out({ type: 'queue_update', steering: [...state.steering], followUp: [...state.followUp] })
+    emitQueue()
   },
   // Resume: a path containing "missing" fails, one containing "cancel" is cancelled (as an extension would).
   switch_session(cmd) {

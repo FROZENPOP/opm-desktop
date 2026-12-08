@@ -1,0 +1,122 @@
+.row {
+  margin: var(--space-1) 0;
+  font-size: var(--text-ui);
+}
+
+.head {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  width: 100%;
+  min-width: 0;
+  padding: var(--space-1) var(--space-2);
+  border: 0;
+  background: transparent;
+  color: var(--text-muted);
+  text-align: left;
+}
+
+.head:hover {
+  color: var(--text);
+  background: var(--bg-raised);
+}
+
+.chevron {
+  flex: none;
+  transition: transform var(--ease);
+}
+
+.head[aria-expanded='true'] .chevron {
+  transform: rotate(90deg);
+}
+
+.name {
+  flex: none;
+  color: var(--text);
+  font-weight: 600;
+}
+
+.summary {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  font-family: var(--font-mono);
+}
+
+.duration {
+  flex: none;
+}
+
+.status {
+  flex: none;
+}
+
+.row[data-state='running'] .status {
+  animation: spin 1s linear infinite;
+}
+
+.row[data-state='error'] .status,
+.row[data-state='error'] .name {
+  color: var(--danger);
+}
+
+.body {
+  margin: var(--space-1) 0 var(--space-2) var(--space-6);
+}
+
+.caption {
+  margin: var(--space-2) 0 var(--space-1);
+  color: var(--text-muted);
+}
+
+.pre {
+  margin: 0;
+  padding: var(--space-2) var(--space-3);
+  max-height: 320px;
+  overflow: auto;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--bg-raised);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.row[data-state='error'] [data-testid='tool-output'] {
+  color: var(--danger);
+  border-color: var(--danger);
+}
+
+.thinking {
+  margin: var(--space-1) 0 var(--space-2) var(--space-6);
+  padding-left: var(--space-3);
+  border-left: 2px solid var(--border);
+  color: var(--text-muted);
+  white-space: pre-wrap;
+  font-size: 14px;
+  line-height: var(--leading-body);
+}
+
+.pulse {
+  animation: pulse 1.2s ease-in-out infinite;
+}
+
+@keyframes spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@keyframes pulse {
+  50% {
+    opacity: 0.5;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .row[data-state='running'] .status,
+  .pulse {
+    animation: none;
+  }
+}

@@ -1,0 +1,141 @@
+.dock {
+  flex: none;
+  padding: 0 var(--space-4) var(--space-4);
+}
+
+.column {
+  max-width: var(--column-max);
+  margin: 0 auto;
+}
+
+.chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+  margin: 0 0 var(--space-2);
+  padding: 0;
+  list-style: none;
+}
+
+.chip {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+  max-width: 100%;
+  padding: 2px var(--space-1) 2px var(--space-3);
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  font-size: var(--text-ui);
+}
+
+.chip[data-kind='steering'] {
+  border-color: var(--accent);
+}
+
+.chip[data-kind='followUp'] {
+  border-style: dashed;
+}
+
+.chipKind {
+  flex: none;
+  font-weight: 600;
+}
+
+.chip[data-kind='steering'] .chipKind {
+  color: var(--accent);
+}
+
+.chip[data-kind='followUp'] .chipKind {
+  color: var(--text-muted);
+}
+
+.chipText {
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.icon {
+  display: inline-flex;
+  padding: 2px;
+  border: 0;
+  border-radius: 999px;
+  background: transparent;
+  color: var(--text-muted);
+}
+
+.icon:hover {
+  color: var(--text);
+}
+
+.box {
+  border: 1px solid var(--border);
+  border-radius: var(--radius-composer);
+  background: var(--bg-raised);
+  padding: var(--space-3) var(--space-3) var(--space-2);
+}
+
+.box:focus-within {
+  border-color: var(--accent);
+}
+
+.input {
+  display: block;
+  width: 100%;
+  min-height: calc(1lh + 2px);
+  max-height: calc(10lh + 2px);
+  field-sizing: content;
+  resize: none;
+  border: 0;
+  background: transparent;
+  font-size: var(--text-body);
+  line-height: 1.5;
+  padding: 0 var(--space-1);
+}
+
+.input:focus-visible {
+  outline: none;
+}
+
+.input::placeholder {
+  color: var(--text-muted);
+}
+
+.bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-3);
+  margin-top: var(--space-2);
+}
+
+.controls {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.bar > :not(.controls) {
+  margin-left: auto;
+}
+
+.send {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 32px;
+  height: 32px;
+  padding: 0;
+  border: 0;
+  border-radius: 999px;
+  background: var(--accent);
+  color: var(--bg);
+}
+
+.send:disabled {
+  background: var(--border);
+  color: var(--text-muted);
+  opacity: 1;
+}
