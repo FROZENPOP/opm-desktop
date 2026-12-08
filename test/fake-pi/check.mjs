@@ -2,10 +2,11 @@
 // Also a worked example of driving them: images, extension UI select/confirm, the busy run with a subagent tool.
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
+import { isAbsolute } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 const p = spawn(process.execPath, [fileURLToPath(new URL('./fake-pi.mjs', import.meta.url))], {
-  env: { ...process.env, FAKE_PI_DELTA_MS: '1', FAKE_PI_COMPACT_MS: '20' },
+  env: { ...process.env, FAKE_PI_DELTA_MS: '1', FAKE_PI_COMPACT_MS: '200' },
   stdio: ['pipe', 'pipe', 'ignore']
 })
 const lines = []
@@ -60,11 +61,22 @@ async function ask(command) {
     await new Promise((res) => setTimeout(res, 5))
   }
 }
-assert.deepEqual((await ask({ id: 'cmds', type: 'get_commands' })).data.commands.map((c) => c.source), ['extension', 'prompt', 'skill'])
+const commands = (await ask({ id: 'cmds', type: 'get_commands' })).data.commands
+assert.deepEqual(commands.map((c) => c.source), ['extension', 'prompt', 'skill'])
+assert.deepEqual(
+  commands.map(({ sourceInfo: { source, scope, origin } }) => [source, scope, origin]),
+  [['cli', 'temporary', 'top-level'], ['local', 'project', 'top-level'], ['local', 'user', 'top-level']]
+)
+assert.ok(commands.every((c) => isAbsolute(c.sourceInfo.path)))
+assert.match(commands[0].sourceInfo.path, /resources[\\/]pi-extensions[\\/]opm-permissions\.ts$/)
 assert.equal((await ask({ id: 'st1', type: 'get_session_stats' })).data.contextUsage.tokens, 15400)
 await ask({ id: 'auto', type: 'set_auto_compaction', enabled: false })
 assert.equal((await ask({ id: 'gs', type: 'get_state' })).data.autoCompactionEnabled, false)
-const compact = await ask({ id: 'cmp', type: 'compact' })
+const compacting = ask({ id: 'cmp', type: 'compact' })
+while (!lines.some((l) => l.type === 'compaction_start')) await new Promise((res) => setTimeout(res, 5))
+assert.equal((await ask({ id: 'gs2', type: 'get_state' })).data.isCompacting, true)
+const compact = await compacting
+assert.equal((await ask({ id: 'gs3', type: 'get_state' })).data.isCompacting, false)
 assert.deepEqual([compact.data.tokensBefore, compact.data.estimatedTokensAfter], [15400, 3200])
 assert.deepEqual(
   lines.filter((l) => l.type.startsWith('compaction_')).map((l) => [l.type, l.reason]),

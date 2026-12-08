@@ -1,5 +1,8 @@
 #!/usr/bin/env node
 import { existsSync, readFileSync, writeFileSync } from 'node:fs'
+import { homedir } from 'node:os'
+import { join } from 'node:path'
+import { fileURLToPath } from 'node:url'
 import { createTwoFilesPatch } from 'diff'
 // A dependency-free stand-in for `pi --mode rpc`. Speaks strict JSONL on stdin/stdout.
 // Canned output lives in SCENARIOS; pick one by starting the prompt with its name (e.g. "slow: ...").
@@ -178,6 +181,7 @@ const state = {
   aborted: false,
   permissionLevel: undefined,
   autoCompaction: true,
+  compacting: false,
   compacted: false, // 'pending' right after a compact (context use unknown), true once an assistant message follows
   steering: [], // queued { text, images }
   followUp: []
@@ -436,7 +440,7 @@ const handlers = {
       model: state.model,
       thinkingLevel: state.thinkingLevel,
       isStreaming: state.running,
-      isCompacting: false,
+      isCompacting: state.compacting,
       steeringMode: 'one-at-a-time',
       followUpMode: 'one-at-a-time',
       sessionId: 'fake-session',
@@ -487,9 +491,25 @@ const handlers = {
   get_commands(cmd) {
     respond(cmd, {
       commands: [
-        { name: 'opm-permissions', description: 'Set the permission level', source: 'extension' },
-        { name: 'fix-tests', description: 'Fix failing tests', source: 'prompt' },
-        { name: 'skill:review', description: 'Review a diff', source: 'skill' }
+        {
+          name: 'opm-permissions',
+          description: 'Set the permission level',
+          source: 'extension',
+          // Loaded with --extension, as the app does.
+          sourceInfo: { path: fileURLToPath(new URL('../../resources/pi-extensions/opm-permissions.ts', import.meta.url)), source: 'cli', scope: 'temporary', origin: 'top-level' }
+        },
+        {
+          name: 'fix-tests',
+          description: 'Fix failing tests',
+          source: 'prompt',
+          sourceInfo: { path: join(process.cwd(), '.pi', 'agent', 'prompts', 'fix-tests.md'), source: 'local', scope: 'project', origin: 'top-level' }
+        },
+        {
+          name: 'skill:review',
+          description: 'Review a diff',
+          source: 'skill',
+          sourceInfo: { path: join(homedir(), '.pi', 'agent', 'skills', 'review', 'SKILL.md'), source: 'local', scope: 'user', origin: 'top-level' }
+        }
       ]
     })
   },
@@ -501,8 +521,10 @@ const handlers = {
   async compact(cmd) {
     if (state.running) return fail(cmd, 'Cannot compact while the agent is running.')
     const before = stats().contextUsage.tokens ?? 0
+    state.compacting = true
     out({ type: 'compaction_start', reason: 'manual' })
     await sleep(Number(process.env.FAKE_PI_COMPACT_MS ?? 1000))
+    state.compacting = false
     state.compacted = 'pending'
     const result = { summary: 'The user and the fake Pi talked.', firstKeptEntryId: 'fake-entry', tokensBefore: before, estimatedTokensAfter: 3200, details: {} }
     out({ type: 'compaction_end', reason: 'manual', result, aborted: false, willRetry: false })
