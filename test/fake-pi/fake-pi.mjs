@@ -13,7 +13,7 @@ const MODEL = {
   provider: 'fake',
   baseUrl: 'http://localhost',
   reasoning: true,
-  input: ['text'],
+  input: ['text', 'image'],
   contextWindow: 32768,
   maxTokens: 4096,
   cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }
@@ -48,6 +48,9 @@ const MARKDOWN = [
 
 // A large write (5,000 long lines), for performance checks of an expanded tool row and the diff pane.
 const BIG = Array.from({ length: 5000 }, (_, i) => `line ${i + 1}: ${'lorem ipsum dolor sit amet '.repeat(4)}`).join('\n') + '\n'
+
+// fake-model reads images; fake-model-2 reads text only.
+const MODELS = [MODEL, { ...MODEL, id: 'fake-model-2', name: 'Fake Model 2', input: ['text'] }]
 
 const DIALOGS = new Set(['select', 'confirm', 'input', 'editor'])
 /** One extension_ui_response, as the reply text shows it: `value=…`, `confirmed=true|false` or `cancelled`. */
@@ -445,11 +448,12 @@ const handlers = {
     respond(cmd, { messages: state.messages })
   },
   get_available_models(cmd) {
-    respond(cmd, { models: [MODEL, { ...MODEL, id: 'fake-model-2', name: 'Fake Model 2' }] })
+    respond(cmd, { models: MODELS })
   },
   set_model(cmd) {
-    if (cmd.provider !== 'fake') return fail(cmd, `Model not found: ${cmd.provider}/${cmd.modelId}`)
-    state.model = { ...MODEL, id: String(cmd.modelId) }
+    const model = MODELS.find((m) => m.provider === cmd.provider && m.id === cmd.modelId)
+    if (!model) return fail(cmd, `Model not found: ${cmd.provider}/${cmd.modelId}`)
+    state.model = model
     respond(cmd, state.model)
   },
   set_thinking_level(cmd) {

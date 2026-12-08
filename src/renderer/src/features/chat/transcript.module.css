@@ -115,13 +115,11 @@
   background: color-mix(in srgb, var(--bg) 88%, transparent);
 }
 
+/* Fills the overlay, keeping its proportions: small images are shown larger too. */
 .overlayImage {
-  max-width: 100%;
-  max-height: 100%;
+  width: 100%;
+  height: 100%;
   object-fit: contain;
-  border: 1px solid var(--border);
-  border-radius: var(--radius);
-  background: var(--bg-raised);
 }
 
 .overlayClose {
