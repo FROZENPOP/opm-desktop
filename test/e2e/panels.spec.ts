@@ -1,10 +1,10 @@
-import { _electron as electron, expect, test, type ElectronApplication } from '@playwright/test'
+import { _electron as electron, expect, test, type ElectronApplication, type Locator, type Page } from '@playwright/test'
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 
 // The right pane's Context and Environment tabs against the fake Pi: stats after a reply, Pi's commands, a manual
-// compact, and Pi's version. Set SHOTS=<dir> to also save screenshots of the three tabs, dark and light.
+// compact, and Pi's version; the Activity tab's todo list. Set SHOTS=<dir> to also save screenshots, dark and light.
 const created: string[] = []
 let app: ElectronApplication | undefined
 const temp = (): string => {
@@ -18,7 +18,15 @@ test.afterEach(async () => {
   for (const dir of created.splice(0)) rmSync(dir, { recursive: true, force: true, maxRetries: 5 })
 })
 
-test('Context shows tokens and compaction, Environment shows Pi and its commands', async () => {
+/** The built app against the fake Pi, in temp folders, with a folder picked for the first session. */
+async function launch(): Promise<{
+  win: Page
+  errors: string[]
+  tab: (name: string) => Locator
+  panel: (name: string) => Locator
+  shoot: (name: string) => Promise<void>
+  shots: string | undefined
+}> {
   const folder = temp()
   const agentDir = temp() // its own Pi agent dir: nothing is read from the owner's ~/.pi
   mkdirSync(join(agentDir, 'sessions'))
@@ -46,8 +54,8 @@ test('Context shows tokens and compaction, Environment shows Pi and its commands
   win.on('pageerror', (e) => errors.push(e.message))
   win.on('console', (m) => (m.type() === 'error' || m.type() === 'warning') && errors.push(m.text()))
   await win.setViewportSize({ width: 1280, height: 800 })
-  const tab = (name: string): ReturnType<typeof win.getByRole> => win.getByRole('tab', { name })
-  const panel = (name: string): ReturnType<typeof win.getByRole> => win.getByRole('tabpanel', { name })
+  const tab = (name: string): Locator => win.getByRole('tab', { name })
+  const panel = (name: string): Locator => win.getByRole('tabpanel', { name })
   const shoot = async (name: string): Promise<void> => {
     if (!shots) return
     for (const scheme of ['dark', 'light'] as const) {
@@ -55,8 +63,12 @@ test('Context shows tokens and compaction, Environment shows Pi and its commands
       await win.screenshot({ path: join(shots, `${name}-${scheme}.png`) })
     }
   }
-
   await win.getByRole('button', { name: 'Choose folder' }).click()
+  return { win, errors, tab, panel, shoot, shots }
+}
+
+test('Context shows tokens and compaction, Environment shows Pi and its commands', async () => {
+  const { win, errors, tab, panel, shoot, shots } = await launch()
   const box = win.getByRole('textbox', { name: 'Message' })
   if (shots) {
     // A long run with a queued follow-up, for the Activity tab.
@@ -109,6 +121,30 @@ test('Context shows tokens and compaction, Environment shows Pi and its commands
   await tab('Activity').click()
   await expect(panel('Activity').getByText('Nothing running.')).toBeVisible()
   await shoot('activity-empty')
+
+  expect(errors).toEqual([])
+})
+
+test("Activity shows the session's todo list from the model's todo calls", async () => {
+  const { win, errors, tab, panel, shoot } = await launch()
+  const box = win.getByRole('textbox', { name: 'Message' })
+  await box.fill('todo: plan the fix')
+  await box.press('Enter')
+  await expect(win.getByText('Two of five done.')).toBeVisible({ timeout: 30_000 })
+  await win.getByRole('button', { name: 'Show right pane' }).click()
+  await tab('Activity').click()
+  const tasks = panel('Activity').getByRole('region', { name: 'Tasks' })
+  await expect(tasks.getByRole('heading', { name: 'Tasks 2/5' })).toBeVisible()
+  const items = tasks.getByRole('listitem')
+  await expect(items).toHaveCount(5)
+  await expect(items.nth(0).getByRole('img', { name: 'Done' })).toBeVisible()
+  await expect(items.nth(1).getByRole('img', { name: 'Done' })).toBeVisible()
+  await expect(items.nth(2).getByRole('img', { name: 'Not done' })).toBeVisible()
+  await expect(items.nth(2)).toHaveText('Fix the failing test')
+  await shoot('activity-todo')
+  await win.setViewportSize({ width: 390, height: 800 })
+  await expect(tasks.getByRole('heading', { name: 'Tasks 2/5' })).toBeVisible()
+  await shoot('activity-todo-phone')
 
   expect(errors).toEqual([])
 })
