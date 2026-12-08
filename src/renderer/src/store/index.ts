@@ -15,6 +15,9 @@ import { emptySession, type SessionState, type UiMessage } from './types'
 export * from './types'
 export { reduce } from './reduce'
 
+/** A model as Pi reports it (get_state, get_available_models). */
+export type PiModel = NonNullable<RpcSessionState['model']>
+
 export interface PiStore {
   sessions: Record<SessionKey, SessionState>
   activeKey?: SessionKey
@@ -30,8 +33,16 @@ export interface PiStore {
   steer(key: SessionKey, text: string): Promise<void>
   followUp(key: SessionKey, text: string): Promise<void>
   abort(key: SessionKey): Promise<void>
-  setModel(key: SessionKey, provider: string, modelId: string): Promise<void>
-  setThinkingLevel(key: SessionKey, level: string): Promise<void>
+  /** Remove one queued message. Pi can only clear the whole queue, so this clears it and re-queues the rest. */
+  removeQueued(key: SessionKey, kind: 'steering' | 'followUp', index: number): Promise<void>
+  /** Show an edit/write tool call (by toolCallId) in the right pane of the active session. */
+  openDiff(toolCallId: string): void
+  closeDiff(): void
+  setModel(key: SessionKey, provider: string, modelId: string): Promise<RpcResult<unknown>>
+  setThinkingLevel(key: SessionKey, level: string): Promise<RpcResult<unknown>>
+  listModels(key: SessionKey): Promise<RpcResult<{ models: PiModel[] }>>
+  listThinkingLevels(key: SessionKey): Promise<RpcResult<{ levels: string[] }>>
+  renameSession(key: SessionKey, name: string): Promise<RpcResult<unknown>>
   refreshState(key: SessionKey, withMessages?: boolean): Promise<void>
 
   applyEvent(key: SessionKey, event: PiEvent): void
@@ -133,13 +144,43 @@ export const usePiStore = create<PiStore>()((set, get) => {
     async abort(key) {
       await send(key, { type: 'abort' })
     },
+    async removeQueued(key, kind, index) {
+      const r = await send<{ steering: string[]; followUp: string[] }>(key, { type: 'clear_queue' })
+      if (!r.ok) return
+      const { steering, followUp } = r.data
+      if (kind === 'steering') steering.splice(index, 1)
+      else followUp.splice(index, 1)
+      for (const message of steering) await send(key, { type: 'steer', message })
+      for (const message of followUp) await send(key, { type: 'follow_up', message })
+    },
+    openDiff(toolCallId) {
+      const key = get().activeKey
+      if (key) patch(key, (s) => ({ ...s, diffTarget: toolCallId }))
+    },
+    closeDiff() {
+      const key = get().activeKey
+      if (key) patch(key, (s) => (s.diffTarget === undefined ? s : { ...s, diffTarget: undefined }))
+    },
     async setModel(key, provider, modelId) {
       const r = await send(key, { type: 'set_model', provider, modelId })
       if (r.ok) patch(key, (s) => ({ ...s, model: { provider, id: modelId } }))
+      return r
     },
     async setThinkingLevel(key, level) {
       const r = await send(key, { type: 'set_thinking_level', level })
       if (r.ok) patch(key, (s) => ({ ...s, thinkingLevel: level }))
+      return r
+    },
+    listModels(key) {
+      return send(key, { type: 'get_available_models' })
+    },
+    listThinkingLevels(key) {
+      return send(key, { type: 'get_available_thinking_levels' })
+    },
+    async renameSession(key, name) {
+      const r = await send(key, { type: 'set_session_name', name })
+      if (r.ok) patch(key, (s) => ({ ...s, name }))
+      return r
     },
 
     async refreshState(key, withMessages = false) {

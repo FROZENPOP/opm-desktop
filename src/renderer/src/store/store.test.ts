@@ -129,4 +129,42 @@ describe('store actions', () => {
     expect(usePiStore.getState().sessions.k1.status).toBe('idle')
     off()
   })
+
+  it('removeQueued clears the queue and re-queues the others in order', async () => {
+    await usePiStore.getState().openSession({ cwd: 'C:/w' })
+    vi.mocked(pi.send).mockImplementation(async (_k, cmd) =>
+      cmd.type === 'clear_queue'
+        ? { ok: true as const, data: { steering: ['s1', 's2'], followUp: ['f1'] } as never }
+        : { ok: true as const, data: undefined as never }
+    )
+    vi.mocked(pi.send).mockClear()
+    await usePiStore.getState().removeQueued('k1', 'steering', 0)
+    const sent = vi.mocked(pi.send).mock.calls.map(([, c]) => c)
+    expect(sent).toEqual([
+      { type: 'clear_queue' },
+      { type: 'steer', message: 's2' },
+      { type: 'follow_up', message: 'f1' }
+    ])
+  })
+
+  it('openDiff and closeDiff set and clear diffTarget on the active session', async () => {
+    await usePiStore.getState().openSession({ cwd: 'C:/w' })
+    usePiStore.getState().openDiff('call_7')
+    expect(usePiStore.getState().sessions.k1.diffTarget).toBe('call_7')
+    usePiStore.getState().closeDiff()
+    expect(usePiStore.getState().sessions.k1.diffTarget).toBeUndefined()
+  })
+
+  it('renameSession, listModels and listThinkingLevels send their commands and return the result', async () => {
+    await usePiStore.getState().openSession({ cwd: 'C:/w' })
+    vi.mocked(pi.send).mockImplementation(async (_k, cmd) => ({ ok: true as const, data: { echo: cmd.type } as never }))
+    expect(await usePiStore.getState().renameSession('k1', 'New name')).toEqual({ ok: true, data: { echo: 'set_session_name' } })
+    expect(usePiStore.getState().sessions.k1.name).toBe('New name')
+    expect(await usePiStore.getState().listModels('k1')).toEqual({ ok: true, data: { echo: 'get_available_models' } })
+    expect(await usePiStore.getState().listThinkingLevels('k1')).toEqual({
+      ok: true,
+      data: { echo: 'get_available_thinking_levels' }
+    })
+    expect((await usePiStore.getState().setThinkingLevel('k1', 'high')).ok).toBe(true)
+  })
 })
