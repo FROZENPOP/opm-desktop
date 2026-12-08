@@ -85,6 +85,7 @@ vi.mock('../features/voice', () => ({
 vi.mock('../features/permissions/pending', () => ({ usePendingApprovals: () => ({ k1: 2 }) }))
 
 let open: ReturnType<typeof vi.fn<PiApi['open']>>
+let focusSession: ((key: string) => void) | undefined
 
 // A controllable matchMedia: `setNarrow(true)` fires 'change' like a window shrinking past the breakpoint.
 // Widths: narrow (<= 700) is also crowded (<= 1000).
@@ -106,7 +107,11 @@ const press = (key: string, init: KeyboardEventInit = {}): boolean =>
 beforeEach(() => {
   open = vi.fn<PiApi['open']>(async () => ({ key: 'k2' }))
   const send = vi.fn(async () => ({ ok: false as const, error: 'not in this test' }))
-  vi.stubGlobal('pi', { open, send, onEvent: () => () => {}, onExit: () => () => {} })
+  const onFocusSession: PiApi['onFocusSession'] = (cb) => {
+    focusSession = cb
+    return () => (focusSession = undefined)
+  }
+  vi.stubGlobal('pi', { open, send, onEvent: () => () => {}, onExit: () => () => {}, onFocusSession })
   narrow = false
   crowded = false
   boom.section = ''
@@ -126,6 +131,19 @@ afterEach(() => {
   cleanup()
   vi.unstubAllGlobals()
   vi.restoreAllMocks()
+})
+
+describe('done notifications', () => {
+  it('focusSession(key) from main makes that session active; an unknown key changes nothing', () => {
+    usePiStore.setState({ sessions: { k1: emptySession('k1', 'C:/work'), k2: emptySession('k2', 'C:/other') }, activeKey: 'k1' })
+    const { unmount } = render(<App />)
+    act(() => focusSession!('k2'))
+    expect(usePiStore.getState().activeKey).toBe('k2')
+    act(() => focusSession!('gone'))
+    expect(usePiStore.getState().activeKey).toBe('k2')
+    unmount()
+    expect(focusSession).toBeUndefined()
+  })
 })
 
 describe('shell shortcuts', () => {

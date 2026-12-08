@@ -1,10 +1,11 @@
 import { randomUUID } from 'node:crypto'
 import { existsSync, realpathSync, statSync } from 'node:fs'
 import { isAbsolute } from 'node:path'
-import { BrowserWindow, dialog, ipcMain, type WebContents } from 'electron'
+import { BrowserWindow, dialog, ipcMain, Notification, type WebContents } from 'electron'
 import {
   Channels,
   MAX_WAV_BYTES,
+  type ExitInfo,
   type ExtensionUiResponse,
   type OpenOptions,
   type PiEvent,
@@ -13,6 +14,8 @@ import {
   type SessionKey
 } from '../shared/ipc'
 import { startPi, type PiProcess } from './pi/pi-process'
+import { createNotifier, type ShowNotification } from './pi/notifications'
+import { isHeadless } from './web-preferences'
 import { deleteSession, listSessions, renameSession } from './sessions'
 import { readFile } from './files'
 import { transcribe, voiceStatus } from './voice'
@@ -79,11 +82,36 @@ export function isExtensionUiResponse(r: unknown): r is ExtensionUiResponse {
   )
 }
 
-export function registerIpc(getWindow: () => BrowserWindow | null, isQuitting: () => boolean = () => false): void {
-  const toRenderer = (channel: string, ...args: unknown[]): void => {
+const electronNotification: ShowNotification = ({ title, body, onClick }) => {
+  const n = new Notification({ title, body })
+  n.on('click', onClick)
+  n.show()
+  return n
+}
+
+export function registerIpc(
+  getWindow: () => BrowserWindow | null,
+  isQuitting: () => boolean = () => false,
+  show: ShowNotification = electronNotification
+): void {
+  const liveWindow = (): BrowserWindow | undefined => {
     const win = getWindow()
-    if (win && !win.isDestroyed()) win.webContents.send(channel, ...args)
+    return win && !win.isDestroyed() ? win : undefined
   }
+  const toRenderer = (channel: string, ...args: unknown[]): void => liveWindow()?.webContents.send(channel, ...args)
+  const notifier = createNotifier({
+    show,
+    isFocused: () => liveWindow()?.isFocused() ?? false,
+    isHeadless: () => isHeadless(),
+    activate: (key) => {
+      const win = liveWindow()
+      if (!win) return
+      if (win.isMinimized()) win.restore()
+      win.show()
+      win.focus()
+      win.webContents.send(Channels.focusSession, key)
+    }
+  })
 
   ipcMain.handle(Channels.open, async (_e, opts: OpenOptions) => {
     if (isQuitting()) throw new Error('OPM Desktop is quitting.')
@@ -98,7 +126,11 @@ export function registerIpc(getWindow: () => BrowserWindow | null, isQuitting: (
       if (early) early.push(send)
       else send()
     }
-    const onEvent = (event: PiEvent): void => deliver(() => toRenderer(Channels.event, key, event))
+    const onEvent = (event: PiEvent): void => {
+      notifier.event(key, event)
+      deliver(() => toRenderer(Channels.event, key, event))
+    }
+    notifier.add(key, opts.cwd)
     // Resolves only once Pi answers; a Pi that fails to start rejects here with the spawn error or stderr tail.
     let child: PiProcess | undefined
     let pi: PiProcess
@@ -109,31 +141,37 @@ export function registerIpc(getWindow: () => BrowserWindow | null, isQuitting: (
           p.on('event', onEvent)
         }
       })
+    } catch (e) {
+      notifier.remove(key)
+      throw e
     } finally {
       if (child) starting.delete(child)
     }
     open.set(key, { pi, cwd: opts.cwd })
+    // The name for notifications; later renames arrive as session_info_changed.
+    void pi.send<{ sessionName?: string }>({ type: 'get_state' }).then((r) => {
+      if (r.ok) notifier.setName(key, r.data?.sessionName)
+    })
     setImmediate(() => {
       const held = early ?? []
       early = undefined
       for (const send of held) send()
     })
-    pi.on('exit', (info) => {
-      open.delete(key)
-      deliver(() => toRenderer(Channels.exit, key, info))
-    })
-    if (pi.exit) {
-      // Died between answering and now: report it like any other exit, after the events it sent first.
-      open.delete(key)
-      const info = pi.exit
+    // A Pi the app closed (close, closeAll) is already out of `open`; only one that died on its own notifies.
+    const onExit = (info: ExitInfo): void => {
+      if (open.delete(key)) notifier.exited(key)
       deliver(() => toRenderer(Channels.exit, key, info))
     }
+    pi.on('exit', onExit)
+    // Died between answering and now: report it like any other exit, after the events it sent first.
+    if (pi.exit) onExit(pi.exit)
     return { key }
   })
 
   ipcMain.handle(Channels.close, async (_e, key: SessionKey) => {
     const s = open.get(key)
     open.delete(key)
+    notifier.remove(key)
     await s?.pi.close()
   })
 

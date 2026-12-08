@@ -75,6 +75,8 @@ export interface PiApi {
   /** 16 kHz mono PCM16 WAV, at most 10 MB. */
   transcribe(wav: ArrayBuffer): Promise<{ text: string } | { error: string }>
   getEnvironment(key: SessionKey): Promise<EnvironmentInfo | { error: string }>
+  /** A done notification was clicked: the shell makes that session active. */
+  onFocusSession(cb: (key: SessionKey) => void): () => void
 }
 
 export const Channels = {
@@ -91,7 +93,8 @@ export const Channels = {
   respondExtensionUi: 'pi:respond-extension-ui',
   voiceStatus: 'voice:status',
   transcribe: 'voice:transcribe',
-  getEnvironment: 'host:environment'
+  getEnvironment: 'host:environment',
+  focusSession: 'host:focus-session'
 } as const
 
 export const MAX_WAV_BYTES = 10 * 1024 * 1024

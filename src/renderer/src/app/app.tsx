@@ -91,6 +91,16 @@ export function App(): React.JSX.Element {
 
   useEffect(() => connectPi(), [])
 
+  // A clicked done notification brings its session forward (main has already shown and focused the window).
+  useEffect(
+    () =>
+      window.pi.onFocusSession((key) => {
+        const st = usePiStore.getState()
+        if (st.sessions[key]) st.setActive(key)
+      }),
+    []
+  )
+
   // The overlay closes once a session is picked or a new one starts opening (sidebar rows and "New session").
   useEffect(
     () =>
