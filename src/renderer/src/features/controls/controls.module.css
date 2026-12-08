@@ -16,3 +16,7 @@
   max-width: 320px;
   color: var(--danger);
 }
+
+.contents {
+  display: contents;
+}

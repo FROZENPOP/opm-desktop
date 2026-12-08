@@ -8,6 +8,15 @@ import styles from './controls.module.css'
 const itemId = (m: { provider: string; id: string }): string => `${m.provider}\n${m.id}`
 const compact = new Intl.NumberFormat('en', { notation: 'compact' })
 
+// Sessions that get the remembered model: decided when the store first holds the session. openSession stores
+// a new session without a file and a resumed one with it; later get_state answers (which report a file for new
+// sessions too) and re-activating a session from the sidebar don't count. Each key is used up once applied.
+const awaitingModel = new Set<string>()
+usePiStore.subscribe((s, prev) => {
+  for (const [key, session] of Object.entries(s.sessions))
+    if (!prev.sessions[key] && session.sessionFile === undefined) awaitingModel.add(key)
+})
+
 /** Mount with `key={sessionKey}` so a new session starts from a fresh list. */
 export function ModelPicker({ sessionKey }: { sessionKey?: string }): React.JSX.Element {
   const session = usePiStore((s) => (sessionKey ? s.sessions[sessionKey] : undefined))
@@ -16,8 +25,6 @@ export function ModelPicker({ sessionKey }: { sessionKey?: string }): React.JSX.
   const refreshState = usePiStore((s) => s.refreshState)
   const [models, setModels] = useState<PiModel[]>([])
   const [error, setError] = useState<string>()
-  // ponytail: a session opened without a session file is new; resumed ones keep their own model.
-  const [isNew] = useState(() => session !== undefined && session.sessionFile === undefined)
 
   useEffect(() => {
     if (!sessionKey) return
@@ -27,9 +34,11 @@ export function ModelPicker({ sessionKey }: { sessionKey?: string }): React.JSX.
       if (!r.ok) return setError(`Couldn't list models: ${r.error}`)
       setModels(r.data.models)
       if (r.data.models.length === 0) return setError('No models available. Configure one in Pi.')
+      if (!awaitingModel.delete(sessionKey)) return
+      // A remembered model Pi no longer lists is skipped silently (the session keeps Pi's default). One that is
+      // listed but fails to switch is a real error: the store shows it in the session.
       const last = lastModel()
-      if (isNew && last && r.data.models.some((m) => itemId(m) === itemId(last))) {
-        // Silent: if this fails the session just keeps Pi's default.
+      if (last && r.data.models.some((m) => itemId(m) === itemId(last))) {
         const s = await setModel(sessionKey, last.provider, last.id)
         if (s.ok) await refreshState(sessionKey)
       }
@@ -37,7 +46,7 @@ export function ModelPicker({ sessionKey }: { sessionKey?: string }): React.JSX.
     return () => {
       live = false
     }
-  }, [sessionKey, isNew, listModels, setModel, refreshState])
+  }, [sessionKey, listModels, setModel, refreshState])
 
   const current = session?.model
   const currentModel = current && models.find((m) => itemId(m) === itemId(current))

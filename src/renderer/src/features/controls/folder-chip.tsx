@@ -1,8 +1,8 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { Folder } from 'lucide-react'
 import { errorMessage, usePiStore } from '../../store'
 import { Menu } from './menu'
-import { folderName, recentFolders, rememberFolder } from './memory'
+import { folderName, recentFolders, rememberFolder, shortPath } from './memory'
 import styles from './controls.module.css'
 import menuStyles from './menu.module.css'
 
@@ -17,22 +17,29 @@ export function FolderChip(): React.JSX.Element {
   const opening = usePiStore((s) => s.opening)
   const openSession = usePiStore((s) => s.openSession)
   const [error, setError] = useState<string>()
+  const busy = useRef(false)
+  const wrap = useRef<HTMLSpanElement>(null)
 
   useEffect(() => {
     if (cwd) rememberFolder(cwd)
   }, [cwd])
 
+  // One pick-then-open at a time: a double click or a second pick while Pi starts must not start a second Pi.
   const start = async (folder?: string): Promise<void> => {
+    if (busy.current || usePiStore.getState().opening) return
+    busy.current = true
     setError(undefined)
-    if (!folder) {
-      try {
-        folder = (await window.pi.pickFolder()) ?? undefined
-      } catch (e) {
-        setError(`Couldn't open the folder dialog: ${errorMessage(e)}`)
-        return
-      }
+    // The buttons are disabled and then replaced while Pi starts: give focus back to the chip afterwards.
+    const hadFocus = wrap.current?.contains(document.activeElement) ?? false
+    try {
+      if (!folder) folder = (await window.pi.pickFolder()) ?? undefined
+      if (folder && !usePiStore.getState().opening) await openSession({ cwd: folder })
+      if (hadFocus && document.activeElement === document.body) wrap.current?.querySelector('button')?.focus()
+    } catch (e) {
+      setError(`Couldn't open the folder dialog: ${errorMessage(e)}`)
+    } finally {
+      busy.current = false
     }
-    if (folder) await openSession({ cwd: folder })
   }
 
   const others = recentFolders().filter((f) => f !== cwd)
@@ -44,14 +51,14 @@ export function FolderChip(): React.JSX.Element {
       icon={cwd ? <Folder size={14} aria-hidden /> : undefined}
       disabled={opening !== undefined}
       items={[
-        ...others.map((f) => ({ id: f, label: folderName(f), detail: f })),
+        ...others.map((f) => ({ id: f, label: folderName(f), detail: shortPath(f), title: f })),
         { id: OTHER, label: cwd ? 'New session in another folder…' : 'Choose another folder…' }
       ]}
       onSelect={(id) => void start(id === OTHER ? undefined : id)}
     />
   )
   return (
-    <>
+    <span ref={wrap} className={styles.contents}>
       {cwd ? (
         menu(`Folder: ${folderName(cwd)}`, folderName(cwd))
       ) : (
@@ -79,6 +86,6 @@ export function FolderChip(): React.JSX.Element {
           {error}
         </span>
       )}
-    </>
+    </span>
   )
 }

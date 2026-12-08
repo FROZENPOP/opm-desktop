@@ -7,6 +7,8 @@ export interface MenuItem {
   label: string
   detail?: string
   group?: string
+  /** Tooltip, e.g. a full path when `detail` is shortened. */
+  title?: string
 }
 
 interface MenuProps {
@@ -42,6 +44,9 @@ export function Menu(p: MenuProps): React.JSX.Element {
     : p.items
   const optionId = (i: number): string => `${id}-o${i}`
 
+  // A control that becomes disabled (e.g. while Pi starts) closes its menu, so nothing in it can be picked.
+  if (open && p.disabled) setOpen(false)
+
   const show = (): void => {
     setQuery('')
     setActive(Math.max(0, p.items.findIndex((i) => i.id === p.selectedId)))
@@ -68,13 +73,19 @@ export function Menu(p: MenuProps): React.JSX.Element {
 
   // Keep the popover inside the window: shift it left when it would run past the right edge.
   useLayoutEffect(() => {
-    const el = popover.current
-    if (!el) return
-    el.style.left = ''
-    const r = el.getBoundingClientRect()
-    const over = r.right - (window.innerWidth - 8)
-    if (over > 0) el.style.left = `${-Math.min(over, Math.max(0, r.left - 8))}px`
-  }, [open])
+    if (!open) return
+    const clamp = (): void => {
+      const el = popover.current
+      if (!el) return
+      el.style.left = ''
+      const r = el.getBoundingClientRect()
+      const over = r.right - (window.innerWidth - 8)
+      if (over > 0) el.style.left = `${-Math.min(over, Math.max(0, r.left - 8))}px`
+    }
+    clamp()
+    window.addEventListener('resize', clamp)
+    return () => window.removeEventListener('resize', clamp)
+  }, [open, p.items])
 
   useEffect(() => {
     if (open) document.getElementById(optionId(active))?.scrollIntoView?.({ block: 'nearest' })
@@ -171,6 +182,7 @@ export function Menu(p: MenuProps): React.JSX.Element {
                     aria-selected={item.id === p.selectedId}
                     data-active={i === active}
                     className={styles.option}
+                    title={item.title}
                     onMouseDown={(e) => e.preventDefault()}
                     onMouseMove={() => setActive(i)}
                     onClick={() => choose(item)}

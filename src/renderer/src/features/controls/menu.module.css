@@ -72,6 +72,7 @@
 
 .list {
   max-height: 320px;
+  overflow-x: hidden;
   overflow-y: auto;
   padding: var(--space-1);
 }
@@ -102,14 +103,19 @@
 }
 
 .optionLabel {
+  flex-shrink: 0;
+  max-width: 60%;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
 .detail {
+  min-width: 0;
   margin-left: auto;
+  overflow: hidden;
   color: var(--text-muted);
+  text-overflow: ellipsis;
   white-space: nowrap;
 }
 

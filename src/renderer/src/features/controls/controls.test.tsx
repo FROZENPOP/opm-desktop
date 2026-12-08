@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import '@testing-library/jest-dom/vitest'
-import { act, cleanup, render, screen, waitFor, within } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { PiApi, RpcCommandInput, RpcResult } from '../../../../shared/ipc'
@@ -286,6 +286,171 @@ describe('menu placement', () => {
       .mockReturnValue({ left: 200, right: 420, top: 0, bottom: 0, width: 220, height: 0, x: 200, y: 0, toJSON: () => ({}) })
     await user.click(await screen.findByRole('button', { name: /^Thinking/ }))
     expect(screen.getByRole('listbox').parentElement).toHaveStyle({ left: '-128px' })
+    vi.restoreAllMocks()
+  })
+})
+
+describe('one Pi per open', () => {
+  it('a double click on Choose folder picks and opens once', async () => {
+    const user = userEvent.setup()
+    let answer: (f: string) => void = () => {}
+    pi.pickFolder.mockReturnValueOnce(new Promise((r) => (answer = r)))
+    render(<Controls />)
+    await user.dblClick(screen.getByRole('button', { name: 'Choose folder' }))
+    await act(async () => answer('/a'))
+    await screen.findByRole('button', { name: 'Folder: a' })
+    expect(pi.pickFolder).toHaveBeenCalledTimes(1)
+    expect(pi.open).toHaveBeenCalledTimes(1)
+  })
+
+  it('an open folder menu closes when Pi starts, so a recent folder cannot start a second open', async () => {
+    const user = userEvent.setup()
+    localStorage.setItem('opm.recentFolders', JSON.stringify(['/a', '/b']))
+    render(<Controls />)
+    await user.click(screen.getByRole('button', { name: 'Recent folders' }))
+    expect(screen.getByRole('listbox')).toBeInTheDocument()
+    act(() => usePiStore.setState({ opening: { cwd: '/elsewhere' } }))
+    expect(screen.queryByRole('listbox')).not.toBeInTheDocument()
+    await user.keyboard('{Enter}')
+    expect(pi.open).not.toHaveBeenCalled()
+  })
+})
+
+describe('folder menus by keyboard', () => {
+  it('Recent folders: ArrowDown opens, arrows move, Enter opens that folder, focus lands on the new chip', async () => {
+    const user = userEvent.setup()
+    localStorage.setItem('opm.recentFolders', JSON.stringify(['/a', '/b', '/c']))
+    render(<Controls />)
+    const recent = screen.getByRole('button', { name: 'Recent folders' })
+    recent.focus()
+    await user.keyboard('{ArrowDown}')
+    expect(screen.getByRole('listbox')).toHaveFocus()
+    await user.keyboard('{ArrowDown}{ArrowDown}{ArrowUp}{Enter}') // a -> b -> c -> b
+    await waitFor(() => expect(pi.open).toHaveBeenCalledWith({ cwd: '/b' }))
+    expect(pi.open).toHaveBeenCalledTimes(1)
+    // The recent menu is replaced by the session's folder chip; focus lands there.
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Folder: b' })).toHaveFocus())
+  })
+
+  it('Folder (session open): End then Enter picks "New session in another folder…"', async () => {
+    const user = userEvent.setup()
+    render(<Controls />)
+    await openIn('/a')
+    await openIn('/b')
+    pi.pickFolder.mockResolvedValueOnce('/c')
+    const folder = screen.getByRole('button', { name: 'Folder: b' })
+    folder.focus()
+    await user.keyboard('{Enter}{End}{Enter}')
+    await waitFor(() => expect(pi.open).toHaveBeenLastCalledWith({ cwd: '/c' }))
+    expect(pi.pickFolder).toHaveBeenCalledTimes(1)
+  })
+
+  it('Esc in a menu is preventDefault-ed so it does not also stop a run', async () => {
+    const user = userEvent.setup()
+    render(<Controls />)
+    await openIn('/a')
+    await user.click(await screen.findByRole('button', { name: /^Thinking/ }))
+    const notPrevented = fireEvent.keyDown(screen.getByRole('listbox'), { key: 'Escape' })
+    expect(notPrevented).toBe(false)
+    expect(screen.queryByRole('listbox')).not.toBeInTheDocument()
+  })
+})
+
+describe('long paths', () => {
+  it('keeps the folder name and shortens the path in the middle, with the full path in the tooltip', async () => {
+    const user = userEvent.setup()
+    const long = 'C:\\Users\\someone\\OneDrive\\course-name\\proj\\project-name\\project-name'
+    localStorage.setItem('opm.recentFolders', JSON.stringify([long]))
+    render(<Controls />)
+    await user.click(screen.getByRole('button', { name: 'Recent folders' }))
+    const option = screen.getAllByRole('option')[0]
+    expect(option).toHaveAttribute('title', long)
+    expect(option.firstChild).toHaveTextContent(/^project-name$/)
+    expect(option.lastChild?.textContent).toMatch(/^C:\\Users\\som….*project-name$/)
+    expect(option.lastChild?.textContent?.length).toBeLessThanOrEqual(36)
+  })
+})
+
+describe('stored values', () => {
+  it('ignores malformed values in localStorage', async () => {
+    localStorage.setItem('opm.lastModel', JSON.stringify({ name: {} }))
+    localStorage.setItem('opm.recentFolders', JSON.stringify([1, '/ok', { x: 1 }, '/ok', '']))
+    const user = userEvent.setup()
+    render(<Controls />)
+    expect(screen.getByRole('button', { name: 'Model: Model' })).toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: 'Recent folders' }))
+    expect(screen.getAllByRole('option').map((o) => o.textContent)).toEqual(['ok/ok', 'Choose another folder…'])
+    await openIn('/a')
+    await screen.findByRole('button', { name: 'Model: Qwen 3 32B' })
+    expect(sent('set_model')).toHaveLength(0)
+
+    localStorage.setItem('opm.recentFolders', '{not json')
+    localStorage.setItem('opm.lastModel', '"a string"')
+    cleanup()
+    usePiStore.setState({ activeKey: undefined })
+    render(<Controls />)
+    expect(screen.queryByRole('button', { name: 'Recent folders' })).not.toBeInTheDocument()
+  })
+
+  it('a full or disabled localStorage never breaks picking', async () => {
+    vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => {
+      throw new Error('QuotaExceededError')
+    })
+    const user = userEvent.setup()
+    render(<Controls />)
+    await openIn('/a')
+    await user.click(await screen.findByRole('button', { name: 'Model: Qwen 3 32B' }))
+    await user.click(screen.getByRole('option', { name: /GPT-OSS/ }))
+    expect(await screen.findByRole('button', { name: 'Model: GPT-OSS 20B' })).toBeInTheDocument()
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+    vi.restoreAllMocks()
+  })
+})
+
+describe('model list and remembered model', () => {
+  it('a failed listModels shows an error', async () => {
+    override = (cmd) => (cmd.type === 'get_available_models' ? { ok: false, error: 'Pi is busy' } : undefined)
+    render(<Controls />)
+    await openIn('/a')
+    expect(await screen.findByRole('alert')).toHaveTextContent("Couldn't list models: Pi is busy")
+  })
+
+  it('resumed sessions and re-activated sessions keep their own model', async () => {
+    localStorage.setItem('opm.lastModel', JSON.stringify({ provider: 'lmstudio', id: 'llama-3.3', name: 'Llama 3.3' }))
+    render(<Controls />)
+    await act(() => usePiStore.getState().openSession({ cwd: '/r', sessionFile: '/r/s.jsonl' }))
+    await screen.findByRole('button', { name: 'Model: Qwen 3 32B' })
+    expect(sent('set_model')).toHaveLength(0)
+
+    await openIn('/n') // new: gets the remembered model once
+    await screen.findByRole('button', { name: 'Model: Llama 3.3' })
+    expect(sent('set_model')).toHaveLength(1)
+    const n = usePiStore.getState().activeKey as string
+    state.model = MODELS[0]
+    act(() => usePiStore.getState().setActive('k1'))
+    act(() => usePiStore.getState().setActive(n))
+    await screen.findByRole('button', { name: /^Model:/ })
+    await new Promise((r) => setTimeout(r, 50))
+    expect(sent('set_model')).toHaveLength(1)
+  })
+})
+
+describe('menu placement on resize', () => {
+  it('re-clamps an open menu when the window shrinks', async () => {
+    const user = userEvent.setup()
+    render(<Controls />)
+    await openIn('/a')
+    vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockReturnValue({
+      left: 200, right: 420, top: 0, bottom: 0, width: 220, height: 0, x: 200, y: 0, toJSON: () => ({})
+    })
+    await user.click(await screen.findByRole('button', { name: /^Thinking/ }))
+    const pop = screen.getByRole('listbox').parentElement as HTMLElement
+    expect(pop.style.left).toBe('')
+    vi.spyOn(window, 'innerWidth', 'get').mockReturnValue(300)
+    act(() => {
+      window.dispatchEvent(new Event('resize'))
+    })
+    expect(pop).toHaveStyle({ left: '-128px' })
     vi.restoreAllMocks()
   })
 })
