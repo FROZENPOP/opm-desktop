@@ -1,15 +1,34 @@
+import * as fs from 'node:fs'
 import { mkdirSync, mkdtempSync, readdirSync, rmdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { basename, join, parse } from 'node:path'
 import { afterAll, afterEach, describe, expect, it, vi, type Mock } from 'vitest'
 import type { ExtensionAPI, ToolCallEvent, ToolCallEventResult } from '@earendil-works/pi-coding-agent'
-import opmPermissions, { ALLOW_ONCE, DENY, allowForSession, isInside, resolveToolPath } from './opm-permissions'
+import opmPermissions, { ALLOW_ONCE, DENY, SCAN_BUDGET, TOO_LARGE, allowForSession, isInside, resolveToolPath, scanTree } from './opm-permissions'
+
+// Spies around the real fs calls, so the tree scan can be shown to use readdir only.
+vi.mock('node:fs', async (importOriginal) => {
+  const real = await importOriginal<typeof import('node:fs')>()
+  const spy = <F extends (...a: never[]) => unknown>(f: F): Mock<F> => vi.fn(f)
+  return {
+    ...real,
+    readdirSync: spy(real.readdirSync),
+    statSync: spy(real.statSync),
+    lstatSync: spy(real.lstatSync),
+    openSync: spy(real.openSync),
+    readFileSync: spy(real.readFileSync),
+    realpathSync: Object.assign(spy(real.realpathSync), { native: spy(real.realpathSync.native) })
+  }
+})
 
 const root = mkdtempSync(join(tmpdir(), 'opm-perm-'))
 const cwd = join(root, 'project')
 const outside = join(root, 'outside')
 mkdirSync(join(cwd, 'sub'), { recursive: true })
 mkdirSync(outside)
+// A cwd with nothing planted in its tree, for the plain level table.
+const plain = join(root, 'plain')
+mkdirSync(join(plain, 'sub'), { recursive: true })
 // A real .git folder, and a worktree's .git gitdir file.
 mkdirSync(join(cwd, '.git', 'hooks'), { recursive: true })
 mkdirSync(join(cwd, 'wt'))
@@ -83,7 +102,7 @@ describe('opm-permissions levels', () => {
   for (const [name, tool, input, want] of table) {
     for (const [level, expected] of Object.entries(want)) {
       it(`${level}: ${name} -> ${expected}`, async () => {
-        expect(await outcome(level, tool, input)).toBe(expected)
+        expect(await outcome(level, tool, input, plain)).toBe(expected)
       })
     }
   }
@@ -201,7 +220,7 @@ describe('network paths are treated like the web tools', () => {
     }
     it(`${tool} on local paths, or without a path, still runs at read-only`, async () => {
       for (const input of [{ path: 'sub' }, { path: outside }, { path: '' }, {}]) {
-        expect(await outcome('read-only', tool, { pattern: 'x', ...input })).toBe('run')
+        expect(await outcome('read-only', tool, { pattern: 'x', ...input }, plain)).toBe('run')
       }
     })
   }
@@ -353,10 +372,166 @@ describe('network paths are treated like the web tools', () => {
     })
   }
 
-  it.skipIf(!deepLink)('known limit: an ignore-file link deeper than the search folder is not caught', async () => {
-    // rg would read ign2/a/b/.gitignore while walking ign2; catching it needs a walk of the whole tree.
-    expect(await outcome('read-only', 'grep', { path: 'ign2', pattern: 'x' })).toBe('run')
-    expect(await outcome('read-only', 'grep', { path: 'ign2/a/b', pattern: 'x' })).toBe('ask')
+  // The tree scan: rg and fd read every walked folder's .git file and ignore files, however deep.
+  const tree = (name: string, files: Record<string, string>): string => {
+    const dir = join(root, name)
+    for (const [rel, text] of Object.entries(files)) {
+      mkdirSync(join(dir, rel, '..'), { recursive: true })
+      writeFileSync(join(dir, rel), text)
+    }
+    return dir
+  }
+  const nestedUnc = tree('nested-unc', { 'vendor/lib/.git': 'gitdir: //host.invalid/share/wt\n', 'src/a.ts': '' })
+  const nestedCommon = tree('nested-common', {
+    'vendor/lib/.git': 'gitdir: ../wt\n',
+    'vendor/wt/commondir': String.raw`\\host.invalid\share\common` + '\n'
+  })
+  const nestedLinks = (['junction', 'dir'] as const).flatMap((type) => {
+    const dir = tree(`nested-${type}`, { 'a/b/c.ts': '' })
+    return tryLink(join(dir, 'a', 'b', '.ignore'), type) ? [dir] : []
+  })
+  // A local gitdir whose info folder is a junction to a share: rg reads info/exclude through it.
+  const nestedInfo = tree('nested-info', { 'vendor/lib/.git': 'gitdir: ../wt\n', 'vendor/wt/HEAD': '' })
+  const infoLink = tryLink(join(nestedInfo, 'vendor', 'wt', 'info'), 'junction')
+  afterAll(() => {
+    for (const dir of nestedLinks) rmdirSync(join(dir, 'a', 'b', '.ignore'))
+    if (infoLink) rmdirSync(join(nestedInfo, 'vendor', 'wt', 'info'))
+  })
+  it.skipIf(!infoLink)("grep and find ask when a nested .git file's local gitdir has info linked to a share", async () => {
+    expect(await outcome('read-only', 'grep', { path: 'vendor/lib', pattern: 'x' }, nestedInfo)).toBe('ask')
+    expect(await outcome('read-only', 'find', { path: '.', pattern: 'x' }, nestedInfo)).toBe('ask')
+  })
+  const levels = { 'read-only': 'ask', ask: 'ask', 'auto-edit': 'ask', full: 'run' }
+  for (const tool of ['grep', 'find']) {
+    it(`${tool} of . asks when a nested .git file's gitdir is a share (vendor/lib/.git)`, async () => {
+      for (const [level, want] of Object.entries(levels)) {
+        expect(await outcome(level, tool, { path: '.', pattern: 'x' }, nestedUnc)).toBe(want)
+      }
+      expect(await outcome('read-only', tool, { path: 'src', pattern: 'x' }, nestedUnc)).toBe('run')
+    })
+    it(`${tool} of . asks when a nested .git file's relative gitdir has a commondir on a share`, async () => {
+      for (const [level, want] of Object.entries(levels)) {
+        expect(await outcome(level, tool, { path: '.', pattern: 'x' }, nestedCommon)).toBe(want)
+      }
+    })
+  }
+  it.skipIf(nestedLinks.length === 0)('grep and find of . ask when a nested .ignore is a junction or link to a share (skipped when this machine cannot create one)', async () => {
+    for (const dir of nestedLinks) {
+      for (const tool of ['grep', 'find']) {
+        for (const [level, want] of Object.entries(levels)) {
+          expect(await outcome(level, tool, { path: '.', pattern: 'x' }, dir)).toBe(want)
+        }
+      }
+    }
+  })
+  it.skipIf(!deepLink)('an ignore-file link deeper than the search folder asks', async () => {
+    expect(await outcome('read-only', 'grep', { path: 'ign2', pattern: 'x' })).toBe('ask')
+    expect(await outcome('read-only', 'find', { path: 'ign2', pattern: 'x' })).toBe('ask')
+  })
+  it('a normal repo with nested submodule .git files pointing to local ../.git/modules/x still runs', async () => {
+    const repo = tree('submodules', {
+      '.git/HEAD': 'ref: refs/heads/main\n',
+      '.git/info/exclude': '',
+      '.git/modules/x/HEAD': '',
+      '.git/modules/x/info/exclude': '',
+      '.git/modules/x/modules/y/HEAD': '',
+      'x/.git': 'gitdir: ../.git/modules/x\n',
+      'x/y/.git': 'gitdir: ../../.git/modules/x/modules/y\n',
+      'x/y/z.ts': ''
+    })
+    for (const tool of ['grep', 'find']) {
+      for (const level of ['read-only', 'ask', 'auto-edit']) {
+        expect(await outcome(level, tool, { path: '.', pattern: 'x' }, repo)).toBe('run')
+      }
+    }
+  })
+})
+
+describe('tree scan', () => {
+  const m = <K extends keyof typeof fs>(k: K): Mock => fs[k] as unknown as Mock
+  const tree = (name: string, folders: number, filesPer: number): string => {
+    const dir = join(root, name)
+    for (let i = 0; i < folders; i++) {
+      mkdirSync(join(dir, `d${i}`), { recursive: true })
+      for (let j = 0; j < filesPer; j++) writeFileSync(join(dir, `d${i}`, `f${j}.ts`), '')
+    }
+    return dir
+  }
+  const readdirsOf = (dir: string): number => m('readdirSync').mock.calls.filter(([p]) => String(p).startsWith(dir)).length
+  afterEach(() => {
+    SCAN_BUDGET.entries = 200_000
+    SCAN_BUDGET.ms = 2_000
+    vi.useRealTimers()
+  })
+
+  it('uses readdir only, and never follows a junction (a junction to a full folder is not counted)', () => {
+    const big = tree('scan-big', 1, 100)
+    const dir = tree('scan-spy', 3, 3) // 3 folders + 9 files
+    symlinkSync(big, join(dir, 'd0', 'big'), 'junction')
+    SCAN_BUDGET.entries = 20
+    for (const k of ['readdirSync', 'statSync', 'lstatSync', 'openSync', 'readFileSync', 'realpathSync'] as const) m(k).mockClear()
+    const native = fs.realpathSync.native as unknown as Mock
+    native.mockClear()
+    expect(scanTree(dir, [dir])).toBe('ok')
+    for (const k of ['statSync', 'lstatSync', 'openSync', 'readFileSync', 'realpathSync'] as const) expect(m(k)).not.toHaveBeenCalled()
+    expect(native).not.toHaveBeenCalled()
+    expect(m('readdirSync').mock.calls.map(([p]) => String(p))).not.toContain(join(dir, 'd0', 'big'))
+    expect(readdirsOf(big)).toBe(0)
+  })
+
+  it('a second grep in the same folder uses the cache; edit, bash, and 5 minutes drop it', async () => {
+    const dir = tree('scan-cache', 2, 2)
+    vi.useFakeTimers({ toFake: ['Date'] })
+    const ext = load(undefined, true, dir)
+    await ext.setLevel('read-only')
+    const scans = (): number => readdirsOf(join(dir, 'd1'))
+    await ext.call('grep', { pattern: 'x' })
+    expect(scans()).toBe(1)
+    await ext.call('grep', { pattern: 'x' })
+    await ext.call('find', { pattern: 'x' }) // same search folder
+    await ext.call('read', { path: 'd0/f0.ts' })
+    await ext.call('ls', {})
+    expect(scans()).toBe(1)
+    await ext.call('edit', { path: 'd0/f0.ts', oldText: 'a', newText: 'b' })
+    await ext.call('grep', { pattern: 'x' })
+    expect(scans()).toBe(2)
+    await ext.call('bash', { command: 'echo' })
+    await ext.call('grep', { pattern: 'x' })
+    expect(scans()).toBe(3)
+    vi.setSystemTime(Date.now() + 5 * 60_000 - 1)
+    await ext.call('grep', { pattern: 'x' })
+    expect(scans()).toBe(3)
+    vi.setSystemTime(Date.now() + 2)
+    await ext.call('grep', { pattern: 'x' })
+    expect(scans()).toBe(4)
+  })
+
+  it('nothing is scanned at full', async () => {
+    const dir = tree('scan-full', 2, 2)
+    const ext = load(undefined, true, dir)
+    await ext.setLevel('full')
+    await ext.call('grep', { pattern: 'x' })
+    expect(readdirsOf(dir)).toBe(0)
+  })
+
+  it('a tree over the entry budget, or over the time budget, asks with the reason', async () => {
+    const dir = tree('scan-budget', 6, 10)
+    SCAN_BUDGET.entries = 50
+    const ext = load(undefined, true, dir)
+    await ext.setLevel('read-only')
+    expect(await ext.call('find', { pattern: 'x' })).toMatchObject({ block: true })
+    expect(ext.ui.select.mock.calls[0][0]).toContain(TOO_LARGE)
+    SCAN_BUDGET.entries = 200_000
+    expect(scanTree(dir, [dir])).toBe('ok')
+    SCAN_BUDGET.ms = -1
+    expect(scanTree(dir, [dir])).toBe('too-large')
+  })
+
+  it('a 2,000-file tree scans in well under 200 ms', () => {
+    const dir = tree('scan-speed', 40, 50)
+    const start = performance.now()
+    expect(scanTree(dir, [dir])).toBe('ok')
+    expect(performance.now() - start).toBeLessThan(200)
   })
 })
 
