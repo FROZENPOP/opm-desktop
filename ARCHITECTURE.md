@@ -93,7 +93,7 @@ interface SessionSummary {
 
 ### Store (features ⇄ store): `src/renderer/src/store`
 
-`reduce(state: SessionState, event: PiEvent): SessionState` is a pure function and the only place events become state. Features read state through selectors and act through store actions (`prompt`, `steer`, `followUp`, `abort`, `setModel`, …) which call `window.pi.send`. Features never call `window.pi` directly except `features/sidebar` (session index) and `features/controls` (`pickFolder`).
+`reduce(state: SessionState, event: PiEvent): SessionState` is a pure function and the only place events become state. Features read state through selectors and act through store actions (`prompt`, `steer`, `followUp`, `abort`, `setModel`, …) which call `window.pi.send`. Features never call `window.pi` directly except `features/sidebar` (session index), `features/controls` (`pickFolder`) and `features/diff` (`readFile`).
 
 ```ts
 interface SessionState {
