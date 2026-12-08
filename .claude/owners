@@ -1,10 +1,10 @@
 skeleton src/shared/* src/main/pi/* src/main/index.ts src/main/ipc.ts src/main/ipc.test.ts src/main/web-preferences.ts src/main/web-preferences.test.ts src/preload/* src/renderer/index.html src/renderer/src/main.tsx src/renderer/src/env.d.ts src/renderer/src/app/* src/renderer/src/styles/*
-chat src/renderer/src/features/chat/* src/renderer/src/store/* test/e2e/* test/fake-pi/*
+chat src/renderer/src/features/chat/* src/renderer/src/store/* test/e2e/smoke.spec.ts test/fake-pi/*
 sidebar src/main/sessions/* src/renderer/src/features/sidebar/*
 controls src/renderer/src/features/controls/*
 diff src/main/files/* src/renderer/src/features/diff/*
 voice src/main/voice/* src/renderer/src/features/voice/*
 permissions resources/pi-extensions/opm-permissions.ts resources/pi-extensions/opm-permissions.test.ts src/renderer/src/features/permissions/*
 subagents resources/pi-extensions/opm-subagents/*
-panels src/main/env/* src/renderer/src/features/panels/*
+panels src/main/env/* src/renderer/src/features/panels/* test/e2e/panels.spec.ts
 web resources/pi-extensions/opm-web.ts resources/pi-extensions/opm-web.test.ts
