@@ -49,9 +49,13 @@ export function isAppPage(url: string, appPage: string): boolean {
   }
 }
 
-/** The only permission the app grants: the microphone (audio, no video) to its own page. Everything else is denied. */
+/**
+ * The only permissions the app grants, and only to its own page: the microphone (audio, no video) and clipboard
+ * writes (the code block copy buttons). Everything else is denied.
+ */
 export function allowPermission(permission: string, url: string, mediaTypes: readonly string[], appPage: string): boolean {
-  return (
-    permission === 'media' && mediaTypes.length > 0 && mediaTypes.every((t) => t === 'audio') && isAppPage(url, appPage)
-  )
+  const ok =
+    permission === 'clipboard-sanitized-write' ||
+    (permission === 'media' && mediaTypes.length > 0 && mediaTypes.every((t) => t === 'audio'))
+  return ok && isAppPage(url, appPage)
 }

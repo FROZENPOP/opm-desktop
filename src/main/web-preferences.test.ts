@@ -42,6 +42,14 @@ describe('permissions', () => {
     }
   })
 
+  it('allows clipboard-sanitized-write to the app page only', () => {
+    expect(allowPermission('clipboard-sanitized-write', built, [], built)).toBe(true)
+    expect(allowPermission('clipboard-sanitized-write', 'http://localhost:5173/', ['unknown'], dev)).toBe(true)
+    for (const url of ['https://example.com/', 'file:///C:/evil/index.html', 'http://localhost:5174/', 'not a url']) {
+      expect(allowPermission('clipboard-sanitized-write', url, [], url.startsWith('http://localhost') ? dev : built)).toBe(false)
+    }
+  })
+
   it('denies other origins and other files', () => {
     expect(allowPermission('media', 'https://example.com/', ['audio'], built)).toBe(false)
     expect(allowPermission('media', 'file:///C:/evil/index.html', ['audio'], built)).toBe(false)

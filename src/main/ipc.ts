@@ -1,12 +1,13 @@
 import { randomUUID } from 'node:crypto'
-import { existsSync, statSync } from 'node:fs'
+import { existsSync, realpathSync, statSync } from 'node:fs'
 import { isAbsolute } from 'node:path'
-import { BrowserWindow, dialog, ipcMain } from 'electron'
+import { BrowserWindow, dialog, ipcMain, type WebContents } from 'electron'
 import {
   Channels,
   MAX_WAV_BYTES,
   type ExtensionUiResponse,
   type OpenOptions,
+  type PiEvent,
   type RpcCommandInput,
   type RpcResult,
   type SessionKey
@@ -30,6 +31,35 @@ function isDir(p: unknown): p is string {
   return typeof p === 'string' && isAbsolute(p) && existsSync(p) && statSync(p).isDirectory()
 }
 
+/**
+ * `\\host\…`, `//host/…`, `\\?\UNC\…`, `\\?\GLOBALROOT\…`, `\\wsl$\…`, `\\wsl.localhost\…`: any path starting with
+ * two slashes, except the local device forms on a drive letter or volume (`\\?\C:\…`, `\\.\Volume{…}\…`). Every other
+ * device form (UNC, GLOBALROOT, a device name) counts, so it is refused before anything touches it.
+ */
+export function isNetworkPath(p: string): boolean {
+  const device = /^[\\/]{2}[?.][\\/](.*)$/s.exec(p)
+  if (device) return !/^([a-z]:([\\/]|$)|volume\{[0-9a-f-]+\}([\\/]|$))/i.test(device[1])
+  return /^[\\/]{2}/.test(p)
+}
+
+/**
+ * A network or WSL folder can't host Pi: cmd.exe refuses to start in one and runs Pi in C:\Windows instead.
+ * The literal path is checked before anything touches it; then its real path, for a mapped drive.
+ */
+export function refuseNetworkFolder(cwd: string, realpath: (p: string) => string = realpathSync.native): void {
+  const refuse = (): never => {
+    throw new Error(`OPM Desktop can't run Pi in a network or WSL folder yet: ${cwd}`)
+  }
+  if (isNetworkPath(cwd)) refuse()
+  let real: string
+  try {
+    real = realpath(cwd)
+  } catch {
+    return // missing: the folder check reports it
+  }
+  if (isNetworkPath(real)) refuse()
+}
+
 function str(v: unknown, what: string): string {
   if (typeof v !== 'string') throw new Error(`${what} must be a string.`)
   return v
@@ -49,34 +79,54 @@ export function isExtensionUiResponse(r: unknown): r is ExtensionUiResponse {
   )
 }
 
-export function registerIpc(getWindow: () => BrowserWindow | null): void {
+export function registerIpc(getWindow: () => BrowserWindow | null, isQuitting: () => boolean = () => false): void {
   const toRenderer = (channel: string, ...args: unknown[]): void => {
     const win = getWindow()
     if (win && !win.isDestroyed()) win.webContents.send(channel, ...args)
   }
 
   ipcMain.handle(Channels.open, async (_e, opts: OpenOptions) => {
+    if (isQuitting()) throw new Error('OPM Desktop is quitting.')
+    if (typeof opts?.cwd === 'string') refuseNetworkFolder(opts.cwd)
     if (!isDir(opts?.cwd)) throw new Error('Folder does not exist.')
     const sessionFile = opts.sessionFile === undefined ? undefined : str(opts.sessionFile, 'sessionFile')
+    const key = randomUUID()
+    // Events Pi sends before `open` resolves (a dialog or notify during switch_session) wait here, in order, and go
+    // out right after the renderer has the key. Exits are already held by the store for keys it hasn't seen.
+    let early: (() => void)[] | undefined = []
+    const deliver = (send: () => void): void => {
+      if (early) early.push(send)
+      else send()
+    }
+    const onEvent = (event: PiEvent): void => deliver(() => toRenderer(Channels.event, key, event))
     // Resolves only once Pi answers; a Pi that fails to start rejects here with the spawn error or stderr tail.
     let child: PiProcess | undefined
     let pi: PiProcess
     try {
-      pi = await startPi(opts.cwd, sessionFile, { onSpawn: (p) => starting.add((child = p)) })
+      pi = await startPi(opts.cwd, sessionFile, {
+        onSpawn: (p) => {
+          starting.add((child = p))
+          p.on('event', onEvent)
+        }
+      })
     } finally {
       if (child) starting.delete(child)
     }
-    const key = randomUUID()
     open.set(key, { pi, cwd: opts.cwd })
-    pi.on('event', (event) => toRenderer(Channels.event, key, event))
+    setImmediate(() => {
+      const held = early ?? []
+      early = undefined
+      for (const send of held) send()
+    })
     pi.on('exit', (info) => {
       open.delete(key)
-      toRenderer(Channels.exit, key, info)
+      deliver(() => toRenderer(Channels.exit, key, info))
     })
     if (pi.exit) {
-      // Died between answering and now: report it like any other exit (the store holds exits for keys it hasn't seen yet).
+      // Died between answering and now: report it like any other exit, after the events it sent first.
       open.delete(key)
-      toRenderer(Channels.exit, key, pi.exit)
+      const info = pi.exit
+      deliver(() => toRenderer(Channels.exit, key, info))
     }
     return { key }
   })
@@ -146,6 +196,20 @@ export async function closeAll(): Promise<void> {
   open.clear()
   starting.clear()
   await Promise.all(all.map((pi) => pi.close()))
+}
+
+/**
+ * A renderer that crashes, reloads or navigates loses every session it had open, so their Pis are closed, exactly as
+ * on quit. Only a navigation that committed counts (did-navigate: main frame, not same-document, reloads included);
+ * one that will-navigate blocked, such as a file dropped outside the composer, leaves the sessions running.
+ * The first committed navigation is the initial load.
+ */
+export function closeAllWhenRendererResets(contents: WebContents): void {
+  let loads = 0
+  contents.on('render-process-gone', () => void closeAll())
+  contents.on('did-navigate', () => {
+    if (loads++ > 0) void closeAll()
+  })
 }
 
 export function openCount(): number {

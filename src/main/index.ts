@@ -1,7 +1,7 @@
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
-import { app, BrowserWindow, session, shell } from 'electron'
-import { closeAll, openCount, registerIpc } from './ipc'
+import { app, BrowserWindow, Menu, session, shell } from 'electron'
+import { closeAll, closeAllWhenRendererResets, openCount, registerIpc } from './ipc'
 import { setAppPath } from './pi/pi-process'
 import { allowPermission, isExternalUrl, isHeadless, windowOptions } from './web-preferences'
 
@@ -20,6 +20,7 @@ function createWindow(): void {
   })
 
   const contents = win.webContents
+  closeAllWhenRendererResets(contents)
   contents.setWindowOpenHandler(({ url }) => {
     if (isExternalUrl(url)) void shell.openExternal(url)
     return { action: 'deny' }
@@ -34,8 +35,12 @@ function createWindow(): void {
   else void win.loadFile(indexFile)
 }
 
+let quitting = false
+
 app.whenReady().then(() => {
   setAppPath(app.getAppPath())
+  // No default menu: its Reload (Ctrl+R) would drop the renderer's sessions while their Pis keep running.
+  Menu.setApplicationMenu(null)
   session.defaultSession.setPermissionRequestHandler((_wc, permission, callback, details) => {
     const types = 'mediaTypes' in details ? (details.mediaTypes ?? []) : []
     callback(allowPermission(permission, details.requestingUrl, types, appPage))
@@ -43,18 +48,22 @@ app.whenReady().then(() => {
   session.defaultSession.setPermissionCheckHandler((_wc, permission, origin, details) =>
     allowPermission(permission, details.requestingUrl ?? origin, [details.mediaType ?? 'unknown'], appPage)
   )
-  registerIpc(() => win)
+  registerIpc(
+    () => win,
+    () => quitting
+  )
   createWindow()
 })
 
-let quitting = false
 app.on('before-quit', (e) => {
-  if (quitting || openCount() === 0) return
-  e.preventDefault()
+  if (quitting) return
   quitting = true
+  if (openCount() === 0) return
+  e.preventDefault()
   void closeAll().finally(() => app.quit())
 })
 
 app.on('window-all-closed', () => {
+  quitting = true
   void closeAll().finally(() => app.quit())
 })

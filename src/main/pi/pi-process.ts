@@ -8,23 +8,56 @@ import type { ExitInfo, ExtensionUiResponse, PiEvent, RpcCommandInput, RpcResult
 const STDERR_TAIL = 4096
 const CLOSE_TIMEOUT_MS = 5000
 
-/** Strict JSONL: split on LF only, strip one trailing CR. Never readline (it also splits on U+2028/U+2029). */
-export function createJsonlParser(onRecord: (record: unknown) => void, onBadLine: (line: string) => void) {
+export const MAX_LINE = 128 * 1024 * 1024
+
+/**
+ * Strict JSONL: split on LF only, strip one trailing CR. Never readline (it also splits on U+2028/U+2029).
+ * Linear: each chunk is scanned once, and an unfinished line is kept as parts joined once when its LF arrives.
+ * A line longer than `maxLine` characters calls `onTooLong` once; after that the parser ignores its input.
+ */
+export function createJsonlParser(
+  onRecord: (record: unknown) => void,
+  onBadLine: (line: string) => void,
+  onTooLong: () => void = () => {},
+  maxLine = MAX_LINE
+) {
   const decoder = new StringDecoder('utf8')
-  let buffer = ''
+  let parts: string[] = []
+  let length = 0
+  let dead = false
+  const emit = (line: string): void => {
+    if (line.endsWith('\r')) line = line.slice(0, -1)
+    if (!line.trim()) return
+    try {
+      onRecord(JSON.parse(line))
+    } catch {
+      onBadLine(line)
+    }
+  }
   return (chunk: Buffer | string): void => {
-    buffer += typeof chunk === 'string' ? chunk : decoder.write(chunk)
-    let nl: number
-    while ((nl = buffer.indexOf('\n')) !== -1) {
-      let line = buffer.slice(0, nl)
-      buffer = buffer.slice(nl + 1)
-      if (line.endsWith('\r')) line = line.slice(0, -1)
-      if (!line.trim()) continue
-      try {
-        onRecord(JSON.parse(line))
-      } catch {
-        onBadLine(line)
+    if (dead) return
+    const text = typeof chunk === 'string' ? chunk : decoder.write(chunk)
+    let start = 0
+    for (;;) {
+      const nl = text.indexOf('\n', start)
+      const end = nl === -1 ? text.length : nl
+      length += end - start
+      if (length > maxLine) {
+        dead = true
+        parts = []
+        onTooLong()
+        return
       }
+      if (nl === -1) {
+        if (end > start) parts.push(text.slice(start))
+        return
+      }
+      parts.push(text.slice(start, nl))
+      const line = parts.length === 1 ? parts[0] : parts.join('')
+      parts = []
+      length = 0
+      start = nl + 1
+      emit(line)
     }
   }
 }
@@ -52,12 +85,21 @@ export class PiProcess extends EventEmitter<PiProcessEvents> {
   private stderrTail = ''
   private exitInfo: ExitInfo | undefined
   private exited: Promise<void>
+  private fatal = ''
 
-  constructor(private child: PiChild) {
+  constructor(
+    private child: PiChild,
+    maxLine = MAX_LINE
+  ) {
     super()
     const feed = createJsonlParser(
       (r) => this.onRecord(r),
-      (line) => this.appendStderr(`[bad stdout line] ${line}\n`)
+      (line) => this.appendStderr(`[bad stdout line] ${line}\n`),
+      () => {
+        this.fatal = `Pi sent a line over ${maxLine / 2 ** 20} MB`
+        killTree(child)
+      },
+      maxLine
     )
     child.stdout?.on('data', feed)
     child.stderr?.on('data', (d: Buffer | string) => this.appendStderr(d.toString()))
@@ -65,14 +107,17 @@ export class PiProcess extends EventEmitter<PiProcessEvents> {
     this.exited = new Promise((resolve) => {
       const done = (code: number | null): void => {
         if (this.exitInfo) return
-        this.exitInfo = { code, stderrTail: this.stderrTail }
-        const err = new Error(`Pi exited (code ${code ?? 'none'}). ${this.stderrTail.trim()}`.trim())
+        // Kept apart from the rolling tail so stderr written while dying can't push the reason out.
+        const stderrTail = this.fatal ? `${this.stderrTail.trimEnd()}\n${this.fatal}`.trimStart() : this.stderrTail
+        this.exitInfo = { code, stderrTail }
+        const err = new Error(`Pi exited (code ${code ?? 'none'}). ${stderrTail.trim()}`.trim())
         for (const p of this.pending.values()) p.reject(err)
         this.pending.clear()
         this.emit('exit', this.exitInfo)
         resolve()
       }
-      child.on('exit', (code) => done(code))
+      // close, not exit: by then stdout and stderr have drained, so what Pi wrote just before dying is in the tail.
+      child.on('close', (code) => done(code))
       child.on('error', (e) => {
         this.appendStderr(`${e.message}\n`)
         done(null)
@@ -157,7 +202,7 @@ export function setAppPath(path: string): void {
   appPath = path
 }
 
-const EXTENSIONS = ['opm-permissions.ts', join('opm-subagents', 'index.ts'), 'opm-web.ts']
+const EXTENSIONS = ['opm-permissions.ts', join('opm-subagents', 'index.ts'), 'opm-web.ts', 'opm-context.ts', 'opm-todo.ts']
 
 /**
  * The whole Pi command line. Nothing from the renderer, the model or a session (prompts, session paths, model ids)
@@ -175,9 +220,14 @@ export function piCommand(): string {
   return `"${bin}" ${args}`
 }
 
-/** Spawn Pi in `cwd`. One constant command string through the shell (pi.cmd needs one on Windows). */
+/**
+ * Spawn Pi in `cwd`. One constant command string through the shell (pi.cmd needs one on Windows).
+ * NoDefaultCurrentDirectoryInExePath stops cmd.exe (pi.cmd, and commands Pi's tools run through cmd) from picking a
+ * program such as node.exe out of the session folder before PATH.
+ */
 export function spawnPi(cwd: string): PiProcess {
-  return new PiProcess(spawn(piCommand(), { cwd, shell: true, stdio: 'pipe', windowsHide: true }))
+  const env = { ...process.env, NoDefaultCurrentDirectoryInExePath: '1' }
+  return new PiProcess(spawn(piCommand(), { cwd, env, shell: true, stdio: 'pipe', windowsHide: true }))
 }
 
 const OPEN_TIMEOUT_MS = 30_000
