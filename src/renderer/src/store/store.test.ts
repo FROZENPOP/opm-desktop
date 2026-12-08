@@ -27,7 +27,7 @@ function fakeApi(): PiApi & {
       onExit = cb
       return () => (onExit = undefined)
     },
-    listSessions: async () => [],
+    listSessions: async () => ({ sessions: [], unreadable: 0 }),
     renameSession: async () => {},
     deleteSession: async () => {},
     pickFolder: async () => null,

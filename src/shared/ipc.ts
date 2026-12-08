@@ -19,6 +19,12 @@ export interface SessionSummary {
   updatedAt: number
 }
 
+/** Sessions that loaded, plus how many files or folders hit an I/O error (malformed or empty files are skipped, not counted). */
+export interface SessionList {
+  sessions: SessionSummary[]
+  unreadable: number
+}
+
 export interface ExitInfo {
   code: number | null
   stderrTail: string
@@ -37,7 +43,7 @@ export interface PiApi {
   send<T = unknown>(key: SessionKey, command: RpcCommandInput): Promise<RpcResult<T>>
   onEvent(cb: (key: SessionKey, event: PiEvent) => void): () => void
   onExit(cb: (key: SessionKey, info: ExitInfo) => void): () => void
-  listSessions(): Promise<SessionSummary[]>
+  listSessions(): Promise<SessionList>
   renameSession(file: string, name: string): Promise<void>
   deleteSession(file: string): Promise<void>
   pickFolder(): Promise<string | null>
