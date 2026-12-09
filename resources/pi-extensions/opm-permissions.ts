@@ -4,7 +4,7 @@ import { lstatSync, readdirSync, readFileSync, readlinkSync, realpathSync, statS
 import { homedir } from 'node:os'
 import { basename, dirname, isAbsolute, join, parse, relative, resolve, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import type { ExtensionAPI, ExtensionContext, ToolCallEvent, ToolCallEventResult } from '@earendil-works/pi-coding-agent'
+import type { ExtensionAPI, ExtensionContext, ToolCallEvent, ToolCallEventResult, ToolResultEvent } from '@earendil-works/pi-coding-agent'
 
 export const LEVELS = ['read-only', 'ask', 'auto-edit', 'full'] as const
 export type Level = (typeof LEVELS)[number]
@@ -108,9 +108,13 @@ function realish(p: string): string {
   }
 }
 
-/** A `.git` or `.pi` segment in any case. Windows also opens `.git.`, `.git ` and `.git::$INDEX_ALLOCATION` as `.git`. */
+/** The name Windows opens for `segment`, lower-cased: `.git.`, `.git ` and `.git::$INDEX_ALLOCATION` all open `.git`. */
+const openedName = (segment: string): string =>
+  (process.platform === 'win32' ? segment.split(':')[0].replace(/[. ]+$/, '') : segment).toLowerCase()
+
+/** A `.git` or `.pi` segment in any case. */
 function isProtectedName(segment: string): boolean {
-  const s = (process.platform === 'win32' ? segment.split(':')[0].replace(/[. ]+$/, '') : segment).toLowerCase()
+  const s = openedName(segment)
   return s === '.git' || s === '.pi'
 }
 
@@ -176,6 +180,12 @@ function pointer(file: string, pattern: RegExp, bases: string[]): string[] | und
   return m ? [...new Set(bases.map((base) => resolve(base, m[1])))] : undefined
 }
 
+const fold = (s: string): string => (process.platform === 'win32' ? s.toLowerCase() : s)
+
+/** True when `gitdir/info` or `gitdir/info/exclude` (a local git folder rg and fd read) is a link to a network path. */
+const infoLinksToNetwork = (gitdir: string): boolean =>
+  [join(gitdir, 'info'), join(gitdir, 'info', 'exclude')].some(linksToNetwork)
+
 /**
  * True when `dir/.git` is a regular file whose `gitdir:` is a network path, or whose local gitdir has a `commondir`
  * that is one: rg and fd follow both to read info/exclude. Read as text; nothing on a share is ever opened.
@@ -188,21 +198,144 @@ function gitFileToNetwork(dir: string, bases: string[]): boolean {
   if (typeof st === 'string' || !st.isFile()) return false
   const gitdirs = pointer(gitFile, /^gitdir:[ \t]*(\S.*?)[ \t]*\r?$/m, [dir, ...bases]) ?? []
   if (gitdirs.some(isNetwork)) return true
-  return gitdirs.some((gitdir) =>
-    (pointer(join(gitdir, 'commondir'), /^[ \t]*(\S.*?)[ \t]*\r?$/m, [gitdir, ...bases]) ?? []).some(isNetwork)
-  )
+  return gitdirs.some((gitdir) => {
+    const common = pointer(join(gitdir, 'commondir'), /^[ \t]*(\S.*?)[ \t]*\r?$/m, [gitdir, ...bases]) ?? []
+    return common.some(isNetwork) || [gitdir, ...common].some(infoLinksToNetwork)
+  })
+}
+
+/** The tree scan's budget: past it, a grep/find asks with TOO_LARGE. Mutable for tests only. */
+export const SCAN_BUDGET = { entries: 200_000, ms: 2_000 }
+export const TOO_LARGE = 'this folder is too large to check for links to network shares'
+export type TreeScan = 'ok' | 'network' | 'too-large'
+
+const PRUNE_FILES = ['.gitignore', '.ignore', '.rgignore', '.fdignore']
+
+/**
+ * The folder names an ignore file's text plainly ignores: `name`, `name/` (any depth below the file's folder) and
+ * `/name`, `/name/` (directly in it), where name is only letters, digits, `.`, `_` and `-`.
+ */
+function plainIgnored(text: string): { here: string[]; below: string[] } {
+  const found = { here: [] as string[], below: [] as string[] }
+  for (const line of text.split('\n')) {
+    // An allow-list, not a deny-list: rg and fd read braces, escapes and trailing spaces in their own ways.
+    const l = line.replace(/\r$/, '')
+    if (!/^\/?[A-Za-z0-9._-]+\/?$/.test(l)) continue
+    const name = l.replace(/^\//, '').replace(/\/$/, '')
+    if (name === '.' || name === '..') continue
+    ;(l.startsWith('/') ? found.here : found.below).push(name)
+  }
+  return found
+}
+
+/** True when the folder holds one of the four ignore files with a `!` line. readdir, then reads only files that exist. */
+function negates(dir: string): boolean {
+  let entries: Dirent[]
+  try {
+    entries = readdirSync(dir, { withFileTypes: true })
+  } catch {
+    return false
+  }
+  return entries.some((e) => {
+    if (!e.isFile() || !PRUNE_FILES.includes(fold(e.name))) return false
+    try {
+      return readFileSync(join(dir, e.name), 'utf8').includes('!')
+    } catch {
+      return false
+    }
+  })
+}
+
+/** True when a parent of `top`, up to the drive root, has an ignore file with a `!` line. */
+function parentNegates(top: string): boolean {
+  for (let d = top, up = dirname(d); up !== d; d = up, up = dirname(d)) if (negates(up)) return true
+  return false
+}
+
+/**
+ * rg and fd read every walked folder's `.git` file (following its gitdir and commondir) and ignore files through
+ * links, so the whole tree under a grep/find's search folder is scanned: readdir with file types only, never stat,
+ * never following a link or junction (rg and fd don't either). The per-folder checks are the ones above.
+ */
+export function scanTree(top: string, bases: string[], tool: 'grep' | 'find' = 'grep', prune = true): TreeScan {
+  const start = Date.now()
+  let count = 0
+  // Whether a `.git` sits above the search folder: rg honors .gitignore only inside a repository. Looked up once, when needed.
+  let repoAbove: boolean | undefined
+  const inRepoAbove = (): boolean => {
+    if (repoAbove === undefined) {
+      repoAbove = false
+      for (let d = top, up = dirname(d); up !== d && !repoAbove; d = up, up = dirname(d)) {
+        repoAbove = lstatOrMissing(join(up, '.git')) !== 'missing'
+      }
+    }
+    return repoAbove
+  }
+  // Each folder carries the plain names ignored at any depth below it, from .gitignore and from .ignore files (null:
+  // prune nothing in this subtree, since a `!` line may walk back in), and whether a .git was seen at or above it.
+  // rg and fd read parent ignore files too, so a `!` in any of them, up to the drive root, stops all pruning.
+  type Below = { git: string[]; ign: string[] } | null
+  const start0: Below = prune && !parentNegates(top) ? { git: [], ign: [] } : null
+  const stack: { dir: string; below: Below; repo: boolean }[] = [{ dir: top, below: start0, repo: false }]
+  for (let item = stack.pop(); item !== undefined; item = stack.pop()) {
+    const { dir } = item
+    let entries: Dirent[]
+    try {
+      entries = readdirSync(dir, { withFileTypes: true })
+    } catch {
+      continue // a file, missing, or unreadable: rg and fd skip it too
+    }
+    count += entries.length
+    if (count > SCAN_BUDGET.entries || Date.now() - start > SCAN_BUDGET.ms) return 'too-large'
+    const hasGit = entries.some((e) => fold(e.name) === '.git')
+    const repo = item.repo || hasGit
+    const here: string[] = []
+    // A nested repo cuts off the parent's .gitignore (not its .ignore).
+    let below: Below = item.below === null ? null : { git: hasGit ? [] : [...item.below.git], ign: [...item.below.ign] }
+    const ignoreFiles = below === null ? [] : entries.filter((e) => e.isFile() && PRUNE_FILES.includes(fold(e.name)))
+    for (const e of ignoreFiles) {
+      let text: string
+      try {
+        text = readFileSync(join(dir, e.name), 'utf8')
+      } catch {
+        continue
+      }
+      // A `!` in any of the four files, honored by this tool or not, stops all pruning from this folder down.
+      if (text.includes('!')) {
+        below = null
+        here.length = 0
+        break
+      }
+      const name = fold(e.name)
+      if (name !== '.ignore' && !(name === '.gitignore' && (tool === 'find' || repo || inRepoAbove()))) continue
+      const ignored = plainIgnored(text)
+      here.push(...ignored.here)
+      below?.[name === '.ignore' ? 'ign' : 'git'].push(...ignored.below)
+    }
+    for (const e of entries) {
+      const name = fold(e.name)
+      const full = join(dir, e.name)
+      if (e.isDirectory()) {
+        if (name === '.git' && infoLinksToNetwork(full)) return 'network'
+        // rg and fd don't walk an ignored folder, so they never read a .git file or ignore file inside it.
+        const pruned = below !== null && [here, below.git, below.ign].some((names) => names.includes(e.name))
+        if (!pruned) stack.push({ dir: full, below, repo })
+      } else if (e.isSymbolicLink()) {
+        if (IGNORE_FILES.includes(name) && isNetwork(full)) return 'network'
+      } else if (name === '.git' && e.isFile() && gitFileToNetwork(dir, bases)) return 'network'
+    }
+  }
+  return 'ok'
 }
 
 /**
  * rg and fd don't follow links while walking, but they read ignore files (and .git/info/exclude) through links,
  * in the search folder and its parents. Checked from the search folder up to and including cwd (up to the root
  * when the search is outside cwd).
- * ponytail: links deeper in the tree than the search folder aren't checked; that needs a full walk of the tree.
  */
 function ignoreFileLinksToNetwork(path: string, cwd: string): boolean {
-  const fold = (s: string): string => (process.platform === 'win32' ? s.toLowerCase() : s)
   const top = fold(resolve(cwd))
-  // isNetwork(path) is false here, so stat can't reach a share.
+  // isNetwork(path) is false here, so stat can't reach a share. Deeper folders: scanTree.
   let dir = statSync(path, { throwIfNoEntry: false })?.isDirectory() === false ? dirname(path) : path
   // Every working directory rg or fd could resolve a relative gitdir or commondir against.
   const bases = [path, dir, resolve(cwd)]
@@ -218,7 +351,6 @@ function ignoreFileLinksToNetwork(path: string, cwd: string): boolean {
 /** True when `path` (already absolute) is the real cwd or inside it, compared on real paths. Network, `.git` and `.pi` paths count as outside. */
 export function isInside(cwd: string, path: string): boolean {
   if (isNetwork(path) || isProtectedPath(path)) return false
-  const fold = (s: string): string => (process.platform === 'win32' ? s.toLowerCase() : s)
   const rel = relative(fold(realish(resolve(cwd))), fold(realish(path)))
   return rel === '' || (rel !== '..' && !rel.startsWith(`..${sep}`) && !isAbsolute(rel))
 }
@@ -250,6 +382,29 @@ export default function opmPermissions(pi: ExtensionAPI): void {
   const start = process.env.OPM_PERMISSION_LEVEL
   let level: Level = isLevel(start) ? start : 'ask'
   const allowed = new Set<string>() // "Allow <tool> for this session": until this Pi process ends
+  // Tree scans by search folder; dropped when any tool but read, grep, find, ls runs (it could change the tree), or after 5 minutes.
+  const scans = new Map<string, { at: number; result: TreeScan }>()
+  const scan = (tool: 'grep' | 'find', path: string, cwd: string, prune: boolean): TreeScan => {
+    const key = `${tool}\0${prune}\0${fold(resolve(cwd))}\0${fold(path)}`
+    const hit = scans.get(key)
+    if (hit && Date.now() - hit.at < 5 * 60_000) return hit.result
+    const result = scanTree(path, [path, resolve(cwd)], tool, prune)
+    scans.set(key, { at: Date.now(), result })
+    return result
+  }
+  // bash and other tools can change the tree; edit/write only matter when they touch a .git or ignore file.
+  // Checked on the call and again when the tool finishes: Pi runs every call hook of a batch before any tool.
+  const dropScans = (tool: string, input: Record<string, unknown>, cwd: string): void => {
+    if (READ_PATH_TOOLS.has(tool)) return
+    if (EDIT_TOOLS.has(tool) && typeof input.path === 'string') {
+      if (!IGNORE_FILES.includes(openedName(basename(resolveToolPath(input.path, cwd))))) return
+    }
+    scans.clear()
+  }
+  pi.on('tool_result', (event: ToolResultEvent, ctx: ExtensionContext): undefined => {
+    dropScans(event.toolName, event.input, ctx.cwd)
+    return undefined
+  })
 
   pi.registerCommand('opm-permissions', {
     description: `Set the permission level: ${LEVELS.join(', ')}`,
@@ -263,25 +418,36 @@ export default function opmPermissions(pi: ExtensionAPI): void {
   pi.on('tool_call', async (event: ToolCallEvent, ctx: ExtensionContext): Promise<ToolCallEventResult | undefined> => {
     const tool = event.toolName
     const input: Record<string, unknown> = event.input
+    dropScans(tool, input, ctx.cwd)
     let path: string | undefined
     if (EDIT_TOOLS.has(tool) && typeof input.path === 'string') path = resolveToolPath(input.path, ctx.cwd)
     // grep, find and ls search cwd when `path` is absent or empty, as Pi's tools do.
     else if (READ_PATH_TOOLS.has(tool)) path = resolveToolPath(typeof input.path === 'string' && input.path ? input.path : '.', ctx.cwd)
-    const decision = decide(level, tool, path, ctx.cwd)
+    let decision = decide(level, tool, path, ctx.cwd)
+    // Below full, a grep/find that passed the path checks still asks when its tree holds a way to a share.
+    // rg's --glob overrides ignore files, so a grep with a glob prunes nothing.
+    const prune = !(tool === 'grep' && typeof input.glob === 'string' && input.glob !== '')
+    const tree =
+      decision === 'run' && level !== 'full' && (tool === 'grep' || tool === 'find') && path !== undefined
+        ? scan(tool, path, ctx.cwd, prune)
+        : 'ok'
+    if (tree !== 'ok') decision = 'ask'
     if (decision === 'run') return undefined
     if (decision === 'block') {
       return { block: true, reason: `The ${tool} call was blocked: the permission level is read-only.` }
     }
+    const why = tree === 'too-large' ? ` (${TOO_LARGE})` : ''
     if (!ctx.hasUI) {
-      return { block: true, reason: `The ${tool} call was blocked: it needs the user's approval, and this Pi has no way to ask.` }
+      return { block: true, reason: `The ${tool} call was blocked: it needs the user's approval, and this Pi has no way to ask${why}.` }
     }
     // "Allow <tool> for this session" never covers network, .git or .pi paths: those ask every time.
     const special =
-      path !== undefined &&
-      (READ_PATH_TOOLS.has(tool) ? touchesNetwork(tool, path, ctx.cwd) : isNetwork(path) || isProtectedPath(path))
+      tree !== 'ok' ||
+      (path !== undefined &&
+        (READ_PATH_TOOLS.has(tool) ? touchesNetwork(tool, path, ctx.cwd) : isNetwork(path) || isProtectedPath(path)))
     if (allowed.has(tool) && !special) return undefined
     const forSession = allowForSession(tool)
-    const choice = await ctx.ui.select(`Allow ${tool}: ${summary(input, path)}`, [ALLOW_ONCE, forSession, DENY])
+    const choice = await ctx.ui.select(`Allow ${tool}: ${summary(input, path)}${why}`, [ALLOW_ONCE, forSession, DENY])
     if (choice === ALLOW_ONCE) return undefined
     if (choice === forSession) {
       allowed.add(tool)
