@@ -1,4 +1,4 @@
-newsession src/renderer/src/features/chat/* src/renderer/src/features/controls/* src/renderer/src/store/* test/fake-pi/* test/e2e/smoke.spec.ts test/e2e/settings.spec.ts test/e2e/controls.spec.ts test/e2e/new-session.spec.ts
+newsession src/renderer/src/features/chat/* src/renderer/src/features/controls/* src/renderer/src/store/* test/fake-pi/* test/e2e/smoke.spec.ts test/e2e/settings.spec.ts test/e2e/controls.spec.ts test/e2e/new-session.spec.ts src/renderer/src/features/permissions/permission-picker.tsx src/renderer/src/features/permissions/permission-picker.module.css src/renderer/src/features/voice/voice-button.module.css
 search src/renderer/src/features/sidebar/* src/renderer/src/app/* test/e2e/search.spec.ts
 tray src/main/index.ts src/main/tray/* src/main/pi/notifications.ts src/main/pi/notifications.test.ts electron-builder.yml test/packaged/* playwright.packaged.config.ts
 instructions src/main/instructions/* src/shared/* src/preload/* src/main/ipc.ts src/main/ipc.test.ts src/renderer/src/features/settings/* test/e2e/instructions.spec.ts
