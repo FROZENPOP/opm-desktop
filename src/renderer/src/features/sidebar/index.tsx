@@ -116,6 +116,7 @@ export function Sidebar(): React.JSX.Element {
   const groups = groupByFolder(matchSessions(shown, query))
 
   const onSearchKey = (e: React.KeyboardEvent<HTMLInputElement>): void => {
+    if (e.nativeEvent.isComposing || e.keyCode === 229) return // the IME owns Enter and Esc mid-composition
     if (e.key === 'Enter') {
       const first = groups[0]?.sessions[0]
       if (!first) return
