@@ -26,6 +26,11 @@ test('the Pi extensions ship beside the asar: the six entry files and the agents
   expect(files.filter((f) => f.endsWith('.test.ts') || f.endsWith('fake-child.mjs'))).toEqual([])
 })
 
+test('the tray icon ships as resources/icon.ico, the same file as build/icon.ico', () => {
+  // src/main/tray reads join(process.resourcesPath, 'icon.ico') when packaged.
+  expect(readFileSync(join(resources, 'icon.ico')).equals(readFileSync(resolve('build/icon.ico')))).toBe(true)
+})
+
 test('app.asar holds only out/ and package.json', () => {
   const entries = listPackage(join(resources, 'app.asar'), { isPack: false }).map((e) => e.replaceAll(sep, '/').replace(/^\//, ''))
   expect(entries).toContain('package.json')

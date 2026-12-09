@@ -18,6 +18,9 @@ extraResources:
       - '**/*'
       - '!**/*.test.ts'
       - '!**/fake-child.mjs'
+  # The tray icon (src/main/tray reads resources/icon.ico when packaged).
+  - from: build/icon.ico
+    to: icon.ico
 win:
   icon: build/icon.ico
   target: nsis
