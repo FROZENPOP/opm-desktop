@@ -77,9 +77,7 @@ export interface PiStore {
   openDiff(toolCallId: string): void
   closeDiff(): void
   setModel(key: SessionKey, provider: string, modelId: string): Promise<RpcResult<unknown>>
-  setThinkingLevel(key: SessionKey, level: string): Promise<RpcResult<unknown>>
   listModels(key: SessionKey): Promise<RpcResult<{ models: PiModel[] }>>
-  listThinkingLevels(key: SessionKey): Promise<RpcResult<{ levels: string[] }>>
   /** Through Pi (set_session_name) while it runs; once it has exited, straight to the session file. */
   renameSession(key: SessionKey, name: string): Promise<RpcResult<unknown>>
   refreshState(key: SessionKey, withMessages?: boolean): Promise<void>
@@ -279,16 +277,8 @@ export const usePiStore = create<PiStore>()((set, get) => {
       if (r.ok) patch(key, (s) => ({ ...s, model: { provider, id: modelId, input: modelInput(r.data) } }))
       return r
     },
-    async setThinkingLevel(key, level) {
-      const r = await send(key, { type: 'set_thinking_level', level })
-      if (r.ok) patch(key, (s) => ({ ...s, thinkingLevel: level }))
-      return r
-    },
     listModels(key) {
       return send(key, { type: 'get_available_models' })
-    },
-    listThinkingLevels(key) {
-      return send(key, { type: 'get_available_thinking_levels' })
     },
     async renameSession(key, name) {
       const s = get().sessions[key]
@@ -315,7 +305,6 @@ export const usePiStore = create<PiStore>()((set, get) => {
           ...s,
           sessionFile: d.sessionFile ?? s.sessionFile,
           name: d.sessionName,
-          thinkingLevel: d.thinkingLevel,
           model: d.model ? { provider: d.model.provider, id: d.model.id, input: modelInput(d.model) } : undefined,
           usage: { input: s.usage?.input ?? 0, output: s.usage?.output ?? 0, contextWindow: d.model?.contextWindow },
           status: s.status === 'exited' ? s.status : d.isCompacting ? 'compacting' : d.isStreaming ? 'running' : 'idle'

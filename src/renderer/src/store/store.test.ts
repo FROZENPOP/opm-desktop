@@ -53,8 +53,20 @@ describe('store actions', () => {
     const key = await usePiStore.getState().openSession({ cwd: 'C:\\w', sessionFile: 'C:\\s.jsonl' })
     const s = usePiStore.getState().sessions[key!]
     expect(usePiStore.getState().activeKey).toBe('k1')
-    expect(s).toMatchObject({ name: 'n', thinkingLevel: 'low', status: 'idle' })
+    expect(s).toMatchObject({ name: 'n', status: 'idle' })
     expect(s.messages).toHaveLength(1)
+  })
+
+  it('keeps no effort level: Pi reports one, the store neither stores it nor can send one', async () => {
+    const key = await usePiStore.getState().openSession({ cwd: 'C:/w', sessionFile: 'C:/s.jsonl' })
+    usePiStore.getState().applyEvent(key!, { type: 'thinking_level_changed', level: 'high' })
+    expect(usePiStore.getState().sessions[key!]).not.toHaveProperty('thinkingLevel') // get_state said 'low'
+    expect(usePiStore.getState()).not.toHaveProperty('setThinkingLevel')
+    expect(usePiStore.getState()).not.toHaveProperty('listThinkingLevels')
+    const types = vi.mocked(pi.send).mock.calls.map(([, cmd]) => cmd.type)
+    expect(types).toContain('get_state')
+    expect(types).not.toContain('set_thinking_level')
+    expect(types).not.toContain('get_available_thinking_levels')
   })
 
   it('a failed send lands in state.error', async () => {
@@ -218,18 +230,13 @@ describe('store actions', () => {
     expect(usePiStore.getState().diffRequest).toBe(start + 2)
   })
 
-  it('renameSession, listModels and listThinkingLevels send their commands and return the result', async () => {
+  it('renameSession and listModels send their commands and return the result', async () => {
     await usePiStore.getState().openSession({ cwd: 'C:/w' })
     vi.mocked(pi.send).mockImplementation(async (_k, cmd) => ({ ok: true as const, data: { echo: cmd.type } as never }))
     expect(await usePiStore.getState().renameSession('k1', 'New name')).toEqual({ ok: true, data: { echo: 'set_session_name' } })
     expect(usePiStore.getState().sessions.k1.name).toBe('New name')
     expect(pi.send).toHaveBeenCalledWith('k1', { type: 'set_session_name', name: 'New name' }) // live: through Pi
     expect(await usePiStore.getState().listModels('k1')).toEqual({ ok: true, data: { echo: 'get_available_models' } })
-    expect(await usePiStore.getState().listThinkingLevels('k1')).toEqual({
-      ok: true,
-      data: { echo: 'get_available_thinking_levels' }
-    })
-    expect((await usePiStore.getState().setThinkingLevel('k1', 'high')).ok).toBe(true)
   })
 
   it('refuses a second openSession while one is pending: exactly one open call', async () => {

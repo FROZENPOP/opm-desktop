@@ -44,14 +44,9 @@ function setup(): void {
           return { ok: true, data: { ...state, isCompacting: false } }
         case 'get_available_models':
           return { ok: true, data: { models: MODELS } }
-        case 'get_available_thinking_levels':
-          return { ok: true, data: { levels: state.model.reasoning ? ['off', 'low', 'medium', 'high'] : ['off'] } }
         case 'set_model':
           state.model = MODELS.find((m) => m.provider === cmd.provider && m.id === cmd.modelId) ?? state.model
           return { ok: true, data: state.model }
-        case 'set_thinking_level':
-          state.thinkingLevel = String(cmd.level)
-          return { ok: true, data: undefined }
         default:
           return { ok: true, data: { messages: [] } }
       }
@@ -151,7 +146,7 @@ describe('new-session screen', () => {
     localStorage.setItem('opm.recentFolders', JSON.stringify(['/a', '/b']))
     render(<Controls />)
     expect(pi.open).toHaveBeenCalledWith({ cwd: '/a' })
-    await user.click(await modelButton('Model: Qwen 3 32B · Medium'))
+    await user.click(await modelButton('Model: Qwen 3 32B'))
     expect(topRows()).toEqual(['Qwen 3 32B']) // the current model, as most recently used
     expect(sent('prompt')).toHaveLength(0)
     expect(pi.open).toHaveBeenCalledTimes(1)
@@ -280,7 +275,7 @@ describe('long paths', () => {
   })
 })
 
-// ---- Model and effort menu ----
+// ---- Model menu ----
 
 const modelButton = (name: RegExp | string = /^Model:/): Promise<HTMLElement> => screen.findByRole('button', { name })
 const nameOf = (row: HTMLElement): string => row.querySelector('[data-name]')?.textContent ?? ''
@@ -360,54 +355,27 @@ describe('model menu: descriptions (2)', () => {
   })
 })
 
-describe('model menu: effort (3)', () => {
-  it("lists exactly Pi's levels, sets one, reads '<name> · <effort>', and hides for a model with only off", async () => {
+describe('model menu: no effort level (3)', () => {
+  it('the chip is the model name only, the menu has no Effort row, and Pi is never asked about levels', async () => {
     const user = userEvent.setup()
+    state.thinkingLevel = 'high' // Pi's get_state reports one; the app ignores it
     render(<Controls />)
     await openIn('/a')
-    await user.click(await modelButton('Model: Qwen 3 32B · Medium'))
-    await user.click(screen.getByRole('menuitem', { name: /Effort/ }))
-    const flyout = screen.getByRole('menu', { name: 'Effort' })
-    expect(within(flyout).getAllByRole('menuitemradio').map((o) => o.textContent)).toEqual([
-      'Off',
-      'Low',
-      'Medium',
-      'High'
-    ])
-    expect(within(flyout).getByRole('menuitemradio', { name: 'Medium' })).toHaveAttribute('aria-checked', 'true')
-    await user.click(within(flyout).getByRole('menuitemradio', { name: 'High' }))
-    expect(sent('set_thinking_level').at(-1)).toMatchObject({ level: 'high' })
-    expect(await modelButton('Model: Qwen 3 32B · High')).toBeInTheDocument()
-    expect(screen.queryByRole('menu')).not.toBeInTheDocument()
+    const button = await modelButton('Model: Qwen 3 32B')
+    expect(button).toHaveTextContent(/^Qwen 3 32B$/)
+    await user.click(button)
+    const footer = within(screen.getByRole('menu', { name: 'Models' })).getAllByRole('menuitem')
+    expect(footer.map((m) => m.textContent)).toEqual(['More models'])
+    expect(screen.queryByText(/effort/i)).not.toBeInTheDocument()
 
-    await user.click(await modelButton())
-    await user.click(screen.getByRole('menuitem', { name: /More models/ }))
+    // Switching model and resuming a session ask nothing about levels either.
+    await user.click(screen.getByRole('menuitem', { name: 'More models' }))
     await user.click(screen.getByRole('option', { name: /Llama 3.3/ }))
-    expect(await modelButton('Model: Llama 3.3')).toBeInTheDocument()
-    await user.click(await modelButton())
-    expect(screen.queryByRole('menuitem', { name: /Effort/ })).not.toBeInTheDocument()
-  })
-
-  it('names xhigh "Extra high"', async () => {
-    const user = userEvent.setup()
-    state.thinkingLevel = 'xhigh'
-    override = (cmd) =>
-      cmd.type === 'get_available_thinking_levels' ? { ok: true, data: { levels: ['off', 'high', 'xhigh'] } } : undefined
-    render(<Controls />)
-    await openIn('/a')
-    await user.click(await modelButton('Model: Qwen 3 32B · Extra high'))
-    expect(screen.getByRole('menuitem', { name: 'Effort: Extra high' })).toBeInTheDocument()
-  })
-
-  it('a failed set shows an error', async () => {
-    const user = userEvent.setup()
-    override = (cmd) => (cmd.type === 'set_thinking_level' ? { ok: false, error: 'nope' } : undefined)
-    render(<Controls />)
-    await openIn('/a')
-    await user.click(await modelButton())
-    await user.click(screen.getByRole('menuitem', { name: /Effort/ }))
-    await user.click(screen.getByRole('menuitemradio', { name: 'Low' }))
-    expect(await screen.findByRole('alert')).toHaveTextContent("Couldn't set effort to Low: nope")
+    expect(await modelButton('Model: Llama 3.3')).toHaveTextContent(/^Llama 3.3$/)
+    await act(() => usePiStore.getState().openSession({ cwd: '/a', sessionFile: '/a/s.jsonl' }))
+    expect(sent('get_state').length).toBeGreaterThan(1)
+    expect(sent('set_thinking_level')).toEqual([])
+    expect(sent('get_available_thinking_levels')).toEqual([])
   })
 })
 
@@ -436,7 +404,7 @@ describe('model menu: more models (4)', () => {
     await user.clear(search)
     await user.click(screen.getByRole('option', { name: /GPT-OSS/ }))
     expect(sent('set_model').at(-1)).toMatchObject({ provider: 'ollama', modelId: 'gpt-oss:20b' })
-    expect(await modelButton('Model: GPT-OSS 20B · Medium')).toBeInTheDocument()
+    expect(await modelButton('Model: GPT-OSS 20B')).toBeInTheDocument()
     expect(screen.queryByRole('menu')).not.toBeInTheDocument()
   })
 
@@ -460,7 +428,7 @@ describe('model menu: keyboard (5)', () => {
     localStorage.setItem('opm.recentModels', JSON.stringify(['lmstudio/llama-3.3']))
     render(<Controls />)
     await openIn('/a')
-    const button = await modelButton('Model: Qwen 3 32B · Medium')
+    const button = await modelButton('Model: Qwen 3 32B')
     button.focus()
 
     // ArrowDown opens with focus on the current model; Esc closes and returns focus.
@@ -471,21 +439,9 @@ describe('model menu: keyboard (5)', () => {
     expect(screen.queryByRole('menu')).not.toBeInTheDocument()
     expect(button).toHaveFocus()
 
-    // Rows: Qwen, Llama, Effort, More models. Right on Effort opens its flyout on the current level.
-    await user.keyboard('{Enter}')
-    await user.keyboard('{ArrowDown}{ArrowDown}')
-    expect(screen.getByRole('menuitem', { name: /Effort/ })).toHaveFocus()
-    await user.keyboard('{ArrowRight}')
-    expect(screen.getByRole('menuitemradio', { name: 'Medium' })).toHaveFocus()
-    await user.keyboard('{ArrowLeft}')
-    expect(screen.queryByRole('menu', { name: 'Effort' })).not.toBeInTheDocument()
-    expect(screen.getByRole('menuitem', { name: /Effort/ })).toHaveFocus()
-    await user.keyboard('{ArrowRight}{ArrowDown}{Enter}')
-    expect(sent('set_thinking_level').at(-1)).toMatchObject({ level: 'high' })
-    expect(await modelButton('Model: Qwen 3 32B · High')).toHaveFocus()
-
     // More models: Right opens it with focus in the search box; Left goes back; arrows and Enter pick.
-    await user.keyboard('{ArrowDown}{End}')
+    // Rows: Qwen, Llama, More models.
+    await user.keyboard('{Enter}{End}')
     expect(screen.getByRole('menuitem', { name: /More models/ })).toHaveFocus()
     await user.keyboard('{ArrowRight}')
     expect(screen.getByRole('combobox', { name: 'Search models' })).toHaveFocus()
@@ -530,7 +486,7 @@ describe('model menu: keyboard (5)', () => {
 })
 
 describe('model menu: state and errors', () => {
-  it('while Pi is running only the effort can change; once Pi exits the button is disabled', async () => {
+  it("while Pi is running the model can't change; once Pi exits the button is disabled", async () => {
     const user = userEvent.setup()
     localStorage.setItem('opm.recentModels', JSON.stringify(['lmstudio/llama-3.3']))
     render(<Controls />)
@@ -556,13 +512,6 @@ describe('model menu: state and errors', () => {
     expect(screen.queryByRole('combobox', { name: 'Search models' })).not.toBeInTheDocument()
     await user.keyboard('{End}{ArrowRight}{Enter}')
     expect(screen.queryByRole('combobox', { name: 'Search models' })).not.toBeInTheDocument()
-
-    const effort = screen.getByRole('menuitem', { name: /Effort/ })
-    expect(effort).not.toHaveAttribute('aria-disabled')
-    await user.click(effort)
-    await user.click(screen.getByRole('menuitemradio', { name: 'High' }))
-    expect(sent('set_thinking_level').at(-1)).toMatchObject({ level: 'high' })
-    expect(await modelButton('Model: Qwen 3 32B · High')).toBeInTheDocument()
 
     setStatus('exited')
     expect(button).toBeDisabled()
@@ -611,7 +560,7 @@ describe('model menu: state and errors', () => {
     await user.click(screen.getByRole('menuitem', { name: /More models/ }))
     await user.click(screen.getByRole('option', { name: /Llama 3.3/ }))
     expect(await screen.findByRole('alert')).toHaveTextContent("Couldn't switch to Llama 3.3: model not found")
-    expect(await modelButton('Model: Qwen 3 32B · Medium')).toBeInTheDocument()
+    expect(await modelButton('Model: Qwen 3 32B')).toBeInTheDocument()
   })
 
   it('an empty or failed model list shows an error', async () => {
@@ -630,7 +579,7 @@ describe('model menu: state and errors', () => {
     const user = userEvent.setup()
     render(<Controls />)
     await act(() => usePiStore.getState().openSession({ cwd: '/r', sessionFile: '/r/s.jsonl' }))
-    await modelButton('Model: Qwen 3 32B · Medium')
+    await modelButton('Model: Qwen 3 32B')
     await user.click(await modelButton())
     await user.click(screen.getByRole('menuitem', { name: /More models/ }))
     await user.click(screen.getByRole('option', { name: /Llama 3.3/ }))
@@ -653,7 +602,7 @@ describe('model menu: state and errors', () => {
 
     localStorage.setItem('opm.lastModel', JSON.stringify({ provider: 'gone', id: 'x', name: 'Gone' }))
     await openIn('/c')
-    expect(await modelButton('Model: Qwen 3 32B · Medium')).toBeInTheDocument()
+    expect(await modelButton('Model: Qwen 3 32B')).toBeInTheDocument()
     expect(sent('set_model')).toHaveLength(2)
     expect(screen.queryByRole('alert')).not.toBeInTheDocument()
   })
@@ -673,7 +622,7 @@ describe('stored values', () => {
     expect(screen.getAllByRole('option').map((o) => o.textContent)).toEqual(['Choose another folder…'])
     await user.keyboard('{Escape}')
     await openIn('/a')
-    await user.click(await modelButton('Model: Qwen 3 32B · Medium'))
+    await user.click(await modelButton('Model: Qwen 3 32B'))
     expect(topRows()).toEqual(['Qwen 3 32B', 'Devstral'])
     expect(sent('set_model')).toHaveLength(0)
   })
@@ -689,7 +638,7 @@ describe('stored values', () => {
     await user.click(screen.getByRole('button', { name: 'Star Qwen 3 32B' }))
     await user.click(screen.getByRole('menuitem', { name: /More models/ }))
     await user.click(screen.getByRole('option', { name: /GPT-OSS/ }))
-    expect(await modelButton('Model: GPT-OSS 20B · Medium')).toBeInTheDocument()
+    expect(await modelButton('Model: GPT-OSS 20B')).toBeInTheDocument()
     expect(screen.queryByRole('alert')).not.toBeInTheDocument()
     vi.restoreAllMocks()
   })
@@ -728,8 +677,8 @@ describe('menu placement', () => {
     }
     sides({ right: rect(400, 600) })
     await user.click(await modelButton())
-    await user.click(screen.getByRole('menuitem', { name: /Effort/ }))
-    const flyout = screen.getByRole('menu', { name: 'Effort' })
+    await user.click(screen.getByRole('menuitem', { name: 'More models' }))
+    const flyout = screen.getByRole('combobox', { name: 'Search models' }).parentElement as HTMLElement
     expect(flyout).toHaveAttribute('data-side', 'right')
 
     sides({ right: rect(900, 1100), left: rect(100, 300) })
