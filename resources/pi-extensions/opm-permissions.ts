@@ -127,6 +127,23 @@ function isProtectedPath(path: string): boolean {
   return [path, realish(path)].some((p) => p.split(/[\\/]/).some(isProtectedName))
 }
 
+const LOCKFILES = new Set([
+  'package-lock.json', 'npm-shrinkwrap.json', 'pnpm-lock.yaml', 'yarn.lock', 'bun.lockb', 'bun.lock', 'cargo.lock',
+  'poetry.lock', 'uv.lock', 'pipfile.lock', 'gemfile.lock', 'composer.lock', 'go.sum'
+])
+
+/** A secret or lockfile name, in any case: `.env`, `.env.*`, `*.pem`, `*.key`, `*.p12`, `*.pfx`, `id_rsa*`, `id_ed25519*`, `id_ecdsa*`. */
+const isProtectedFileName = (name: string): boolean =>
+  name === '.env' || name.startsWith('.env.') || /\.(pem|key|p12|pfx)$/.test(name) || /^id_(rsa|ed25519|ecdsa)/.test(name) || LOCKFILES.has(name)
+
+/**
+ * The base name (as written) of `path`'s literal or real form when it is a protected file, else undefined: an edit
+ * or write to one asks below full and is never session-allowed. Windows names (`.env.`, `.env::$DATA`) count as what they open.
+ */
+export function protectedFile(path: string): string | undefined {
+  return [path, realish(path)].map((p) => basename(p)).find((name) => isProtectedFileName(openedName(name)))
+}
+
 /**
  * The paths Pi's `read` tries, in its order (resolveReadPath in Pi's tools/path-utils.js): as given, a narrow
  * no-break space before AM/PM, NFD, curly apostrophe, NFD plus curly apostrophe. Pi opens the first that exists.
@@ -364,7 +381,7 @@ export function decide(level: Level, tool: string, path: string | undefined, cwd
   if (READ_TOOLS.has(tool)) return 'run'
   if (WEB_TOOLS.has(tool)) return 'ask'
   if (level === 'read-only') return 'block'
-  if (level === 'auto-edit' && EDIT_TOOLS.has(tool) && path !== undefined && isInside(cwd, path)) return 'run'
+  if (level === 'auto-edit' && EDIT_TOOLS.has(tool) && path !== undefined && isInside(cwd, path) && !protectedFile(path)) return 'run'
   return 'ask'
 }
 
@@ -436,13 +453,16 @@ export default function opmPermissions(pi: ExtensionAPI): void {
     if (decision === 'block') {
       return { block: true, reason: `The ${tool} call was blocked: the permission level is read-only.` }
     }
-    const why = tree === 'too-large' ? ` (${TOO_LARGE})` : ''
+    const secret = EDIT_TOOLS.has(tool) && path !== undefined ? protectedFile(path) : undefined
+    const why = tree === 'too-large' ? ` (${TOO_LARGE})` : secret !== undefined ? ` (protected file: ${secret})` : ''
     if (!ctx.hasUI) {
       return { block: true, reason: `The ${tool} call was blocked: it needs the user's approval, and this Pi has no way to ask${why}.` }
     }
     // "Allow <tool> for this session" never covers network, .git or .pi paths: those ask every time.
+    // Nor protected files (.env, keys, lockfiles).
     const special =
       tree !== 'ok' ||
+      secret !== undefined ||
       (path !== undefined &&
         (READ_PATH_TOOLS.has(tool) ? touchesNetwork(tool, path, ctx.cwd) : isNetwork(path) || isProtectedPath(path)))
     if (allowed.has(tool) && !special) return undefined
