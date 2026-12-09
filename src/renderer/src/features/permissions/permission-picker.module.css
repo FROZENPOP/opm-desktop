@@ -4,7 +4,7 @@
   display: inline-flex;
   align-items: center;
   gap: var(--space-1);
-  min-width: 0;
+  min-width: 48px; /* never narrower than the shield, padding and chevron */
 }
 
 .button {
