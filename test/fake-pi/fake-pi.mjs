@@ -527,17 +527,17 @@ const handlers = {
       ...stats()
     })
   },
-  // Commands from an extension, a prompt template and a skill, as Pi lists them.
+  // Commands from two extensions (each under its short name and its opm- alias), a prompt template and a skill, as
+  // Pi lists them.
   get_commands(cmd) {
+    // Loaded with --extension, as the app does.
+    const ext = (file) => ({ path: fileURLToPath(new URL(`../../resources/pi-extensions/${file}`, import.meta.url)), source: 'cli', scope: 'temporary', origin: 'top-level' })
     respond(cmd, {
       commands: [
-        {
-          name: 'opm-permissions',
-          description: 'Set the permission level',
-          source: 'extension',
-          // Loaded with --extension, as the app does.
-          sourceInfo: { path: fileURLToPath(new URL('../../resources/pi-extensions/opm-permissions.ts', import.meta.url)), source: 'cli', scope: 'temporary', origin: 'top-level' }
-        },
+        { name: 'permissions', description: 'Set the permission level', source: 'extension', sourceInfo: ext('opm-permissions.ts') },
+        { name: 'opm-permissions', description: 'Set the permission level', source: 'extension', sourceInfo: ext('opm-permissions.ts') },
+        { name: 'undo', description: 'Put back the files the last run changed', source: 'extension', sourceInfo: ext('opm-undo.ts') },
+        { name: 'opm-undo', description: 'Put back the files the last run changed', source: 'extension', sourceInfo: ext('opm-undo.ts') },
         {
           name: 'fix-tests',
           description: 'Fix failing tests',
@@ -591,6 +591,10 @@ function handle(line) {
   }
   // FAKE_PI_COMMAND_LOG: append each command's type there, so tests can check what the app sent.
   if (process.env.FAKE_PI_COMMAND_LOG) appendFileSync(process.env.FAKE_PI_COMMAND_LOG, `${cmd.type}\n`)
+  // FAKE_PI_MESSAGE_LOG: append each prompt/steer/follow_up as a JSON line { type, message }.
+  if (process.env.FAKE_PI_MESSAGE_LOG && typeof cmd.message === 'string') {
+    appendFileSync(process.env.FAKE_PI_MESSAGE_LOG, `${JSON.stringify({ type: cmd.type, message: cmd.message })}\n`)
+  }
   const h = handlers[cmd.type]
   if (!h) return fail(cmd, `Unknown command: ${cmd.type}`)
   h(cmd)

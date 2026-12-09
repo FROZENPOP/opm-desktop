@@ -1,8 +1,10 @@
-import { useEffect, useRef, useState, type ReactNode } from 'react'
+import { useEffect, useId, useRef, useState, type ReactNode } from 'react'
 import { flushSync } from 'react-dom'
 import { ArrowUp, Paperclip, Square, X } from 'lucide-react'
 import { usePiStore, type SessionState } from '../../store'
 import { AttachmentChips } from './attachment-chips'
+import { CommandList } from './command-list'
+import { filterCommands, forgetCommands, loadCommands, optionId, permissionsLevel, slashQuery, type PiCommand } from './commands'
 import { inlineFiles, limitImages, readAttachments, toImages, type Attachment } from './attachments'
 import { drafts } from './drafts'
 import { Stats } from './stats'
@@ -16,17 +18,20 @@ const isBusy = (s: SessionState | undefined): boolean =>
 /**
  * Attachments come from the paperclip, paste and drag-drop; they stay until a send succeeds.
  * Idle: Enter sends, Shift+Enter is a newline. Running: Enter steers, Alt+Enter queues a follow-up,
- * Esc (anywhere) or the Stop button aborts.
+ * Esc (anywhere) or the Stop button aborts. `/` at the start opens Pi's commands; `/permissions <level>` goes through
+ * `setPermissionLevel` (the permission chip's setter) instead of being sent.
  */
 export function Composer({
   session,
   controls,
   voice,
-  dialog
+  dialog,
+  setPermissionLevel
 }: {
   session?: SessionState
   controls: ReactNode
   dialog?: ReactNode
+  setPermissionLevel?: (level: string) => void
   voice?: (insert: (text: string) => void) => ReactNode
 }): React.JSX.Element {
   const { prompt, steer, followUp, abort, removeQueued } = usePiStore.getState()
@@ -43,6 +48,13 @@ export function Composer({
   const [refused, setRefused] = useState<string[]>([])
   const [dragging, setDragging] = useState(false)
   const [sending, setSending] = useState(false)
+  // The slash list: Pi's commands for this session, the highlighted row (for the query it was set on), the text
+  // Escape closed it on, and the note shown when an extension command is typed during a run.
+  const [commands, setCommands] = useState<{ key: string; list?: PiCommand[]; error?: string }>()
+  const [highlight, setHighlight] = useState({ query: '', index: 0 })
+  const [dismissed, setDismissed] = useState<string>()
+  const [note, setNote] = useState<string>()
+  const listId = useId()
 
   /** Put text at the caret, with a space on either side where it would touch other text, and focus the box. */
   const insert = (text: string): void => {
@@ -84,6 +96,44 @@ export function Composer({
   const busy = isBusy(session)
   const disabled = !session || session.status === 'exited'
   const key = session?.key
+
+  const query = slashQuery(draft)
+  const wanted = query !== undefined && draft !== dismissed
+  const mine = commands?.key === key ? commands : undefined
+  const items = query !== undefined && mine?.list ? filterCommands(mine.list, query) : []
+  const listStatus = !key
+    ? 'Commands load once Pi has started'
+    : mine?.error
+      ? `Couldn't load commands: ${mine.error}`
+      : !mine
+        ? 'Loading commands…'
+        : undefined
+  const listOpen = wanted && (listStatus !== undefined || items.length > 0)
+  const active = highlight.query === query ? Math.min(highlight.index, Math.max(0, items.length - 1)) : 0
+  // Asked each time the list opens; loadCommands answers from its cache after the first success.
+  useEffect(() => {
+    if (!wanted || !key) return
+    let live = true
+    loadCommands(key).then(
+      (list) => live && setCommands({ key, list }),
+      (e: unknown) => live && setCommands({ key, error: e instanceof Error ? e.message : String(e) })
+    )
+    return () => {
+      live = false
+    }
+  }, [wanted, key])
+  const exited = session?.status === 'exited'
+  useEffect(() => {
+    if (key && exited) forgetCommands(key)
+  }, [key, exited])
+
+  const pick = (c: PiCommand): void => {
+    const text = `/${c.name} `
+    flushSync(() => setDraft(text))
+    setNote(undefined)
+    input?.focus()
+    input?.setSelectionRange(text.length, text.length)
+  }
   const modelInput = session?.model?.input
   const imagesBlocked = modelInput !== undefined && !modelInput.includes('image')
   const blocked = imagesBlocked && attachments.some((a) => a.kind === 'image')
@@ -113,6 +163,19 @@ export function Composer({
   const submit = (asFollowUp: boolean): void => {
     const text = draft.trim()
     if (!key || disabled || sending || blocked || (!text && !attachments.length)) return
+    // Through the chip's setter, so the chip and Pi never disagree; an invalid level goes to Pi, which answers it.
+    const level = permissionsLevel(text)
+    if (level && setPermissionLevel) {
+      setDraft('')
+      setPermissionLevel(level)
+      return
+    }
+    // Pi refuses extension commands as steer or follow-up; prompt templates and skills steer as usual.
+    const name = busy ? /^\/(\S+)/.exec(text)?.[1] : undefined
+    if (name && mine?.list?.some((c) => c.name === name && c.source === 'extension')) {
+      setNote(`Wait for the run to finish to run /${name}`)
+      return
+    }
     const sent = attachments
     const message = inlineFiles(
       text,
@@ -203,6 +266,11 @@ export function Composer({
           <textarea
             ref={setInput}
             aria-label="Message"
+            role="combobox"
+            aria-autocomplete="list"
+            aria-expanded={listOpen}
+            aria-controls={listOpen ? listId : undefined}
+            aria-activedescendant={listOpen && items.length ? optionId(listId, active) : undefined}
             className={styles.input}
             rows={1}
             value={draft}
@@ -214,7 +282,10 @@ export function Composer({
                   ? 'Enter to steer, Alt+Enter to queue a follow-up'
                   : 'Message Pi'
             }
-            onChange={(e) => setDraft(e.target.value)}
+            onChange={(e) => {
+              setDraft(e.target.value)
+              setNote(undefined)
+            }}
             onPaste={(e) => {
               // Files without plain text (a screenshot, files copied in Explorer) attach; anything with text pastes it.
               const files = [...e.clipboardData.files]
@@ -223,12 +294,42 @@ export function Composer({
               void add(files)
             }}
             onKeyDown={(e) => {
-              if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
+              if (e.nativeEvent.isComposing) return // an IME is choosing characters; these keys are its own
+              if (listOpen && e.key === 'Escape') {
+                e.preventDefault()
+                e.stopPropagation() // closes the list; doesn't also stop a run
+                setDismissed(draft)
+                return
+              }
+              if (listOpen && items.length) {
+                const step = e.key === 'ArrowDown' ? 1 : e.key === 'ArrowUp' ? -1 : 0
+                if (step) {
+                  e.preventDefault()
+                  setHighlight({ query: query ?? '', index: (active + step + items.length) % items.length })
+                  return
+                }
+                if (e.key === 'Tab' || (e.key === 'Enter' && !e.shiftKey)) {
+                  e.preventDefault()
+                  pick(items[active])
+                  return
+                }
+              }
+              if (e.key === 'Enter' && !e.shiftKey) {
                 e.preventDefault()
                 submit(e.altKey)
               }
             }}
           />
+          {listOpen && (
+            <CommandList
+              id={listId}
+              commands={items}
+              status={listStatus}
+              active={active}
+              onHover={(index) => setHighlight({ query: query ?? '', index })}
+              onPick={pick}
+            />
+          )}
           {/* One row that never wraps. Left: Attach, then the permission chip (from `controls`). Right, by CSS order:
               the model chip (controls), stats, mic, Send. */}
           <div className={styles.bar}>
@@ -266,6 +367,11 @@ export function Composer({
             )}
           </div>
         </div>
+        {note && (
+          <p role="status" className={styles.slashNote}>
+            {note}
+          </p>
+        )}
       </div>
     </div>
   )

@@ -442,14 +442,18 @@ export default function opmPermissions(pi: ExtensionAPI): void {
     return undefined
   })
 
-  pi.registerCommand('opm-permissions', {
+  // `permissions` is for the owner to type; the app sends `opm-permissions`, which keeps working when another
+  // extension also registers `permissions` (Pi then suffixes both).
+  const permissionsCommand: Parameters<ExtensionAPI['registerCommand']>[1] = {
     description: `Set the permission level: ${LEVELS.join(', ')}`,
     handler: async (args, ctx) => {
       const next = args.trim()
       if (isLevel(next)) level = next
       else ctx.ui.notify(`Unknown permission level "${next}". Use one of: ${LEVELS.join(', ')}.`, 'error')
     }
-  })
+  }
+  pi.registerCommand('permissions', permissionsCommand)
+  pi.registerCommand('opm-permissions', permissionsCommand)
 
   pi.on('tool_call', async (event: ToolCallEvent, ctx: ExtensionContext): Promise<ToolCallEventResult | undefined> => {
     const tool = event.toolName

@@ -19,7 +19,9 @@ const STATS = {
   contextUsage: { tokens: 15400, contextWindow: 128000, percent: 12.03 }
 }
 const COMMANDS = [
+  { name: 'permissions', description: 'Set the permission level', source: 'extension' },
   { name: 'opm-permissions', description: 'Set the permission level', source: 'extension' },
+  { name: 'opm-undo', description: 'Put back the files', source: 'extension' },
   { name: 'fix-tests', description: 'Fix failing tests', source: 'prompt' },
   { name: 'skill:review', description: 'Review a diff', source: 'skill' }
 ]
@@ -184,7 +186,9 @@ describe('EnvironmentPanel', () => {
     open('a', session('a'))
     render(<EnvironmentPanel />)
     const ext = await screen.findByRole('list', { name: 'Extension commands' })
-    expect(within(ext).getByText('/opm-permissions')).toBeInTheDocument()
+    expect(within(ext).getByText('/permissions')).toBeInTheDocument()
+    // The app's internal opm- aliases are hidden.
+    expect(within(ext).queryByText(/\/opm-/)).not.toBeInTheDocument()
     expect(within(ext).getByText(/Set the permission level/)).toBeInTheDocument()
     expect(within(screen.getByRole('list', { name: 'Prompts' })).getByText('/fix-tests')).toBeInTheDocument()
     expect(within(screen.getByRole('list', { name: 'Skills' })).getByText('/skill:review')).toBeInTheDocument()

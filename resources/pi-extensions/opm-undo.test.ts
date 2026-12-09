@@ -43,7 +43,8 @@ interface Fake {
   edit: (path: string, content: string, isError?: boolean, onDisk?: string) => Promise<unknown>
   write: (path: string, content: string) => Promise<unknown>
   settle: () => Promise<void>
-  undo: () => Promise<void>
+  commands: Map<string, Command>
+  undo: (name?: string) => Promise<void>
   setIdle: (v: boolean) => void
   setAnswer: (v: boolean) => void
 }
@@ -51,11 +52,11 @@ interface Fake {
 /** Loads the extension into a fake ExtensionAPI; `edit`/`write` simulate Pi's tools (tool_call, the write, tool_result). */
 function load(): Fake {
   const handlers: Record<string, Handler> = {}
-  let command: Command | undefined
+  const commands = new Map<string, Command>()
   const sendMessage = vi.fn()
   const pi = {
     on: (name: string, h: Handler) => void (handlers[name] = h),
-    registerCommand: (name: string, c: Command) => void (name === 'opm-undo' && (command = c)),
+    registerCommand: (name: string, c: Command) => void commands.set(name, c),
     sendMessage
   }
   opmUndo(pi as unknown as ExtensionAPI)
@@ -83,7 +84,8 @@ function load(): Fake {
     edit: (p: string, c: string, isError?: boolean, onDisk?: string) => tool('edit', p, c, isError, onDisk),
     write: (p: string, c: string) => tool('write', p, c),
     settle: async () => void (await handlers.agent_settled({ type: 'agent_settled', aborted: false }, ctx)),
-    undo: async () => command!.handler('', ctx),
+    commands,
+    undo: async (name = 'opm-undo') => commands.get(name)!.handler('', ctx),
     setIdle: (v: boolean) => void (idle = v),
     setAnswer: (v: boolean) => void (answer = v)
   }
@@ -94,6 +96,17 @@ const put = (p: string, text: string): void => writeFileSync(join(cwd, p), text)
 const lastText = (fn: ReturnType<typeof vi.fn>): string => String(fn.mock.calls.at(-1)?.[0])
 
 describe('opm-undo', () => {
+  it('registers /undo for the owner and keeps /opm-undo for the app, with one handler', async () => {
+    const x = load()
+    expect([...x.commands.keys()].sort()).toEqual(['opm-undo', 'undo'])
+    expect(x.commands.get('undo')!.handler).toBe(x.commands.get('opm-undo')!.handler)
+    put('a.txt', 'before')
+    await x.edit('a.txt', 'after')
+    await x.settle()
+    await x.undo('undo')
+    expect(file('a.txt')).toBe('before')
+  })
+
   it('restores two edited files byte-for-byte and moves a created one to the removed folder', async () => {
     const x = load()
     // CRLF and a BOM: restored exactly, not re-encoded.

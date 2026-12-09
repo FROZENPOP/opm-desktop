@@ -17,7 +17,7 @@ const actions = {
 function show(patch: Partial<SessionState> = {}): void {
   act(() => usePiStore.setState({ sessions: { k: { ...emptySession('k', 'C:\\work'), ...patch } }, activeKey: 'k', error: undefined }))
 }
-const box = (): HTMLTextAreaElement => screen.getByRole('textbox', { name: 'Message' })
+const box = (): HTMLTextAreaElement => screen.getByRole('combobox', { name: 'Message' })
 const PNG = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])
 const png = (name = 'shot.png'): File => new File([PNG], name, { type: 'image/png' })
 const text = (name: string, body: BlobPart, type = 'text/plain'): File => new File([body], name, { type })

@@ -45,13 +45,14 @@ interface Ext {
   call(toolName: string, input?: Record<string, unknown>): Promise<ToolCallEventResult | undefined>
   finish(toolName: string, input?: Record<string, unknown>): void
   setLevel(args: string): Promise<void>
+  commands: Map<string, CommandHandler>
   ui: { select: Mock<Select>; notify: Mock<(message: string, type?: string) => void> }
   transcript: Record<string, Mock>
 }
 
 function load(select: Select = async () => DENY, hasUI = true, dir = cwd): Ext {
   let toolCall: Handler | undefined
-  let command: CommandHandler | undefined
+  const commands = new Map<string, CommandHandler>()
   let toolResult: ((event: unknown, ctx: unknown) => unknown) | undefined
   const transcript = { sendMessage: vi.fn(), sendUserMessage: vi.fn(), appendEntry: vi.fn() }
   const pi = {
@@ -60,20 +61,18 @@ function load(select: Select = async () => DENY, hasUI = true, dir = cwd): Ext {
       if (name === 'tool_call') toolCall = h
       if (name === 'tool_result') toolResult = h as (event: unknown, ctx: unknown) => unknown
     },
-    registerCommand: (name: string, o: { handler: CommandHandler }) => {
-      if (name === 'opm-permissions') command = o.handler
-    }
+    registerCommand: (name: string, o: { handler: CommandHandler }) => void commands.set(name, o.handler)
   }
   opmPermissions(pi as unknown as ExtensionAPI)
   const ui = { select: vi.fn(select), notify: vi.fn<(message: string, type?: string) => void>() }
   const ctx = { cwd: dir, ui, hasUI }
   const call = (toolName: string, input: Record<string, unknown> = {}): Promise<ToolCallEventResult | undefined> =>
     toolCall!({ type: 'tool_call', toolCallId: 't', toolName, input } as ToolCallEvent, ctx)
-  const setLevel = (args: string): Promise<void> => command!(args, ctx)
+  const setLevel = (args: string): Promise<void> => commands.get('opm-permissions')!(args, ctx)
   const finish = (toolName: string, input: Record<string, unknown> = {}): void => {
     toolResult!({ type: 'tool_result', toolCallId: 't', toolName, input, content: [], isError: false }, ctx)
   }
-  return { call, finish, setLevel, ui, transcript }
+  return { call, finish, setLevel, commands, ui, transcript }
 }
 
 /** run / ask / block, observed from the outside: ask shows a select (answered Deny here). */
@@ -889,6 +888,15 @@ describe('approval', () => {
 })
 
 describe('/opm-permissions', () => {
+  it('registers /permissions for the owner and keeps /opm-permissions for the app, with one handler', async () => {
+    const ext = load()
+    expect([...ext.commands.keys()].sort()).toEqual(['opm-permissions', 'permissions'])
+    expect(ext.commands.get('permissions')).toBe(ext.commands.get('opm-permissions'))
+    await ext.commands.get('permissions')!('full', { cwd, ui: ext.ui, hasUI: true })
+    expect(await ext.call('bash', { command: 'ls' })).toBeUndefined()
+    expect(ext.ui.select).not.toHaveBeenCalled()
+  })
+
   it('defaults to ask', async () => {
     const ext = load()
     await ext.call('bash', { command: 'ls' })

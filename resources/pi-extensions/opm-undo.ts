@@ -157,7 +157,9 @@ export default function opmUndo(pi: ExtensionAPI): void {
     await rm(root, { recursive: true, force: true })
   })
 
-  pi.registerCommand('opm-undo', {
+  // `undo` is for the owner to type; the app sends `opm-undo`, which keeps working when another extension also
+  // registers `undo` (Pi then suffixes both).
+  const undoCommand: Parameters<ExtensionAPI['registerCommand']>[1] = {
     description: "Put back the files the last run changed with edit or write",
     handler: async (_args, ctx) => {
       if (!ctx.isIdle()) {
@@ -227,7 +229,9 @@ export default function opmUndo(pi: ExtensionAPI): void {
       pi.sendMessage({ customType: MESSAGE_TYPE, content: text, display: true })
       ctx.ui.notify(text.replace(/^.*\n/, 'Undo: '), skipped.length || failed.length ? 'warning' : 'info')
     }
-  })
+  }
+  pi.registerCommand('undo', undoCommand)
+  pi.registerCommand('opm-undo', undoCommand)
 }
 
 /** Relative to cwd when inside it, with forward slashes; otherwise the absolute path. */
