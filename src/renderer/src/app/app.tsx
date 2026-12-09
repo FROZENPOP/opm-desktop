@@ -10,7 +10,7 @@ import { SettingsDialog } from '../features/settings'
 import { handleShellKey } from './shortcuts'
 import { FeatureBoundary } from './feature-boundary'
 import { RightPane } from './right-pane'
-import { rememberedTab, rememberTab, type PaneTab } from './pane-tabs'
+import { rememberedSections, rememberSections, type PaneSection } from './pane-sections'
 import { becameNarrow, CROWDED_QUERY, initialSidebar, NARROW_QUERY, openSidebar, sidebarVisible, toggleSidebar } from './sidebar-layout'
 import styles from './app.module.css'
 
@@ -34,7 +34,6 @@ export function App(): React.JSX.Element {
   const crowded = useMedia(CROWDED_QUERY)
   const [layout, setLayout] = useState(initialSidebar)
   const activeKey = usePiStore((st) => st.activeKey)
-  const diffTarget = usePiStore((st) => (st.activeKey ? st.sessions[st.activeKey]?.diffTarget : undefined))
   const diffRequest = usePiStore((st) => st.diffRequest)
   const toggleRef = useRef<HTMLButtonElement>(null)
   const asideRef = useRef<HTMLElement>(null)
@@ -42,12 +41,14 @@ export function App(): React.JSX.Element {
   const [settingsOpen, setSettingsOpen] = useState(false)
   const openSettings = useCallback((): void => setSettingsOpen(true), [])
 
-  // The right pane: open or closed, and its tab (remembered across launches).
-  const [pane, setPane] = useState(() => ({ open: false, tab: rememberedTab() }))
-  const selectTab = (tab: PaneTab): void => {
-    rememberTab(tab)
-    setPane((p) => ({ ...p, tab }))
-  }
+  // The right pane: open or closed, and which sections are open (remembered across launches).
+  const [pane, setPane] = useState(() => ({ open: false, sections: rememberedSections(), reveal: 0 }))
+  const toggleSection = (section: PaneSection): void =>
+    setPane((p) => {
+      const sections = { ...p.sections, [section]: !p.sections[section] }
+      rememberSections(sections)
+      return { ...p, sections }
+    })
   const closePane = useCallback((): void => {
     setPane((p) => ({ ...p, open: false }))
     usePiStore.getState().closeDiff()
@@ -57,18 +58,14 @@ export function App(): React.JSX.Element {
     (): void => (paneOpen ? closePane() : setPane((p) => ({ ...p, open: true }))),
     [paneOpen, closePane]
   )
-  // Every openDiff call (diffRequest goes up, also for the file already shown) opens the pane on Changes. The diff
-  // closing from inside the Changes tab (its last file tab, its Esc) closes the pane, as the diff pane did on its own
-  // before tabs.
-  const [seen, setSeen] = useState({ key: activeKey, target: diffTarget, request: diffRequest })
-  if (seen.key !== activeKey || seen.target !== diffTarget || seen.request !== diffRequest) {
-    setSeen({ key: activeKey, target: diffTarget, request: diffRequest })
-    if (seen.request !== diffRequest) {
-      rememberTab('changes')
-      setPane({ open: true, tab: 'changes' })
-    } else if (seen.key === activeKey && diffTarget === undefined && pane.tab === 'changes') {
-      setPane((p) => ({ ...p, open: false }))
-    }
+  // Every openDiff call (diffRequest goes up, also for the file already shown) opens the pane and its Changes section
+  // and scrolls Changes into view.
+  const [seenRequest, setSeenRequest] = useState(diffRequest)
+  if (seenRequest !== diffRequest) {
+    setSeenRequest(diffRequest)
+    const sections = { ...pane.sections, changes: true }
+    rememberSections(sections)
+    setPane({ open: true, sections, reveal: pane.reveal + 1 })
   }
 
   // Compact: the sidebar is an overlay behind a top-bar toggle. On narrow windows always; on crowded ones while the
@@ -250,7 +247,7 @@ export function App(): React.JSX.Element {
             />
           </FeatureBoundary>
         </main>
-        <RightPane open={pane.open} tab={pane.tab} onTab={selectTab} onClose={closePane} />
+        <RightPane open={pane.open} sections={pane.sections} onToggle={toggleSection} onClose={closePane} reveal={pane.reveal} />
         {!compact && (
           // Wide windows: a slim rail on the right edge holds the pane toggle, so it never covers a feature.
           <div className={styles.rail}>

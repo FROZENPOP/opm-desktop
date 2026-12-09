@@ -3,6 +3,7 @@ import { Check, Copy, RefreshCw } from 'lucide-react'
 import type { SessionKey } from '../../../../shared/ipc'
 import { errorMessage, usePiStore } from '../../store'
 import { getEnvironment, send, type EnvironmentInfo } from './api'
+import { recordBranch } from './summary'
 import styles from './panels.module.css'
 
 export interface PiCommand {
@@ -48,6 +49,7 @@ async function fetchData(key: SessionKey): Promise<Data> {
       getEnvironment(key),
       send<{ commands: PiCommand[] }>(key, { type: 'get_commands' })
     ])
+    if (!('error' in env)) recordBranch(key, env.git?.branch)
     return {
       key,
       env: 'error' in env ? undefined : env,

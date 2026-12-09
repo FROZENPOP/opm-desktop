@@ -365,7 +365,7 @@ describe('feature boundaries in the shell', () => {
     ['Dialog', 'extension-ui-card']
   ] as const
 
-  // Panes in hidden tabs are still mounted, so query hidden elements too.
+  // Bodies of closed sections are still mounted, so query hidden elements too.
   const alert = (): HTMLElement => screen.getByRole('alert', { hidden: true })
 
   it.each(sections)('a throw in %s shows its alert and leaves the other sections mounted', (name) => {
@@ -404,8 +404,11 @@ describe('right pane', () => {
   const pane = (): HTMLElement => document.getElementById('right-pane')!
   const isOpen = (): boolean => !pane().hidden
   const toggle = (): HTMLElement => screen.getByRole('button', { name: /right pane/ })
-  const tab = (name: string): HTMLElement => screen.getByRole('tab', { name })
-  const panelOf = (testId: string): HTMLElement => screen.getByTestId(testId).closest<HTMLElement>('[role=tabpanel]')!
+  // Section headers are named by title then summary ("Changes No changes").
+  const header = (name: string): HTMLElement => screen.getByRole('button', { name: new RegExp(`^${name}\\b`) })
+  const isExpanded = (name: string): boolean => header(name).getAttribute('aria-expanded') === 'true'
+  const bodyOf = (testId: string): HTMLElement => screen.getByTestId(testId).closest<HTMLElement>('[role=region]')!
+  const summary = (s: string): string => screen.getByTestId(`summary-${s}`).textContent ?? ''
   // Through the store action, as the transcript's edit rows do; undefined clears it like DiffPane's close.
   const setTarget = (diffTarget: string | undefined): void =>
     act(() => (diffTarget === undefined ? usePiStore.getState().closeDiff() : usePiStore.getState().openDiff(diffTarget)))
@@ -426,40 +429,76 @@ describe('right pane', () => {
     expect(isOpen()).toBe(true)
   })
 
-  it('each tab switches content and keeps the others mounted', () => {
+  it('is one column of four collapsible sections in order, no tab strip; each body stays mounted', () => {
     render(<App />)
     act(() => void press('j'))
+    expect(screen.getByRole('complementary', { name: 'Details' })).toBe(pane())
+    expect(screen.queryByRole('tablist')).toBeNull()
+    expect(screen.queryAllByRole('tab')).toEqual([])
     const ids = { Changes: 'diff', Context: 'context', Environment: 'environment', Activity: 'activity' }
+    const headers = [...pane().querySelectorAll('h2 > button')]
+    expect(headers.map((h) => h.querySelector('span')?.textContent)).toEqual(Object.keys(ids))
+    expect(Object.keys(ids).map(isExpanded)).toEqual([true, false, false, false]) // Changes open by default
     for (const [name, testId] of Object.entries(ids)) {
-      act(() => void fireEvent.click(tab(name)))
-      expect(tab(name).getAttribute('aria-selected')).toBe('true')
-      for (const [other, otherId] of Object.entries(ids)) {
-        expect(screen.getByTestId(otherId)).toBeTruthy() // mounted
-        expect(panelOf(otherId).hidden).toBe(other !== name)
-      }
-      expect(panelOf(testId).getAttribute('aria-labelledby')).toBe(tab(name).id)
+      const body = bodyOf(testId)
+      expect(header(name).getAttribute('aria-controls')).toBe(body.id)
+      expect(body.getAttribute('aria-labelledby')).toBe(header(name).getAttribute('aria-labelledby'))
+      expect(header(name).querySelector('svg')).toBeTruthy() // the chevron
+      const was = isExpanded(name)
+      act(() => void fireEvent.click(header(name)))
+      expect(isExpanded(name)).toBe(!was)
+      expect(body.hidden).toBe(was)
     }
+    for (const testId of Object.values(ids)) expect(screen.getByTestId(testId)).toBeTruthy() // mounted, open or not
     expect(screen.getByTestId('activity').textContent).toBe('{"k1":2}') // usePendingApprovals reaches ActivityPanel
   })
 
-  it('remembers the last tab across launches', () => {
+  it('remembers which sections are open across launches', () => {
     const first = render(<App />)
     act(() => void press('j'))
-    act(() => void fireEvent.click(tab('Environment')))
+    act(() => void fireEvent.click(header('Changes')))
+    act(() => void fireEvent.click(header('Environment')))
     first.unmount()
     render(<App />)
     act(() => void press('j'))
-    expect(tab('Environment').getAttribute('aria-selected')).toBe('true')
+    expect(['Changes', 'Context', 'Environment', 'Activity'].map(isExpanded)).toEqual([false, false, true, false])
   })
 
-  it('openDiff opens it on Changes; closing calls closeDiff and returns focus to the toggle', () => {
+  it('summaries: Changes files, Context percent with a bar, Environment folder and branch, Activity running; live', async () => {
+    const { recordBranch, recordPercent } = await import('../features/panels/summary')
+    const edit = (id: string, path: string): unknown => ({ type: 'toolCall', id, name: 'edit', arguments: { path } })
+    const assistant = (...content: unknown[]): unknown => ({ role: 'assistant', content })
     render(<App />)
     act(() => void press('j'))
-    act(() => void fireEvent.click(tab('Context')))
+    expect(summary('changes')).toBe('No changes')
+    expect(summary('context')).toBe('')
+    expect(summary('environment')).toBe('work')
+    expect(summary('activity')).toBe('Idle')
+    const s = (patch: object): void =>
+      act(() => usePiStore.setState((st) => ({ sessions: { ...st.sessions, k1: { ...st.sessions.k1, ...patch } } })))
+    s({ messages: [assistant(edit('a', 'C:/work/a.ts'), { type: 'toolCall', id: 'r', name: 'read', arguments: { path: 'C:/work/b.ts' } })] })
+    expect(summary('changes')).toBe('1 file')
+    s({ messages: [assistant(edit('a', 'C:/work/a.ts'), edit('b', 'C:/work/a.ts'))], tools: { c: { toolCallId: 'c', toolName: 'write', args: { path: 'C:/work/c.ts' }, state: 'running' } } })
+    expect(summary('changes')).toBe('2 files')
+    act(() => recordPercent('k1', 53.4))
+    expect(summary('context')).toBe('53%')
+    expect(screen.getByTestId('summary-context').querySelector<HTMLElement>('[aria-hidden] > span')?.style.width).toBe('53%')
+    act(() => recordBranch('k1', 'main'))
+    expect(summary('environment')).toBe('work · main')
+    s({ status: 'running' })
+    expect(summary('activity')).toBe('1 running')
+    expect(screen.getByRole('button', { name: 'Activity', description: '1 running' })).toBe(header('Activity'))
+  })
+
+  it('openDiff opens the pane and the Changes section; closing calls closeDiff and returns focus to the toggle', () => {
+    render(<App />)
+    act(() => void press('j'))
+    act(() => void fireEvent.click(header('Changes'))) // collapsed
     act(() => void press('j'))
     setTarget('call_e')
     expect(isOpen()).toBe(true)
-    expect(tab('Changes').getAttribute('aria-selected')).toBe('true')
+    expect(isExpanded('Changes')).toBe(true)
+    expect(JSON.parse(localStorage.getItem('opm.pane.sections') ?? '{}').changes).toBe(true)
     const closeDiff = vi.spyOn(usePiStore.getState(), 'closeDiff')
     usePiStore.setState({ closeDiff })
     const close = screen.getByRole('button', { name: 'Close pane' })
@@ -470,18 +509,24 @@ describe('right pane', () => {
     expect(document.activeElement).toBe(toggle())
   })
 
-  it('openDiff selects Changes every time, also for the toolCallId already shown', () => {
+  it('openDiff scrolls the column to Changes, every time, also for the toolCallId already shown', () => {
     render(<App />)
+    const column = pane().querySelector<HTMLElement>('section')!.parentElement!
+    Object.defineProperty(pane().querySelector('[data-section=changes]'), 'offsetTop', { value: 0 })
+    const scrolls: number[] = []
+    Object.defineProperty(column, 'scrollTop', { get: () => 0, set: (v: number) => void scrolls.push(v) })
     setTarget('call_e')
-    act(() => void fireEvent.click(tab('Activity')))
+    expect(scrolls).toEqual([0])
+    act(() => void fireEvent.click(header('Changes')))
     setTarget('call_e') // same id: the store's diffTarget doesn't change
-    expect(tab('Changes').getAttribute('aria-selected')).toBe('true')
+    expect(isExpanded('Changes')).toBe(true)
+    expect(scrolls).toEqual([0, 0])
     act(() => void press('j')) // closed (closeDiff clears the target)
     expect(isOpen()).toBe(false)
     usePiStore.setState({ sessions: { k1: { ...emptySession('k1', 'C:/work'), diffTarget: 'call_e' } } })
     setTarget('call_e')
     expect(isOpen()).toBe(true)
-    expect(tab('Changes').getAttribute('aria-selected')).toBe('true')
+    expect(scrolls).toHaveLength(3)
   })
 
   it('mounting with a non-zero diffRequest (and a diff set) leaves the pane closed', () => {
@@ -490,12 +535,12 @@ describe('right pane', () => {
     expect(isOpen()).toBe(false)
   })
 
-  it('closes when the diff is closed from inside the Changes tab', () => {
+  it('closing the diff from inside Changes leaves the pane open on its other sections', () => {
     render(<App />)
     setTarget('call_e')
     expect(isOpen()).toBe(true)
     setTarget(undefined)
-    expect(isOpen()).toBe(false)
+    expect(isOpen()).toBe(true)
   })
 
   it('Esc inside the pane closes it without reaching the window un-prevented; a feature’s own Esc wins', () => {
@@ -508,30 +553,10 @@ describe('right pane', () => {
     env.addEventListener('keydown', (e) => e.preventDefault(), { once: true })
     act(() => void fireEvent.keyDown(env, { key: 'Escape' }))
     expect(isOpen()).toBe(true)
-    act(() => void fireEvent.keyDown(tab('Changes'), { key: 'Escape' }))
+    act(() => void fireEvent.keyDown(header('Changes'), { key: 'Escape' }))
     window.removeEventListener('keydown', onWindowKey)
     expect(isOpen()).toBe(false)
     expect(reachedWindowUnprevented).toBe(false)
-  })
-
-  it('is a keyboard tablist: one tab stop, arrows, Home and End move and select', () => {
-    render(<App />)
-    act(() => void press('j'))
-    expect(screen.getByRole('tablist')).toBeTruthy()
-    expect(screen.getAllByRole('tab').map((t) => t.tabIndex)).toEqual([0, -1, -1, -1])
-    tab('Changes').focus()
-    act(() => void fireEvent.keyDown(tab('Changes'), { key: 'ArrowRight' }))
-    expect(document.activeElement).toBe(tab('Context'))
-    expect(tab('Context').getAttribute('aria-selected')).toBe('true')
-    expect(screen.getAllByRole('tab').map((t) => t.tabIndex)).toEqual([-1, 0, -1, -1])
-    act(() => void fireEvent.keyDown(tab('Context'), { key: 'End' }))
-    expect(document.activeElement).toBe(tab('Activity'))
-    act(() => void fireEvent.keyDown(tab('Activity'), { key: 'ArrowRight' }))
-    expect(document.activeElement).toBe(tab('Changes'))
-    act(() => void fireEvent.keyDown(tab('Changes'), { key: 'ArrowLeft' }))
-    expect(document.activeElement).toBe(tab('Activity'))
-    act(() => void fireEvent.keyDown(tab('Activity'), { key: 'Home' }))
-    expect(document.activeElement).toBe(tab('Changes'))
   })
 
   it('narrow: the pane takes the width and the conversation is hidden but mounted; the toggle is in the top bar', () => {

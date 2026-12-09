@@ -3,6 +3,7 @@ import type { RpcSessionState, SessionStats } from '@earendil-works/pi-coding-ag
 import type { SessionKey } from '../../../../shared/ipc'
 import { errorMessage, usePiStore } from '../../store'
 import { send } from './api'
+import { recordPercent } from './summary'
 import styles from './panels.module.css'
 
 const POLL_MS = 5000
@@ -46,6 +47,7 @@ export function ContextPanel(): React.JSX.Element {
   const refresh = useCallback(async (): Promise<void> => {
     if (!key) return
     const next = await fetchData(key)
+    if (next.stats) recordPercent(key, next.stats.contextUsage?.percent ?? undefined)
     if (usePiStore.getState().activeKey === key) setData((d) => ({ ...(d?.key === key ? d : {}), ...next }))
   }, [key])
 
