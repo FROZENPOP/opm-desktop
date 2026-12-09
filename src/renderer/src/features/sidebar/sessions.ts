@@ -10,9 +10,10 @@ export interface Group {
 export function groupByFolder(list: SessionSummary[]): Group[] {
   const groups = new Map<string, Group>()
   for (const s of list) {
-    const g = groups.get(s.cwd) ?? { cwd: s.cwd, label: s.cwd.split(/[\\/]/).filter(Boolean).pop() ?? s.cwd, sessions: [] }
+    const k = folderKey(s.cwd)
+    const g = groups.get(k) ?? { cwd: s.cwd, label: s.cwd.split(/[\\/]/).filter(Boolean).pop() ?? s.cwd, sessions: [] }
     g.sessions.push(s)
-    groups.set(s.cwd, g)
+    groups.set(k, g)
   }
   return [...groups.values()]
 }
@@ -30,6 +31,9 @@ export function matchSessions(list: SessionSummary[], query: string): SessionSum
 /** Windows paths compare case-insensitively and with either slash. */
 export const samePath = (p: string): string => p.replace(/\//g, '\\').toLowerCase()
 
+/** One key per folder: samePath without trailing slashes. */
+export const folderKey = (p: string): string => samePath(p).replace(/\\+$/, '')
+
 export function relativeTime(ms: number, now = Date.now()): string {
   const s = Math.max(0, (now - ms) / 1000)
   if (s < 60) return 'now'
@@ -45,7 +49,7 @@ const COLLAPSED_KEY = 'opm.sidebar.collapsed'
 export function rememberedCollapsed(): Set<string> {
   try {
     const saved: unknown = JSON.parse(localStorage.getItem(COLLAPSED_KEY) ?? '[]')
-    return new Set(Array.isArray(saved) ? saved.filter((p): p is string => typeof p === 'string').map(samePath) : [])
+    return new Set(Array.isArray(saved) ? saved.filter((p): p is string => typeof p === 'string').map(folderKey) : [])
   } catch {
     return new Set()
   }

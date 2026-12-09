@@ -579,3 +579,42 @@ describe('Folder groups', () => {
     expect(screen.getByRole('button', { name: /Newest alpha/ })).toHaveFocus()
   })
 })
+
+describe('Folder groups (review fixes)', () => {
+  beforeEach(() => localStorage.clear())
+  const header = (name: string): HTMLElement => screen.getByRole('button', { name: new RegExp(`^${name}`) })
+  const search = (): HTMLElement => screen.getByRole('searchbox', { name: 'Search sessions' })
+
+  it("the active session's folder shows open on mount even when it was saved collapsed", async () => {
+    localStorage.setItem('opm.sidebar.collapsed', JSON.stringify([list[1].cwd, list[0].cwd]))
+    openOne('idle', true) // beta's session is active, switched to while the sidebar was hidden
+    render(<Sidebar />)
+    await screen.findByText('fix the beta bug')
+    expect(header('beta')).toHaveAttribute('aria-expanded', 'true')
+    expect(header('alpha')).toHaveAttribute('aria-expanded', 'false')
+  })
+
+  it('a header click during a search is forgotten on any query change, including back to an earlier query', async () => {
+    const user = userEvent.setup()
+    render(<Sidebar />)
+    await rows()
+    await user.type(search(), 'a')
+    await user.click(header('alpha'))
+    expect(header('alpha')).toHaveAttribute('aria-expanded', 'false')
+    await user.type(search(), 'l{Backspace}')
+    expect(header('alpha')).toHaveAttribute('aria-expanded', 'true')
+  })
+
+  it('one folder is one group whatever its spelling (case, slashes, trailing slash)', async () => {
+    pi.listSessions.mockResolvedValue({
+      sessions: [list[0], { ...list[2], cwd: 'c:/WORK/Alpha/' }, list[1]],
+      unreadable: 0
+    })
+    render(<Sidebar />)
+    await screen.findByText('older alpha')
+    expect(screen.getAllByRole('region').map((g) => g.getAttribute('aria-label'))).toEqual(['alpha', 'beta'])
+    await userEvent.click(header('alpha'))
+    expect(screen.queryByText('older alpha')).toBeNull()
+    expect(localStorage.getItem('opm.sidebar.collapsed')).toBe(JSON.stringify(['c:\\work\\alpha']))
+  })
+})

@@ -3,7 +3,7 @@ import { ChevronDown, ChevronRight, Search, SquarePen, X } from 'lucide-react'
 import type { SessionKey, SessionSummary } from '../../../../shared/ipc'
 import { errorMessage, usePiStore } from '../../store'
 import { SessionRow } from './session-row'
-import { groupByFolder, matchSessions, rememberCollapsed, rememberedCollapsed, samePath } from './sessions'
+import { groupByFolder, matchSessions, folderKey, rememberCollapsed, rememberedCollapsed, samePath } from './sessions'
 import styles from './sidebar.module.css'
 
 const toggled = (set: Set<string>, k: string): Set<string> => {
@@ -24,19 +24,25 @@ export function Sidebar(): React.JSX.Element {
   const [collapsed, setCollapsed] = useState(rememberedCollapsed)
   const listId = useId()
   // While searching, headers toggle a throwaway set instead, so the saved state is untouched; a new query resets it.
-  const [searchClosed, setSearchClosed] = useState({ query: '', closed: new Set<string>() })
-  const closedNow = searchClosed.query === query ? searchClosed.closed : new Set<string>()
+  const [searchClosed, setSearchClosed] = useState(() => new Set<string>())
+  const changeQuery = (q: string): void => {
+    setQuery(q)
+    setSearchClosed(new Set())
+  }
   const searching = query.trim() !== ''
 
   const setFolderOpen = useCallback((cwd: string, open: boolean): void => {
     setCollapsed((prev) => {
-      const k = samePath(cwd)
+      const k = folderKey(cwd)
       if (prev.has(k) !== open) return prev
       const next = toggled(prev, k)
       rememberCollapsed(next)
       return next
     })
   }, [])
+
+  const activeCwd = activeKey ? sessions[activeKey]?.cwd : undefined
+  const activeFolder = activeCwd && folderKey(activeCwd)
 
   // Opening, starting or switching to a session opens its folder.
   useEffect(
@@ -179,7 +185,7 @@ export function Sidebar(): React.JSX.Element {
       listRef.current?.querySelector<HTMLElement>('[data-row]')?.focus()
     } else if (e.key === 'Escape') {
       e.preventDefault() // chat aborts the run on any un-prevented window Esc
-      if (query) setQuery('')
+      if (query) changeQuery('')
       else e.currentTarget.blur()
     }
   }
@@ -203,7 +209,7 @@ export function Sidebar(): React.JSX.Element {
           autoComplete="off"
           spellCheck={false}
           value={query}
-          onChange={(e) => setQuery(e.target.value)}
+          onChange={(e) => changeQuery(e.target.value)}
           onKeyDown={onSearchKey}
         />
         {query && (
@@ -213,7 +219,7 @@ export function Sidebar(): React.JSX.Element {
             aria-label="Clear search"
             title="Clear search"
             onClick={() => {
-              setQuery('')
+              changeQuery('')
               searchRef.current?.focus()
             }}
           >
@@ -242,8 +248,9 @@ export function Sidebar(): React.JSX.Element {
         )}
         {groups.map((g, gi) => {
           // While searching, every group with a match shows open; the saved state is left alone.
-          const k = samePath(g.cwd)
-          const isOpen = !(searching ? closedNow : collapsed).has(k)
+          const k = folderKey(g.cwd)
+          // The active session's folder always shows open, even if it was collapsed while the sidebar was hidden.
+          const isOpen = searching ? !searchClosed.has(k) : !collapsed.has(k) || k === activeFolder
           const id = `${listId}-${gi}`
           const rows = g.sessions.map((s) => {
             const key = openByFile.get(samePath(s.file))
@@ -261,7 +268,7 @@ export function Sidebar(): React.JSX.Element {
                   aria-controls={id}
                   onClick={() =>
                     searching
-                      ? setSearchClosed({ query, closed: toggled(closedNow, k) })
+                      ? setSearchClosed(toggled(searchClosed, k))
                       : setFolderOpen(g.cwd, !isOpen)
                   }
                 >

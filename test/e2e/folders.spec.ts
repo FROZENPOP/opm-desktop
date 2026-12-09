@@ -115,6 +115,13 @@ test('a header toggles its sessions by click, Enter and Space; collapsed shows a
   await list.click()
   await expect(list).toHaveAttribute('aria-expanded', 'false')
   await expect(list.getByLabel('2 sessions')).toHaveText('2')
+  // The folder name and the count are muted: the colour of a row's time, not of its title.
+  const color = (l: Locator): Promise<string> => l.evaluate((el) => getComputedStyle(el).color)
+  const row = sidebar(win).locator('[data-row]').first()
+  const muted = await color(row.locator('span').last())
+  expect(muted).not.toBe(await color(row.locator('span').first()))
+  expect(await color(list.getByText('billing-api'))).toBe(muted)
+  expect(await color(list.getByLabel('2 sessions'))).toBe(muted)
   await expect.poll(() => titles(win)).toEqual(['Fix the login redirect', 'Add dark mode to the Settings page', 'Summarise the README'])
   await list.press('Enter')
   await expect(list).toHaveAttribute('aria-expanded', 'true')
