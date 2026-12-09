@@ -41,7 +41,7 @@ src/renderer/src/
   store/               zustand store + the pure event reducer
   features/chat/       Transcript, message/thinking/tool-call rendering, composer, stop/steer/queue, stats
   features/sidebar/    Session list grouped by folder, new/resume/rename/delete
-  features/controls/   Model and effort menu (favorites, More models), folder picker
+  features/controls/   Model menu (favorites, More models), folder picker
   features/diff/       Right pane: diffs from edit/write tool calls, file viewer
   features/voice/      VoiceButton: record, encode 16 kHz mono WAV, call transcribe
   features/permissions/ Permission level picker, approval dialogs and notify toasts for extension UI requests
@@ -289,10 +289,10 @@ Three tasks, in parallel, in separate files.
 
 ### newsession (frontend): `features/chat/*`, `features/controls/*`, `store/*`
 
-- **Pi starts at once.** When the app opens with no session and a recent folder exists (`recentFolders()[0]`), a new session opens there right away, so the model and effort menu works before the first message. The folder chip's Recent folders or "Choose another folder…" moves the new session: the unused Pi closes and one opens in the picked folder. First run with no recent folder: unchanged ("Choose folder", the model chip disabled with "Choose a folder first").
+- **Pi starts at once.** When the app opens with no session and a recent folder exists (`recentFolders()[0]`), a new session opens there right away, so the model menu works before the first message. The folder chip's Recent folders or "Choose another folder…" moves the new session: the unused Pi closes and one opens in the picked folder. First run with no recent folder: unchanged ("Choose folder", the model chip disabled with "Choose a folder first").
 - **At most one empty session.** An empty session (no messages, not running, no queued input) is closed when the user opens another session from the sidebar, starts one in another folder, or presses Ctrl+N / "New session" (which then reuses it: no second Pi in the same folder; focus goes to the composer). An empty session never appears in the sidebar list and leaves no session file behind; if Pi writes one, deleting it is part of closing.
 - **New-session screen** (the active session has no messages, or there is no session): no wordmark. One centred group in the conversation column (max 760 px), a little above the vertical middle: a heading "What should we work on?" (20 px, `--text`, weight 500), then the composer box, then the folder chip directly under the box on the left (muted, `Folder` icon, folder name, chevron; the same menu as today). The session's error, if any, shows above the heading. After the first message the composer docks at the bottom as today and the folder chip is not shown (the top bar shows the folder).
-- **Composer box** (both screens): the text area, then ONE toolbar row that never wraps. Left: Attach (paperclip icon button), then the permission chip. Right: the model and effort chip, tokens/s and the context ring when present, the mic icon button, then Send/Stop. Chips keep their content on one line and shorten with an ellipsis as the window narrows; below 480 px the permission chip shows only its icon (its name stays in `aria-label` and title). Icon buttons are 32 px, chips 28 px tall, 8 px gaps, the box's padding 12 px; Send is a 32 px round accent button. No left column of icons, no second row.
+- **Composer box** (both screens): the text area, then ONE toolbar row that never wraps. Left: Attach (paperclip icon button), then the permission chip. Right: the model chip, tokens/s and the context ring when present, the mic icon button, then Send/Stop. Chips keep their content on one line and shorten with an ellipsis as the window narrows; below 480 px the permission chip shows only its icon (its name stays in `aria-label` and title). Icon buttons are 32 px, chips 28 px tall, 8 px gaps, the box's padding 12 px; Send is a 32 px round accent button. No left column of icons, no second row.
 - Out of scope: sidebar, main process, new IPC.
 
 ### search (frontend): `features/sidebar/*`, `app/*`
@@ -325,6 +325,12 @@ The owner's global instructions for Pi, the way a CLAUDE.md works: one text Pi r
 - Each section's header is a full-width button (`aria-expanded`, `aria-controls`): the title and a chevron that turns 90° when open on the left, a one-line summary on the right in muted text. Summaries: Changes "N files" or "No changes"; Context "NN%" with a small bar; Environment the folder name (and git branch when known); Activity "N running" or "Idle". The body below is today's panel, unchanged inside.
 - Which sections are open is remembered (localStorage), Changes open by default. Clicking an edit/write tool row opens the pane, opens Changes and scrolls it into view (replacing "switch to the Changes tab").
 - Files: `app/right-pane.*`, `app/pane-tabs.ts` (becomes `pane-sections.ts`), `app/app.tsx` where it opens the pane, `features/panels/*`, `features/diff/*` only where a body needs a summary value.
+
+### noeffort (frontend): no effort level in the app
+
+Measured with the owner's local models through Ollama: the effort level changes nothing (low, medium and high give the same thinking, and Off still thinks). The app drops it entirely.
+- The model chip reads just the model name, with a chevron. The model popover has no Effort row or flyout. The store has no `setThinkingLevel` and no thinking-level state, and the app never sends `set_thinking_level` or `get_available_thinking_levels`; Pi runs every model at its own default level. Any remembered effort in localStorage is ignored (and may be removed). Nothing else in the menu changes (favorites, recent, More models, search).
+- Out of scope: Pi's extensions (opm-subagents keeps its own settings), "Thought for Ns" rows (the model still thinks and shows it).
 
 ## Working alongside other builders
 
@@ -375,7 +381,7 @@ Type: `system-ui` for UI at 13 px; conversation text 15 px / 1.6; code in `ui-mo
 
 1. **Sidebar** (260 px, collapsible): "New session" button at top; sessions grouped by folder name, newest first, each row showing name or first prompt and a relative time; a running session shows a small pulsing dot. Right-click: Rename, Delete. 
 2. **Conversation** (centre, text column max 760 px): top bar with session name and folder; user messages as right-aligned raised bubbles; assistant text unboxed; thinking as a collapsed "Thought for Ns" row that expands; each tool call as a one-line row (icon, tool name, short argument summary, duration, status) that expands to arguments and output, with live output while running; errors in `--danger`. Auto-scrolls while at the bottom, stops when the user scrolls up, with a "Jump to latest" button.
-3. **Composer** (pinned at the bottom of the centre column): multi-line box, Enter sends, Shift+Enter newline. Attachments show as removable chips (image thumbnails, file names) above the text. Below the text, one row (v7): paperclip and permission level on the left; on the right the model and effort menu, tokens/s and a context-use ring, the mic, then Send, which becomes Stop while running. The folder chip sits under the box on the new-session screen only. While running, Enter steers and Alt+Enter queues a follow-up; queued messages show as removable chips above the box.
+3. **Composer** (pinned at the bottom of the centre column): multi-line box, Enter sends, Shift+Enter newline. Attachments show as removable chips (image thumbnails, file names) above the text. Below the text, one row (v7): paperclip and permission level on the left; on the right the model menu, tokens/s and a context-use ring, the mic, then Send, which becomes Stop while running. The folder chip sits under the box on the new-session screen only. While running, Enter steers and Alt+Enter queues a follow-up; queued messages show as removable chips above the box.
 4. **Right pane** (420 px, hidden until used): Changes, Context, Environment and Activity as collapsible sections in one column (v7 pane), plus a close button; a pane toggle owned by the shell (top right of the window, Ctrl+J) opens and closes it, and the pane remembers which sections are open.
    - **Changes:** opens when an edit/write tool row is clicked; tabs per file; unified diff with line numbers; "View file" switches to the current file contents.
    - **Context:** a bar of context used vs the window, tokens in/out, cache, cost if any, message counts; "Compact now" and an auto-compaction switch.
