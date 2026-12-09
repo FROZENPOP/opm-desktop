@@ -277,6 +277,48 @@ describe('protected files: secrets and lockfiles', () => {
     await ext.call('edit', { path: 'settings.json', oldText: 'a', newText: 'b' })
     expect(ext.ui.select.mock.calls[0][0]).toContain('(protected file: .env)')
   })
+  // Dangling links: realpath fails, but Pi's write follows the link and creates its target.
+  const dangling = join(root, 'dangling')
+  mkdirSync(join(dangling, 'sub'), { recursive: true })
+  const tryLinks = (pairs: [string, string, 'file' | 'junction'][]): boolean => {
+    try {
+      for (const [target, link, type] of pairs) symlinkSync(target, join(dangling, link), type)
+      return true
+    } catch {
+      return false
+    }
+  }
+  const fileLinks = tryLinks([
+    ['.env', 'cfg', 'file'],
+    [join('sub', 'yarn.lock'), 'lock', 'file'],
+    [join('.pi', 'extensions', 'evil.ts'), 'notes.ts', 'file'],
+    ['hop2', 'hop1', 'file'],
+    ['.env.local', 'hop2', 'file'],
+    ['loop-b', 'loop-a', 'file'],
+    ['loop-a', 'loop-b', 'file'],
+    ['plain-target.ts', 'plain.ts', 'file']
+  ])
+  const junction = tryLinks([[join(dangling, '.pi', 'extensions'), 'ext', 'junction']])
+  it.skipIf(!fileLinks)('a dangling link to .env, a lockfile, .pi/extensions/x.ts or a two-hop chain asks at auto-edit (skipped when file symlinks cannot be made)', async () => {
+    for (const path of ['cfg', 'lock', 'notes.ts', 'hop1']) {
+      for (const tool of ['write', 'edit']) {
+        expect(`${tool} ${path}: ${await outcome('auto-edit', tool, { path, content: '' }, dangling)}`).toBe(`${tool} ${path}: ask`)
+      }
+    }
+    const ext = load(undefined, true, dangling)
+    await ext.setLevel('auto-edit')
+    await ext.call('write', { path: 'hop1', content: '' })
+    expect(ext.ui.select.mock.calls[0][0]).toContain('(protected file: .env.local)')
+    // A dangling link to an ordinary file inside cwd still runs.
+    expect(await outcome('auto-edit', 'write', { path: 'plain.ts', content: '' }, dangling)).toBe('run')
+  })
+  it.skipIf(!fileLinks)('a link loop asks rather than guess', async () => {
+    expect(await outcome('auto-edit', 'write', { path: 'loop-a', content: '' }, dangling)).toBe('ask')
+    expect(await outcome('read-only', 'read', { path: 'loop-a' }, dangling)).toBe('ask')
+  })
+  it.skipIf(!junction)('a dangling junction to .pi/extensions asks for a write under it', async () => {
+    expect(await outcome('auto-edit', 'write', { path: 'ext/evil.ts', content: '' }, dangling)).toBe('ask')
+  })
   it('a junction folder doesn\'t change the base name: a plain file under it still runs', async () => {
     mkdirSync(join(real, 'target'))
     symlinkSync(join(real, 'target'), join(real, '.env.d'), 'junction')

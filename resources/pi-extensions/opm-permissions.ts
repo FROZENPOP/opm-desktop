@@ -92,19 +92,32 @@ export function isNetwork(path: string): boolean {
       }
       cur = next
     }
-    if (link === undefined) return isNetworkPath(realish(p))
+    if (link === undefined) return isNetworkPath(realish(p) ?? '//') // too many links: ask
     p = link
   }
   return true // a link loop: ask rather than guess
 }
 
-/** Real path of the nearest existing ancestor plus the rest, so a new file under a junction resolves through it. */
-function realish(p: string): string {
+/**
+ * Real path of the nearest existing ancestor plus the rest, so a new file under a junction resolves through it. A
+ * dangling link or junction (realpath fails, but Pi's write follows it and creates the target) is followed with
+ * readlink, relative to its folder. Undefined after 40 links (a loop or a long chain): callers treat that as the
+ * worst case (outside cwd, protected, network), so the call asks.
+ */
+function realish(p: string, hops = 0): string | undefined {
+  if (hops > 40) return undefined
   try {
     return realpathSync.native(p)
   } catch {
+    const st = lstatOrMissing(p)
+    if (st !== 'missing' && (st === 'unreadable' || st.isSymbolicLink())) {
+      const target = readlinkOrUndefined(p)
+      return target === undefined ? undefined : realish(resolve(dirname(p), target), hops + 1)
+    }
     const parent = dirname(p)
-    return parent === p ? p : join(realish(parent), basename(p))
+    if (parent === p) return p
+    const real = realish(parent, hops)
+    return real === undefined ? undefined : join(real, basename(p))
   }
 }
 
@@ -124,7 +137,8 @@ function isProtectedName(segment: string): boolean {
  */
 function isProtectedPath(path: string): boolean {
   // The literal path too: a planted `.pi` junction to a plain folder still names `.pi`.
-  return [path, realish(path)].some((p) => p.split(/[\\/]/).some(isProtectedName))
+  const real = realish(path)
+  return real === undefined || [path, real].some((p) => p.split(/[\\/]/).some(isProtectedName))
 }
 
 const LOCKFILES = new Set([
@@ -141,7 +155,9 @@ const isProtectedFileName = (name: string): boolean =>
  * or write to one asks below full and is never session-allowed. Windows names (`.env.`, `.env::$DATA`) count as what they open.
  */
 export function protectedFile(path: string): string | undefined {
-  return [path, realish(path)].map((p) => basename(p)).find((name) => isProtectedFileName(openedName(name)))
+  const real = realish(path)
+  if (real === undefined) return `${basename(path)}, a chain of links too long to follow`
+  return [path, real].map((p) => basename(p)).find((name) => isProtectedFileName(openedName(name)))
 }
 
 /**
@@ -368,7 +384,10 @@ function ignoreFileLinksToNetwork(path: string, cwd: string): boolean {
 /** True when `path` (already absolute) is the real cwd or inside it, compared on real paths. Network, `.git` and `.pi` paths count as outside. */
 export function isInside(cwd: string, path: string): boolean {
   if (isNetwork(path) || isProtectedPath(path)) return false
-  const rel = relative(fold(realish(resolve(cwd))), fold(realish(path)))
+  const realCwd = realish(resolve(cwd))
+  const real = realish(path)
+  if (realCwd === undefined || real === undefined) return false
+  const rel = relative(fold(realCwd), fold(real))
   return rel === '' || (rel !== '..' && !rel.startsWith(`..${sep}`) && !isAbsolute(rel))
 }
 
