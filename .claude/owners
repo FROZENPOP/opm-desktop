@@ -11,4 +11,4 @@ todo resources/pi-extensions/opm-todo.ts resources/pi-extensions/opm-todo.test.t
 diffperf src/renderer/src/features/chat/* src/renderer/src/features/diff/*
 flaky src/main/voice/index.test.ts
 package electron-builder.yml build/* package.json package-lock.json src/main/pi/pi-process.ts src/main/pi/pi-process.test.ts test/packaged/* playwright.packaged.config.ts
-theme src/main/theme/* src/renderer/src/features/theme/* src/shared/* src/preload/* src/main/ipc.ts src/main/ipc.test.ts src/main/index.ts src/renderer/src/app/* test/e2e/theme.spec.ts src/main/web-preferences.ts src/main/web-preferences.test.ts
+theme src/main/theme/* src/renderer/src/features/settings/* src/shared/* src/preload/* src/main/ipc.ts src/main/ipc.test.ts src/main/index.ts src/renderer/src/app/* test/e2e/settings.spec.ts src/main/web-preferences.ts src/main/web-preferences.test.ts
