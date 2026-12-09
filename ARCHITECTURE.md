@@ -332,6 +332,16 @@ Measured with the owner's local models through Ollama: the effort level changes 
 - The model chip reads just the model name, with a chevron. The model popover has no Effort row or flyout. The store has no `setThinkingLevel` and no thinking-level state, and the app never sends `set_thinking_level` or `get_available_thinking_levels`; Pi runs every model at its own default level. Any remembered effort in localStorage is ignored (and may be removed). Nothing else in the menu changes (favorites, recent, More models, search).
 - Out of scope: Pi's extensions (opm-subagents keeps its own settings), "Thought for Ns" rows (the model still thinks and shows it).
 
+### folders (frontend): collapsible folder groups in the sidebar
+
+Like the project groups in Claude Code's desktop sidebar (layout only, none of its names or artwork):
+- Each folder group's header (today a muted label) becomes a button: the folder name in muted text, then a small chevron right after it (down when open, right when collapsed), `aria-expanded`, `aria-controls` the group's list, hover background like a row. Click, Enter or Space toggles it; a collapsed group shows no session rows. When collapsed, a muted count of its sessions sits at the right of the header, and a running session in it shows the pulsing dot on the header instead.
+- Collapsed folders are remembered across restarts (localStorage, keyed by the folder path compared case-insensitively on Windows); every folder starts open.
+- The folder of the active session is always shown open: opening, starting or switching to a session in a collapsed folder opens that folder (and saves it as open).
+- While the search field has text, every group with a match is shown open, without changing the saved state; clearing the search restores it.
+- Keyboard: the headers are in the tab and arrow order of the list; ArrowDown/ArrowUp move between headers and the rows of open groups, skipping hidden rows; ArrowLeft on a row moves to its header, ArrowLeft on an open header collapses it, ArrowRight on a collapsed header opens it.
+- Files: `features/sidebar/*` and `test/e2e/folders.spec.ts`. Out of scope: pinning, drag to reorder, renaming folders.
+
 ## Working alongside other builders
 
 All feature builders run at the same time, each in its own worktree and its own folders.
