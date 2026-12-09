@@ -71,6 +71,12 @@ describe('set', () => {
     expect(JSON.parse(files.get(FILE)!)).toEqual({ theme: mode, other: { x: 1 } })
   })
 
+  it.each([['an array', '["x"]'], ['invalid JSON', '{x'], ['a string', '"x"']])('replaces %s with just the theme', async (_, content) => {
+    const { theme, files } = setup(content)
+    await theme.set('light')
+    expect(JSON.parse(files.get(FILE)!)).toEqual({ theme: 'light' })
+  })
+
   it('creates the file when missing', async () => {
     const { theme, files } = setup(undefined)
     await theme.set('dark')
