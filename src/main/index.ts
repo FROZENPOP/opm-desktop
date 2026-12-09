@@ -1,13 +1,16 @@
 import { readFile, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
-import { app, BrowserWindow, Menu, nativeTheme, session, shell } from 'electron'
+import { app, BrowserWindow, Menu, nativeImage, nativeTheme, session, shell, Tray } from 'electron'
 import { closeAll, closeAllWhenRendererResets, openCount, registerIpc } from './ipc'
 import { extensionsDir, setExtensionsDir } from './pi/pi-process'
 import { createTheme, type Theme } from './theme/theme'
+import { claimSingleInstance, closeAction, createAppTray, showWindow, trayIconPath } from './tray/tray'
 import { allowPermission, isExternalUrl, isHeadless, windowOptions } from './web-preferences'
 
 let win: BrowserWindow | null = null
+// Kept here so the icon isn't garbage-collected out of the notification area.
+let tray: Tray | null = null
 
 // Windows shows a toast only when this matches the Start-menu shortcut's ID: electron-builder.yml's appId.
 app.setAppUserModelId('com.opm-desktop.app')
@@ -20,6 +23,12 @@ const appPage = devUrl ?? pathToFileURL(indexFile).href
 function createWindow(theme: Theme): void {
   win = new BrowserWindow(windowOptions(process.env, theme.background()))
   if (!isHeadless()) win.on('ready-to-show', () => win?.show())
+  // × and Alt+F4 hide the window to the tray (its Pis keep running); headless runs and a quit close it.
+  win.on('close', (e) => {
+    if (closeAction(isHeadless(), quitting) !== 'hide') return
+    e.preventDefault()
+    win?.hide()
+  })
   win.on('closed', () => {
     win = null
   })
@@ -43,6 +52,11 @@ function createWindow(theme: Theme): void {
 let quitting = false
 
 app.whenReady().then(async () => {
+  // A second launch (Start menu, shortcut) shows the running window and exits before it opens anything.
+  if (!claimSingleInstance(app, isHeadless(), () => showWindow(win))) {
+    app.exit(0)
+    return
+  }
   // The stored theme applies before the window exists, so it never shows the other one first.
   const theme = createTheme({
     file: join(app.getPath('userData'), 'opm-settings.json'),
@@ -69,6 +83,14 @@ app.whenReady().then(async () => {
     theme
   )
   createWindow(theme)
+  if (!isHeadless())
+    tray = createAppTray({
+      createTray: (icon) => new Tray(nativeImage.createFromPath(icon)),
+      buildMenu: (template) => Menu.buildFromTemplate(template),
+      iconPath: trayIconPath(app.isPackaged, process.resourcesPath, app.getAppPath()),
+      open: () => showWindow(win),
+      quit: () => app.quit() // before-quit closes every Pi, then exits
+    })
 })
 
 app.on('before-quit', (e) => {
@@ -83,3 +105,6 @@ app.on('window-all-closed', () => {
   quitting = true
   void closeAll().finally(() => app.quit())
 })
+
+// Take the icon out of the notification area at once, not when Windows next notices the process is gone.
+app.on('will-quit', () => tray?.destroy())
