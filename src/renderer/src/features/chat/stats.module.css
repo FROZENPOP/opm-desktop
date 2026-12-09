@@ -1,4 +1,8 @@
 .stats {
+  /* In the composer row: after the model chip, before the mic and Send. */
+  order: 3;
+  flex: none;
+  white-space: nowrap;
   display: flex;
   align-items: center;
   gap: var(--space-2);

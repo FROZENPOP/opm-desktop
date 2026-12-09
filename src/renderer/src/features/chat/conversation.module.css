@@ -32,28 +32,32 @@
   color: var(--text-muted);
 }
 
+/* New-session screen: the heading, the composer and the folder chip under it form one group a little above the
+   middle. The space above the heading and the space below the composer split what is left, 2 : 3. */
 .empty {
-  flex: 1 1 auto;
+  flex: 2 1 0;
   display: flex;
   flex-direction: column;
+  justify-content: flex-end;
   align-items: center;
-  justify-content: center;
-  gap: var(--space-2);
-  padding: var(--space-6) var(--space-4);
+  padding: var(--space-6) var(--space-4) var(--space-4);
 }
 
-.wordmark {
-  font-size: 40px;
-  font-weight: 700;
-  letter-spacing: 0.12em;
-  color: var(--text);
+.below {
+  flex: 3 1 0;
+  /* Room for the folder chip, which sits just under the composer box. */
+  min-height: calc(28px + var(--space-6));
 }
 
 .ask {
   margin: 0;
-  font-size: 18px;
-  font-weight: 400;
-  color: var(--text-muted);
+  font-size: 20px;
+  font-weight: 500;
+  color: var(--text);
+}
+
+.empty .error {
+  width: 100%;
 }
 
 .error {

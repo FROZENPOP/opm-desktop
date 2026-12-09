@@ -74,7 +74,7 @@
   border: 1px solid var(--border);
   border-radius: var(--radius-composer);
   background: var(--bg-raised);
-  padding: var(--space-3) var(--space-3) var(--space-2);
+  padding: var(--space-3);
 }
 
 .box[data-dragging] {
@@ -207,19 +207,22 @@
 
 .bar {
   display: flex;
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
   align-items: center;
-  gap: var(--space-3);
+  gap: var(--space-2);
+  min-width: 0;
   margin-top: var(--space-2);
+  font-size: var(--text-ui);
 }
 
+/* Attach: a 32 px icon button. */
 .tool {
   flex: none;
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 28px;
-  height: 28px;
+  width: 32px;
+  height: 32px;
   border-radius: var(--radius);
   color: var(--text-muted);
   cursor: pointer;
@@ -250,25 +253,20 @@
   white-space: nowrap;
 }
 
-.tools {
-  flex: 1 1 auto;
-  min-width: 0;
-  display: flex;
-  align-items: center;
-  gap: var(--space-1);
-}
-
+/* The shell's controls (permission chip, model chip) join the row as items of their own. */
 .controls {
-  flex: 1 1 auto;
-  min-width: 0;
-  overflow-wrap: anywhere;
+  display: contents;
 }
 
-.bar > :not(.tools) {
-  margin-left: auto;
+.voice {
+  order: 4;
+  flex: none;
+  display: inline-flex;
+  align-items: center;
 }
 
 .send {
+  order: 5;
   flex: none;
   display: inline-flex;
   align-items: center;

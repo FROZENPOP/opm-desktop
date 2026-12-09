@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-import { existsSync, readFileSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -370,7 +370,9 @@ async function run(prompt, images) {
   try {
     const turns = name
       ? [...SCENARIOS[name]]
-      : images.length
+      : prompt.startsWith('model:')
+        ? [{ text: `Answered by ${state.model.id}.` }]
+        : images.length
         ? [{ text: `I received ${imageNote(images)}.` }]
         : [...SCENARIOS.default]
     while (turns.length) {
@@ -472,6 +474,15 @@ const handlers = {
     respond(cmd, { cancelled: false })
   },
   get_state(cmd) {
+    // FAKE_PI_EAGER_SESSION=1: a new (not resumed) session writes a header-only file before any message, as a Pi
+    // that persisted early would. Real Pi writes nothing until the conversation starts.
+    if (process.env.FAKE_PI_EAGER_SESSION && process.env.PI_CODING_AGENT_SESSION_DIR && !state.sessionFile) {
+      const dir = join(process.env.PI_CODING_AGENT_SESSION_DIR, 'eager') // one folder per cwd in real Pi; one here
+      mkdirSync(dir, { recursive: true })
+      state.sessionFile = join(dir, `fake-${process.pid}.jsonl`)
+      const header = { type: 'session', version: 3, id: `fake-${process.pid}`, timestamp: new Date().toISOString(), cwd: process.cwd() }
+      writeFileSync(state.sessionFile, JSON.stringify(header) + '\n')
+    }
     respond(cmd, {
       model: state.model,
       thinkingLevel: state.thinkingLevel,

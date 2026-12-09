@@ -55,6 +55,12 @@ export function Composer({
     input.focus()
     input.setSelectionRange(caret, caret)
   }
+  // A new session, or Ctrl+N landing on the empty one, puts the caret here.
+  const focusRequest = usePiStore((s) => s.composerFocus)
+  useEffect(() => {
+    if (focusRequest) input?.focus()
+  }, [focusRequest, input])
+
   const busy = isBusy(session)
   const disabled = !session || session.status === 'exited'
   const key = session?.key
@@ -203,26 +209,26 @@ export function Composer({
               }
             }}
           />
+          {/* One row that never wraps. Left: Attach, then the permission chip (from `controls`). Right, by CSS order:
+              the model chip (controls), stats, mic, Send. */}
           <div className={styles.bar}>
-            <div className={styles.tools}>
-              <label className={styles.tool} aria-disabled={disabled || undefined} title="Attach images or text files">
-                <Paperclip size={16} aria-hidden />
-                <input
-                  type="file"
-                  multiple
-                  className={styles.fileInput}
-                  aria-label="Attach files"
-                  disabled={disabled}
-                  onChange={(e) => {
-                    void add([...(e.target.files ?? [])])
-                    e.target.value = '' // the same file can be picked again
-                  }}
-                />
-              </label>
-              {voice?.(insert)}
-              <div className={styles.controls}>{controls}</div>
-            </div>
+            <label className={styles.tool} aria-disabled={disabled || undefined} title="Attach images or text files">
+              <Paperclip size={16} aria-hidden />
+              <input
+                type="file"
+                multiple
+                className={styles.fileInput}
+                aria-label="Attach files"
+                disabled={disabled}
+                onChange={(e) => {
+                  void add([...(e.target.files ?? [])])
+                  e.target.value = '' // the same file can be picked again
+                }}
+              />
+            </label>
+            <div className={styles.controls}>{controls}</div>
             {session && <Stats session={session} />}
+            <div className={styles.voice}>{voice?.(insert)}</div>
             {busy ? (
               <button type="button" className={styles.send} aria-label="Stop" onClick={() => key && stop(key)}>
                 <Square size={14} aria-hidden fill="currentColor" />

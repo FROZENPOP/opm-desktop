@@ -19,8 +19,12 @@ export function Conversation({
   const globalError = usePiStore((s) => s.error)
   const empty = !session || session.messages.length === 0
 
+  const error = session?.error ?? globalError
+
+  // One tree for both screens, with the composer keyed in the same place, so sending the first message docks it
+  // without remounting (focus, attachments and a pending send survive).
   return (
-    <div className={styles.conversation}>
+    <div className={styles.conversation} data-empty={empty || undefined}>
       {session && (
         <header className={styles.top}>
           <span className={styles.title}>{session.name ?? 'New session'}</span>
@@ -31,15 +35,12 @@ export function Conversation({
       )}
       {empty ? (
         <div className={styles.empty}>
-          <div className={styles.wordmark} aria-hidden>
-            OPM
-          </div>
-          <h1 className={styles.ask}>What should we work on?</h1>
-          {(session?.error ?? globalError) && (
+          {error && (
             <pre role="alert" className={styles.error}>
-              {session?.error ?? globalError}
+              {error}
             </pre>
           )}
+          <h1 className={styles.ask}>What should we work on?</h1>
         </div>
       ) : (
         <Transcript session={session} />
@@ -51,6 +52,7 @@ export function Conversation({
       )}
       {/* Keyed: draft, attachments and refusals belong to one session and never carry over to another. */}
       <Composer key={session?.key} session={session} controls={controls} voice={voice} dialog={dialog} />
+      {empty && <div className={styles.below} />}
     </div>
   )
 }

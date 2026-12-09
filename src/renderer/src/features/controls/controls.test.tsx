@@ -107,20 +107,26 @@ describe('folder chip', () => {
     expect(screen.queryByRole('alert')).not.toBeInTheDocument()
   })
 
-  it('offers the last five distinct folders, newest first, after a reload', async () => {
+  it('offers the last five distinct folders, newest first, after a reload; picking one moves the empty session', async () => {
     const user = userEvent.setup()
     const { unmount } = render(<Controls />)
     for (const f of ['/a', '/b', '/c', '/d', '/e', '/f', '/b']) await openIn(f)
     unmount()
 
-    usePiStore.setState({ activeKey: undefined }) // as after a restart: no session open
+    usePiStore.setState({ sessions: {}, activeKey: undefined }) // as after a restart: no session open
+    pi.open.mockClear()
     render(<Controls />)
-    await user.click(screen.getByRole('button', { name: 'Recent folders' }))
+    // Pi starts at once in the newest folder.
+    await user.click(await screen.findByRole('button', { name: 'Folder: b' }))
+    expect(pi.open).toHaveBeenCalledWith({ cwd: '/b' })
     const options = within(screen.getByRole('listbox')).getAllByRole('option')
-    expect(options.map((o) => o.textContent)).toEqual(['b/b', 'f/f', 'e/e', 'd/d', 'c/c', 'Choose another folder…'])
+    expect(options.map((o) => o.textContent)).toEqual(['f/f', 'e/e', 'd/d', 'c/c', 'Choose another folder…'])
 
-    await user.click(options[1])
+    const empty = usePiStore.getState().activeKey
+    await user.click(options[0])
     await waitFor(() => expect(pi.open).toHaveBeenLastCalledWith({ cwd: '/f' }))
+    expect(pi.close).toHaveBeenCalledWith(empty) // the unused Pi closed
+    expect(Object.values(usePiStore.getState().sessions).map((x) => x.cwd)).toEqual(['/f'])
     expect(pi.pickFolder).not.toHaveBeenCalled()
   })
 
@@ -130,12 +136,44 @@ describe('folder chip', () => {
     expect(screen.queryByRole('button', { name: 'Recent folders' })).not.toBeInTheDocument()
   })
 
-  it('with a session open, the menu starts a new session instead of changing the folder', async () => {
+  it('with an empty session open, the menu offers "Choose another folder…"', async () => {
     const user = userEvent.setup()
     render(<Controls />)
     await openIn('/a')
     await user.click(await screen.findByRole('button', { name: 'Folder: a' }))
-    expect(screen.getByRole('option', { name: 'New session in another folder…' })).toBeInTheDocument()
+    expect(screen.getByRole('option', { name: 'Choose another folder…' })).toBeInTheDocument()
+  })
+})
+
+describe('new-session screen', () => {
+  it('with a recent folder, Pi starts there at once and the model menu lists models before any message', async () => {
+    const user = userEvent.setup()
+    localStorage.setItem('opm.recentFolders', JSON.stringify(['/a', '/b']))
+    render(<Controls />)
+    expect(pi.open).toHaveBeenCalledWith({ cwd: '/a' })
+    await user.click(await modelButton('Model: Qwen 3 32B · Medium'))
+    expect(topRows()).toEqual(['Qwen 3 32B']) // the current model, as most recently used
+    expect(sent('prompt')).toHaveLength(0)
+    expect(pi.open).toHaveBeenCalledTimes(1)
+  })
+
+  it('first run, no recent folder: no Pi, "Choose folder", and the model chip disabled', () => {
+    render(<Controls />)
+    expect(pi.open).not.toHaveBeenCalled()
+    expect(screen.getByRole('button', { name: 'Choose folder' })).toBeEnabled()
+    const model = screen.getByRole('button', { name: /^Model:/ })
+    expect(model).toBeDisabled()
+    expect(model).toHaveAttribute('title', 'Choose a folder first')
+  })
+
+  it('the folder chip is gone once the session has a message', async () => {
+    render(<Controls />)
+    await openIn('/a')
+    expect(screen.getByRole('button', { name: 'Folder: a' })).toBeInTheDocument()
+    const key = usePiStore.getState().activeKey ?? ''
+    act(() => usePiStore.getState().applyEvent(key, { type: 'message_start', message: { role: 'user', content: 'hi', timestamp: 1 } }))
+    expect(screen.queryByRole('button', { name: 'Folder: a' })).not.toBeInTheDocument()
+    expect(screen.getByRole('button', { name: /^Model:/ })).toBeInTheDocument()
   })
 })
 
@@ -156,32 +194,32 @@ describe('one Pi per open', () => {
     const user = userEvent.setup()
     localStorage.setItem('opm.recentFolders', JSON.stringify(['/a', '/b']))
     render(<Controls />)
-    await user.click(screen.getByRole('button', { name: 'Recent folders' }))
+    await user.click(await screen.findByRole('button', { name: 'Folder: a' }))
     expect(screen.getByRole('listbox')).toBeInTheDocument()
     act(() => usePiStore.setState({ opening: { cwd: '/elsewhere' } }))
     expect(screen.queryByRole('listbox')).not.toBeInTheDocument()
     await user.keyboard('{Enter}')
-    expect(pi.open).not.toHaveBeenCalled()
+    expect(pi.open).toHaveBeenCalledTimes(1) // only the start in /a
   })
 })
 
 describe('folder menus by keyboard', () => {
-  it('Recent folders: ArrowDown opens, arrows move, Enter opens that folder, focus lands on the new chip', async () => {
+  it('Folder: ArrowDown opens, arrows move, Enter opens that folder, focus lands on the new chip', async () => {
     const user = userEvent.setup()
     localStorage.setItem('opm.recentFolders', JSON.stringify(['/a', '/b', '/c']))
     render(<Controls />)
-    const recent = screen.getByRole('button', { name: 'Recent folders' })
-    recent.focus()
+    const chip = await screen.findByRole('button', { name: 'Folder: a' })
+    chip.focus()
     await user.keyboard('{ArrowDown}')
     expect(screen.getByRole('listbox')).toHaveFocus()
-    await user.keyboard('{ArrowDown}{ArrowDown}{ArrowUp}{Enter}') // a -> b -> c -> b
-    await waitFor(() => expect(pi.open).toHaveBeenCalledWith({ cwd: '/b' }))
-    expect(pi.open).toHaveBeenCalledTimes(1)
-    // The recent menu is replaced by the session's folder chip; focus lands there.
-    await waitFor(() => expect(screen.getByRole('button', { name: 'Folder: b' })).toHaveFocus())
+    await user.keyboard('{ArrowDown}{ArrowDown}{ArrowUp}{Enter}') // b -> c -> other -> c
+    await waitFor(() => expect(pi.open).toHaveBeenLastCalledWith({ cwd: '/c' }))
+    expect(pi.open).toHaveBeenCalledTimes(2)
+    // The chip now names the new folder; focus lands there.
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Folder: c' })).toHaveFocus())
   })
 
-  it('Folder (session open): End then Enter picks "New session in another folder…"', async () => {
+  it('Folder (session open): End then Enter picks "Choose another folder…"', async () => {
     const user = userEvent.setup()
     render(<Controls />)
     await openIn('/a')
@@ -199,9 +237,9 @@ describe('long paths', () => {
   it('keeps the folder name and shortens the path in the middle, with the full path in the tooltip', async () => {
     const user = userEvent.setup()
     const long = 'C:\\Users\\someone\\OneDrive\\course-name\\proj\\project-name\\project-name'
-    localStorage.setItem('opm.recentFolders', JSON.stringify([long]))
+    localStorage.setItem('opm.recentFolders', JSON.stringify(['/x', long]))
     render(<Controls />)
-    await user.click(screen.getByRole('button', { name: 'Recent folders' }))
+    await user.click(await screen.findByRole('button', { name: 'Folder: x' }))
     const option = screen.getAllByRole('option')[0]
     expect(option).toHaveAttribute('title', long)
     expect(option.firstChild).toHaveTextContent(/^project-name$/)
@@ -597,9 +635,11 @@ describe('stored values', () => {
     localStorage.setItem('opm.recentModels', JSON.stringify([3, null, 'ollama/devstral']))
     const user = userEvent.setup()
     render(<Controls />)
-    expect(screen.getByRole('button', { name: 'Model: Model' })).toBeInTheDocument()
-    await user.click(screen.getByRole('button', { name: 'Recent folders' }))
-    expect(screen.getAllByRole('option').map((o) => o.textContent)).toEqual(['ok/ok', 'Choose another folder…'])
+    // The one valid folder is where Pi starts; the rest are ignored.
+    await user.click(await screen.findByRole('button', { name: 'Folder: ok' }))
+    expect(pi.open).toHaveBeenCalledWith({ cwd: '/ok' })
+    expect(screen.getAllByRole('option').map((o) => o.textContent)).toEqual(['Choose another folder…'])
+    await user.keyboard('{Escape}')
     await openIn('/a')
     await user.click(await modelButton('Model: Qwen 3 32B · Medium'))
     expect(topRows()).toEqual(['Qwen 3 32B', 'Devstral'])

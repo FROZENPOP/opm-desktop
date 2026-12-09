@@ -9,8 +9,9 @@ import menuStyles from './menu.module.css'
 const OTHER = '\0other'
 
 /**
- * Where a new session runs. With no session: "Choose folder" opens the dialog, and a "Recent folders" menu
- * sits beside it. With a session open its folder is fixed: the chip's menu only starts new sessions.
+ * Where the new session runs (shown on the new-session screen only). With no session: "Choose folder" opens the
+ * dialog, and a "Recent folders" menu sits beside it. With an empty session open, picking a folder moves it: the
+ * store closes the unused Pi and starts one there.
  */
 export function FolderChip(): React.JSX.Element {
   const cwd = usePiStore((s) => (s.activeKey ? s.sessions[s.activeKey]?.cwd : undefined))
@@ -52,7 +53,7 @@ export function FolderChip(): React.JSX.Element {
       disabled={opening !== undefined}
       items={[
         ...others.map((f) => ({ id: f, label: folderName(f), detail: shortPath(f), title: f })),
-        { id: OTHER, label: cwd ? 'New session in another folder…' : 'Choose another folder…' }
+        { id: OTHER, label: 'Choose another folder…' }
       ]}
       onSelect={(id) => void start(id === OTHER ? undefined : id)}
     />

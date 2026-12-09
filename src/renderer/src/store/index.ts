@@ -38,9 +38,17 @@ export interface PiStore {
   diffRequest: number
   /** Set while an `open` is pending (Pi is starting), cleared when it resolves or fails. */
   opening?: { cwd: string }
+  /** Goes up whenever a new session opens or an empty one is reused, so the composer takes focus. */
+  composerFocus: number
 
+  /**
+   * At most one empty session (see isEmpty) exists: a new session in its folder reuses it; any other open closes
+   * it first.
+   */
   openSession(opts: OpenOptions): Promise<SessionKey | undefined>
+  /** Closing an empty session also deletes the session file its Pi may have written. */
   closeSession(key: SessionKey): Promise<void>
+  /** Switching away from an empty session closes it. */
   setActive(key: SessionKey | undefined): void
   /** Resolves false when Pi rejected the prompt (the error is in the session). */
   prompt(key: SessionKey, text: string, images?: ImageContent[]): Promise<boolean>
@@ -81,6 +89,19 @@ export function errorMessage(e: unknown): string {
 // session (openSession picks it up), or the exit of a session closeSession already removed (closeSession drops it).
 const earlyExits = new Map<SessionKey, ExitInfo>()
 
+// Sessions opened without a session file: only these can be empty (a resumed one is the user's history).
+const fresh = new Set<SessionKey>()
+
+/** Nothing worth keeping: a new session with no messages, no run going and nothing queued. */
+export const isEmpty = (s: SessionState): boolean =>
+  fresh.has(s.key) &&
+  s.messages.length === 0 &&
+  (s.status === 'idle' || s.status === 'exited') &&
+  s.queue.steering.length === 0 &&
+  s.queue.followUp.length === 0
+
+const norm = (p: string): string => p.replace(/\//g, '\\').toLowerCase()
+
 export const usePiStore = create<PiStore>()((set, get) => {
   const patch = (key: SessionKey, fn: (s: SessionState) => SessionState): void =>
     set((st) => {
@@ -109,20 +130,30 @@ export const usePiStore = create<PiStore>()((set, get) => {
   return {
     sessions: {},
     diffRequest: 0,
+    composerFocus: 0,
 
     async openSession(opts) {
-      if (get().opening) return undefined // one Pi starting at a time
+      const st = get()
+      if (st.opening) return undefined // one Pi starting at a time
+      const empty = Object.values(st.sessions).find(isEmpty)
+      if (empty && empty.status !== 'exited' && !opts.sessionFile && norm(empty.cwd) === norm(opts.cwd)) {
+        set({ activeKey: empty.key, composerFocus: st.composerFocus + 1 })
+        return empty.key
+      }
       set({ opening: { cwd: opts.cwd } })
+      if (empty) await get().closeSession(empty.key)
       try {
         const { key } = await api().open(opts)
         const early = earlyExits.get(key)
         earlyExits.delete(key)
-        const fresh = emptySession(key, opts.cwd, opts.sessionFile)
+        if (!opts.sessionFile) fresh.add(key)
+        const s = emptySession(key, opts.cwd, opts.sessionFile)
         set((st) => ({
-          sessions: { ...st.sessions, [key]: early ? reduceExit(fresh, early, Date.now()) : fresh },
+          sessions: { ...st.sessions, [key]: early ? reduceExit(s, early, Date.now()) : s },
           activeKey: key,
           error: undefined,
-          opening: undefined
+          opening: undefined,
+          composerFocus: st.composerFocus + 1
         }))
         if (!early) await get().refreshState(key, opts.sessionFile !== undefined)
         return key
@@ -133,6 +164,9 @@ export const usePiStore = create<PiStore>()((set, get) => {
     },
 
     async closeSession(key) {
+      const s = get().sessions[key]
+      const leftover = s && isEmpty(s) ? s.sessionFile : undefined
+      fresh.delete(key)
       set((st) => {
         const sessions = { ...st.sessions }
         delete sessions[key]
@@ -140,15 +174,21 @@ export const usePiStore = create<PiStore>()((set, get) => {
       })
       try {
         await api().close(key)
+        // Pi may have written a header for a session nobody used: it must not stay behind or reach the sidebar.
+        if (leftover) await api().deleteSession(leftover)
       } catch (e) {
-        set({ error: errorMessage(e) })
+        const message = errorMessage(e)
+        if (message !== 'Session file not found.') set({ error: message }) // nothing was written: nothing to delete
       } finally {
         earlyExits.delete(key) // main sends the exit before close resolves
       }
     },
 
     setActive(key) {
+      const { activeKey, sessions } = get()
+      const prev = activeKey ? sessions[activeKey] : undefined
       set({ activeKey: key })
+      if (prev && prev.key !== key && isEmpty(prev)) void get().closeSession(prev.key)
     },
 
     async prompt(key, text, images) {

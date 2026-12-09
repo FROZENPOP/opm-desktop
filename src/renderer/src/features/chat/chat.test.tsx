@@ -282,10 +282,20 @@ describe('composer', () => {
 })
 
 describe('states', () => {
-  it('shows the empty state', () => {
-    expect(screen.getByText('OPM')).toBeInTheDocument()
-    expect(screen.getByRole('heading', { name: 'What should we work on?' })).toBeInTheDocument()
-    expect(screen.getByRole('textbox', { name: 'Message' })).toBeDisabled()
+  it('shows the new-session screen: no wordmark, the heading, then the composer', () => {
+    expect(document.body).not.toHaveTextContent(/OPM/)
+    const heading = screen.getByRole('heading', { name: 'What should we work on?' })
+    const box = screen.getByRole('textbox', { name: 'Message' })
+    expect(box).toBeDisabled()
+    expect(heading.compareDocumentPosition(box) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+  })
+
+  it('a new or reused session puts focus in the composer', () => {
+    show()
+    const box = screen.getByRole('textbox', { name: 'Message' })
+    expect(box).not.toHaveFocus()
+    act(() => usePiStore.setState((s) => ({ composerFocus: s.composerFocus + 1 })))
+    expect(box).toHaveFocus()
   })
 
   it('8. an exited process shows its stderr tail', () => {

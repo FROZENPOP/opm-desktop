@@ -1,15 +1,27 @@
-.row {
+/* New-session screen: the folder chip sits under the composer box, on the left (the box is the positioned parent). */
+.folder {
+  position: absolute;
+  top: calc(100% + var(--space-2));
+  left: 0;
   display: flex;
-  flex-wrap: wrap;
   align-items: center;
-  gap: var(--space-1);
+  gap: var(--space-2);
+  max-width: 100%;
   min-height: 28px;
-  min-width: 0;
-  font-size: var(--text-ui);
+}
+
+/* The model chip starts the right-hand group of the composer row and gives way first as the row narrows. */
+.model {
+  order: 2;
+  margin-left: auto;
+  flex: 0 1 auto;
+  min-width: 60px; /* icon, an ellipsis and the chevron */
+  display: flex;
 }
 
 .note {
   color: var(--text-muted);
+  white-space: nowrap;
 }
 
 .error {
