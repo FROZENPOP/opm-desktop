@@ -58,7 +58,7 @@ export function getPiVersion(): Promise<string | undefined> {
 }
 
 /** Pi's agent folder, as Pi documents it: PI_CODING_AGENT_DIR, else ~/.pi/agent. */
-const agentDir = (): string => process.env.PI_CODING_AGENT_DIR?.trim() || join(homedir(), '.pi', 'agent')
+export const agentDir = (): string => process.env.PI_CODING_AGENT_DIR?.trim() || join(homedir(), '.pi', 'agent')
 
 const str = (v: unknown): string | undefined => (typeof v === 'string' ? v : undefined)
 
