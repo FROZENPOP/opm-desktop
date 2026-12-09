@@ -1,8 +1,6 @@
 import { useEffect, useId, useRef, useState, type KeyboardEvent } from 'react'
 import { ChevronDown, ShieldCheck } from 'lucide-react'
-import { usePiStore } from '../../store'
-import { sendLevel } from './api'
-import { LEVELS, saveLevel, savedLevel, type Level } from './level'
+import { LEVELS, applyLevel, onLevel, savedLevel, type Level } from './level'
 import styles from './permission-picker.module.css'
 
 /** The permission level, beside the model and thinking pickers. Click/Enter/Space/ArrowDown opens, arrows move, Enter picks, Esc closes. */
@@ -25,31 +23,19 @@ export function PermissionPicker(): React.JSX.Element {
     setOpen(false)
     button.current?.focus()
   }
-  const choose = async (next: Level): Promise<void> => {
+  const choose = (next: Level): void => {
     close()
-    setLevel(next)
-    saveLevel(next)
-    setError(undefined)
-    // The level is app-wide: every open session gets it, not only the active one.
-    const keys = Object.values(usePiStore.getState().sessions)
-      .filter((s) => s.status !== 'exited')
-      .map((s) => s.key)
-    const errors = await Promise.all(
-      keys.map(async (k) => {
-        try {
-          const r = await sendLevel(k, next)
-          return r.ok ? undefined : r.error
-        } catch (e) {
-          return e instanceof Error ? e.message : String(e)
-        }
-      })
-    )
-    const failed = errors.filter((e) => e !== undefined)
-    if (failed.length) {
-      const where = keys.length > 1 ? ` in ${failed.length} of ${keys.length} sessions` : ''
-      setError(`Couldn't set permissions to ${next}${where}: ${failed[0]}`)
-    }
+    void applyLevel(next)
   }
+  // The chip follows every applyLevel, including `/permissions <level>` typed in the composer.
+  useEffect(
+    () =>
+      onLevel((next, err) => {
+        setLevel(next)
+        setError(err)
+      }),
+    []
+  )
 
   useEffect(() => {
     if (!open) return
@@ -65,7 +51,7 @@ export function PermissionPicker(): React.JSX.Element {
     const last = LEVELS.length - 1
     const moves: Record<string, number> = { ArrowDown: Math.min(last, active + 1), ArrowUp: Math.max(0, active - 1), Home: 0, End: last }
     if (e.key in moves) setActive(moves[e.key])
-    else if (e.key === 'Enter' || e.key === ' ') void choose(LEVELS[active].id)
+    else if (e.key === 'Enter' || e.key === ' ') choose(LEVELS[active].id)
     else if (e.key === 'Escape') close()
     else if (e.key === 'Tab') return setOpen(false)
     else return
@@ -120,7 +106,7 @@ export function PermissionPicker(): React.JSX.Element {
                 className={styles.option}
                 onMouseDown={(e) => e.preventDefault()}
                 onMouseMove={() => setActive(i)}
-                onClick={() => void choose(l.id)}
+                onClick={() => choose(l.id)}
               >
                 <span className={styles.optionLabel}>{l.label}</span>
                 <span className={styles.detail}>{l.detail}</span>

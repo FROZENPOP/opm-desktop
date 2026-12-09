@@ -4,7 +4,7 @@ import { ArrowUp, Paperclip, Square, X } from 'lucide-react'
 import { usePiStore, type SessionState } from '../../store'
 import { AttachmentChips } from './attachment-chips'
 import { CommandList } from './command-list'
-import { filterCommands, forgetCommands, loadCommands, optionId, permissionsLevel, slashQuery, type PiCommand } from './commands'
+import { filterCommands, forgetCommands, loadCommands, optionId, permissionsArg, slashQuery, type PiCommand } from './commands'
 import { inlineFiles, limitImages, readAttachments, toImages, type Attachment } from './attachments'
 import { drafts } from './drafts'
 import { Stats } from './stats'
@@ -31,7 +31,8 @@ export function Composer({
   session?: SessionState
   controls: ReactNode
   dialog?: ReactNode
-  setPermissionLevel?: (level: string) => void
+  /** Applies a valid level and returns true; false for anything else. */
+  setPermissionLevel?: (level: string) => boolean
   voice?: (insert: (text: string) => void) => ReactNode
 }): React.JSX.Element {
   const { prompt, steer, followUp, abort, removeQueued } = usePiStore.getState()
@@ -164,10 +165,9 @@ export function Composer({
     const text = draft.trim()
     if (!key || disabled || sending || blocked || (!text && !attachments.length)) return
     // Through the chip's setter, so the chip and Pi never disagree; an invalid level goes to Pi, which answers it.
-    const level = permissionsLevel(text)
-    if (level && setPermissionLevel) {
+    const level = permissionsArg(text)
+    if (level && setPermissionLevel?.(level)) {
       setDraft('')
-      setPermissionLevel(level)
       return
     }
     // Pi refuses extension commands as steer or follow-up; prompt templates and skills steer as usual.

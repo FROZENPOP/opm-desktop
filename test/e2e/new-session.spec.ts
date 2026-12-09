@@ -113,7 +113,7 @@ test('a remembered folder: Pi starts at launch, the model menu works before any 
   await expect(win.getByRole('button', { name: /^Model: Fake Model 2/ })).toBeVisible()
   await shoot(app, win, 'remembered-folder-desktop')
 
-  const input = win.getByRole('textbox', { name: 'Message' })
+  const input = win.getByRole('combobox', { name: 'Message' })
   await input.fill('model: which one?')
   await input.press('Enter')
   await expect(win.getByRole('log')).toContainText('Answered by fake-model-2.')
@@ -165,7 +165,7 @@ test('at most one empty session: moving folders, Ctrl+N and opening a sidebar se
   const inA = eager()[0]
   await win.locator('body').click({ position: { x: 700, y: 10 } })
   await win.keyboard.press('Control+n')
-  await expect(win.getByRole('textbox', { name: 'Message' })).toBeFocused()
+  await expect(win.getByRole('combobox', { name: 'Message' })).toBeFocused()
   await win.getByRole('button', { name: 'New session' }).click()
   await win.waitForTimeout(300)
   expect(eager()).toEqual([inA])
@@ -188,7 +188,7 @@ test('layout: heading, box, folder chip under it; one toolbar row at 1400 and 39
   await expect(win.getByTestId('session-folder')).toHaveText(folderDir)
 
   const heading = win.getByRole('heading', { name: 'What should we work on?' })
-  const input = win.getByRole('textbox', { name: 'Message' })
+  const input = win.getByRole('combobox', { name: 'Message' })
   const chip = win.getByRole('button', { name: /^Folder: / })
   const composer = win.locator('div:has(> textarea[aria-label="Message"])')
   const attach = win.locator('label:has(input[aria-label="Attach files"])')

@@ -44,11 +44,5 @@ export function filterCommands(commands: PiCommand[], query: string): PiCommand[
   return [...starts, ...contains]
 }
 
-// The permission levels the opm-permissions extension accepts (features don't import each other).
-const LEVELS = ['read-only', 'ask', 'auto-edit', 'full']
-
-/** The level in `/permissions <level>` when it is a valid one; anything else is sent to Pi as typed. */
-export const permissionsLevel = (text: string): string | undefined => {
-  const level = /^\/permissions\s+(\S+)$/.exec(text.trim())?.[1]
-  return level && LEVELS.includes(level) ? level : undefined
-}
+/** The one argument of `/permissions <level>`, or undefined for any other message. */
+export const permissionsArg = (text: string): string | undefined => /^\/permissions\s+(\S+)$/.exec(text.trim())?.[1]

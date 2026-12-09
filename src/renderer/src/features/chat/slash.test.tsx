@@ -25,7 +25,7 @@ const actions = {
   abort: vi.fn(async (..._a: unknown[]): Promise<string[]> => [])
 }
 const send = vi.fn(async (..._a: unknown[]): Promise<unknown> => ({ ok: true, data: { commands: COMMANDS } }))
-const setPermissionLevel = vi.fn()
+const setPermissionLevel = vi.fn((level: string) => ['read-only', 'ask', 'auto-edit', 'full'].includes(level))
 
 function show(patch: Partial<SessionState> = {}): void {
   act(() => usePiStore.setState({ sessions: { k: { ...emptySession('k', 'C:\\work'), ...patch } }, activeKey: 'k', error: undefined }))
@@ -185,7 +185,7 @@ describe('sending', () => {
     expect(box()).toHaveValue('')
 
     await userEvent.type(box(), '/permissions yolo{Enter}')
-    expect(setPermissionLevel).toHaveBeenCalledTimes(1)
+    expect(setPermissionLevel).toHaveBeenLastCalledWith('yolo')
     expect(actions.prompt).toHaveBeenCalledWith('k', '/permissions yolo', [])
   })
 
