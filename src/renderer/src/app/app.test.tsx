@@ -531,3 +531,51 @@ describe('right pane', () => {
     expect(order & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy() // after the other pickers
   })
 })
+
+describe('settings', () => {
+  const gear = (): HTMLElement => screen.getByRole('button', { name: 'Settings' })
+  const paneToggle = (): HTMLElement => screen.getByRole('button', { name: /right pane/ })
+
+  it('wide: the gear sits in the right rail beside the pane toggle and opens a modal Settings dialog', () => {
+    render(<App />)
+    expect(screen.queryByTestId('shell-topbar')).toBeNull()
+    expect(gear().parentElement).toBe(paneToggle().parentElement)
+    expect(gear().title).toBe('Settings (Ctrl+,)')
+    expect(screen.queryByRole('dialog')).toBeNull()
+    gear().focus()
+    act(() => void fireEvent.click(gear()))
+    const dialog = screen.getByRole('dialog', { name: 'Settings' })
+    expect(dialog.getAttribute('aria-modal')).toBe('true')
+    act(() => void fireEvent.click(screen.getByRole('button', { name: 'Close settings' })))
+    expect(screen.queryByRole('dialog')).toBeNull()
+    expect(document.activeElement).toBe(gear())
+  })
+
+  it('compact: the gear sits in the top bar beside the pane toggle', () => {
+    render(<App />)
+    setNarrow(true)
+    const bar = screen.getByTestId('shell-topbar')
+    expect(bar.contains(gear())).toBe(true)
+    expect(gear().nextElementSibling).toBe(paneToggle())
+    act(() => void fireEvent.click(gear()))
+    expect(screen.getByRole('dialog', { name: 'Settings' })).toBeTruthy()
+  })
+
+  it('Ctrl+, opens Settings; Esc in it closes it without reaching window listeners, and focus goes back', () => {
+    render(<App />)
+    const before = screen.getByRole('button', { name: 'first row' })
+    before.focus()
+    expect(press(',')).toBe(false) // defaultPrevented
+    act(() => {})
+    const dialog = screen.getByRole('dialog', { name: 'Settings' })
+    expect(dialog.contains(document.activeElement)).toBe(true)
+    const onWindowKey = vi.fn()
+    window.addEventListener('keydown', onWindowKey)
+    act(() => void fireEvent.keyDown(document.activeElement!, { key: 'Escape' }))
+    act(() => void fireEvent.keyDown(document.activeElement!, { key: 'j', ctrlKey: true }))
+    window.removeEventListener('keydown', onWindowKey)
+    expect(screen.queryByRole('dialog')).toBeNull()
+    expect(document.activeElement).toBe(before)
+    expect(onWindowKey).toHaveBeenCalledTimes(1) // only the Ctrl+J after it closed
+  })
+})

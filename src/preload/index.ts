@@ -22,7 +22,9 @@ const api: PiApi = {
   voiceStatus: () => ipcRenderer.invoke(Channels.voiceStatus),
   transcribe: (wav) => ipcRenderer.invoke(Channels.transcribe, wav),
   getEnvironment: (key) => ipcRenderer.invoke(Channels.getEnvironment, key),
-  onFocusSession: (cb) => listen<[SessionKey]>(Channels.focusSession, cb)
+  onFocusSession: (cb) => listen<[SessionKey]>(Channels.focusSession, cb),
+  getTheme: () => ipcRenderer.invoke(Channels.getTheme),
+  setTheme: (mode) => ipcRenderer.invoke(Channels.setTheme, mode)
 }
 
 contextBridge.exposeInMainWorld('pi', api)

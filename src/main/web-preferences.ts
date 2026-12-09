@@ -22,7 +22,8 @@ export function isHeadless(env: NodeJS.ProcessEnv = process.env): boolean {
   return env.OPM_HEADLESS === '1'
 }
 
-export function windowOptions(env: NodeJS.ProcessEnv = process.env): BrowserWindowConstructorOptions {
+/** `backgroundColor`: the resolved theme's --bg, so the window never flashes the other theme. */
+export function windowOptions(env: NodeJS.ProcessEnv = process.env, backgroundColor?: string): BrowserWindowConstructorOptions {
   const headless = isHeadless(env)
   return {
     width: 1280,
@@ -34,6 +35,7 @@ export function windowOptions(env: NodeJS.ProcessEnv = process.env): BrowserWind
     skipTaskbar: headless,
     autoHideMenuBar: true,
     title: 'OPM Desktop',
+    backgroundColor,
     webPreferences
   }
 }

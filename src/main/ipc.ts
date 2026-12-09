@@ -20,6 +20,7 @@ import { deleteSession, listSessions, renameSession } from './sessions'
 import { readFile } from './files'
 import { transcribe, voiceStatus } from './voice'
 import { getEnvironment } from './env'
+import type { Theme } from './theme/theme'
 
 interface Open {
   pi: PiProcess
@@ -94,7 +95,8 @@ const electronNotification: ShowNotification = ({ title, body, onClick }) => {
 export function registerIpc(
   getWindow: () => BrowserWindow | null,
   isQuitting: () => boolean = () => false,
-  show: ShowNotification = electronNotification
+  show: ShowNotification = electronNotification,
+  theme?: Pick<Theme, 'get' | 'set'>
 ): void {
   const liveWindow = (): BrowserWindow | undefined => {
     const win = getWindow()
@@ -231,6 +233,11 @@ export function registerIpc(
     if (!s) return { error: 'This session is not running.' }
     return getEnvironment(s.cwd)
   })
+
+  if (theme) {
+    ipcMain.handle(Channels.getTheme, () => theme.get())
+    ipcMain.handle(Channels.setTheme, (_e, mode: unknown) => theme.set(mode))
+  }
 }
 
 /** Close every Pi child (stdin EOF, then kill after 5 s). */

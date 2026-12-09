@@ -14,6 +14,9 @@ const h = vi.hoisted(() => ({
   send: vi.fn(),
   startPi: vi.fn(),
   setAppUserModelId: vi.fn(),
+  setTheme: vi.fn(async (mode: unknown) => {
+    if (mode !== 'light') throw new Error('The theme must be system, light or dark, not blue.')
+  }),
   quitting: false,
   focused: true,
   shown: [] as { title: string; body: string; onClick: () => void; close: ReturnType<typeof vi.fn> }[],
@@ -70,7 +73,8 @@ registerIpc(
     const shown = { ...n, close: vi.fn() }
     h.shown.push(shown)
     return shown
-  }
+  },
+  { get: () => 'dark', set: h.setTheme }
 )
 const call = (channel: string, ...args: unknown[]): unknown => h.handlers.get(channel)!({}, ...args)
 
@@ -410,5 +414,17 @@ describe('done notifications', () => {
     pi.emit('exit', { code: 1, stderrTail: marker })
     expect(h.shown).toHaveLength(4)
     for (const n of h.shown) expect(`${n.title} ${n.body}`).not.toContain(marker)
+  })
+})
+
+describe('theme', () => {
+  it("getTheme returns the theme module's mode", async () => {
+    expect(await call(Channels.getTheme)).toBe('dark')
+  })
+
+  it('setTheme passes the mode through and its rejection back', async () => {
+    await call(Channels.setTheme, 'light')
+    expect(h.setTheme).toHaveBeenCalledWith('light')
+    await expect(call(Channels.setTheme, 'blue')).rejects.toThrow('The theme must be system, light or dark')
   })
 })

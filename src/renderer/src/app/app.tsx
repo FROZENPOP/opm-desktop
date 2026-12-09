@@ -1,11 +1,12 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { PanelLeftClose, PanelLeftOpen, PanelRightClose, PanelRightOpen } from 'lucide-react'
+import { PanelLeftClose, PanelLeftOpen, PanelRightClose, PanelRightOpen, Settings } from 'lucide-react'
 import { connectPi, usePiStore } from '../store'
 import { Sidebar } from '../features/sidebar'
 import { Conversation } from '../features/chat'
 import { Controls } from '../features/controls'
 import { ExtensionUiCard, ExtensionUiHost, PermissionPicker } from '../features/permissions'
 import { VoiceButton } from '../features/voice'
+import { SettingsDialog } from '../features/settings'
 import { handleShellKey } from './shortcuts'
 import { FeatureBoundary } from './feature-boundary'
 import { RightPane } from './right-pane'
@@ -38,6 +39,8 @@ export function App(): React.JSX.Element {
   const toggleRef = useRef<HTMLButtonElement>(null)
   const asideRef = useRef<HTMLElement>(null)
   const paneToggleRef = useRef<HTMLButtonElement>(null)
+  const [settingsOpen, setSettingsOpen] = useState(false)
+  const openSettings = useCallback((): void => setSettingsOpen(true), [])
 
   // The right pane: open or closed, and its tab (remembered across launches).
   const [pane, setPane] = useState(() => ({ open: false, tab: rememberedTab() }))
@@ -140,11 +143,12 @@ export function App(): React.JSX.Element {
       handleShellKey(
         e,
         () => setLayout((l) => toggleSidebar(l, compact)),
-        togglePane
+        togglePane,
+        openSettings
       )
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
-  }, [compact, togglePane])
+  }, [compact, togglePane, openSettings])
 
   const paneToggle = (
     <button
@@ -158,6 +162,18 @@ export function App(): React.JSX.Element {
       onClick={togglePane}
     >
       {pane.open ? <PanelRightClose size={16} aria-hidden /> : <PanelRightOpen size={16} aria-hidden />}
+    </button>
+  )
+  const settingsButton = (
+    <button
+      type="button"
+      className={styles.toggle}
+      aria-label="Settings"
+      aria-haspopup="dialog"
+      title="Settings (Ctrl+,)"
+      onClick={openSettings}
+    >
+      <Settings size={16} aria-hidden />
     </button>
   )
 
@@ -184,6 +200,7 @@ export function App(): React.JSX.Element {
             {overlayOpen ? <PanelLeftClose size={16} aria-hidden /> : <PanelLeftOpen size={16} aria-hidden />}
           </button>
           <span className={styles.spacer} />
+          {settingsButton}
           {paneToggle}
         </div>
       )}
@@ -224,13 +241,21 @@ export function App(): React.JSX.Element {
         <RightPane open={pane.open} tab={pane.tab} onTab={selectTab} onClose={closePane} />
         {!compact && (
           // Wide windows: a slim rail on the right edge holds the pane toggle, so it never covers a feature.
-          <div className={styles.rail}>{paneToggle}</div>
+          <div className={styles.rail}>
+            {paneToggle}
+            {settingsButton}
+          </div>
         )}
       </div>
       {/* Extension dialogs and toasts: mounted once, for every session. */}
       <FeatureBoundary name="Extension dialogs">
         <ExtensionUiHost />
       </FeatureBoundary>
+      {settingsOpen && (
+        <FeatureBoundary name="Settings">
+          <SettingsDialog onClose={() => setSettingsOpen(false)} />
+        </FeatureBoundary>
+      )}
     </div>
   )
 }
