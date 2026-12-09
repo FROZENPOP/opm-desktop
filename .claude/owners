@@ -1,0 +1,1 @@
+slash src/renderer/src/features/chat/* src/renderer/src/features/panels/* resources/pi-extensions/opm-permissions.ts resources/pi-extensions/opm-permissions.test.ts resources/pi-extensions/opm-undo.ts resources/pi-extensions/opm-undo.test.ts test/fake-pi/* test/e2e/slash.spec.ts test/e2e/panels.spec.ts
