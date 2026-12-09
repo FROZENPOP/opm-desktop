@@ -291,6 +291,7 @@ export function Composer({
             onChange={(e) => {
               setDraft(e.target.value)
               setNote(undefined)
+              setDismissed(undefined) // Escape closes the list until the next edit
             }}
             onPaste={(e) => {
               // Files without plain text (a screenshot, files copied in Explorer) attach; anything with text pastes it.

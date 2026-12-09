@@ -145,6 +145,12 @@ describe('keys and mouse', () => {
     expect(box()).toHaveValue('/u')
     await userEvent.type(box(), 'n')
     expect(names()[0]).toBe('/undo') // typing again reopens it
+
+    // After Escape and a send, the same text typed again opens the list.
+    await userEvent.keyboard('{Escape}{Enter}')
+    expect(actions.prompt).toHaveBeenCalledWith('k', '/un', [])
+    await userEvent.type(box(), '/un')
+    expect(names()[0]).toBe('/undo')
   })
 
   it("Escape closing the list doesn't stop a run", async () => {
