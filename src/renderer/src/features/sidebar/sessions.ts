@@ -38,3 +38,23 @@ export function relativeTime(ms: number, now = Date.now()): string {
   if (s < 86400 * 7) return `${Math.floor(s / 86400)}d`
   return new Date(ms).toLocaleDateString(undefined, { month: 'short', day: 'numeric' })
 }
+
+// Collapsed folders, remembered between runs by samePath key. Anything unreadable means every folder starts open.
+const COLLAPSED_KEY = 'opm.sidebar.collapsed'
+
+export function rememberedCollapsed(): Set<string> {
+  try {
+    const saved: unknown = JSON.parse(localStorage.getItem(COLLAPSED_KEY) ?? '[]')
+    return new Set(Array.isArray(saved) ? saved.filter((p): p is string => typeof p === 'string').map(samePath) : [])
+  } catch {
+    return new Set()
+  }
+}
+
+export function rememberCollapsed(collapsed: Set<string>): void {
+  try {
+    localStorage.setItem(COLLAPSED_KEY, JSON.stringify([...collapsed]))
+  } catch {
+    // storage unavailable: folders just start open next time
+  }
+}

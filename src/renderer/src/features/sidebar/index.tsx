@@ -1,10 +1,16 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { Search, SquarePen, X } from 'lucide-react'
+import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react'
+import { ChevronDown, ChevronRight, Search, SquarePen, X } from 'lucide-react'
 import type { SessionKey, SessionSummary } from '../../../../shared/ipc'
 import { errorMessage, usePiStore } from '../../store'
 import { SessionRow } from './session-row'
-import { groupByFolder, matchSessions, samePath } from './sessions'
+import { groupByFolder, matchSessions, rememberCollapsed, rememberedCollapsed, samePath } from './sessions'
 import styles from './sidebar.module.css'
+
+const toggled = (set: Set<string>, k: string): Set<string> => {
+  const next = new Set(set)
+  if (!next.delete(k)) next.add(k)
+  return next
+}
 
 export function Sidebar(): React.JSX.Element {
   const sessions = usePiStore((s) => s.sessions)
@@ -15,6 +21,33 @@ export function Sidebar(): React.JSX.Element {
   const listRef = useRef<HTMLDivElement>(null)
   const searchRef = useRef<HTMLInputElement>(null)
   const [query, setQuery] = useState('')
+  const [collapsed, setCollapsed] = useState(rememberedCollapsed)
+  const listId = useId()
+  // While searching, headers toggle a throwaway set instead, so the saved state is untouched; a new query resets it.
+  const [searchClosed, setSearchClosed] = useState({ query: '', closed: new Set<string>() })
+  const closedNow = searchClosed.query === query ? searchClosed.closed : new Set<string>()
+  const searching = query.trim() !== ''
+
+  const setFolderOpen = useCallback((cwd: string, open: boolean): void => {
+    setCollapsed((prev) => {
+      const k = samePath(cwd)
+      if (prev.has(k) !== open) return prev
+      const next = toggled(prev, k)
+      rememberCollapsed(next)
+      return next
+    })
+  }, [])
+
+  // Opening, starting or switching to a session opens its folder.
+  useEffect(
+    () =>
+      usePiStore.subscribe((st, prev) => {
+        const cwd = st.activeKey ? st.sessions[st.activeKey]?.cwd : undefined
+        if (cwd && (st.activeKey !== prev.activeKey || cwd !== (prev.activeKey && prev.sessions[prev.activeKey]?.cwd)))
+          setFolderOpen(cwd, true)
+      }),
+    [setFolderOpen]
+  )
 
   const refresh = useCallback(
     (): Promise<void> =>
@@ -71,6 +104,7 @@ export function Sidebar(): React.JSX.Element {
   // Read the store at click time: a double-click must not start a second Pi for the same file. A click while a Pi
   // is starting (the launch auto-start, say) waits for it, then switches: it is never dropped.
   const open = async (s: SessionSummary): Promise<void> => {
+    setFolderOpen(s.cwd, true)
     if (usePiStore.getState().opening) await usePiStore.getState().opened()
     const st = usePiStore.getState()
     const target = samePath(s.file)
@@ -99,14 +133,30 @@ export function Sidebar(): React.JSX.Element {
       await window.pi.deleteSession(s.file)
     })
 
-  // Arrow keys move between rows; Tab still reaches each one.
+  // Arrow keys move between folder headers and visible rows; Tab still reaches each one. ArrowLeft on a row goes to its
+  // header; ArrowLeft/ArrowRight on a header collapse/open it.
   const onListKey = (e: React.KeyboardEvent): void => {
+    const el = document.activeElement as HTMLElement | null
+    if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') {
+      const header = el?.closest('section')?.querySelector<HTMLElement>('[data-folder]')
+      if (!el || !header) return
+      if (el.hasAttribute('data-row')) {
+        if (e.key === 'ArrowLeft') {
+          e.preventDefault()
+          header.focus()
+        }
+      } else if (el === header && (header.getAttribute('aria-expanded') === 'true') === (e.key === 'ArrowLeft')) {
+        e.preventDefault()
+        header.click()
+      }
+      return
+    }
     if (e.key !== 'ArrowDown' && e.key !== 'ArrowUp') return
-    const rows = [...(listRef.current?.querySelectorAll<HTMLElement>('[data-row]') ?? [])]
-    const i = rows.indexOf(document.activeElement as HTMLElement)
+    const items = [...(listRef.current?.querySelectorAll<HTMLElement>('[data-row], [data-folder]') ?? [])]
+    const i = items.indexOf(el as HTMLElement)
     if (i < 0) return
     e.preventDefault()
-    rows[Math.min(rows.length - 1, Math.max(0, i + (e.key === 'ArrowDown' ? 1 : -1)))]?.focus()
+    items[Math.min(items.length - 1, Math.max(0, i + (e.key === 'ArrowDown' ? 1 : -1)))]?.focus()
   }
 
   // An open session's name comes from its Pi: it may not have reached the file yet. Search sees the shown name.
@@ -190,29 +240,60 @@ export function Sidebar(): React.JSX.Element {
             No sessions match
           </p>
         )}
-        {groups.map((g) => (
-          <section key={g.cwd} aria-label={g.label} className={styles.group}>
-            <h2 className={styles.groupLabel} title={g.cwd}>
-              {g.label}
-            </h2>
-            {g.sessions.map((s) => {
-              const key = openByFile.get(samePath(s.file))
-              const live = key ? sessions[key] : undefined
-              const status = live?.status
-              return (
-                <SessionRow
-                  key={s.file}
-                  session={s}
-                  active={key !== undefined && key === activeKey}
-                  running={status === 'running' || status === 'compacting' || status === 'retrying'}
-                  onOpen={() => void open(s)}
-                  onRename={(name) => void rename(s, name)}
-                  onDelete={() => void remove(s)}
-                />
-              )
-            })}
-          </section>
-        ))}
+        {groups.map((g, gi) => {
+          // While searching, every group with a match shows open; the saved state is left alone.
+          const k = samePath(g.cwd)
+          const isOpen = !(searching ? closedNow : collapsed).has(k)
+          const id = `${listId}-${gi}`
+          const rows = g.sessions.map((s) => {
+            const key = openByFile.get(samePath(s.file))
+            const status = key ? sessions[key]?.status : undefined
+            return { s, key, running: status === 'running' || status === 'compacting' || status === 'retrying' }
+          })
+          return (
+            <section key={g.cwd} aria-label={g.label} className={styles.group}>
+              <h2 className={styles.groupLabel} title={g.cwd}>
+                <button
+                  type="button"
+                  className={styles.groupHeader}
+                  data-folder
+                  aria-expanded={isOpen}
+                  aria-controls={id}
+                  onClick={() =>
+                    searching
+                      ? setSearchClosed({ query, closed: toggled(closedNow, k) })
+                      : setFolderOpen(g.cwd, !isOpen)
+                  }
+                >
+                  <span className={styles.groupName}>{g.label}</span>
+                  {isOpen ? <ChevronDown size={12} aria-hidden /> : <ChevronRight size={12} aria-hidden />}
+                  {!isOpen &&
+                    (rows.some((r) => r.running) ? (
+                      <span className={styles.dot} data-testid="running" aria-label="Running" />
+                    ) : (
+                      <span className={styles.count} aria-label={`${g.sessions.length} sessions`}>
+                        {g.sessions.length}
+                      </span>
+                    ))}
+                </button>
+              </h2>
+              <div id={id} className={styles.groupList}>
+                {isOpen &&
+                  rows.map(({ s, key, running }) => (
+                    <SessionRow
+                      key={s.file}
+                      session={s}
+                      active={key !== undefined && key === activeKey}
+                      running={running}
+                      onOpen={() => void open(s)}
+                      onRename={(name) => void rename(s, name)}
+                      onDelete={() => void remove(s)}
+                    />
+                  ))}
+              </div>
+            </section>
+          )
+        })}
       </div>
     </div>
   )

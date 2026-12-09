@@ -112,12 +112,8 @@
 
 .groupLabel {
   margin: 0;
-  padding: var(--space-1) var(--space-2);
   font-size: 12px;
   font-weight: 600;
-  color: var(--text-muted);
-  overflow: hidden;
-  text-overflow: ellipsis;
   white-space: nowrap;
 }
 
@@ -233,4 +229,48 @@
 
 .sidebar .danger {
   color: var(--danger);
+}
+
+.groupHeader {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
+  width: 100%;
+  padding: var(--space-1) var(--space-2);
+  border: 0;
+  border-radius: var(--radius);
+  background: transparent;
+  color: var(--text-muted);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.groupHeader:hover {
+  background: color-mix(in srgb, var(--text) 6%, transparent);
+}
+
+.groupHeader svg {
+  flex: none;
+}
+
+.groupName {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.groupHeader .count,
+.groupHeader .dot {
+  margin-left: auto;
+}
+
+.count {
+  flex: none;
+  font-weight: 400;
+}
+
+.groupList {
+  display: flex;
+  flex-direction: column;
 }
