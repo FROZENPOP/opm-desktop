@@ -1,9 +1,10 @@
 import { useEffect, useId, useRef, useState, type KeyboardEvent } from 'react'
 import { X } from 'lucide-react'
+import { InstructionsEditor } from './instructions-editor'
 import { ThemeChoice } from './theme-choice'
 import styles from './settings.module.css'
 
-const FOCUSABLE = 'button:not(:disabled), [href], input:not(:disabled), select, textarea, [tabindex]'
+const FOCUSABLE = 'button:not(:disabled), [href], input:not(:disabled), select, textarea:not(:disabled), [tabindex]'
 
 /**
  * The Settings window: a modal over the shell. Esc, the × or a backdrop click closes it; Tab stays inside; focus goes
@@ -70,6 +71,7 @@ export function SettingsDialog({ onClose }: { onClose: () => void }): React.JSX.
             General
           </h3>
           <ThemeChoice />
+          <InstructionsEditor />
         </section>
       </div>
     </div>

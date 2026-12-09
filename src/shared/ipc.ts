@@ -86,6 +86,13 @@ export interface PiApi {
   getTheme?(): Promise<ThemeMode>
   /** Applies at once and persists; rejects anything else, or a failed write (the theme still changes). */
   setTheme?(mode: ThemeMode): Promise<void>
+  /** Pi's global instructions file in its agent folder (AGENTS.override.md, AGENTS.md or CLAUDE.md, the first that
+   * exists; else the AGENTS.md a save will create) and its text ('' when none). Optional like getTheme. */
+  getInstructions?(): Promise<{ path: string; text: string }>
+  /** Saves atomically; rejects a non-string or more than MAX_INSTRUCTIONS_BYTES. Empty text with no file creates none. */
+  setInstructions?(text: string): Promise<void>
+  /** Main's open dialog for a .md/.txt file; its text (at most MAX_INSTRUCTIONS_BYTES of UTF-8), or null if cancelled. */
+  loadInstructionsFile?(): Promise<string | null>
 }
 
 export const Channels = {
@@ -105,10 +112,14 @@ export const Channels = {
   getEnvironment: 'host:environment',
   focusSession: 'host:focus-session',
   getTheme: 'settings:get-theme',
-  setTheme: 'settings:set-theme'
+  setTheme: 'settings:set-theme',
+  getInstructions: 'settings:get-instructions',
+  setInstructions: 'settings:set-instructions',
+  loadInstructionsFile: 'settings:load-instructions-file'
 } as const
 
 export const MAX_WAV_BYTES = 10 * 1024 * 1024
+export const MAX_INSTRUCTIONS_BYTES = 256 * 1024
 
 // Message shapes, derived from the event type so only the declared package is imported.
 export type AgentMessage = Extract<KnownPiEvent, { type: 'message_end' }>['message']

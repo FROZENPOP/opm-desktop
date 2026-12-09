@@ -111,7 +111,7 @@ describe('Settings dialog', () => {
     vi.stubGlobal('pi', {})
     await open()
     expect(screen.getAllByRole('radio').every((r) => (r as HTMLButtonElement).disabled)).toBe(true)
-    expect(screen.getByText(/aren't available/)).toBeTruthy()
+    expect(screen.getByText(/Theme settings aren't available/)).toBeTruthy()
   })
 
   it('Tab and Shift+Tab stay inside', async () => {
@@ -127,8 +127,34 @@ describe('Settings dialog', () => {
     expect(document.activeElement).toBe(radio('Light'))
   })
 
+  it('General has Instructions under Theme; Tab wraps from Load from file… to the ×', async () => {
+    const setInstructions = vi.fn(async () => {})
+    vi.stubGlobal('pi', {
+      getTheme,
+      setTheme,
+      getInstructions: async () => ({ path: 'C:\\a\\AGENTS.md', text: '' }),
+      setInstructions,
+      loadInstructionsFile: async () => null
+    })
+    const { unmount } = await open()
+    const general = screen.getByRole('region', { name: 'General' })
+    const labels = [...general.querySelectorAll('[class*="rowLabel"]')].map((l) => l.textContent)
+    expect(labels).toEqual(['Theme', 'Instructions'])
+    const load = screen.getByRole('button', { name: 'Load from file…' })
+    const close = screen.getByRole('button', { name: 'Close settings' })
+    load.focus()
+    act(() => void fireEvent.keyDown(load, { key: 'Tab' }))
+    expect(document.activeElement).toBe(close)
+    act(() => void fireEvent.keyDown(close, { key: 'Tab', shiftKey: true }))
+    expect(document.activeElement).toBe(load)
+    // Closing Settings saves typed text.
+    fireEvent.change(screen.getByRole('textbox', { name: 'Instructions' }), { target: { value: 'typed' } })
+    unmount()
+    expect(setInstructions).toHaveBeenCalledWith('typed')
+  })
+
   it.each([
-    ['Esc', () => fireEvent.keyDown(radio('Light'), { key: 'Escape' })],
+    ['Esc',() => fireEvent.keyDown(radio('Light'), { key: 'Escape' })],
     ['the ×', () => fireEvent.click(screen.getByRole('button', { name: 'Close settings' }))],
     ['a backdrop click', () => fireEvent.mouseDown(screen.getByTestId('settings-backdrop'))]
   ])('%s closes it', async (_, act_) => {

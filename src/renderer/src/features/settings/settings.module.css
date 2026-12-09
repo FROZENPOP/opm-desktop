@@ -124,3 +124,57 @@
   color: var(--text);
   font-weight: 500;
 }
+
+/* A setting whose control needs the full width (the instructions editor): name and hint above it. */
+.stacked {
+  flex-direction: column;
+  flex-wrap: nowrap;
+  align-items: stretch;
+  gap: var(--space-2);
+}
+
+.instructions {
+  width: 100%;
+  box-sizing: border-box;
+  /* About 12 rows, growing with the text up to what the dialog has room for, then scrolling; drag to resize. */
+  field-sizing: content;
+  min-height: calc(12 * 1.5em + 2 * var(--space-2));
+  max-height: max(calc(100vh - 280px), 12em);
+  resize: vertical;
+  padding: var(--space-2);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--bg);
+  color: var(--text);
+  font-family: var(--font-mono);
+  font-size: 13px;
+  line-height: 1.5;
+}
+
+.instructions:disabled {
+  opacity: 0.6;
+}
+
+.instructionsFooter {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+}
+
+.path {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+  color: var(--text-muted);
+  font-size: 12px;
+}
+
+.status {
+  color: var(--text-muted);
+  white-space: nowrap;
+}
+
+.loadButton {
+  flex: none;
+  white-space: nowrap;
+}

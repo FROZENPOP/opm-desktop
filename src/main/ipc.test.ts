@@ -1,7 +1,8 @@
 // The v2 IPC handlers in src/main/ipc.ts, with Electron, Pi, voice and env mocked.
 import { EventEmitter } from 'node:events'
-import { readFileSync } from 'node:fs'
-import { basename } from 'node:path'
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { basename, join } from 'node:path'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import type { WebContents } from 'electron'
 import { Channels, MAX_WAV_BYTES } from '../shared/ipc'
@@ -17,6 +18,7 @@ const h = vi.hoisted(() => ({
   setTheme: vi.fn(async (mode: unknown) => {
     if (mode !== 'light') throw new Error('The theme must be system, light or dark, not blue.')
   }),
+  showOpenDialog: vi.fn(async (..._args: unknown[]): Promise<{ canceled: boolean; filePaths: string[] }> => ({ canceled: true, filePaths: [] })),
   quitting: false,
   focused: true,
   shown: [] as { title: string; body: string; onClick: () => void; close: ReturnType<typeof vi.fn> }[],
@@ -26,11 +28,11 @@ const h = vi.hoisted(() => ({
 vi.mock('electron', () => ({
   app: { setAppUserModelId: h.setAppUserModelId, whenReady: () => new Promise(() => {}), on: vi.fn(), isPackaged: true },
   BrowserWindow: class {},
-  dialog: {},
+  dialog: { showOpenDialog: h.showOpenDialog },
   ipcMain: { handle: (channel: string, fn: (...args: unknown[]) => unknown) => h.handlers.set(channel, fn) }
 }))
 vi.mock('./voice', () => ({ voiceStatus: async () => ({ ready: true }), transcribe: h.transcribe }))
-vi.mock('./env', () => ({ getEnvironment: h.getEnvironment }))
+vi.mock('./env', async (orig) => ({ ...(await orig<typeof import('./env')>()), getEnvironment: h.getEnvironment }))
 vi.mock('./pi/pi-process', () => ({ startPi: h.startPi }))
 
 /** A fake PiProcess: an emitter with the methods ipc.ts calls. Its get_state answers with `sessionName`. */
@@ -426,5 +428,43 @@ describe('theme', () => {
     await call(Channels.setTheme, 'light')
     expect(h.setTheme).toHaveBeenCalledWith('light')
     await expect(call(Channels.setTheme, 'blue')).rejects.toThrow('The theme must be system, light or dark')
+  })
+})
+
+describe('instructions', () => {
+  let dir: string
+  beforeEach(() => {
+    dir = mkdtempSync(join(tmpdir(), 'opm-ipc-instructions-'))
+    vi.stubEnv('PI_CODING_AGENT_DIR', dir) // never the owner's ~/.pi/agent
+    return () => {
+      vi.unstubAllEnvs()
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
+  it("getInstructions and setInstructions use Pi's agent folder from PI_CODING_AGENT_DIR", async () => {
+    expect(await call(Channels.getInstructions)).toEqual({ path: join(dir, 'AGENTS.md'), text: '' })
+    await call(Channels.setInstructions, 'Be brief.')
+    expect(readFileSync(join(dir, 'AGENTS.md'), 'utf8')).toBe('Be brief.')
+    expect(await call(Channels.getInstructions)).toEqual({ path: join(dir, 'AGENTS.md'), text: 'Be brief.' })
+  })
+
+  it('setInstructions rejects a non-string and more than 256 KB', async () => {
+    await expect(call(Channels.setInstructions, { text: 'x' })).rejects.toThrow('The instructions must be text.')
+    await expect(call(Channels.setInstructions, 'x'.repeat(256 * 1024 + 1))).rejects.toThrow('over 256 KB')
+  })
+
+  it('loadInstructionsFile asks for a .md/.txt file and returns its text, or null when cancelled', async () => {
+    expect(await call(Channels.loadInstructionsFile)).toBeNull()
+    const opts = h.showOpenDialog.mock.calls[0][1] as { properties: string[]; filters: { extensions: string[] }[] }
+    expect(opts.properties).toEqual(['openFile'])
+    expect(opts.filters).toEqual([expect.objectContaining({ extensions: ['md', 'txt'] })])
+    const f = join(dir, 'mine.txt')
+    writeFileSync(f, 'from a file')
+    h.showOpenDialog.mockResolvedValueOnce({ canceled: false, filePaths: [f] })
+    expect(await call(Channels.loadInstructionsFile)).toBe('from a file')
+    writeFileSync(f, 'x'.repeat(256 * 1024 + 1))
+    h.showOpenDialog.mockResolvedValueOnce({ canceled: false, filePaths: [f] })
+    await expect(call(Channels.loadInstructionsFile)).rejects.toThrow('mine.txt is over 256 KB')
   })
 })
