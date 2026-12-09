@@ -354,6 +354,32 @@ Like the project groups in Claude Code's desktop sidebar (layout only, none of i
 - Sending: a message that is `/permissions <level>` with a valid level (read-only, ask, auto-edit, full) changes the permission chip through the app's normal level setter (which sends the internal command) instead of being sent as typed, so the chip and Pi never disagree; an invalid level is sent as typed (the extension answers with its own error). Everything else starting with `/` is sent with Pi's `prompt` like any message. While a run is going, Enter would steer, but Pi refuses extension commands as steer or follow-up: an extension command typed during a run shows an inline note under the box ("Wait for the run to finish to run /name") and is not sent; prompt templates and skills steer as usual.
 - Files: `features/chat/*` (composer and a new command list there), `features/panels/environment-panel.tsx` (hide `opm-`), `resources/pi-extensions/opm-permissions.ts`, `resources/pi-extensions/opm-undo.ts`, their tests, `test/fake-pi/*`, `test/e2e/slash.spec.ts`, plus the tests that name these files.
 
+### builtins (frontend + main): app commands in the slash menu, and renaming
+
+Pi's own built-in commands live in its terminal interface and don't exist in RPC mode, so the app implements the useful ones itself with Pi's RPC commands (docs: rpc-commands.md). They appear in the slash list (from "slash") above Pi's commands, marked by nothing but their place; a Pi command with the same name as an app command is hidden. Each is handled by the app and never sent as text. Ones that change the session (`/compact`, `/fork`, `/clone`) are refused during a run with the same inline note as extension commands; the rest work any time.
+
+| Command | What happens |
+|---|---|
+| `/rename <name>` | Sets the session's name (the store's `renameSession`, which uses `set_session_name` on a live Pi). With no name, starts inline editing of the header title. |
+| `/compact [instructions]` | Pi's `compact` with `customInstructions` when given. Reuses the existing compaction row; when it ends, a muted line in the conversation: "Compacted: 150K → 32K tokens". Errors show inline. Same action as the Context section's compact control, if it has one. |
+| `/fork` | Opens a picker over the box (same look as the slash list): the session's user messages from `get_fork_messages`, newest first, one line each. Picking one calls `fork` with its `entryId`: the session continues in a new session file holding the conversation up to just before that message, the picked message's text goes into the box to edit and resend, and the original session stays in the sidebar unchanged. A cancelled fork (an extension) shows "Fork was cancelled". |
+| `/clone` | Pi's `clone`: the session continues in a copy at the current point; the original stays in the sidebar. Notice: "Cloned. The original is still in the sidebar." |
+| `/export` | A native Save dialog (main process, `dialog.showSaveDialog`, default name `<session title>.html` in Downloads, filter HTML), then `export_html` with that `outputPath`; a notice "Exported" with a "Show in folder" button (`shell.showItemInFolder`). Cancel: nothing. |
+| `/copy` | `get_last_assistant_text` into the clipboard; notice "Copied the last reply", or "No reply to copy yet" when `text` is null. |
+| `/tree` | A dialog showing the session as a tree from `get_tree`: one line per user message and reply (role icon, first line of text, time), indented at branches, the current point (`leafId`) marked, entries off the current branch muted. User messages on the current branch have "Fork from here" (same as picking it in `/fork`). Read only otherwise: Pi's RPC has no way to move to another branch. |
+| `/new` | Same as New session (Ctrl+N) in the same folder. |
+| `/model` | Opens the model menu. |
+
+**After fork and clone**, the live Pi has switched to the new session file: the store refreshes that session's state and messages (`get_state`, `get_messages`) so the conversation, title and sidebar show the new session as active, and the sidebar lists the original file as a closed session. The name: Pi's, else the sidebar's usual title.
+
+**Renaming, like Claude Code's desktop app:**
+- Click the session title in the conversation header to edit it inline (Enter or blur saves, Escape cancels, empty restores the old name); hover shows a pencil-free text cursor and the title "Rename".
+- Double-click a session row in the sidebar to start its existing inline rename (the row menu's Rename stays).
+- `/rename` as above. All three use the same store action.
+- The header title is the same title the sidebar shows (name, else the first user message, else "New session"); today it says "New session" for an unnamed session with messages.
+
+Files: `features/chat/*`, `features/sidebar/session-row.tsx` (+ its test), `src/main` for the save dialog and show-in-folder IPC (`src/main/ipc.ts`, `src/shared` channel names and the preload bridge), `test/fake-pi/*` (fake `compact`, `fork`, `get_fork_messages`, `clone`, `export_html`, `get_last_assistant_text`, `get_tree`), `test/e2e/builtins.spec.ts`.
+
 ## Working alongside other builders
 
 All feature builders run at the same time, each in its own worktree and its own folders.
