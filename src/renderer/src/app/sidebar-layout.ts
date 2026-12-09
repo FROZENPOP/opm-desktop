@@ -24,6 +24,10 @@ export function toggleSidebar(s: SidebarLayout, narrow: boolean): SidebarLayout 
   return narrow ? { ...s, narrowOpen: !s.narrowOpen } : { ...s, wideOpen: !s.wideOpen }
 }
 
+export function openSidebar(s: SidebarLayout, narrow: boolean): SidebarLayout {
+  return sidebarVisible(s, narrow) ? s : toggleSidebar(s, narrow)
+}
+
 export function becameNarrow(s: SidebarLayout): SidebarLayout {
   return { ...s, narrowOpen: false }
 }

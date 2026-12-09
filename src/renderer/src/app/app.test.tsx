@@ -16,6 +16,7 @@ vi.mock('../features/sidebar', () => ({
     return (
       <div data-testid="sidebar">
         <button type="button">first row</button>
+        <input role="searchbox" aria-label="Search sessions" />
       </div>
     )
   }
@@ -186,6 +187,60 @@ describe('shell shortcuts', () => {
     render(<App />)
     await act(async () => void press('n'))
     expect(open).not.toHaveBeenCalled()
+  })
+})
+
+describe('Ctrl+K session search', () => {
+  const searchbox = (): HTMLElement | null => screen.queryByRole('searchbox', { name: 'Search sessions' })
+
+  it('focuses the search field from anywhere and prevents the default; a held key does nothing more', () => {
+    render(<App />)
+    const voice = screen.getByTestId('voice')
+    voice.focus()
+    act(() => expect(fireEvent.keyDown(voice, { key: 'k', ctrlKey: true })).toBe(false))
+    expect(document.activeElement).toBe(searchbox())
+    voice.focus()
+    act(() => expect(press('K', { repeat: true })).toBe(false))
+    expect(document.activeElement).toBe(voice)
+  })
+
+  it('opens the collapsed sidebar first', () => {
+    render(<App />)
+    act(() => void press('b'))
+    expect(searchbox()).toBeNull()
+    act(() => void press('k'))
+    expect(document.activeElement).toBe(searchbox())
+    act(() => void press('k')) // already open: stays open
+    expect(document.activeElement).toBe(searchbox())
+  })
+
+  it('narrow: opens the drawer and focuses the search field, not the first row', () => {
+    render(<App />)
+    setNarrow(true)
+    expect(searchbox()).toBeNull()
+    act(() => void press('k'))
+    expect(screen.getByRole('button', { name: 'Hide sessions' }).getAttribute('aria-expanded')).toBe('true')
+    expect(document.activeElement).toBe(searchbox())
+  })
+
+  it('crowded with the right pane open: opens the overlay sidebar', () => {
+    render(<App />)
+    setCrowded(true)
+    act(() => void press('j'))
+    expect(searchbox()).toBeNull()
+    act(() => void press('k'))
+    expect(document.querySelector('[data-layout]')?.getAttribute('data-layout')).toBe('compact')
+    expect(document.activeElement).toBe(searchbox())
+  })
+
+  it('does nothing with Shift or mid-IME-composition', () => {
+    render(<App />)
+    act(() => void press('b'))
+    act(() => {
+      expect(press('k', { shiftKey: true })).toBe(true)
+      expect(press('k', { isComposing: true })).toBe(true)
+    })
+    expect(searchbox()).toBeNull()
   })
 })
 

@@ -208,6 +208,7 @@ describe('Sidebar', () => {
     render(<Sidebar />)
     const r = await rows()
     await user.tab() // New session
+    await user.tab() // Search sessions
     await user.tab()
     expect(r[0]).toHaveFocus()
     await user.keyboard('{ArrowDown}')
@@ -319,5 +320,112 @@ describe('Sidebar', () => {
     await waitFor(() => expect(pi.listSessions.mock.calls.length).toBe(n + 1))
     act(() => usePiStore.setState((s) => ({ sessions: { k1: { ...s.sessions.k1, status: 'idle' } } })))
     await waitFor(() => expect(pi.listSessions.mock.calls.length).toBe(n + 2))
+  })
+})
+
+describe('Sidebar search', () => {
+  const search = (): HTMLElement => screen.getByRole('searchbox', { name: 'Search sessions' })
+  const titles = (): string[] =>
+    screen.queryAllByRole('button').filter((b) => b.hasAttribute('data-row')).map((b) => b.firstChild?.textContent ?? '')
+  const groupNames = (): (string | null)[] => screen.queryAllByRole('region').map((g) => g.getAttribute('aria-label'))
+
+  it('filters by name, first prompt or folder path, case-insensitive, every word must match; hides empty groups', async () => {
+    const user = userEvent.setup()
+    render(<Sidebar />)
+    await rows()
+    expect(search()).toHaveAttribute('placeholder', 'Search sessions')
+
+    await user.type(search(), 'NEWEST') // name
+    expect(titles()).toEqual(['Newest alpha'])
+    expect(groupNames()).toEqual(['alpha'])
+
+    await user.clear(search())
+    await user.type(search(), 'Beta BUG') // first prompt, two words
+    expect(titles()).toEqual(['fix the beta bug'])
+    expect(groupNames()).toEqual(['beta'])
+
+    await user.clear(search())
+    await user.type(search(), 'work\\alpha') // folder path
+    expect(titles()).toEqual(['Newest alpha', 'older alpha'])
+
+    await user.clear(search())
+    await user.type(search(), '  alpha   older ') // words from the folder and the prompt, extra spaces ignored
+    expect(titles()).toEqual(['older alpha'])
+
+    await user.clear(search())
+    await user.type(search(), 'alpha bug') // each word matches some session, but no session has both
+    expect(titles()).toEqual([])
+    expect(groupNames()).toEqual([])
+    expect(screen.getByRole('status')).toHaveTextContent('No sessions match')
+    expect(screen.queryByText('No sessions yet')).toBeNull()
+  })
+
+  it('the × clears the query, shows every session again and keeps focus in the field', async () => {
+    const user = userEvent.setup()
+    render(<Sidebar />)
+    await rows()
+    expect(screen.queryByRole('button', { name: 'Clear search' })).toBeNull()
+    await user.type(search(), 'zzz')
+    expect(screen.getByText('No sessions match')).toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: 'Clear search' }))
+    expect(search()).toHaveValue('')
+    expect(search()).toHaveFocus()
+    expect(titles()).toEqual(['Newest alpha', 'older alpha', 'fix the beta bug'])
+    expect(screen.queryByRole('button', { name: 'Clear search' })).toBeNull()
+  })
+
+  it('matches the name an open session got from its Pi, before it reaches the file', async () => {
+    usePiStore.setState({ sessions: { k1: { ...emptySession('k1', 'C:\\work\\beta', 'c:/s/--b--/2.jsonl'), name: 'Renamed live' } } })
+    const user = userEvent.setup()
+    render(<Sidebar />)
+    await rows()
+    await user.type(search(), 'renamed')
+    expect(titles()).toEqual(['Renamed live'])
+  })
+
+  it('Enter opens the first match; with no match it does nothing', async () => {
+    const user = userEvent.setup()
+    render(<Sidebar />)
+    await rows()
+    await user.type(search(), 'alpha{Enter}')
+    expect(usePiStore.getState().openSession).toHaveBeenCalledWith({ cwd: 'C:\\work\\alpha', sessionFile: 'C:\\s\\--a--\\3.jsonl' })
+    await user.clear(search())
+    await user.type(search(), 'beta{Enter}')
+    expect(usePiStore.getState().openSession).toHaveBeenLastCalledWith({ cwd: 'C:\\work\\beta', sessionFile: 'C:\\s\\--b--\\2.jsonl' })
+    await user.clear(search())
+    await user.type(search(), 'nothing{Enter}')
+    expect(usePiStore.getState().openSession).toHaveBeenCalledTimes(2)
+  })
+
+  it('ArrowDown moves focus to the first result, and arrows go on through the results', async () => {
+    const user = userEvent.setup()
+    render(<Sidebar />)
+    await rows()
+    await user.type(search(), 'alpha{ArrowDown}')
+    const r = screen.getAllByRole('button').filter((b) => b.hasAttribute('data-row'))
+    expect(r[0]).toHaveFocus()
+    await user.keyboard('{ArrowDown}')
+    expect(r[1]).toHaveFocus()
+  })
+
+  it('Esc clears the field, a second Esc leaves it; neither reaches the window un-prevented (no abort)', async () => {
+    const seen: boolean[] = []
+    const onKey = (e: KeyboardEvent): void => void (e.key === 'Escape' && seen.push(e.defaultPrevented))
+    window.addEventListener('keydown', onKey)
+    try {
+      const user = userEvent.setup()
+      render(<Sidebar />)
+      await rows()
+      await user.type(search(), 'beta')
+      await user.keyboard('{Escape}')
+      expect(search()).toHaveValue('')
+      expect(search()).toHaveFocus()
+      expect(titles()).toHaveLength(3)
+      await user.keyboard('{Escape}')
+      expect(search()).not.toHaveFocus()
+      expect(seen).toEqual([true, true])
+    } finally {
+      window.removeEventListener('keydown', onKey)
+    }
   })
 })
