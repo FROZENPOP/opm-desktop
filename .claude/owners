@@ -1,11 +1,12 @@
-core src/shared/* src/main/pi/* src/main/index.ts src/main/ipc.ts src/main/ipc.test.ts src/main/web-preferences.ts src/main/web-preferences.test.ts src/preload/* src/renderer/index.html src/renderer/src/main.tsx src/renderer/src/env.d.ts src/renderer/src/app/* src/renderer/src/styles/* src/main/env/* test/e2e/core.spec.ts
+core src/shared/* src/main/pi/pi-process.ts src/main/pi/notifications.ts src/main/index.ts src/main/ipc.ts src/main/ipc.test.ts src/main/web-preferences.ts src/main/web-preferences.test.ts src/preload/* src/renderer/index.html src/renderer/src/main.tsx src/renderer/src/env.d.ts src/renderer/src/app/* src/renderer/src/styles/* src/main/env/* test/e2e/core.spec.ts
 chat src/renderer/src/store/* test/fake-pi/* src/renderer/src/features/sidebar/*
 sidebar src/main/sessions/*
 controls src/renderer/src/features/controls/* test/e2e/controls.spec.ts test/e2e/smoke.spec.ts
 undo src/main/files/* resources/pi-extensions/opm-undo.ts resources/pi-extensions/opm-undo.test.ts
-voice src/main/voice/* src/renderer/src/features/voice/*
+voice src/main/voice/index.ts src/main/voice/fake-whisper.mjs src/renderer/src/features/voice/*
 gate resources/pi-extensions/opm-permissions.ts resources/pi-extensions/opm-permissions.test.ts src/renderer/src/features/permissions/* resources/pi-extensions/opm-subagents/*
 web resources/pi-extensions/opm-web.ts resources/pi-extensions/opm-web.test.ts
 context resources/pi-extensions/opm-context.ts resources/pi-extensions/opm-context.test.ts
 todo resources/pi-extensions/opm-todo.ts resources/pi-extensions/opm-todo.test.ts src/renderer/src/features/panels/* test/e2e/panels.spec.ts
 diffperf src/renderer/src/features/chat/* src/renderer/src/features/diff/*
+flaky src/main/pi/pi-process.test.ts src/main/voice/index.test.ts
