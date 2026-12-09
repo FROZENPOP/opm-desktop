@@ -181,7 +181,7 @@ test('at most one empty session: moving folders, Ctrl+N and opening a sidebar se
 })
 
 test('layout: heading, box, folder chip under it; one toolbar row at 1400 and 390 px; docked after the first message', async () => {
-  const { app, win, errors, answer } = await launch(temp(), temp())
+  const { app, win, errors, answer } = await launch(temp(), temp(), { FAKE_PI_LONG_MODEL: '1' })
   const folderDir = temp()
   await answer(folderDir)
   await win.getByRole('button', { name: 'Choose folder' }).click()
@@ -203,9 +203,16 @@ test('layout: heading, box, folder chip under it; one toolbar row at 1400 and 39
     await expect(win.getByTestId('shell-topbar')).toHaveCount(width <= 700 ? 1 : 0)
   }
 
-  /** Every toolbar control on one row (vertical centres within 2 px), in v7's order from left to right. */
-  const oneRow = async (): Promise<void> => {
-    const boxes = await Promise.all([attach, perm, model, mic, send].map(box))
+  const tps = win.getByTestId('tps')
+  const ring = win.getByRole('img', { name: /^Context:/ })
+
+  /**
+   * Every toolbar control on one row (vertical centres within 2 px), in v7's order from left to right; with
+   * `stats`, tok/s and the context ring too (they show once a reply has come in).
+   */
+  const oneRow = async (stats = false): Promise<void> => {
+    const items = stats ? [attach, perm, model, tps, ring, mic, send] : [attach, perm, model, mic, send]
+    const boxes = await Promise.all(items.map(box))
     const centres = boxes.map((b) => b.y + b.height / 2)
     expect(Math.max(...centres) - Math.min(...centres)).toBeLessThanOrEqual(2)
     const xs = boxes.map((b) => b.x)
@@ -223,6 +230,7 @@ test('layout: heading, box, folder chip under it; one toolbar row at 1400 and 39
   expect(f.y).toBeGreaterThanOrEqual(c.y + c.height)
   expect(Math.abs(f.x - c.x)).toBeLessThanOrEqual(2)
   expect(c.y + c.height / 2).toBeLessThan(900 / 2 + 60) // around or a little above the middle
+  await expect(model).toHaveAttribute('aria-label', /^Model: Qwen3 Coder 30B A3B Instruct Q4_K_M 128K Long Context/)
   await oneRow()
   await expect(perm.getByText(/./)).toBeVisible() // the permission name shows at desktop width
   await shoot(app, win, 'new-session-desktop')
@@ -245,10 +253,14 @@ test('layout: heading, box, folder chip under it; one toolbar row at 1400 and 39
   const docked = await box(composer)
   expect(docked.y + docked.height).toBeGreaterThan(900 - 60) // at the bottom
   await expect(win.getByRole('log')).toContainText('All done')
-  await oneRow()
+  await expect(tps).toBeVisible()
+  await expect(ring).toBeVisible()
+  await oneRow(true)
   await shoot(app, win, 'conversation-desktop')
   await resize(390, 844)
-  await oneRow()
+  await oneRow(true)
+  // The long model name is cut with an ellipsis, not wrapped.
+  expect(await model.evaluate((el) => (el.querySelector('span')?.scrollWidth ?? 0) > (el.querySelector('span')?.clientWidth ?? 0))).toBe(true)
   await shoot(app, win, 'conversation-phone')
   expect(errors).toEqual([])
 })

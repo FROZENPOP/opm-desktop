@@ -4,6 +4,7 @@ import { ArrowUp, Paperclip, Square, X } from 'lucide-react'
 import { usePiStore, type SessionState } from '../../store'
 import { AttachmentChips } from './attachment-chips'
 import { inlineFiles, limitImages, readAttachments, toImages, type Attachment } from './attachments'
+import { drafts } from './drafts'
 import { Stats } from './stats'
 import styles from './composer.module.css'
 
@@ -29,11 +30,12 @@ export function Composer({
   voice?: (insert: (text: string) => void) => ReactNode
 }): React.JSX.Element {
   const { prompt, steer, followUp, abort, removeQueued } = usePiStore.getState()
-  const [draft, setDraft] = useState('')
+  const saved = session ? drafts.get(session.key) : undefined
+  const [draft, setDraft] = useState(saved?.text ?? '')
   const [input, setInput] = useState<HTMLTextAreaElement | null>(null)
-  const [attachments, setAttachments] = useState<Attachment[]>([])
+  const [attachments, setAttachments] = useState<Attachment[]>(saved?.attachments ?? [])
   // The latest attachments for async adds; changed only through update(), in event handlers.
-  const current = useRef<Attachment[]>([])
+  const current = useRef<Attachment[]>(saved?.attachments ?? [])
   const update = (fn: (cur: Attachment[]) => Attachment[]): void => {
     current.current = fn(current.current)
     setAttachments(current.current)
@@ -60,6 +62,23 @@ export function Composer({
   useEffect(() => {
     if (focusRequest) input?.focus()
   }, [focusRequest, input])
+
+  // Keep the draft for this session, and tell the store: a session with a draft is never closed as empty.
+  const draftKey = session?.key
+  useEffect(() => {
+    if (!draftKey) return
+    const has = draft !== '' || attachments.length > 0
+    if (has) drafts.set(draftKey, { text: draft, attachments })
+    else drafts.delete(draftKey)
+    usePiStore.getState().setDraft(draftKey, has)
+  }, [draftKey, draft, attachments])
+  // A closed session's draft goes with it.
+  useEffect(
+    () => () => {
+      if (draftKey && !usePiStore.getState().sessions[draftKey]) drafts.delete(draftKey)
+    },
+    [draftKey]
+  )
 
   const busy = isBusy(session)
   const disabled = !session || session.status === 'exited'

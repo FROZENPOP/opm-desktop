@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { PiApi } from '../../../../shared/ipc'
 import { emptySession, usePiStore, type SessionState } from '../../store'
 import { Conversation } from '.'
+import { drafts } from './drafts'
 
 const actions = {
   prompt: vi.fn(async (..._a: unknown[]): Promise<boolean> => true),
@@ -38,6 +39,7 @@ URL.revokeObjectURL = (url: string): void => void live.delete(url)
 
 beforeEach(() => {
   Object.values(actions).forEach((f) => f.mockClear())
+  drafts.clear()
   usePiStore.setState({ ...actions, sessions: {}, activeKey: undefined, error: undefined })
   render(
     <Conversation
@@ -77,10 +79,11 @@ describe('one composer per session', () => {
     await userEvent.type(box(), 'hi B{Enter}')
     expect(actions.prompt).toHaveBeenCalledWith('b', 'hi B', [])
 
-    // Keyed, not per-session state: going back to A starts a fresh composer too.
+    // Back in A, its unsent draft and attachment are still there (refusals are not kept).
     act(() => usePiStore.setState({ activeKey: 'a' }))
-    expect(box()).toHaveValue('')
-    expect(screen.queryByRole('list', { name: 'Attachments' })).toBeNull()
+    expect(box()).toHaveValue('draft in A')
+    expect(await screen.findByRole('img', { name: 'shot.png' })).toBeInTheDocument()
+    expect(screen.queryByRole('alert')).toBeNull()
   })
 
   it('an exited session shows a failed action beside its exit reason', () => {

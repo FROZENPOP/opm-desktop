@@ -306,7 +306,8 @@ describe('at most one empty session', () => {
     )
     pi.deleteSession = vi.fn(async () => {})
     vi.stubGlobal('window', { pi })
-    usePiStore.setState({ sessions: {}, activeKey: undefined, error: undefined, opening: undefined, composerFocus: 0 })
+    for (let i = 1; i < 10; i++) usePiStore.getState().setDraft(`e${i}`, false) // keys repeat across tests
+    usePiStore.setState({ sessions: {}, activeKey: undefined, error: undefined, opening: undefined, composerFocus: 0, launched: false })
   })
 
   it('a new session in the empty one’s folder reuses it: no second Pi, the composer gets focus', async () => {
@@ -363,5 +364,79 @@ describe('at most one empty session', () => {
     await st().openSession({ cwd: 'C:/w' })
     await st().openSession({ cwd: 'C:/x' })
     expect(st().error).toBeUndefined()
+  })
+
+  // Each condition alone keeps a new session from being closed as empty when the user switches away from it.
+  const kept = async (make: (key: string) => void): Promise<void> => {
+    const saved = await st().openSession({ cwd: 'C:/w', sessionFile: 'C:/sessions/old.jsonl' })
+    const fresh = await st().openSession({ cwd: 'C:/w' })
+    make(fresh!)
+    st().setActive(saved)
+    await Promise.resolve()
+    expect(pi.close).not.toHaveBeenCalled()
+    expect(Object.keys(st().sessions).sort()).toEqual([saved, fresh].sort())
+  }
+  it('unsent text or attachments keep it', () => kept((k) => st().setDraft(k, true)))
+  it('a run going keeps it', () =>
+    kept((k) => usePiStore.setState((s) => ({ sessions: { ...s.sessions, [k]: { ...s.sessions[k], status: 'running' } } }))))
+  it('queued steering keeps it', () =>
+    kept((k) =>
+      usePiStore.setState((s) => ({ sessions: { ...s.sessions, [k]: { ...s.sessions[k], queue: { steering: ['go'], followUp: [] } } } }))
+    ))
+  it('a queued follow-up keeps it', () =>
+    kept((k) =>
+      usePiStore.setState((s) => ({ sessions: { ...s.sessions, [k]: { ...s.sessions[k], queue: { steering: [], followUp: ['then'] } } } }))
+    ))
+  it('a cleared draft makes it empty again', async () => {
+    const saved = await st().openSession({ cwd: 'C:/w', sessionFile: 'C:/sessions/old.jsonl' })
+    const fresh = await st().openSession({ cwd: 'C:/w' })
+    st().setDraft(fresh!, true)
+    st().setDraft(fresh!, false)
+    st().setActive(saved)
+    await vi.waitFor(() => expect(pi.close).toHaveBeenCalledWith(fresh))
+  })
+})
+
+describe('launch auto-start and waiting for an open', () => {
+  let pi: ReturnType<typeof fakeApi>
+  let n = 0
+  const st = (): ReturnType<typeof usePiStore.getState> => usePiStore.getState()
+  beforeEach(() => {
+    pi = fakeApi()
+    n = 0
+    vi.mocked(pi.open).mockImplementation(async () => ({ key: `l${++n}` }))
+    vi.stubGlobal('window', { pi })
+    usePiStore.setState({ sessions: {}, activeKey: undefined, error: undefined, opening: undefined, launched: false })
+  })
+
+  it('runs once per app run, and only with no session open', async () => {
+    await st().startAtLaunch('C:/w')
+    expect(pi.open).toHaveBeenCalledTimes(1)
+    await st().closeSession('l1') // no sessions again: still no second start
+    await st().startAtLaunch('C:/w')
+    expect(pi.open).toHaveBeenCalledTimes(1)
+
+    usePiStore.setState({ launched: false })
+    await st().openSession({ cwd: 'C:/x', sessionFile: 'C:/s.jsonl' })
+    await st().startAtLaunch('C:/w') // a session is open: nothing
+    expect(pi.open).toHaveBeenCalledTimes(2)
+  })
+
+  it('reports why the launch open failed', async () => {
+    vi.mocked(pi.open).mockRejectedValueOnce(new Error("Error invoking remote method 'pi:open': Error: Folder does not exist."))
+    expect(await st().startAtLaunch('C:/gone')).toEqual({ error: 'Folder does not exist.' })
+  })
+
+  it('opened() resolves once the open in progress has finished', async () => {
+    let finish: (v: { key: string }) => void = () => {}
+    vi.mocked(pi.open).mockImplementationOnce(() => new Promise((r) => (finish = r)))
+    void st().openSession({ cwd: 'C:/w' })
+    let done = false
+    void st().opened().then(() => (done = true))
+    await Promise.resolve()
+    expect(done).toBe(false)
+    finish({ key: 'l9' })
+    await vi.waitFor(() => expect(done).toBe(true))
+    expect(st().sessions.l9).toBeDefined()
   })
 })

@@ -9,9 +9,11 @@ import { createTwoFilesPatch } from 'diff'
 
 const DELTA_MS = Number(process.env.FAKE_PI_DELTA_MS ?? 20)
 
+// FAKE_PI_LONG_MODEL=1: the default model has a long id and name, to test that the composer row still fits.
+const LONG = process.env.FAKE_PI_LONG_MODEL === '1'
 const MODEL = {
-  id: 'fake-model',
-  name: 'Fake Model',
+  id: LONG ? 'qwen3-coder-30b-a3b-instruct-q4_K_M-128k-long-context' : 'fake-model',
+  name: LONG ? 'Qwen3 Coder 30B A3B Instruct Q4_K_M 128K Long Context' : 'Fake Model',
   api: 'fake',
   provider: 'fake',
   baseUrl: 'http://localhost',

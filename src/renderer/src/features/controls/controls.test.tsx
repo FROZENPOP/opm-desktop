@@ -80,7 +80,7 @@ async function openIn(cwd: string): Promise<void> {
 
 beforeEach(() => {
   localStorage.clear()
-  usePiStore.setState({ sessions: {}, activeKey: undefined, error: undefined, opening: undefined })
+  usePiStore.setState({ sessions: {}, activeKey: undefined, error: undefined, opening: undefined, launched: false })
   setup()
 })
 afterEach(cleanup)
@@ -155,6 +155,38 @@ describe('new-session screen', () => {
     expect(topRows()).toEqual(['Qwen 3 32B']) // the current model, as most recently used
     expect(sent('prompt')).toHaveLength(0)
     expect(pi.open).toHaveBeenCalledTimes(1)
+  })
+
+  it('starts once per app run: closing the last session or remounting starts no other Pi', async () => {
+    localStorage.setItem('opm.recentFolders', JSON.stringify(['/a']))
+    const { unmount } = render(<Controls />)
+    await screen.findByRole('button', { name: 'Folder: a' })
+    await act(() => usePiStore.getState().closeSession(usePiStore.getState().activeKey ?? ''))
+    unmount()
+    render(<Controls />) // as when the active session changes: the composer, and Controls with it, remount
+    await act(async () => {})
+    expect(pi.open).toHaveBeenCalledTimes(1)
+    expect(screen.getByRole('button', { name: 'Choose folder' })).toBeInTheDocument()
+  })
+
+  it('a remembered folder that is gone leaves Recent folders: first-run state, with the error', async () => {
+    localStorage.setItem('opm.recentFolders', JSON.stringify(['/gone', '/b']))
+    pi.open.mockRejectedValueOnce(new Error("Error invoking remote method 'pi:open': Error: Folder does not exist."))
+    render(<Controls />)
+    await waitFor(() => expect(JSON.parse(localStorage.getItem('opm.recentFolders') ?? '[]')).toEqual(['/b']))
+    expect(usePiStore.getState().error).toBe('Folder does not exist.')
+    expect(screen.getByRole('button', { name: 'Choose folder' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: /^Model:/ })).toBeDisabled()
+    await userEvent.setup().click(screen.getByRole('button', { name: 'Recent folders' }))
+    expect(screen.getAllByRole('option').map((o) => o.textContent)).toEqual(['b/b', 'Choose another folder…'])
+  })
+
+  it('any other failed start keeps the folder', async () => {
+    localStorage.setItem('opm.recentFolders', JSON.stringify(['/a']))
+    pi.open.mockRejectedValueOnce(new Error('Pi did not answer within 30 s.'))
+    render(<Controls />)
+    await waitFor(() => expect(usePiStore.getState().error).toBe('Pi did not answer within 30 s.'))
+    expect(JSON.parse(localStorage.getItem('opm.recentFolders') ?? '[]')).toEqual(['/a'])
   })
 
   it('first run, no recent folder: no Pi, "Choose folder", and the model chip disabled', () => {

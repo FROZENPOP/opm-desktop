@@ -68,13 +68,15 @@ export function Sidebar(): React.JSX.Element {
     await refresh()
   }
 
-  // Read the store at click time: a double-click must not start a second Pi for the same file.
-  const open = (s: SessionSummary): void => {
+  // Read the store at click time: a double-click must not start a second Pi for the same file. A click while a Pi
+  // is starting (the launch auto-start, say) waits for it, then switches: it is never dropped.
+  const open = async (s: SessionSummary): Promise<void> => {
+    if (usePiStore.getState().opening) await usePiStore.getState().opened()
     const st = usePiStore.getState()
     const target = samePath(s.file)
     const live = Object.values(st.sessions).find((x) => x.sessionFile && samePath(x.sessionFile) === target)
     if (live && live.status !== 'exited') return st.setActive(live.key)
-    if (st.opening) return
+    if (st.opening) return // another open began meanwhile; its own click handles it
     // A dead Pi can't be switched back to life: drop it and resume its file in a fresh one.
     if (live) void st.closeSession(live.key)
     void st.openSession({ cwd: s.cwd, sessionFile: s.file })
@@ -121,7 +123,7 @@ export function Sidebar(): React.JSX.Element {
       const first = groups[0]?.sessions[0]
       if (!first) return
       e.preventDefault()
-      open(first)
+      void open(first)
     } else if (e.key === 'ArrowDown') {
       e.preventDefault()
       listRef.current?.querySelector<HTMLElement>('[data-row]')?.focus()
@@ -203,7 +205,7 @@ export function Sidebar(): React.JSX.Element {
                   session={s}
                   active={key !== undefined && key === activeKey}
                   running={status === 'running' || status === 'compacting' || status === 'retrying'}
-                  onOpen={() => open(s)}
+                  onOpen={() => void open(s)}
                   onRename={(name) => void rename(s, name)}
                   onDelete={() => void remove(s)}
                 />

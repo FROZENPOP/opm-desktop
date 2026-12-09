@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { AssistantMessage, PiApi } from '../../../../shared/ipc'
 import { emptySession, usePiStore, type SessionState, type UiMessage } from '../../store'
 import { Conversation } from '.'
+import { drafts } from './drafts'
 import { argSummary, clip, outputText } from './tool-info'
 
 // argSummary runs once per ToolRow render, so its calls count renders.
@@ -45,6 +46,7 @@ const setSession = (patch: Partial<SessionState>): void =>
 
 beforeEach(() => {
   Object.values(actions).forEach((f) => f.mockClear())
+  drafts.clear()
   usePiStore.setState({ ...actions, sessions: {}, activeKey: undefined, error: undefined })
   render(<Conversation controls={<span>controls</span>} />)
 })
@@ -288,6 +290,24 @@ describe('states', () => {
     const box = screen.getByRole('textbox', { name: 'Message' })
     expect(box).toBeDisabled()
     expect(heading.compareDocumentPosition(box) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+  })
+
+  it('unsent text is reported to the store and survives switching sessions and back', async () => {
+    const setDraft = vi.fn()
+    usePiStore.setState({ setDraft })
+    show()
+    const u = userEvent.setup()
+    await u.type(screen.getByRole('textbox', { name: 'Message' }), 'half a thought')
+    expect(setDraft).toHaveBeenLastCalledWith('k', true)
+    act(() =>
+      usePiStore.setState((st) => ({ sessions: { ...st.sessions, k2: emptySession('k2', 'C:\other') }, activeKey: 'k2' }))
+    )
+    expect(screen.getByRole('textbox', { name: 'Message' })).toHaveValue('')
+    act(() => usePiStore.setState({ activeKey: 'k' }))
+    const box = screen.getByRole('textbox', { name: 'Message' })
+    expect(box).toHaveValue('half a thought')
+    await u.clear(box)
+    expect(setDraft).toHaveBeenLastCalledWith('k', false)
   })
 
   it('a new or reused session puts focus in the composer', () => {

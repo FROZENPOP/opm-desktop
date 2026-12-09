@@ -38,6 +38,10 @@ export function rememberFolder(folder: string): void {
   write(RECENT, [folder, ...recentFolders().filter((f) => f !== folder)].slice(0, 5))
 }
 
+export function forgetFolder(folder: string): void {
+  write(RECENT, recentFolders().filter((f) => f !== folder))
+}
+
 export function lastModel(): RememberedModel | undefined {
   const v = read(MODEL)
   if (typeof v !== 'object' || v === null) return undefined

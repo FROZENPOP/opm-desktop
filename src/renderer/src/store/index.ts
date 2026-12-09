@@ -40,6 +40,8 @@ export interface PiStore {
   opening?: { cwd: string }
   /** Goes up whenever a new session opens or an empty one is reused, so the composer takes focus. */
   composerFocus: number
+  /** Set once the launch auto-start has been tried; it never runs twice in one app run. */
+  launched: boolean
 
   /**
    * At most one empty session (see isEmpty) exists: a new session in its folder reuses it; any other open closes
@@ -50,6 +52,15 @@ export interface PiStore {
   closeSession(key: SessionKey): Promise<void>
   /** Switching away from an empty session closes it. */
   setActive(key: SessionKey | undefined): void
+  /**
+   * Once per app run, and only while the store holds no session: open one in `cwd` (the last folder), so the model
+   * menu works before the first message. Resolves to the error when that open failed.
+   */
+  startAtLaunch(cwd: string): Promise<{ error: string } | undefined>
+  /** Resolves when the open in progress (if any) has finished, whether it worked or not. */
+  opened(): Promise<void>
+  /** The composer says whether a session has unsent text or attachments; such a session is never empty. */
+  setDraft(key: SessionKey, has: boolean): void
   /** Resolves false when Pi rejected the prompt (the error is in the session). */
   prompt(key: SessionKey, text: string, images?: ImageContent[]): Promise<boolean>
   /** Resolves false when Pi rejected it (the error is in the session). */
@@ -91,10 +102,15 @@ const earlyExits = new Map<SessionKey, ExitInfo>()
 
 // Sessions opened without a session file: only these can be empty (a resumed one is the user's history).
 const fresh = new Set<SessionKey>()
+// Sessions whose composer holds unsent text or attachments.
+const drafted = new Set<SessionKey>()
+// The open in progress; opened() waits on it.
+let pending: Promise<unknown> = Promise.resolve()
 
-/** Nothing worth keeping: a new session with no messages, no run going and nothing queued. */
+/** Nothing worth keeping: a new session with no messages, no draft, no run going and nothing queued. */
 export const isEmpty = (s: SessionState): boolean =>
   fresh.has(s.key) &&
+  !drafted.has(s.key) &&
   s.messages.length === 0 &&
   (s.status === 'idle' || s.status === 'exited') &&
   s.queue.steering.length === 0 &&
@@ -127,46 +143,72 @@ export const usePiStore = create<PiStore>()((set, get) => {
     return r
   }
 
+  // The open itself; openSession guards it and remembers it for opened().
+  const open = async (opts: OpenOptions): Promise<SessionKey | undefined> => {
+    const st = get()
+    const empty = Object.values(st.sessions).find(isEmpty)
+    if (empty && empty.status !== 'exited' && !opts.sessionFile && norm(empty.cwd) === norm(opts.cwd)) {
+      set({ activeKey: empty.key, composerFocus: st.composerFocus + 1 })
+      return empty.key
+    }
+    set({ opening: { cwd: opts.cwd } })
+    if (empty) await get().closeSession(empty.key)
+    try {
+      const { key } = await api().open(opts)
+      const early = earlyExits.get(key)
+      earlyExits.delete(key)
+      if (!opts.sessionFile) fresh.add(key)
+      const s = emptySession(key, opts.cwd, opts.sessionFile)
+      set((st) => ({
+        sessions: { ...st.sessions, [key]: early ? reduceExit(s, early, Date.now()) : s },
+        activeKey: key,
+        error: undefined,
+        opening: undefined,
+        composerFocus: st.composerFocus + 1
+      }))
+      if (!early) await get().refreshState(key, opts.sessionFile !== undefined)
+      return key
+    } catch (e) {
+      set({ error: errorMessage(e), opening: undefined })
+      return undefined
+    }
+  }
+
   return {
     sessions: {},
     diffRequest: 0,
     composerFocus: 0,
+    launched: false,
 
-    async openSession(opts) {
+    async startAtLaunch(cwd) {
       const st = get()
-      if (st.opening) return undefined // one Pi starting at a time
-      const empty = Object.values(st.sessions).find(isEmpty)
-      if (empty && empty.status !== 'exited' && !opts.sessionFile && norm(empty.cwd) === norm(opts.cwd)) {
-        set({ activeKey: empty.key, composerFocus: st.composerFocus + 1 })
-        return empty.key
-      }
-      set({ opening: { cwd: opts.cwd } })
-      if (empty) await get().closeSession(empty.key)
-      try {
-        const { key } = await api().open(opts)
-        const early = earlyExits.get(key)
-        earlyExits.delete(key)
-        if (!opts.sessionFile) fresh.add(key)
-        const s = emptySession(key, opts.cwd, opts.sessionFile)
-        set((st) => ({
-          sessions: { ...st.sessions, [key]: early ? reduceExit(s, early, Date.now()) : s },
-          activeKey: key,
-          error: undefined,
-          opening: undefined,
-          composerFocus: st.composerFocus + 1
-        }))
-        if (!early) await get().refreshState(key, opts.sessionFile !== undefined)
-        return key
-      } catch (e) {
-        set({ error: errorMessage(e), opening: undefined })
-        return undefined
-      }
+      if (st.launched) return undefined
+      set({ launched: true })
+      if (st.opening || Object.keys(st.sessions).length > 0) return undefined
+      const key = await get().openSession({ cwd })
+      return key === undefined ? { error: get().error ?? 'Pi did not start.' } : undefined
     },
 
+    async opened() {
+      await pending
+    },
+
+    setDraft(key, has) {
+      if (has) drafted.add(key)
+      else drafted.delete(key)
+    },
+
+    openSession(opts) {
+      if (get().opening) return Promise.resolve(undefined) // one Pi starting at a time
+      const p = open(opts)
+      pending = p
+      return p
+    },
     async closeSession(key) {
       const s = get().sessions[key]
       const leftover = s && isEmpty(s) ? s.sessionFile : undefined
       fresh.delete(key)
+      drafted.delete(key)
       set((st) => {
         const sessions = { ...st.sessions }
         delete sessions[key]
