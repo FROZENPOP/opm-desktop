@@ -1,9 +1,9 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { SquarePen } from 'lucide-react'
+import { Search, SquarePen, X } from 'lucide-react'
 import type { SessionKey, SessionSummary } from '../../../../shared/ipc'
 import { errorMessage, usePiStore } from '../../store'
 import { SessionRow } from './session-row'
-import { groupByFolder, samePath } from './sessions'
+import { groupByFolder, matchSessions, samePath } from './sessions'
 import styles from './sidebar.module.css'
 
 export function Sidebar(): React.JSX.Element {
@@ -13,6 +13,8 @@ export function Sidebar(): React.JSX.Element {
   const [unreadable, setUnreadable] = useState(0)
   const [error, setError] = useState<string>()
   const listRef = useRef<HTMLDivElement>(null)
+  const searchRef = useRef<HTMLInputElement>(null)
+  const [query, setQuery] = useState('')
 
   const refresh = useCallback(
     (): Promise<void> =>
@@ -105,7 +107,29 @@ export function Sidebar(): React.JSX.Element {
     rows[Math.min(rows.length - 1, Math.max(0, i + (e.key === 'ArrowDown' ? 1 : -1)))]?.focus()
   }
 
-  const groups = groupByFolder(list ?? [])
+  // An open session's name comes from its Pi: it may not have reached the file yet. Search sees the shown name.
+  const shown = (list ?? []).map((s) => {
+    const key = openByFile.get(samePath(s.file))
+    const name = key ? sessions[key]?.name : undefined
+    return name ? { ...s, name } : s
+  })
+  const groups = groupByFolder(matchSessions(shown, query))
+
+  const onSearchKey = (e: React.KeyboardEvent<HTMLInputElement>): void => {
+    if (e.key === 'Enter') {
+      const first = groups[0]?.sessions[0]
+      if (!first) return
+      e.preventDefault()
+      open(first)
+    } else if (e.key === 'ArrowDown') {
+      e.preventDefault()
+      listRef.current?.querySelector<HTMLElement>('[data-row]')?.focus()
+    } else if (e.key === 'Escape') {
+      e.preventDefault() // chat aborts the run on any un-prevented window Esc
+      if (query) setQuery('')
+      else e.currentTarget.blur()
+    }
+  }
 
   return (
     <div className={styles.sidebar}>
@@ -113,6 +137,37 @@ export function Sidebar(): React.JSX.Element {
         <SquarePen size={15} aria-hidden />
         New session
       </button>
+      <div className={styles.search}>
+        <Search size={14} aria-hidden className={styles.searchIcon} />
+        <input
+          ref={searchRef}
+          type="text"
+          role="searchbox"
+          aria-label="Search sessions"
+          placeholder="Search sessions"
+          title="Search sessions (Ctrl+K)"
+          className={styles.searchInput}
+          autoComplete="off"
+          spellCheck={false}
+          value={query}
+          onChange={(e) => setQuery(e.target.value)}
+          onKeyDown={onSearchKey}
+        />
+        {query && (
+          <button
+            type="button"
+            className={styles.clear}
+            aria-label="Clear search"
+            title="Clear search"
+            onClick={() => {
+              setQuery('')
+              searchRef.current?.focus()
+            }}
+          >
+            <X size={14} aria-hidden />
+          </button>
+        )}
+      </div>
       {error && (
         <p role="alert" className={styles.error}>
           {error}
@@ -127,6 +182,11 @@ export function Sidebar(): React.JSX.Element {
       )}
       <div ref={listRef} className={styles.list} onKeyDown={onListKey}>
         {list && list.length === 0 && <p className={styles.empty}>No sessions yet</p>}
+        {list && list.length > 0 && groups.length === 0 && (
+          <p role="status" className={styles.empty}>
+            No sessions match
+          </p>
+        )}
         {groups.map((g) => (
           <section key={g.cwd} aria-label={g.label} className={styles.group}>
             <h2 className={styles.groupLabel} title={g.cwd}>
@@ -139,8 +199,7 @@ export function Sidebar(): React.JSX.Element {
               return (
                 <SessionRow
                   key={s.file}
-                  // An open session's name comes from its Pi: it may not have reached the file yet.
-                  session={live?.name ? { ...s, name: live.name } : s}
+                  session={s}
                   active={key !== undefined && key === activeKey}
                   running={status === 'running' || status === 'compacting' || status === 'retrying'}
                   onOpen={() => open(s)}

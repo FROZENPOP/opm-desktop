@@ -11,7 +11,7 @@ import { handleShellKey } from './shortcuts'
 import { FeatureBoundary } from './feature-boundary'
 import { RightPane } from './right-pane'
 import { rememberedTab, rememberTab, type PaneTab } from './pane-tabs'
-import { becameNarrow, CROWDED_QUERY, initialSidebar, NARROW_QUERY, sidebarVisible, toggleSidebar } from './sidebar-layout'
+import { becameNarrow, CROWDED_QUERY, initialSidebar, NARROW_QUERY, openSidebar, sidebarVisible, toggleSidebar } from './sidebar-layout'
 import styles from './app.module.css'
 
 function useMedia(query: string): boolean {
@@ -138,17 +138,29 @@ export function App(): React.JSX.Element {
     wasOverlayOpen.current = overlayOpen
   }, [overlayOpen, compact])
 
+  // Ctrl+K: open the sidebar (or the overlay) if needed, then focus its search field. Declared after the overlay's
+  // focus effect so it wins when both run in the same commit.
+  const [searchRequest, setSearchRequest] = useState(0)
+  const focusSearch = useCallback((): void => {
+    setLayout((l) => openSidebar(l, compact))
+    setSearchRequest((n) => n + 1)
+  }, [compact])
+  useEffect(() => {
+    if (searchRequest) asideRef.current?.querySelector<HTMLElement>('[role="searchbox"]')?.focus()
+  }, [searchRequest])
+
   useEffect(() => {
     const onKey = (e: KeyboardEvent): void =>
       handleShellKey(
         e,
         () => setLayout((l) => toggleSidebar(l, compact)),
         togglePane,
-        openSettings
+        openSettings,
+        focusSearch
       )
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
-  }, [compact, togglePane, openSettings])
+  }, [compact, togglePane, openSettings, focusSearch])
 
   const paneToggle = (
     <button

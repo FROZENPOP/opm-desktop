@@ -17,6 +17,16 @@ export function groupByFolder(list: SessionSummary[]): Group[] {
   return [...groups.values()]
 }
 
+/** Sessions where every word of the query appears, case-insensitively, in the name, the first prompt or the folder. */
+export function matchSessions(list: SessionSummary[], query: string): SessionSummary[] {
+  const words = query.toLowerCase().split(/\s+/).filter(Boolean)
+  if (!words.length) return list
+  return list.filter((s) => {
+    const text = [s.name, s.firstPrompt, s.cwd].join('\n').toLowerCase()
+    return words.every((w) => text.includes(w))
+  })
+}
+
 /** Windows paths compare case-insensitively and with either slash. */
 export const samePath = (p: string): string => p.replace(/\//g, '\\').toLowerCase()
 
