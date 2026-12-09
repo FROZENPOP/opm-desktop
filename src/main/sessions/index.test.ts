@@ -137,6 +137,18 @@ describe('listSessions', () => {
     expect(performance.now() - t).toBeLessThan(2000)
   })
 
+  it('lists files directly in the root (PI_CODING_AGENT_SESSION_DIR layout) alongside per-cwd folders', async () => {
+    const flatOld = write('', '2026-12-09T04-02-32-337Z_old.jsonl', [header('flat-old', 'C:\\f')], 1000)
+    const nested = write('--C--p--', '1_n.jsonl', [header('nested', 'C:\\p')], 2000)
+    const flatNew = write('', '2026-12-09T05-00-00-000Z_new.jsonl', [header('flat-new', 'C:\\f'), msg('m', null, 'user', 'hi')], 3000)
+    write('', 'notes.txt', [header('t', 'C:\\t')], 4000)
+    write('', 'broken.jsonl', ['{not json'], 4000)
+    const { sessions, unreadable } = await scanSessions(root)
+    expect(sessions.map((s) => s.file)).toEqual([flatNew, nested, flatOld])
+    expect(sessions[0]).toMatchObject({ id: 'flat-new', cwd: 'C:\\f', firstPrompt: 'hi', updatedAt: 3000_000 })
+    expect(unreadable).toBe(0)
+  })
+
   it('honours PI_CODING_AGENT_SESSION_DIR', () => {
     expect(sessionsRoot({ PI_CODING_AGENT_SESSION_DIR: root })).toBe(root)
     expect(sessionsRoot({ PI_CODING_AGENT_DIR: root })).toBe(join(root, 'sessions'))
@@ -185,6 +197,34 @@ describe('path guard', () => {
       expect(readFileSync(out, 'utf8')).toBe(header('o', 'C:\\o') + '\n')
     } finally {
       rmSync(outside, { recursive: true, force: true })
+    }
+  })
+})
+
+describe('a session file directly in the root', () => {
+  it('can be renamed and deleted, including a name that starts with two dots', async () => {
+    for (const name of ['2026-12-09T04-02-32-337Z_x.jsonl', '..dots.jsonl']) {
+      const file = write('', name, [header('s', 'C:\\p')], 1)
+      await renameSession(file, 'Flat', root)
+      expect((await listSessions(root)).find((s) => s.file === file)?.name).toBe('Flat')
+      const trash = vi.fn(async () => undefined)
+      await deleteSession(file, root, trash)
+      expect(trash).toHaveBeenCalledWith(file)
+    }
+  })
+
+  it('still refuses a file beside the root rather than in it', async () => {
+    const sibling = root + '-sibling.jsonl' // in the root's parent, its name starting with the root's name
+    const text = header('o', 'C:\\o') + '\n'
+    writeFileSync(sibling, text)
+    try {
+      const trash = vi.fn(async () => undefined)
+      await expect(renameSession(sibling, 'n', root)).rejects.toThrow('Not a session file.')
+      await expect(deleteSession(sibling, root, trash)).rejects.toThrow('Not a session file.')
+      expect(trash).not.toHaveBeenCalled()
+      expect(readFileSync(sibling, 'utf8')).toBe(text)
+    } finally {
+      rmSync(sibling, { force: true })
     }
   })
 })

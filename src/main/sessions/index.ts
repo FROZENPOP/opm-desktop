@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto'
 import { createReadStream } from 'node:fs'
 import { appendFile, readdir, readFile, realpath, stat } from 'node:fs/promises'
 import { homedir } from 'node:os'
-import { isAbsolute, join, relative, resolve } from 'node:path'
+import { isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { shell } from 'electron'
 import type { SessionList, SessionSummary } from '../../shared/ipc'
 
@@ -96,13 +96,16 @@ async function pool<T, R>(items: T[], limit: number, fn: (item: T) => Promise<R>
 
 
 /**
- * Every session under `root` (one folder per cwd), newest first. A missing root is empty; a malformed or empty file
+ * Every session under `root` (one folder per cwd, or directly in the root), newest first. A missing root is empty; a malformed or empty file
  * is skipped quietly; a file or folder that can't be read is counted in `unreadable` and never cached.
  */
 export async function listSessions(root = sessionsRoot()): Promise<SessionList> {
   let dirs: string[]
+  let flat: string[] // PI_CODING_AGENT_SESSION_DIR: Pi writes the files straight into the root, no per-cwd folder
   try {
-    dirs = (await readdir(root, { withFileTypes: true })).filter((d) => d.isDirectory()).map((d) => join(root, d.name))
+    const entries = await readdir(root, { withFileTypes: true })
+    dirs = entries.filter((d) => d.isDirectory()).map((d) => join(root, d.name))
+    flat = entries.filter((f) => f.isFile() && f.name.endsWith('.jsonl')).map((f) => join(root, f.name))
   } catch (e) {
     if ((e as NodeJS.ErrnoException).code === 'ENOENT') return { sessions: [], unreadable: 0 }
     throw new Error(`Could not read the sessions folder ${root}: ${(e as Error).message}`, { cause: e })
@@ -120,6 +123,7 @@ export async function listSessions(root = sessionsRoot()): Promise<SessionList> 
       }
     })
   ).flat()
+  files.push(...flat)
 
   const seen = new Set(files)
   for (const k of cache.keys()) if (k.startsWith(root) && !seen.has(k)) cache.delete(k)
@@ -155,7 +159,7 @@ async function checked(file: string, root: string): Promise<string> {
   }
   const rel = relative(realRoot, real)
   if (!(await stat(real)).isFile()) throw new Error('Not a session file.')
-  if (!rel || rel.startsWith('..') || isAbsolute(rel) || !real.toLowerCase().endsWith('.jsonl')) {
+  if (!rel || rel === '..' || rel.startsWith('..' + sep) || isAbsolute(rel) || !real.toLowerCase().endsWith('.jsonl')) {
     throw new Error('Not a session file.')
   }
   return real
