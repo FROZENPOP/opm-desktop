@@ -178,6 +178,40 @@ describe('DiffPane', () => {
     expect(rowsOf('add')).toHaveLength(5000)
   }, 20_000)
 
+  it('mounts only the rows in view of a 5,000-line write, and follows the scroll', () => {
+    // jsdom has no layout: rows are 20 px tall, the panel shows 400 px and the table starts at its top.
+    const rect = (top: number, height: number): DOMRect => ({ top, height, bottom: top + height }) as DOMRect
+    const panel = (): HTMLElement => screen.getByRole('tabpanel')
+    vi.spyOn(HTMLElement.prototype, 'clientHeight', 'get').mockReturnValue(400)
+    vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+      if (this.tagName === 'TR') return rect(0, 20)
+      if (this.tagName === 'TABLE') return rect(-panel().scrollTop, 0)
+      return rect(0, 400)
+    })
+    try {
+      const big = Array.from({ length: 5000 }, (_, i) => `line ${i}`).join('\n')
+      setSession([{ ...writeRun, args: { path: 'big.txt', content: big } }], 'w1')
+      render(<DiffPane />)
+      const shown = (): string[] => rowsOf('add').map((r) => cells(r)[1])
+      expect(shown()).toHaveLength(20 + 40) // 20 in view, 40 overscan below
+      expect(shown()[0]).toBe('1')
+      const spacers = (): number[] =>
+        Array.from(document.querySelectorAll<HTMLElement>('tr[aria-hidden="true"] td')).map((td) => parseFloat(td.style.height))
+      expect(spacers()).toEqual([(2000 - 60) * 20]) // the 2,000-row cap keeps its full height
+      expect(screen.getByRole('table', { name: 'Diff' })).toHaveAttribute('aria-rowcount', '2000')
+
+      act(() => {
+        panel().scrollTop = 1000 * 20
+        fireEvent.scroll(panel())
+      })
+      expect(shown()[0]).toBe(String(1000 - 40 + 1))
+      expect(shown().at(-1)).toBe(String(1020 + 40))
+      expect(spacers()).toEqual([960 * 20, (2000 - 1060) * 20])
+    } finally {
+      vi.restoreAllMocks()
+    }
+  })
+
   it('a malformed patch never crashes: it falls back to the edit text, or shows an error', () => {
     const L = (...lines: string[]): string => lines.join(String.fromCharCode(10))
     const bad = [
