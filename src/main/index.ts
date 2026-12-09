@@ -2,13 +2,13 @@ import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { app, BrowserWindow, Menu, session, shell } from 'electron'
 import { closeAll, closeAllWhenRendererResets, openCount, registerIpc } from './ipc'
-import { setAppPath } from './pi/pi-process'
+import { extensionsDir, setExtensionsDir } from './pi/pi-process'
 import { allowPermission, isExternalUrl, isHeadless, windowOptions } from './web-preferences'
 
 let win: BrowserWindow | null = null
 
-// Without an app user model ID, Windows often drops notifications from an unpackaged Electron app.
-app.setAppUserModelId('OPM Desktop')
+// Windows shows a toast only when this matches the Start-menu shortcut's ID: electron-builder.yml's appId.
+app.setAppUserModelId('com.opm-desktop.app')
 
 const devUrl = !app.isPackaged ? process.env['ELECTRON_RENDERER_URL'] : undefined
 const indexFile = join(__dirname, '../renderer/index.html')
@@ -41,7 +41,7 @@ function createWindow(): void {
 let quitting = false
 
 app.whenReady().then(() => {
-  setAppPath(app.getAppPath())
+  setExtensionsDir(extensionsDir(app.isPackaged, process.resourcesPath, app.getAppPath()))
   // No default menu: its Reload (Ctrl+R) would drop the renderer's sessions while their Pis keep running.
   Menu.setApplicationMenu(null)
   session.defaultSession.setPermissionRequestHandler((_wc, permission, callback, details) => {

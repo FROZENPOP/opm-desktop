@@ -1,11 +1,11 @@
 import { spawn } from 'node:child_process'
 import { EventEmitter } from 'node:events'
 import { PassThrough } from 'node:stream'
-import { resolve } from 'node:path'
+import { join, resolve } from 'node:path'
 import { existsSync, mkdtempSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { createJsonlParser, MAX_LINE, piCommand, PiProcess, setAppPath, spawnPi, startPi, type PiChild } from './pi-process'
+import { createJsonlParser, MAX_LINE, extensionsDir, piCommand, PiProcess, setExtensionsDir, spawnPi, startPi, type PiChild } from './pi-process'
 
 interface FakeChild {
   child: PiChild
@@ -190,13 +190,20 @@ describe('correlation', () => {
 describe('command line', () => {
   afterEach(() => {
     vi.unstubAllEnvs()
-    setAppPath(process.cwd())
+    setExtensionsDir(resolve('resources/pi-extensions'))
+  })
+
+  it('takes the extensions from resources/pi-extensions beside a packaged app, else from the app folder', () => {
+    const res = resolve('Programs/OPM Desktop/resources')
+    const appPath = resolve(res, 'app.asar')
+    expect(extensionsDir(true, res, appPath)).toBe(join(res, 'pi-extensions'))
+    expect(extensionsDir(false, res, resolve('repo'))).toBe(join(resolve('repo'), 'resources', 'pi-extensions'))
   })
 
   it('is a constant: binary, --mode rpc and the six quoted bundled extensions, no caller input', () => {
     const app = resolve('Program Files/OPM & Co')
-    setAppPath(app)
-    const ext = (p: string): string => `--extension "${resolve(app, 'resources/pi-extensions', p)}"`
+    setExtensionsDir(extensionsDir(true, app, resolve(app, 'app.asar')))
+    const ext = (p: string): string => `--extension "${resolve(app, 'pi-extensions', p)}"`
     vi.stubEnv('OPM_PI_BIN', 'node fake.mjs')
     const names = ['opm-permissions.ts', 'opm-subagents/index.ts', 'opm-web.ts', 'opm-context.ts', 'opm-todo.ts', 'opm-undo.ts']
     expect(piCommand()).toBe(`node fake.mjs --mode rpc ${names.map(ext).join(' ')}`)
@@ -207,7 +214,7 @@ describe('command line', () => {
   })
 
   it.each([resolve('a"b'), resolve('100%/app')])('refuses to start from %s with a readable error', async (path) => {
-    setAppPath(path)
+    setExtensionsDir(extensionsDir(false, '', path))
     vi.stubEnv('OPM_PI_BIN', 'node fake.mjs')
     expect(() => piCommand()).toThrow(/contains " or %.*Move the app/)
     await expect(startPi(process.cwd())).rejects.toThrow(/contains " or %/)

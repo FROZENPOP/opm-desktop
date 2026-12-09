@@ -196,13 +196,21 @@ function findOnPath(name: string): string | undefined {
   return undefined
 }
 
-// The app's own folder (app.getAppPath()); main sets it once at startup. Tests run from the repo root.
-let appPath = process.cwd()
-export function setAppPath(path: string): void {
-  appPath = path
+/**
+ * Where the bundled Pi extensions live. Pi is a separate process and can't read inside app.asar, so a packaged app
+ * ships them as extraResources next to it; otherwise they sit in the app's own folder.
+ */
+export function extensionsDir(isPackaged: boolean, resourcesPath: string, appPath: string): string {
+  return isPackaged ? join(resourcesPath, 'pi-extensions') : join(appPath, 'resources', 'pi-extensions')
 }
 
-const EXTENSIONS = [
+// Main sets it once at startup. Tests run from the repo root.
+let extDir = extensionsDir(false, '', process.cwd())
+export function setExtensionsDir(dir: string): void {
+  extDir = dir
+}
+
+export const EXTENSIONS = [
   'opm-permissions.ts',
   join('opm-subagents', 'index.ts'),
   'opm-web.ts',
@@ -216,7 +224,7 @@ const EXTENSIONS = [
  * is ever on it; those go over stdin. OPM_PI_BIN is the owner's own setting, the extension paths are the app's.
  */
 export function piCommand(): string {
-  const exts = EXTENSIONS.map((e) => join(appPath, 'resources', 'pi-extensions', e))
+  const exts = EXTENSIONS.map((e) => join(extDir, e))
   const bad = exts.find((e) => /["%]/.test(e))
   if (bad) throw new Error(`Pi can't be started from a folder whose path contains " or %: ${bad}. Move the app to another folder.`)
   const args = `--mode rpc ${exts.map((e) => `--extension "${e}"`).join(' ')}`

@@ -1,0 +1,34 @@
+appId: com.opm-desktop.app
+productName: OPM Desktop
+publish: null
+# The installed Electron, so the build doesn't download one.
+electronDist: node_modules/electron/dist
+directories:
+  output: dist
+  buildResources: build
+files:
+  - out/**
+  - package.json
+  # vite bundles the runtime dependencies into out/, so the asar needs no node_modules.
+  - '!node_modules/**'
+extraResources:
+  - from: resources/pi-extensions
+    to: pi-extensions
+    filter:
+      - '**/*'
+      - '!**/*.test.ts'
+      - '!**/fake-child.mjs'
+win:
+  icon: build/icon.ico
+  target: nsis
+nsis:
+  oneClick: true
+  perMachine: false
+  createDesktopShortcut: true
+  createStartMenuShortcut: true
+  shortcutName: OPM Desktop
+  deleteAppDataOnUninstall: false
+  # Per-user never elevates; no blockmap, there is no auto-update.
+  packElevateHelper: false
+  differentialPackage: false
+  artifactName: OPM-Desktop-Setup-${version}.${ext}

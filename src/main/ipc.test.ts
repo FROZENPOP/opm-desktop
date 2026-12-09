@@ -1,5 +1,6 @@
 // The v2 IPC handlers in src/main/ipc.ts, with Electron, Pi, voice and env mocked.
 import { EventEmitter } from 'node:events'
+import { readFileSync } from 'node:fs'
 import { basename } from 'node:path'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import type { WebContents } from 'electron'
@@ -358,9 +359,10 @@ describe('done notifications', () => {
     expect(h.send).toHaveBeenCalledWith(Channels.focusSession, key)
   })
 
-  it("main sets the app user model ID Windows needs to show an unpackaged app's notifications", async () => {
+  it("main sets the app user model ID to electron-builder's appId, so the installed app's toasts show", async () => {
     await import('./index')
-    expect(h.setAppUserModelId).toHaveBeenCalledWith('OPM Desktop')
+    expect(h.setAppUserModelId).toHaveBeenCalledWith('com.opm-desktop.app')
+    expect(readFileSync('electron-builder.yml', 'utf8')).toMatch(/^appId: com\.opm-desktop\.app$/m)
   })
 
   it('a Pi that dies before answering the name lookup leaves no unhandled rejection', async () => {
