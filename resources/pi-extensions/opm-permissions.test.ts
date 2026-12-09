@@ -640,6 +640,22 @@ describe('tree scan', () => {
       const control = vendored('neg-parent-control', { 'src/.gitignore': 'vendor\n', 'src/vendor/lib/.git': unc })
       for (const tool of ['grep', 'find']) expect(await outcome('read-only', tool, { path: 'src', pattern: 'x' }, control)).toBe('run')
     })
+    // Only lines of plain-name characters prune: a brace set, an escape or a trailing space may match differently in
+    // rg and fd than the scan would read it, so a folder literally named like the line must still be walked.
+    for (const [label, line, folder] of [
+      ['a brace set', '{a,b}', '{a,b}'],
+      ['a backslash escape', String.raw`\#vendor`, '#vendor'],
+      ['a trailing space', 'vendor ', 'vendor']
+    ]) {
+      it(`a .gitignore line with ${label} doesn't prune: ${folder}/lib/.git to a share is found`, async () => {
+        const dir = vendored(`allow-${label.replaceAll(' ', '-')}`, { '.gitignore': `${line}\n`, [`${folder}/lib/.git`]: unc })
+        for (const tool of ['grep', 'find']) expect(await outcome('read-only', tool, { path: '.', pattern: 'x' }, dir)).toBe('ask')
+      })
+    }
+    it('control: a plain node_modules line still prunes', async () => {
+      const dir = vendored('allow-control', { '.gitignore': 'node_modules\n', 'node_modules/lib/.git': unc })
+      for (const tool of ['grep', 'find']) expect(await outcome('read-only', tool, { path: '.', pattern: 'x' }, dir)).toBe('run')
+    })
     it("grep with a glob prunes nothing (rg's --glob overrides ignore files); find and a glob-less grep still prune", async () => {
       const dir = vendored('glob', { '.gitignore': 'vendor\n', 'vendor/lib/.git': unc })
       expect(await outcome('read-only', 'grep', { path: '.', pattern: 'x', glob: '*' }, dir)).toBe('ask')

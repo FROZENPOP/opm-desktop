@@ -213,15 +213,16 @@ const PRUNE_FILES = ['.gitignore', '.ignore', '.rgignore', '.fdignore']
 
 /**
  * The folder names an ignore file's text plainly ignores: `name`, `name/` (any depth below the file's folder) and
- * `/name`, `/name/` (directly in it). Leading spaces are kept (git does), so ` foo` never prunes `foo`.
+ * `/name`, `/name/` (directly in it), where name is only letters, digits, `.`, `_` and `-`.
  */
 function plainIgnored(text: string): { here: string[]; below: string[] } {
   const found = { here: [] as string[], below: [] as string[] }
   for (const line of text.split('\n')) {
-    const l = line.replace(/[\r ]+$/, '')
-    if (l === '' || l.startsWith('#')) continue
+    // An allow-list, not a deny-list: rg and fd read braces, escapes and trailing spaces in their own ways.
+    const l = line.replace(/\r$/, '')
+    if (!/^\/?[A-Za-z0-9._-]+\/?$/.test(l)) continue
     const name = l.replace(/^\//, '').replace(/\/$/, '')
-    if (name === '' || name === '.' || name === '..' || /[*?[\]\\/]/.test(name)) continue
+    if (name === '.' || name === '..') continue
     ;(l.startsWith('/') ? found.here : found.below).push(name)
   }
   return found
