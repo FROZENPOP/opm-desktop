@@ -15,80 +15,133 @@
 }
 
 .pane[hidden],
-.panel[hidden] {
+.body[hidden] {
   display: none;
 }
 
-.strip {
+.top {
   flex: none;
   display: flex;
-  align-items: center;
-  border-bottom: 1px solid var(--border);
-  background: var(--bg-sidebar);
-}
-
-.tabs {
-  flex: 1 1 auto;
-  min-width: 0;
-  display: flex;
-  overflow-x: auto;
-}
-
-.tab {
-  flex: none;
-  border: 0;
-  border-radius: 0;
-  border-bottom: 2px solid transparent;
-  background: none;
-  color: var(--text-muted);
-  padding: var(--space-2) var(--space-3);
-}
-
-.tab[aria-selected='true'] {
-  color: var(--text);
-  border-bottom-color: var(--accent);
-}
-
-/* Inside the scrolling strip an outer ring would be clipped. */
-.tab:focus-visible,
-.close:focus-visible {
-  outline-offset: -2px;
+  justify-content: flex-end;
+  padding: var(--space-1) var(--space-1) 0;
 }
 
 .close {
-  flex: none;
   display: grid;
   place-items: center;
   width: 32px;
   height: 32px;
-  margin: 0 var(--space-1);
   padding: 0;
   border: 0;
   background: none;
   color: var(--text-muted);
 }
 
-.close:hover,
-.tab:hover {
+.close:hover {
   color: var(--text);
 }
 
-.panel {
+/* One scrolling column; positioned so a section's offsetTop is measured from it. */
+.column {
   flex: 1 1 auto;
   min-height: 0;
-  display: flex;
-  overflow: auto;
+  position: relative;
+  overflow-y: auto;
 }
 
-/* Features' roots (inside FeatureBoundary's display: contents div) fill the tab; :where keeps zero specificity so a
-   feature's own sizing wins. */
-.panel > :where(*),
-.panel > :where(*) > :where(*) {
+.section + .section {
+  border-top: 1px solid var(--border);
+}
+
+.heading {
+  margin: 0;
+  font: inherit;
+}
+
+.header {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-height: 40px;
+  padding: var(--space-2) var(--space-4);
+  border: 0;
+  border-radius: 0;
+  background: none;
+  color: var(--text);
+  text-align: left;
+}
+
+/* Full-width rows inside a scroller: an outer ring would be clipped. */
+.header:focus-visible,
+.close:focus-visible {
+  outline-offset: -2px;
+}
+
+.chevron {
+  flex: none;
+  color: var(--text-muted);
+}
+
+.header[aria-expanded='true'] .chevron {
+  transform: rotate(90deg);
+}
+
+.title {
+  flex: none;
+  font-weight: 600;
+}
+
+.summary {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-align: right;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text-muted);
+}
+
+.meter {
+  display: inline-block;
+  vertical-align: middle;
+  margin-right: var(--space-2);
+  width: 32px;
+  height: 4px;
+  border-radius: 2px;
+  background: var(--border);
+  overflow: hidden;
+}
+
+.meter > span {
+  display: block;
+  height: 100%;
+  background: var(--accent);
+}
+
+.body {
+  display: flex;
+}
+
+/* A long diff scrolls inside its section, so the sections below stay a short scroll away. */
+.section[data-section='changes'] .body {
+  max-height: 70vh;
+}
+
+/* Features' roots (inside FeatureBoundary's display: contents div) fill the width; :where keeps zero specificity so
+   a feature's own sizing wins. */
+.body > :where(*),
+.body > :where(*) > :where(*) {
   flex: 1 1 auto;
   min-width: 0;
 }
 
 .empty {
-  margin: var(--space-6) var(--space-4);
+  margin: 0 var(--space-4) var(--space-3);
   color: var(--text-muted);
+}
+
+/* The diff draws its own left edge for when it stood alone; inside a section the pane's edge is enough. */
+.section[data-section='changes'] .body aside {
+  border-left: 0;
 }
