@@ -105,7 +105,7 @@ test('a remembered folder: Pi starts at launch, the model menu works before any 
   await expect(win.getByRole('heading', { name: 'What should we work on?' })).toBeVisible()
   // Pi writes nothing before the first message, so the empty session has no sidebar entry.
   await expect(win.getByRole('complementary', { name: 'Sessions' })).toContainText('No sessions yet')
-  const model = win.getByRole('button', { name: 'Model: Fake Model · Medium' })
+  const model = win.getByRole('button', { name: 'Model: Fake Model', exact: true })
   await expect(model).toBeEnabled()
   await model.click()
   await win.getByRole('menuitem', { name: 'More models' }).click()

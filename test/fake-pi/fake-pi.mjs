@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -206,7 +206,6 @@ const CRASH_STDERR = 'fatal: the fake Pi ran out of memory'
 // ---- State
 const state = {
   model: MODEL,
-  thinkingLevel: 'medium',
   sessionName: undefined,
   sessionFile: undefined,
   messages: [],
@@ -487,7 +486,7 @@ const handlers = {
     }
     respond(cmd, {
       model: state.model,
-      thinkingLevel: state.thinkingLevel,
+      thinkingLevel: 'medium', // Pi reports one; the app ignores it
       isStreaming: state.running,
       isCompacting: state.compacting,
       steeringMode: 'one-at-a-time',
@@ -511,14 +510,6 @@ const handlers = {
     if (!model) return fail(cmd, `Model not found: ${cmd.provider}/${cmd.modelId}`)
     state.model = model
     respond(cmd, state.model)
-  },
-  set_thinking_level(cmd) {
-    state.thinkingLevel = String(cmd.level)
-    respond(cmd)
-    out({ type: 'thinking_level_changed', level: state.thinkingLevel })
-  },
-  get_available_thinking_levels(cmd) {
-    respond(cmd, { levels: ['off', 'minimal', 'low', 'medium', 'high'] })
   },
   set_session_name(cmd) {
     state.sessionName = String(cmd.name)
@@ -598,6 +589,8 @@ function handle(line) {
   } catch (e) {
     return out({ type: 'response', command: 'parse', success: false, error: `Failed to parse command: ${e.message}` })
   }
+  // FAKE_PI_COMMAND_LOG: append each command's type there, so tests can check what the app sent.
+  if (process.env.FAKE_PI_COMMAND_LOG) appendFileSync(process.env.FAKE_PI_COMMAND_LOG, `${cmd.type}\n`)
   const h = handlers[cmd.type]
   if (!h) return fail(cmd, `Unknown command: ${cmd.type}`)
   h(cmd)

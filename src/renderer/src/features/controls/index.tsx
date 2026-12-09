@@ -9,7 +9,7 @@ import styles from './controls.module.css'
 const GONE = 'Folder does not exist.'
 
 /**
- * The model and effort chip, a row item on the composer's right; on the new-session screen also the folder chip,
+ * The model chip, a row item on the composer's right; on the new-session screen also the folder chip,
  * placed just under the composer box. With no session, Pi starts in the most recent folder so the model menu works
  * before the first message.
  */

@@ -38,7 +38,6 @@ export interface SessionState {
   queue: { steering: string[]; followUp: string[] }
   /** `input` from Pi's model info; absent when Pi didn't say. */
   model?: { provider: string; id: string; input?: ModelInput[] }
-  thinkingLevel?: string
   usage?: { input: number; output: number; contextWindow?: number }
   tokensPerSecond?: number
   error?: string

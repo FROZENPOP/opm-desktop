@@ -136,8 +136,6 @@ export function reduce(state: SessionState, event: PiEvent, now: number): Sessio
       return { ...state, queue: { steering: [...e.steering], followUp: [...e.followUp] } }
     case 'session_info_changed':
       return { ...state, name: e.name }
-    case 'thinking_level_changed':
-      return { ...state, thinkingLevel: e.level }
 
     case 'compaction_start':
       return { ...state, status: live('compacting') }

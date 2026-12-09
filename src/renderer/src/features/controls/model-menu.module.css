@@ -99,11 +99,6 @@
   border-top: 1px solid var(--border);
 }
 
-.value {
-  margin-left: auto;
-  color: var(--text-muted);
-}
-
 .chevron {
   flex-shrink: 0;
   color: var(--text-muted);
@@ -111,10 +106,6 @@
 
 .sub .chevron {
   margin-left: auto;
-}
-
-.sub .value + .chevron {
-  margin-left: 0;
 }
 
 .flyout {
