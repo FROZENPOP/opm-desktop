@@ -4,7 +4,7 @@ import { ArrowUp, Paperclip, Square, X } from 'lucide-react'
 import { usePiStore, type SessionState } from '../../store'
 import { AttachmentChips } from './attachment-chips'
 import { CommandList } from './command-list'
-import { filterCommands, forgetCommands, loadCommands, optionId, permissionsArg, slashQuery, type PiCommand } from './commands'
+import { filterCommands, loadCommands, optionId, permissionsArg, slashQuery, type PiCommand } from './commands'
 import { inlineFiles, limitImages, readAttachments, toImages, type Attachment } from './attachments'
 import { drafts } from './drafts'
 import { Stats } from './stats'
@@ -31,8 +31,8 @@ export function Composer({
   session?: SessionState
   controls: ReactNode
   dialog?: ReactNode
-  /** Applies a valid level and returns true; false for anything else. */
-  setPermissionLevel?: (level: string) => boolean
+  /** False for an invalid level; otherwise applies it and resolves to the error, if a session refused it. */
+  setPermissionLevel?: (level: string) => false | Promise<string | undefined>
   voice?: (insert: (text: string) => void) => ReactNode
 }): React.JSX.Element {
   const { prompt, steer, followUp, abort, removeQueued } = usePiStore.getState()
@@ -123,10 +123,6 @@ export function Composer({
       live = false
     }
   }, [wanted, key])
-  const exited = session?.status === 'exited'
-  useEffect(() => {
-    if (key && exited) forgetCommands(key)
-  }, [key, exited])
 
   const pick = (c: PiCommand): void => {
     const text = `/${c.name} `
@@ -161,21 +157,31 @@ export function Composer({
     return () => window.removeEventListener('keydown', onKey)
   }, [busy, key, abort])
 
-  const submit = (asFollowUp: boolean): void => {
+  const submit = async (asFollowUp: boolean): Promise<void> => {
     const text = draft.trim()
     if (!key || disabled || sending || blocked || (!text && !attachments.length)) return
     // Through the chip's setter, so the chip and Pi never disagree; an invalid level goes to Pi, which answers it.
-    const level = permissionsArg(text)
-    if (level && setPermissionLevel?.(level)) {
+    const arg = permissionsArg(text)
+    const applied = arg !== undefined && setPermissionLevel?.(arg)
+    if (applied) {
       setDraft('')
+      const error = await applied
+      if (error) setNote(error)
       return
     }
-    // Pi refuses extension commands as steer or follow-up; prompt templates and skills steer as usual.
+    // Pi refuses extension commands as steer or follow-up; prompt templates and skills steer as usual. Ask Pi's
+    // (cached) list whether or not the slash list ever opened: a pasted or restored `/undo ` never opens it.
     const name = busy ? /^\/(\S+)/.exec(text)?.[1] : undefined
-    if (name && mine?.list?.some((c) => c.name === name && c.source === 'extension')) {
-      setNote(`Wait for the run to finish to run /${name}`)
-      return
+    if (name) {
+      setSending(true)
+      const list = await loadCommands(key).catch(() => undefined) // unknown: send it, Pi answers
+      setSending(false)
+      if (list?.some((c) => c.name === name && c.source === 'extension')) {
+        setNote(`Wait for the run to finish to run /${name}`)
+        return
+      }
     }
+    const running = isBusy(usePiStore.getState().sessions[key]) // the run may have ended while Pi's list came
     const sent = attachments
     const message = inlineFiles(
       text,
@@ -183,7 +189,7 @@ export function Composer({
     )
     setDraft('')
     setSending(true)
-    const send = !busy ? prompt : asFollowUp ? followUp : steer
+    const send = !running ? prompt : asFollowUp ? followUp : steer
     void send(key, message, toImages(sent)).then((ok) => {
       setSending(false)
       if (!ok) return restore([text])
@@ -308,7 +314,8 @@ export function Composer({
                   setHighlight({ query: query ?? '', index: (active + step + items.length) % items.length })
                   return
                 }
-                if (e.key === 'Tab' || (e.key === 'Enter' && !e.shiftKey)) {
+                // Alt+Enter keeps its meaning (queue a follow-up); it falls through to submit below.
+                if (e.key === 'Tab' || (e.key === 'Enter' && !e.shiftKey && !e.altKey)) {
                   e.preventDefault()
                   pick(items[active])
                   return
@@ -316,7 +323,8 @@ export function Composer({
               }
               if (e.key === 'Enter' && !e.shiftKey) {
                 e.preventDefault()
-                submit(e.altKey)
+                setDismissed(draft) // the list closes either way
+                void submit(e.altKey)
               }
             }}
           />
@@ -360,7 +368,7 @@ export function Composer({
                 className={styles.send}
                 aria-label="Send"
                 disabled={disabled || sending || blocked || (!draft.trim() && !attachments.length)}
-                onClick={() => submit(false)}
+                onClick={() => void submit(false)}
               >
                 <ArrowUp size={16} aria-hidden />
               </button>

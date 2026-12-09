@@ -141,9 +141,9 @@ test('during a run an extension command shows a note and is not sent; a prompt t
   await box.press('Enter')
   await expect(win.getByRole('button', { name: 'Stop' })).toBeVisible()
 
-  await box.fill('/undo')
-  await box.press('Escape') // closes the list (the run keeps going)
-  await expect(win.getByRole('button', { name: 'Stop' })).toBeVisible()
+  // Pasted with a trailing space: the slash list never opens, so this composer never loaded Pi's commands.
+  await box.fill('/undo ')
+  await expect(win.getByRole('listbox', { name: 'Commands' })).toHaveCount(0)
   await box.press('Enter')
   await expect(win.getByRole('status').filter({ hasText: 'Wait for the run to finish to run /undo' })).toBeVisible()
   expect(sent().map((s) => s.message)).not.toContain('/undo')
@@ -152,5 +152,11 @@ test('during a run an extension command shows a note and is not sent; a prompt t
   await box.press('Escape')
   await box.press('Enter')
   await expect.poll(() => sent()).toContainEqual({ type: 'steer', message: '/fix-tests' })
+
+  // Alt+Enter with the list open queues a follow-up instead of inserting the name.
+  await box.fill('/fix-tests')
+  await expect(win.getByRole('listbox', { name: 'Commands' })).toBeVisible()
+  await box.press('Alt+Enter')
+  await expect.poll(() => sent()).toContainEqual({ type: 'follow_up', message: '/fix-tests' })
   expect(errors).toEqual([])
 })

@@ -16,7 +16,7 @@ export function Conversation({
   /** Rendered in the composer's tool row; `insert` puts text at the caret (with a space if needed) and focuses the box. */
   voice?: (insert: (text: string) => void) => ReactNode
   /** The permission chip's setter; `/permissions <level>` typed in the composer goes through it. */
-  setPermissionLevel?: (level: string) => boolean
+  setPermissionLevel?: (level: string) => false | Promise<string | undefined>
 }): React.JSX.Element {
   const session = usePiStore((s) => (s.activeKey ? s.sessions[s.activeKey] : undefined))
   const globalError = usePiStore((s) => s.error)

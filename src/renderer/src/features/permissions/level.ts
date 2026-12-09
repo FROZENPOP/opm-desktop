@@ -44,7 +44,8 @@ export function onLevel(listener: Listener): () => void {
  * The app's level setter (the chip, and `/permissions <level>` typed in the composer): remember it and send
  * `/opm-permissions <level>` to every open session, since the level is app-wide.
  */
-export async function applyLevel(level: Level): Promise<void> {
+/** Resolves to the error when a session refused the level. */
+export async function applyLevel(level: Level): Promise<string | undefined> {
   saveLevel(level)
   listeners.forEach((l) => l(level))
   const keys = Object.values(usePiStore.getState().sessions)
@@ -65,8 +66,13 @@ export async function applyLevel(level: Level): Promise<void> {
     const where = keys.length > 1 ? ` in ${failed.length} of ${keys.length} sessions` : ''
     const error = `Couldn't set permissions to ${level}${where}: ${failed[0]}`
     listeners.forEach((l) => l(level, error))
+    return error
   }
+  return undefined
 }
 
-/** For callers outside this feature that hold a typed string: applies it when it is a level, else says no. */
-export const applyLevelText = (text: string): boolean => (isLevel(text) ? (void applyLevel(text), true) : false)
+/**
+ * For callers outside this feature that hold a typed string: false when it is not a level, else applies it and
+ * resolves to the error, if any (the caller shows it too: the chip may not be on screen).
+ */
+export const applyLevelText = (text: string): false | Promise<string | undefined> => isLevel(text) && applyLevel(text)

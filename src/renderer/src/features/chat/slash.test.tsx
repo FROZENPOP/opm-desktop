@@ -7,7 +7,7 @@ import type { PiApi } from '../../../../shared/ipc'
 import { emptySession, usePiStore, type SessionState } from '../../store'
 import { Conversation } from '.'
 import { drafts } from './drafts'
-import { filterCommands, forgetCommands, type PiCommand } from './commands'
+import { filterCommands, type PiCommand } from './commands'
 
 const COMMANDS: PiCommand[] = [
   { name: 'permissions', description: 'Set the permission level', source: 'extension' },
@@ -25,7 +25,10 @@ const actions = {
   abort: vi.fn(async (..._a: unknown[]): Promise<string[]> => [])
 }
 const send = vi.fn(async (..._a: unknown[]): Promise<unknown> => ({ ok: true, data: { commands: COMMANDS } }))
-const setPermissionLevel = vi.fn((level: string) => ['read-only', 'ask', 'auto-edit', 'full'].includes(level))
+const setPermissionLevel = vi.fn(
+  (level: string): false | Promise<string | undefined> =>
+    ['read-only', 'ask', 'auto-edit', 'full'].includes(level) && Promise.resolve(undefined)
+)
 
 function show(patch: Partial<SessionState> = {}): void {
   act(() => usePiStore.setState({ sessions: { k: { ...emptySession('k', 'C:\\work'), ...patch } }, activeKey: 'k', error: undefined }))
@@ -43,7 +46,6 @@ beforeEach(() => {
   Object.values(actions).forEach((f) => f.mockClear())
   send.mockClear()
   setPermissionLevel.mockClear()
-  forgetCommands('k')
   drafts.clear()
   vi.stubGlobal('window', Object.assign(window, { pi: { send } as unknown as PiApi }))
   Element.prototype.scrollIntoView = (): void => {}
@@ -203,5 +205,71 @@ describe('sending', () => {
     expect(screen.queryByRole('status')).toBeNull()
     await userEvent.type(box(), '/fix-tests {Enter}')
     expect(actions.steer).toHaveBeenCalledWith('k', '/fix-tests', [])
+  })
+
+  it('a refused /permissions level shows the error under the box (the chip may not be on screen)', async () => {
+    setPermissionLevel.mockReturnValueOnce(Promise.resolve("Couldn't set permissions to full: Pi has exited"))
+    await userEvent.type(box(), '/permissions full{Enter}')
+    expect(await screen.findByRole('status')).toHaveTextContent("Couldn't set permissions to full: Pi has exited")
+    expect(actions.prompt).not.toHaveBeenCalled()
+  })
+
+  it("during a run, a pasted or restored extension command is checked against Pi's list though the list never opened", async () => {
+    show({ status: 'running' })
+    await userEvent.click(box())
+    await userEvent.paste('/undo ') // the trailing space: the slash list never opens
+    expect(screen.queryByRole('listbox')).toBeNull()
+    await userEvent.keyboard('{Enter}')
+    expect(await screen.findByRole('status')).toHaveTextContent('Wait for the run to finish to run /undo')
+    expect(actions.steer).not.toHaveBeenCalled()
+
+    // A draft restored when the composer mounts for the session again.
+    cleanup()
+    drafts.set('k', { text: '/undo ', attachments: [] })
+    render(<Conversation controls={null} setPermissionLevel={setPermissionLevel} />)
+    await userEvent.click(box())
+    await userEvent.keyboard('{Enter}')
+    expect(await screen.findByRole('status')).toHaveTextContent('Wait for the run to finish to run /undo')
+    expect(actions.steer).not.toHaveBeenCalled()
+  })
+
+  it('Escape before Pi lists its commands still gets the note', async () => {
+    let answer: (v: unknown) => void = () => {}
+    send.mockImplementationOnce(() => new Promise((r) => (answer = r)))
+    show({ status: 'running' })
+    await userEvent.type(box(), '/undo')
+    await userEvent.keyboard('{Escape}')
+    await userEvent.keyboard('{Enter}')
+    await act(async () => answer({ ok: true, data: { commands: COMMANDS } }))
+    expect(await screen.findByRole('status')).toHaveTextContent('Wait for the run to finish to run /undo')
+    expect(actions.steer).not.toHaveBeenCalled()
+  })
+
+  it('Alt+Enter with the list open queues a follow-up (same run rule), not an insert', async () => {
+    show({ status: 'running' })
+    await userEvent.type(box(), '/fix-tests')
+    await screen.findByRole('option', { name: /\/fix-tests/ })
+    await userEvent.keyboard('{Alt>}{Enter}{/Alt}')
+    expect(actions.followUp).toHaveBeenCalledWith('k', '/fix-tests', [])
+    expect(screen.queryByRole('listbox')).toBeNull()
+
+    await userEvent.type(box(), '/undo')
+    await screen.findByRole('option', { name: /\/undo/ })
+    await userEvent.keyboard('{Alt>}{Enter}{/Alt}')
+    expect(await screen.findByRole('status')).toHaveTextContent('Wait for the run to finish to run /undo')
+    expect(screen.queryByRole('listbox')).toBeNull()
+    expect(actions.followUp).toHaveBeenCalledTimes(1)
+  })
+})
+
+describe('the cache', () => {
+  it("a closed session's list is dropped, so the same key is asked again", async () => {
+    await userEvent.type(box(), '/')
+    await screen.findByRole('option', { name: /\/undo/ })
+    act(() => usePiStore.setState({ sessions: {}, activeKey: undefined }))
+    show()
+    await userEvent.type(box(), '/')
+    await screen.findByRole('option', { name: /\/undo/ })
+    expect(send).toHaveBeenCalledTimes(2)
   })
 })

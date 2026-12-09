@@ -1,5 +1,7 @@
-// Pi's commands for the composer's slash list: get_commands once per session, cached until its Pi exits.
+// Pi's commands for the composer's slash list: get_commands once per session, cached until its Pi exits or the
+// session closes.
 import type { SessionKey } from '../../../../shared/ipc'
+import { usePiStore } from '../../store'
 
 export interface PiCommand {
   name: string
@@ -26,8 +28,13 @@ export function loadCommands(key: SessionKey): Promise<PiCommand[]> {
   return p
 }
 
-/** Its Pi is gone: a restarted Pi may load other extensions, prompts and skills. */
-export const forgetCommands = (key: SessionKey): boolean => cache.delete(key)
+// A closed session's list goes, and so does an exited one's: a restarted Pi may load other extensions and skills.
+usePiStore.subscribe((s) => {
+  for (const key of cache.keys()) {
+    const status = s.sessions[key]?.status
+    if (status === undefined || status === 'exited') cache.delete(key)
+  }
+})
 
 export const optionId = (listId: string, i: number): string => `${listId}-o${i}`
 

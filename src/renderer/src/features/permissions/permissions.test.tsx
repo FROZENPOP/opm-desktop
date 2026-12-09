@@ -115,7 +115,7 @@ describe('PermissionPicker', () => {
   it('applyLevelText (a typed /permissions <level>) moves the chip and sends to every session; junk is refused', async () => {
     openSessions('a', 'a', 'b')
     render(<PermissionPicker />)
-    await act(async () => void expect(applyLevelText('full')).toBe(true))
+    await act(async () => void expect(await applyLevelText('full')).toBeUndefined())
     expect(screen.getByRole('button', { name: 'Permissions: Full access' })).toBeInTheDocument()
     expect(localStorage.getItem('opm.permissionLevel')).toBe('full')
     expect(levelPrompts()).toEqual([
@@ -125,6 +125,12 @@ describe('PermissionPicker', () => {
     expect(applyLevelText('yolo')).toBe(false)
     expect(screen.getByRole('button', { name: 'Permissions: Full access' })).toBeInTheDocument()
     expect(levelPrompts()).toHaveLength(2)
+  })
+
+  it('applyLevelText resolves to the error when a session refuses, so a caller without the chip can show it', async () => {
+    pi.send.mockResolvedValueOnce({ ok: false, error: 'Pi has exited' })
+    openSessions('a', 'a')
+    expect(await applyLevelText('read-only')).toBe("Couldn't set permissions to read-only: Pi has exited")
   })
 
   it('a newly opened session receives the saved level', async () => {
