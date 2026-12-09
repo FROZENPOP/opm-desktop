@@ -60,15 +60,21 @@ async function shoot(app: ElectronApplication, win: Page, name: string): Promise
   const shots = process.env.SHOTS
   if (!shots) return
   mkdirSync(shots, { recursive: true })
+  await win.emulateMedia({ colorScheme: null }) // follow nativeTheme, not Playwright's default light
   for (const scheme of ['dark', 'light'] as const) {
-    await win.emulateMedia({ colorScheme: scheme })
-    await win.waitForTimeout(100)
-    const png = await app.evaluate(async ({ BrowserWindow }) =>
-      (await BrowserWindow.getAllWindows()[0].webContents.capturePage()).toPNG().toString('base64')
-    )
+    await app.evaluate(({ nativeTheme }, t) => void (nativeTheme.themeSource = t), scheme)
+    await win.waitForFunction((dark) => matchMedia('(prefers-color-scheme: dark)').matches === dark, scheme === 'dark')
+    const png = await app.evaluate(async ({ BrowserWindow }) => {
+      const wc = BrowserWindow.getAllWindows()[0].webContents
+      // A hidden window paints only when asked: the first capture can still hold an old frame.
+      wc.invalidate()
+      await wc.capturePage()
+      await new Promise((r) => setTimeout(r, 300))
+      return (await wc.capturePage()).toPNG().toString('base64')
+    })
     writeFileSync(join(shots, `${name}-${scheme}.png`), Buffer.from(png, 'base64'))
   }
-  await win.emulateMedia({ colorScheme: null })
+  await app.evaluate(({ nativeTheme }) => void (nativeTheme.themeSource = 'system'))
 }
 
 test('first run: no wordmark, "Choose folder", and the model chip waits for a folder', async () => {
@@ -225,6 +231,8 @@ test('layout: heading, box, folder chip under it; one toolbar row at 1400 and 39
   await oneRow()
   // Below 480 px the permission chip is its icon; its name stays in aria-label.
   await expect(perm).toHaveAttribute('aria-label', /^Permissions: \S/)
+  await expect(perm).toHaveAttribute('title', /^Permissions: \S/)
+  await expect(perm.getByText(/./)).toBeHidden()
   expect(await perm.evaluate((el) => el.getBoundingClientRect().width)).toBeLessThanOrEqual(48)
   await shoot(app, win, 'new-session-phone')
   await resize(1400, 900)

@@ -81,7 +81,7 @@ export function PermissionPicker(): React.JSX.Element {
         type="button"
         className={styles.button}
         aria-label={`Permissions: ${current.label}`}
-        title="Permission level"
+        title={`Permissions: ${current.label}`}
         aria-haspopup="listbox"
         aria-expanded={open}
         aria-controls={open ? `${id}-list` : undefined}
