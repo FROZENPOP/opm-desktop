@@ -1,20 +1,37 @@
-// Writes build/icon.ico: the app's own mark (a white ring on a rounded #2f6fad square), PNG frames 16 to 256 px.
-// Plain Node only: shapes are sampled per pixel, PNGs are deflated with zlib. Run: node build/make-icon.mjs
+// Writes build/icon.ico: the app's own mark, a prompt (blue > and a cream cursor) on a rounded dark square,
+// PNG frames 16 to 256 px. Plain Node only: shapes are sampled per pixel, PNGs are deflated with zlib.
+// Run: node build/make-icon.mjs
 import { writeFileSync } from 'node:fs'
 import { deflateSync, crc32 } from 'node:zlib'
 
 const SIZES = [16, 24, 32, 48, 64, 128, 256]
-const ACCENT = [0x2f, 0x6f, 0xad]
 const SS = 4 // samples per axis for anti-aliasing
+const BORDER = [0x3a, 0x38, 0x35]
+const BG = [0x1f, 0x1e, 0x1d]
+const ACCENT = [0x5b, 0x9b, 0xd5]
+const CREAM = [0xfa, 0xf9, 0xf5]
 
-// Coverage of the mark at (x, y) in a unit square: 0 none, 1 accent, 2 white.
+// Inside a rounded rectangle (x0, y0)-(x1, y1) with corner radius r?
+function inRound(x, y, x0, y0, x1, y1, r) {
+  const cx = Math.min(Math.max(x, x0 + r), x1 - r)
+  const cy = Math.min(Math.max(y, y0 + r), y1 - r)
+  return x >= x0 && x <= x1 && y >= y0 && y <= y1 && Math.hypot(x - cx, y - cy) <= r
+}
+
+// Distance from (x, y) to the segment (ax, ay)-(bx, by).
+function toSegment(x, y, ax, ay, bx, by) {
+  const dx = bx - ax, dy = by - ay
+  const t = Math.min(Math.max(((x - ax) * dx + (y - ay) * dy) / (dx * dx + dy * dy), 0), 1)
+  return Math.hypot(x - ax - t * dx, y - ay - t * dy)
+}
+
+// Colour of the mark at (x, y), in a 512-unit square; null outside it.
 function shade(x, y) {
-  const r = 0.2 // corner radius
-  const cx = Math.min(Math.max(x, r), 1 - r)
-  const cy = Math.min(Math.max(y, r), 1 - r)
-  if (Math.hypot(x - cx, y - cy) > r) return 0
-  const d = Math.hypot(x - 0.5, y - 0.5)
-  return d > 0.2 && d < 0.32 ? 2 : 1
+  if (!inRound(x, y, 24, 24, 488, 488, 108)) return null
+  if (!inRound(x, y, 32, 32, 480, 480, 100)) return BORDER
+  if (Math.min(toSegment(x, y, 140, 168, 246, 256), toSegment(x, y, 246, 256, 140, 344)) <= 28) return ACCENT
+  if (inRound(x, y, 276, 312, 394, 362, 14)) return CREAM
+  return BG
 }
 
 function png(size) {
@@ -22,16 +39,17 @@ function png(size) {
   for (let py = 0; py < size; py++) {
     const row = Buffer.alloc(1 + size * 4) // filter byte 0, then RGBA
     for (let px = 0; px < size; px++) {
-      let a = 0, w = 0
+      let a = 0
+      const sum = [0, 0, 0]
       for (let sy = 0; sy < SS; sy++)
         for (let sx = 0; sx < SS; sx++) {
-          const s = shade((px + (sx + 0.5) / SS) / size, (py + (sy + 0.5) / SS) / size)
-          if (s) a++
-          if (s === 2) w++
+          const s = shade((512 * (px + (sx + 0.5) / SS)) / size, (512 * (py + (sy + 0.5) / SS)) / size)
+          if (!s) continue
+          a++
+          for (let c = 0; c < 3; c++) sum[c] += s[c]
         }
-      const t = a ? w / a : 0
       const o = 1 + px * 4
-      for (let c = 0; c < 3; c++) row[o + c] = Math.round(ACCENT[c] + (255 - ACCENT[c]) * t)
+      for (let c = 0; c < 3; c++) row[o + c] = a ? Math.round(sum[c] / a) : 0
       row[o + 3] = Math.round((255 * a) / (SS * SS))
     }
     rows.push(row)
