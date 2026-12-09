@@ -67,11 +67,12 @@ export function Composer({
   const draftKey = session?.key
   useEffect(() => {
     if (!draftKey) return
-    const has = draft !== '' || attachments.length > 0
-    if (has) drafts.set(draftKey, { text: draft, attachments })
+    const kept = draft !== '' || attachments.length > 0
+    if (kept) drafts.set(draftKey, { text: draft, attachments })
     else drafts.delete(draftKey)
-    usePiStore.getState().setDraft(draftKey, has)
-  }, [draftKey, draft, attachments])
+    // While a send is on its way the box is already empty, but the session isn't: its first message is in flight.
+    usePiStore.getState().setDraft(draftKey, kept || sending)
+  }, [draftKey, draft, attachments, sending])
   // A closed session's draft goes with it.
   useEffect(
     () => () => {

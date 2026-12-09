@@ -295,3 +295,17 @@ describe('sent messages with attachments', () => {
     expect(screen.getByText('const a = 1')).toBeInTheDocument()
   })
 })
+
+describe('a send in flight keeps its session', () => {
+  it('reports a draft until the send settles, though the box is already empty', async () => {
+    const setDraft = vi.fn()
+    let finish: (ok: boolean) => void = () => {}
+    actions.prompt.mockImplementationOnce(() => new Promise<boolean>((r) => (finish = r)))
+    act(() => usePiStore.setState({ setDraft }))
+    await userEvent.type(box(), 'hello{Enter}')
+    expect(box()).toHaveValue('')
+    expect(setDraft).toHaveBeenLastCalledWith('k', true)
+    await act(async () => finish(true))
+    expect(setDraft).toHaveBeenLastCalledWith('k', false)
+  })
+})
