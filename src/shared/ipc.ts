@@ -58,6 +58,9 @@ export interface EnvironmentInfo {
   providers: { name: string; baseUrl?: string; api?: string; models: string[] }[]
 }
 
+/** Electron's nativeTheme.themeSource. */
+export type ThemeMode = 'system' | 'light' | 'dark'
+
 export interface PiApi {
   open(opts: OpenOptions): Promise<{ key: SessionKey }>
   close(key: SessionKey): Promise<void>
@@ -78,6 +81,11 @@ export interface PiApi {
   /** A done notification was clicked: the shell makes that session active. Preload always provides it; optional so
    * test mocks of PiApi needn't. */
   onFocusSession?(cb: (key: SessionKey) => void): () => void
+  /** The theme in effect (stored in <userData>/opm-settings.json). Preload always provides getTheme and setTheme;
+   * optional so test mocks of PiApi needn't. */
+  getTheme?(): Promise<ThemeMode>
+  /** Applies at once and persists; rejects anything else, or a failed write (the theme still changes). */
+  setTheme?(mode: ThemeMode): Promise<void>
 }
 
 export const Channels = {
@@ -95,7 +103,9 @@ export const Channels = {
   voiceStatus: 'voice:status',
   transcribe: 'voice:transcribe',
   getEnvironment: 'host:environment',
-  focusSession: 'host:focus-session'
+  focusSession: 'host:focus-session',
+  getTheme: 'settings:get-theme',
+  setTheme: 'settings:set-theme'
 } as const
 
 export const MAX_WAV_BYTES = 10 * 1024 * 1024

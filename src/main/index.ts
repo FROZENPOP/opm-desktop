@@ -1,8 +1,10 @@
+import { readFile, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
-import { app, BrowserWindow, Menu, session, shell } from 'electron'
+import { app, BrowserWindow, Menu, nativeTheme, session, shell } from 'electron'
 import { closeAll, closeAllWhenRendererResets, openCount, registerIpc } from './ipc'
 import { extensionsDir, setExtensionsDir } from './pi/pi-process'
+import { createTheme, type Theme } from './theme/theme'
 import { allowPermission, isExternalUrl, isHeadless, windowOptions } from './web-preferences'
 
 let win: BrowserWindow | null = null
@@ -15,8 +17,8 @@ const indexFile = join(__dirname, '../renderer/index.html')
 /** The page the window loads; the only page that may use the microphone. */
 const appPage = devUrl ?? pathToFileURL(indexFile).href
 
-function createWindow(): void {
-  win = new BrowserWindow(windowOptions())
+function createWindow(theme: Theme): void {
+  win = new BrowserWindow(windowOptions(process.env, theme.background()))
   if (!isHeadless()) win.on('ready-to-show', () => win?.show())
   win.on('closed', () => {
     win = null
@@ -40,7 +42,16 @@ function createWindow(): void {
 
 let quitting = false
 
-app.whenReady().then(() => {
+app.whenReady().then(async () => {
+  // The stored theme applies before the window exists, so it never shows the other one first.
+  const theme = createTheme({
+    file: join(app.getPath('userData'), 'opm-settings.json'),
+    nativeTheme,
+    readFile: (p) => readFile(p, 'utf8'),
+    writeFile: (p, data) => writeFile(p, data, 'utf8')
+  })
+  await theme.load()
+  nativeTheme.on('updated', () => win?.setBackgroundColor(theme.background()))
   setExtensionsDir(extensionsDir(app.isPackaged, process.resourcesPath, app.getAppPath()))
   // No default menu: its Reload (Ctrl+R) would drop the renderer's sessions while their Pis keep running.
   Menu.setApplicationMenu(null)
@@ -53,9 +64,11 @@ app.whenReady().then(() => {
   )
   registerIpc(
     () => win,
-    () => quitting
+    () => quitting,
+    undefined,
+    theme
   )
-  createWindow()
+  createWindow(theme)
 })
 
 app.on('before-quit', (e) => {

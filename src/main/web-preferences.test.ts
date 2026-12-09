@@ -18,6 +18,9 @@ describe('window security', () => {
     expect(isHeadless({})).toBe(false)
     expect(windowOptions({})).toMatchObject({ show: false, focusable: true, webPreferences })
   })
+  it("paints the window in the theme's --bg before the page loads", () => {
+    expect(windowOptions({}, '#1f1e1d').backgroundColor).toBe('#1f1e1d')
+  })
 })
 
 describe('permissions', () => {
