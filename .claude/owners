@@ -1,2 +1,1 @@
 noeffort src/renderer/src/features/controls/* src/renderer/src/store/* test/fake-pi/* test/e2e/smoke.spec.ts test/e2e/controls.spec.ts test/e2e/new-session.spec.ts test/e2e/settings.spec.ts test/e2e/panels.spec.ts test/e2e/pane.spec.ts test/e2e/search.spec.ts test/e2e/instructions.spec.ts test/e2e/core.spec.ts
-folders src/renderer/src/features/sidebar/* test/e2e/folders.spec.ts
