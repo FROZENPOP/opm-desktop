@@ -176,7 +176,7 @@ describe('EnvironmentPanel', () => {
     expect(screen.getByText('ollama/qwen3:8b')).toBeInTheDocument()
     expect(screen.getByText('http://localhost:11434/v1')).toBeInTheDocument()
     expect(screen.getByText('Auto-accept edits')).toBeInTheDocument()
-    expect(screen.getByText('OPM permissions, OPM subagents, OPM web')).toBeInTheDocument()
+    expect(screen.getByText('OPM permissions, OPM subagents, OPM web, OPM context, OPM todo, OPM undo')).toBeInTheDocument()
     expect(pi.getEnvironment).toHaveBeenCalledWith('a')
   })
 

@@ -18,7 +18,8 @@ const GROUPS = [
   ['skill', 'Skills']
 ] as const
 
-const EXTENSIONS = ['OPM permissions', 'OPM subagents', 'OPM web']
+// Matches EXTENSIONS in src/main/pi/pi-process.ts: every Pi the app starts loads these six.
+const EXTENSIONS = ['OPM permissions', 'OPM subagents', 'OPM web', 'OPM context', 'OPM todo', 'OPM undo']
 
 // The permissions feature's localStorage key and labels (features don't import each other).
 const LEVEL_KEY = 'opm.permissionLevel'
