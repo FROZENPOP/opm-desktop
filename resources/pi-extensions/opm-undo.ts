@@ -47,6 +47,8 @@ interface Saved {
 interface Checkpoint {
   dir: string
   files: Map<string, Saved>
+  /** Set when an undo of this checkpoint finished. */
+  undone?: boolean
 }
 
 /** Moves a file, copying when it has to cross drives. */
@@ -174,6 +176,11 @@ export default function opmUndo(pi: ExtensionAPI): void {
         `This puts back ${files.length === 1 ? '1 file' : `${files.length} files`}:\n${files.map(([p]) => `- ${show(p)}`).join('\n')}\n\n${NOT_COVERED}`
       )
       if (!ok) return
+      // Another card already undid this run, and no run has made a newer checkpoint since.
+      if (cp.undone && !checkpoint) {
+        ctx.ui.notify('Nothing left to undo: the last run was already undone.', 'info')
+        return
+      }
       // The card may have waited while another run changed files: that run's checkpoint is not this one.
       if (checkpoint !== cp || !ctx.isIdle()) {
         ctx.ui.notify('Nothing was undone: another run changed files while this was being asked. Undo again to put that run back.', 'warning')
@@ -205,6 +212,7 @@ export default function opmUndo(pi: ExtensionAPI): void {
         }
       }
       if (checkpoint === cp) checkpoint = undefined
+      cp.undone = true
       await rm(cp.dir, { recursive: true, force: true })
 
       const lines = ['The user undid the last run. Files are now as they were before it:']

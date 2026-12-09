@@ -238,6 +238,52 @@ describe('opm-undo', () => {
     expect(file('a.txt')).toBe('a1')
   })
 
+  /** Opens an undo card that waits until the returned answer function is called. */
+  const pending = (x: Fake): { done: Promise<void>; answer: (v: boolean) => void } => {
+    let answer!: (v: boolean) => void
+    x.confirm.mockImplementationOnce(() => new Promise<boolean>((r) => (answer = r)))
+    return { done: x.undo(), answer: (v) => answer(v) }
+  }
+
+  it('a second card for a run another card already undid says nothing is left and changes no file', async () => {
+    const x = load()
+    put('a.txt', 'a0')
+    await x.edit('a.txt', 'a1')
+    await x.settle()
+    const first = pending(x)
+    const second = pending(x)
+    first.answer(true)
+    await first.done
+    expect(file('a.txt')).toBe('a0')
+    put('a.txt', 'a2') // the person edits it again; the second card must not touch it
+    second.answer(true)
+    await second.done
+    expect(file('a.txt')).toBe('a2')
+    expect(x.sendMessage).toHaveBeenCalledTimes(1)
+    expect(lastText(x.notify)).toBe('Nothing left to undo: the last run was already undone.')
+    expect(x.notify.mock.calls.at(-1)?.[1]).toBe('info')
+  })
+
+  it('a card answered after another card undid the run and a newer run edited still warns and touches nothing', async () => {
+    const x = load()
+    put('a.txt', 'a0')
+    put('b.txt', 'b0')
+    await x.edit('a.txt', 'a1')
+    await x.settle()
+    const first = pending(x)
+    const second = pending(x)
+    first.answer(true)
+    await first.done
+    expect(file('a.txt')).toBe('a0')
+    await x.edit('b.txt', 'b1') // a newer run while the second card waits
+    await x.settle()
+    second.answer(true)
+    await second.done
+    expect(file('b.txt')).toBe('b1')
+    expect(file('a.txt')).toBe('a0')
+    expect(lastText(x.notify)).toMatch(/Nothing was undone: another run changed files/)
+  })
+
   it('sweeps checkpoint folders of Pi processes that are gone, never removed-* or a live one', async () => {
     const base = mkdtempSync(join(tmpdir(), 'opm-undo-sweep-'))
     try {
