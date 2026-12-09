@@ -149,14 +149,24 @@ describe('done notifications', () => {
 
 describe('shell shortcuts', () => {
   it('Ctrl+N opens a new session in the active folder, sidebar expanded or collapsed', async () => {
+    // The active session has a message, so Ctrl+N opens a new one (an empty session would be reused instead).
+    const used = (): void =>
+      act(() =>
+        usePiStore.setState((s) => {
+          const k = s.activeKey
+          return k ? { sessions: { ...s.sessions, [k]: { ...s.sessions[k], messages: [{ role: 'user', content: 'hi', timestamp: 1 }] } } } : s
+        })
+      )
     render(<App />)
     expect(screen.getByTestId('sidebar')).toBeTruthy()
+    used()
     await act(async () => void press('n'))
     expect(open).toHaveBeenCalledTimes(1)
     expect(open).toHaveBeenLastCalledWith({ cwd: 'C:/work' })
 
     act(() => void press('b'))
     expect(screen.queryByTestId('sidebar')).toBeNull()
+    used()
     await act(async () => void press('n'))
     expect(open).toHaveBeenCalledTimes(2)
 
