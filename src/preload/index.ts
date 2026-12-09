@@ -24,7 +24,10 @@ const api: PiApi = {
   getEnvironment: (key) => ipcRenderer.invoke(Channels.getEnvironment, key),
   onFocusSession: (cb) => listen<[SessionKey]>(Channels.focusSession, cb),
   getTheme: () => ipcRenderer.invoke(Channels.getTheme),
-  setTheme: (mode) => ipcRenderer.invoke(Channels.setTheme, mode)
+  setTheme: (mode) => ipcRenderer.invoke(Channels.setTheme, mode),
+  getInstructions: () => ipcRenderer.invoke(Channels.getInstructions),
+  setInstructions: (text) => ipcRenderer.invoke(Channels.setInstructions, text),
+  loadInstructionsFile: () => ipcRenderer.invoke(Channels.loadInstructionsFile)
 }
 
 contextBridge.exposeInMainWorld('pi', api)

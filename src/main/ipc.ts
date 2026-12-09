@@ -20,6 +20,7 @@ import { deleteSession, listSessions, renameSession } from './sessions'
 import { readFile } from './files'
 import { transcribe, voiceStatus } from './voice'
 import { getEnvironment } from './env'
+import { getInstructions, readInstructionsFile, setInstructions } from './instructions'
 import type { Theme } from './theme/theme'
 
 interface Open {
@@ -232,6 +233,20 @@ export function registerIpc(
     const s = open.get(key)
     if (!s) return { error: 'This session is not running.' }
     return getEnvironment(s.cwd)
+  })
+
+  ipcMain.handle(Channels.getInstructions, () => getInstructions())
+  ipcMain.handle(Channels.setInstructions, (_e, text: unknown) => setInstructions(text))
+  ipcMain.handle(Channels.loadInstructionsFile, async () => {
+    const win = getWindow()
+    const opts = {
+      title: 'Load instructions',
+      properties: ['openFile' as const],
+      filters: [{ name: 'Instructions (.md, .txt)', extensions: ['md', 'txt'] }]
+    }
+    const r = win ? await dialog.showOpenDialog(win, opts) : await dialog.showOpenDialog(opts)
+    const file = r.canceled ? undefined : r.filePaths[0]
+    return file ? readInstructionsFile(file) : null
   })
 
   if (theme) {
