@@ -220,7 +220,7 @@ A path whose literal or real form has any segment named `.git` or `.pi` (any let
 
 - **Voice:** whisper.cpp is not bundled. `src/main/voice` runs `whisper-cli` from `%LOCALAPPDATA%\opm-desktop\whisper\whisper-cli.exe` with the model `%LOCALAPPDATA%\opm-desktop\whisper\models\ggml-base.en.bin` (env `OPM_WHISPER_BIN` / `OPM_WHISPER_MODEL` override both), `shell: false`, constant flags, input from a temp WAV the app wrote and deletes afterwards. Missing binary or model gives `voiceStatus` `{ ready: false, reason }` naming the path, and the mic button explains it instead of recording. Microphone access: main allows the `media` permission (audio only) and `clipboard-sanitized-write` for the app's own page and denies everything else.
 - **Attachments:** paperclip, paste and drag-drop in the composer. Images (png, jpeg, gif, webp, at most 10 MB each, 5 per message) go to Pi as `images`; if the model's `input` lacks `image`, the composer says so and won't send them. Text files (at most 200 KB, valid UTF-8, no NUL bytes) are inlined into the prompt as a fenced block headed by the file name. PDFs and other binary files are refused with a message.
-- **Tests:** nothing in a test spawns real whisper, records a real microphone or starts the real Pi. The fake Pi (chat's) gains scenarios for extension UI requests and image prompts; ask @chat for them.
+- **Tests:** nothing in a test spawns real whisper or records a real microphone. The fake Pi (chat's) gains scenarios for extension UI requests and image prompts; ask @chat for them.
 
 ## v3 rules (review fixes)
 
@@ -292,7 +292,7 @@ All feature builders run at the same time, each in its own worktree and its own 
 - **Never put a window on the owner's screen.** With env `OPM_HEADLESS=1` the app creates its window with `show: false` and never shows or focuses it. The Playwright config sets it for every e2e run, and builders and reviewers set it for any manual run of the app (`npm run dev`, the built app): read the console and use Playwright or screenshots instead of looking at a window. Only the owner runs the app without it.
 - A Pi process that fails to start or dies at any moment, including before `open` has returned, ends up visible in the UI with its real reason (the spawn error or the stderr tail), never as a generic message.
 - No `console.log` left in. No secrets in code. No network calls from the app itself.
-- A test for each acceptance criterion in your brief. Unit tests live beside the code as `*.test.ts(x)`. Anything that needs Pi uses `test/fake-pi` through `OPM_PI_BIN`, never the real model.
+- A test for each acceptance criterion in your brief. Unit tests live beside the code as `*.test.ts(x)`. Unit and e2e tests use `test/fake-pi` through `OPM_PI_BIN` so they stay fast and repeatable. Checks against the owner's real Pi and models are allowed; give them a throwaway sessions folder and Electron profile.
 - New dependencies: ask the architect (package manifests are unowned).
 - Gate for every task: `npm run typecheck && npm run lint && npm test` all exit 0.
 
