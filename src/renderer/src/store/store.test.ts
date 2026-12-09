@@ -144,7 +144,7 @@ describe('store actions', () => {
     expect(usePiStore.getState().opening).toBeUndefined()
 
     vi.mocked(pi.open).mockRejectedValueOnce(new Error('Pi did not answer within 30 s.'))
-    await usePiStore.getState().openSession({ cwd: 'C:/w' })
+    await usePiStore.getState().openSession({ cwd: 'C:/x' })
     expect(usePiStore.getState()).toMatchObject({ opening: undefined, error: 'Pi did not answer within 30 s.' })
   })
 
@@ -287,5 +287,156 @@ describe('store actions', () => {
     await usePiStore.getState().openSession({ cwd: 'C:/w' })
     expect(await usePiStore.getState().steer('k1', 'x')).toBe(false)
     expect(await usePiStore.getState().followUp('k1', 'x')).toBe(false)
+  })
+})
+
+describe('at most one empty session', () => {
+  let pi: ReturnType<typeof fakeApi>
+  let n = 0
+  const st = (): ReturnType<typeof usePiStore.getState> => usePiStore.getState()
+  beforeEach(() => {
+    pi = fakeApi()
+    n = 0
+    vi.mocked(pi.open).mockImplementation(async () => ({ key: `e${++n}` }))
+    // Pi reports the file it would write; for a new session it may not exist yet.
+    vi.mocked(pi.send).mockImplementation(async (k, cmd) =>
+      cmd.type === 'get_state'
+        ? ({ ok: true, data: { sessionFile: `C:/sessions/${k}.jsonl`, isStreaming: false, isCompacting: false } } as never)
+        : ({ ok: true, data: { messages: [] } } as never)
+    )
+    pi.deleteSession = vi.fn(async () => {})
+    vi.stubGlobal('window', { pi })
+    for (let i = 1; i < 10; i++) usePiStore.getState().setDraft(`e${i}`, false) // keys repeat across tests
+    usePiStore.setState({ sessions: {}, activeKey: undefined, error: undefined, opening: undefined, composerFocus: 0, launched: false })
+  })
+
+  it('a new session in the empty one’s folder reuses it: no second Pi, the composer gets focus', async () => {
+    const a = await st().openSession({ cwd: 'C:/w' })
+    const focus = st().composerFocus
+    expect(await st().openSession({ cwd: 'c:/W' })).toBe(a)
+    expect(pi.open).toHaveBeenCalledTimes(1)
+    expect(st().activeKey).toBe(a)
+    expect(st().composerFocus).toBe(focus + 1)
+  })
+
+  it('a new session in another folder closes the empty one and deletes the file its Pi wrote', async () => {
+    const a = await st().openSession({ cwd: 'C:/w' })
+    const b = await st().openSession({ cwd: 'C:/x' })
+    expect(pi.close).toHaveBeenCalledWith(a)
+    expect(pi.deleteSession).toHaveBeenCalledWith(`C:/sessions/${a}.jsonl`)
+    expect(Object.keys(st().sessions)).toEqual([b])
+    expect(st().error).toBeUndefined()
+  })
+
+  it('resuming a session from the sidebar closes the empty one', async () => {
+    const a = await st().openSession({ cwd: 'C:/w' })
+    await st().openSession({ cwd: 'C:/w', sessionFile: 'C:/sessions/old.jsonl' })
+    expect(pi.close).toHaveBeenCalledWith(a)
+    expect(pi.open).toHaveBeenCalledTimes(2)
+  })
+
+  it('switching to another open session closes the empty one', async () => {
+    const a = await st().openSession({ cwd: 'C:/w', sessionFile: 'C:/sessions/old.jsonl' })
+    const b = await st().openSession({ cwd: 'C:/w' })
+    st().setActive(a)
+    await vi.waitFor(() => expect(pi.close).toHaveBeenCalledWith(b))
+    expect(Object.keys(st().sessions)).toEqual([a])
+    expect(pi.deleteSession).toHaveBeenCalledTimes(1)
+  })
+
+  it('a session with a message, or a resumed one, is never closed or deleted by this', async () => {
+    const a = await st().openSession({ cwd: 'C:/w' })
+    st().applyEvent(a!, { type: 'message_start', message: { role: 'user', content: 'hi', timestamp: 1 } })
+    const b = await st().openSession({ cwd: 'C:/w' })
+    expect(b).not.toBe(a)
+    const c = await st().openSession({ cwd: 'C:/w', sessionFile: 'C:/sessions/old.jsonl' }) // closes b only
+    await st().openSession({ cwd: 'C:/x' })
+    expect(vi.mocked(pi.close).mock.calls.map(([k]) => k)).toEqual([b])
+    expect(st().sessions[a!]).toBeDefined()
+    expect(st().sessions[c!]).toBeDefined()
+    expect(pi.deleteSession).toHaveBeenCalledTimes(1)
+  })
+
+  it('a file Pi never wrote is not an error', async () => {
+    pi.deleteSession = vi.fn(async () => {
+      throw new Error("Error invoking remote method 'sessions:delete': Error: Session file not found.")
+    })
+    await st().openSession({ cwd: 'C:/w' })
+    await st().openSession({ cwd: 'C:/x' })
+    expect(st().error).toBeUndefined()
+  })
+
+  // Each condition alone keeps a new session from being closed as empty when the user switches away from it.
+  const kept = async (make: (key: string) => void): Promise<void> => {
+    const saved = await st().openSession({ cwd: 'C:/w', sessionFile: 'C:/sessions/old.jsonl' })
+    const fresh = await st().openSession({ cwd: 'C:/w' })
+    make(fresh!)
+    st().setActive(saved)
+    await Promise.resolve()
+    expect(pi.close).not.toHaveBeenCalled()
+    expect(Object.keys(st().sessions).sort()).toEqual([saved, fresh].sort())
+  }
+  it('unsent text or attachments keep it', () => kept((k) => st().setDraft(k, true)))
+  it('a run going keeps it', () =>
+    kept((k) => usePiStore.setState((s) => ({ sessions: { ...s.sessions, [k]: { ...s.sessions[k], status: 'running' } } }))))
+  it('queued steering keeps it', () =>
+    kept((k) =>
+      usePiStore.setState((s) => ({ sessions: { ...s.sessions, [k]: { ...s.sessions[k], queue: { steering: ['go'], followUp: [] } } } }))
+    ))
+  it('a queued follow-up keeps it', () =>
+    kept((k) =>
+      usePiStore.setState((s) => ({ sessions: { ...s.sessions, [k]: { ...s.sessions[k], queue: { steering: [], followUp: ['then'] } } } }))
+    ))
+  it('a cleared draft makes it empty again', async () => {
+    const saved = await st().openSession({ cwd: 'C:/w', sessionFile: 'C:/sessions/old.jsonl' })
+    const fresh = await st().openSession({ cwd: 'C:/w' })
+    st().setDraft(fresh!, true)
+    st().setDraft(fresh!, false)
+    st().setActive(saved)
+    await vi.waitFor(() => expect(pi.close).toHaveBeenCalledWith(fresh))
+  })
+})
+
+describe('launch auto-start and waiting for an open', () => {
+  let pi: ReturnType<typeof fakeApi>
+  let n = 0
+  const st = (): ReturnType<typeof usePiStore.getState> => usePiStore.getState()
+  beforeEach(() => {
+    pi = fakeApi()
+    n = 0
+    vi.mocked(pi.open).mockImplementation(async () => ({ key: `l${++n}` }))
+    vi.stubGlobal('window', { pi })
+    usePiStore.setState({ sessions: {}, activeKey: undefined, error: undefined, opening: undefined, launched: false })
+  })
+
+  it('runs once per app run, and only with no session open', async () => {
+    await st().startAtLaunch('C:/w')
+    expect(pi.open).toHaveBeenCalledTimes(1)
+    await st().closeSession('l1') // no sessions again: still no second start
+    await st().startAtLaunch('C:/w')
+    expect(pi.open).toHaveBeenCalledTimes(1)
+
+    usePiStore.setState({ launched: false })
+    await st().openSession({ cwd: 'C:/x', sessionFile: 'C:/s.jsonl' })
+    await st().startAtLaunch('C:/w') // a session is open: nothing
+    expect(pi.open).toHaveBeenCalledTimes(2)
+  })
+
+  it('reports why the launch open failed', async () => {
+    vi.mocked(pi.open).mockRejectedValueOnce(new Error("Error invoking remote method 'pi:open': Error: Folder does not exist."))
+    expect(await st().startAtLaunch('C:/gone')).toEqual({ error: 'Folder does not exist.' })
+  })
+
+  it('opened() resolves once the open in progress has finished', async () => {
+    let finish: (v: { key: string }) => void = () => {}
+    vi.mocked(pi.open).mockImplementationOnce(() => new Promise((r) => (finish = r)))
+    void st().openSession({ cwd: 'C:/w' })
+    let done = false
+    void st().opened().then(() => (done = true))
+    await Promise.resolve()
+    expect(done).toBe(false)
+    finish({ key: 'l9' })
+    await vi.waitFor(() => expect(done).toBe(true))
+    expect(st().sessions.l9).toBeDefined()
   })
 })

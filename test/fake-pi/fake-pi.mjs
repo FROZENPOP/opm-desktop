@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-import { existsSync, readFileSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -9,9 +9,11 @@ import { createTwoFilesPatch } from 'diff'
 
 const DELTA_MS = Number(process.env.FAKE_PI_DELTA_MS ?? 20)
 
+// FAKE_PI_LONG_MODEL=1: the default model has a long id and name, to test that the composer row still fits.
+const LONG = process.env.FAKE_PI_LONG_MODEL === '1'
 const MODEL = {
-  id: 'fake-model',
-  name: 'Fake Model',
+  id: LONG ? 'qwen3-coder-30b-a3b-instruct-q4_K_M-128k-long-context' : 'fake-model',
+  name: LONG ? 'Qwen3 Coder 30B A3B Instruct Q4_K_M 128K Long Context' : 'Fake Model',
   api: 'fake',
   provider: 'fake',
   baseUrl: 'http://localhost',
@@ -370,7 +372,9 @@ async function run(prompt, images) {
   try {
     const turns = name
       ? [...SCENARIOS[name]]
-      : images.length
+      : prompt.startsWith('model:')
+        ? [{ text: `Answered by ${state.model.id}.` }]
+        : images.length
         ? [{ text: `I received ${imageNote(images)}.` }]
         : [...SCENARIOS.default]
     while (turns.length) {
@@ -472,6 +476,15 @@ const handlers = {
     respond(cmd, { cancelled: false })
   },
   get_state(cmd) {
+    // FAKE_PI_EAGER_SESSION=1: a new (not resumed) session writes a header-only file before any message, as a Pi
+    // that persisted early would. Real Pi writes nothing until the conversation starts.
+    if (process.env.FAKE_PI_EAGER_SESSION && process.env.PI_CODING_AGENT_SESSION_DIR && !state.sessionFile) {
+      const dir = join(process.env.PI_CODING_AGENT_SESSION_DIR, 'eager') // one folder per cwd in real Pi; one here
+      mkdirSync(dir, { recursive: true })
+      state.sessionFile = join(dir, `fake-${process.pid}.jsonl`)
+      const header = { type: 'session', version: 3, id: `fake-${process.pid}`, timestamp: new Date().toISOString(), cwd: process.cwd() }
+      writeFileSync(state.sessionFile, JSON.stringify(header) + '\n')
+    }
     respond(cmd, {
       model: state.model,
       thinkingLevel: state.thinkingLevel,

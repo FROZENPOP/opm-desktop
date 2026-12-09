@@ -1,6 +1,19 @@
 .root {
   position: relative;
   display: inline-flex;
+  min-width: 0;
+  max-width: 100%;
+}
+
+/* Chips keep their content on one line; the label shortens with an ellipsis, the icons never shrink. */
+.button > svg {
+  flex: none;
+}
+
+/* Under the new-session composer the menu opens downwards, away from the box. */
+[data-drop='down'] .popover {
+  top: calc(100% + var(--space-1));
+  bottom: auto;
 }
 
 .button {
@@ -8,7 +21,9 @@
   align-items: center;
   gap: var(--space-1);
   height: 28px;
+  min-width: 0;
   max-width: 220px;
+  white-space: nowrap;
   padding: 0 var(--space-2);
   border: 1px solid transparent;
   border-radius: var(--radius);

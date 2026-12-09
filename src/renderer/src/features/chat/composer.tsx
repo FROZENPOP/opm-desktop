@@ -4,6 +4,7 @@ import { ArrowUp, Paperclip, Square, X } from 'lucide-react'
 import { usePiStore, type SessionState } from '../../store'
 import { AttachmentChips } from './attachment-chips'
 import { inlineFiles, limitImages, readAttachments, toImages, type Attachment } from './attachments'
+import { drafts } from './drafts'
 import { Stats } from './stats'
 import styles from './composer.module.css'
 
@@ -29,11 +30,12 @@ export function Composer({
   voice?: (insert: (text: string) => void) => ReactNode
 }): React.JSX.Element {
   const { prompt, steer, followUp, abort, removeQueued } = usePiStore.getState()
-  const [draft, setDraft] = useState('')
+  const saved = session ? drafts.get(session.key) : undefined
+  const [draft, setDraft] = useState(saved?.text ?? '')
   const [input, setInput] = useState<HTMLTextAreaElement | null>(null)
-  const [attachments, setAttachments] = useState<Attachment[]>([])
+  const [attachments, setAttachments] = useState<Attachment[]>(saved?.attachments ?? [])
   // The latest attachments for async adds; changed only through update(), in event handlers.
-  const current = useRef<Attachment[]>([])
+  const current = useRef<Attachment[]>(saved?.attachments ?? [])
   const update = (fn: (cur: Attachment[]) => Attachment[]): void => {
     current.current = fn(current.current)
     setAttachments(current.current)
@@ -55,6 +57,29 @@ export function Composer({
     input.focus()
     input.setSelectionRange(caret, caret)
   }
+  // A new session, or Ctrl+N landing on the empty one, puts the caret here.
+  const focusRequest = usePiStore((s) => s.composerFocus)
+  useEffect(() => {
+    if (focusRequest) input?.focus()
+  }, [focusRequest, input])
+
+  // Keep the draft for this session, and tell the store: a session with a draft is never closed as empty.
+  const draftKey = session?.key
+  useEffect(() => {
+    if (!draftKey) return
+    const has = draft !== '' || attachments.length > 0
+    if (has) drafts.set(draftKey, { text: draft, attachments })
+    else drafts.delete(draftKey)
+    usePiStore.getState().setDraft(draftKey, has)
+  }, [draftKey, draft, attachments])
+  // A closed session's draft goes with it.
+  useEffect(
+    () => () => {
+      if (draftKey && !usePiStore.getState().sessions[draftKey]) drafts.delete(draftKey)
+    },
+    [draftKey]
+  )
+
   const busy = isBusy(session)
   const disabled = !session || session.status === 'exited'
   const key = session?.key
@@ -203,26 +228,26 @@ export function Composer({
               }
             }}
           />
+          {/* One row that never wraps. Left: Attach, then the permission chip (from `controls`). Right, by CSS order:
+              the model chip (controls), stats, mic, Send. */}
           <div className={styles.bar}>
-            <div className={styles.tools}>
-              <label className={styles.tool} aria-disabled={disabled || undefined} title="Attach images or text files">
-                <Paperclip size={16} aria-hidden />
-                <input
-                  type="file"
-                  multiple
-                  className={styles.fileInput}
-                  aria-label="Attach files"
-                  disabled={disabled}
-                  onChange={(e) => {
-                    void add([...(e.target.files ?? [])])
-                    e.target.value = '' // the same file can be picked again
-                  }}
-                />
-              </label>
-              {voice?.(insert)}
-              <div className={styles.controls}>{controls}</div>
-            </div>
+            <label className={styles.tool} aria-disabled={disabled || undefined} title="Attach images or text files">
+              <Paperclip size={16} aria-hidden />
+              <input
+                type="file"
+                multiple
+                className={styles.fileInput}
+                aria-label="Attach files"
+                disabled={disabled}
+                onChange={(e) => {
+                  void add([...(e.target.files ?? [])])
+                  e.target.value = '' // the same file can be picked again
+                }}
+              />
+            </label>
+            <div className={styles.controls}>{controls}</div>
             {session && <Stats session={session} />}
+            <div className={styles.voice}>{voice?.(insert)}</div>
             {busy ? (
               <button type="button" className={styles.send} aria-label="Stop" onClick={() => key && stop(key)}>
                 <Square size={14} aria-hidden fill="currentColor" />

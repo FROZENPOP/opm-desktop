@@ -4,6 +4,7 @@
   display: inline-flex;
   align-items: center;
   gap: var(--space-1);
+  min-width: 48px; /* never narrower than the shield, padding and chevron */
 }
 
 .button {
@@ -11,7 +12,9 @@
   align-items: center;
   gap: var(--space-1);
   height: 28px;
+  min-width: 0;
   max-width: 220px;
+  white-space: nowrap;
   padding: 0 var(--space-2);
   border: 1px solid transparent;
   border-radius: var(--radius);
@@ -38,6 +41,17 @@
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.button > svg {
+  flex: none;
+}
+
+/* Phone width: the chip is its shield icon; the level stays in aria-label and title. */
+@media (max-width: 479.98px) {
+  .label {
+    display: none;
+  }
 }
 
 .popover {

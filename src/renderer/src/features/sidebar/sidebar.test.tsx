@@ -235,6 +235,21 @@ describe('Sidebar', () => {
     expect(usePiStore.getState().activeKey).toBeUndefined()
   })
 
+  it('a click while a Pi is starting (the launch auto-start) waits for it, then opens the row', async () => {
+    let done: () => void = () => {}
+    const opened = vi.fn(() => new Promise<void>((r) => (done = r)))
+    const openSession = vi.fn(async () => 'k2')
+    usePiStore.setState({ opening: { cwd: 'C:\\last' }, opened, openSession } as never)
+    const user = userEvent.setup()
+    render(<Sidebar />)
+    await user.click((await rows())[2])
+    expect(opened).toHaveBeenCalled()
+    expect(openSession).not.toHaveBeenCalled() // not yet, and not dropped
+    act(() => usePiStore.setState({ opening: undefined }))
+    await act(async () => done())
+    expect(openSession).toHaveBeenCalledWith({ cwd: 'C:\\work\\beta', sessionFile: 'C:\\s\\--b--\\2.jsonl' })
+  })
+
   it('never starts a second Pi while one is opening: double-click a row, repeat New session', async () => {
     // Like the real store: opening is set synchronously and stays set while Pi starts.
     const openSession = vi.fn((opts: { cwd: string }) => {
