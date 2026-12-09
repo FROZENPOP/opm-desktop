@@ -104,11 +104,10 @@ test('no file: empty box and the AGENTS.md path; typing saves it where Pi reads 
   await win.keyboard.type(' bye')
   await win.keyboard.press('Escape')
   await expect(dialog).toBeHidden()
-  await expect.poll(() => readFileSync(join(agent, 'AGENTS.md'), 'utf8'), { timeout: 400 }).toBe('Use tabs.\nÜnïcode ✓ bye')
-
-  // Reopening shows the saved text.
+  // Reopening at once shows the saved text (the read waits for the save), and it is on disk.
   await openSettings(win)
   await expect(box).toHaveValue('Use tabs.\nÜnïcode ✓ bye')
+  expect(readFileSync(join(agent, 'AGENTS.md'), 'utf8')).toBe('Use tabs.\nÜnïcode ✓ bye')
 
   // Screenshots: light and dark, desktop and phone.
   for (const mode of ['light', 'dark'] as const) {
@@ -119,13 +118,13 @@ test('no file: empty box and the AGENTS.md path; typing saves it where Pi reads 
   expect(errors).toEqual([])
 })
 
-test('an existing CLAUDE.md is edited in place; Load from file… replaces it; cancel and big files change nothing', async () => {
+test('an existing CRLF CLAUDE.md is edited in place, keeping CRLF; Load from file… replaces it; cancel and big files change nothing', async () => {
   const agent = temp()
-  writeFileSync(join(agent, 'CLAUDE.md'), 'Old rules.')
+  writeFileSync(join(agent, 'CLAUDE.md'), 'Old rules.\r\n')
   const { app, win, errors } = await launch(agent)
   const dialog = await openSettings(win)
   const box = dialog.getByRole('textbox', { name: 'Instructions' })
-  await expect(box).toHaveValue('Old rules.')
+  await expect(box).toHaveValue('Old rules.\n')
   await expect(dialog.getByText(join(agent, 'CLAUDE.md'), { exact: true })).toBeVisible()
 
   const pick = (file: string | null): Promise<void> =>
@@ -136,8 +135,10 @@ test('an existing CLAUDE.md is edited in place; Load from file… replaces it; c
 
   await pick(null)
   await load.click()
-  await expect(box).toHaveValue('Old rules.')
-  expect(readFileSync(join(agent, 'CLAUDE.md'), 'utf8')).toBe('Old rules.')
+  await expect(box).toHaveValue('Old rules.\n')
+  await box.focus()
+  await win.keyboard.press('Tab') // a blur with no edit writes nothing
+  expect(readFileSync(join(agent, 'CLAUDE.md'), 'utf8')).toBe('Old rules.\r\n')
 
   const source = join(temp(), 'mine.md')
   writeFileSync(source, '# Mine\n\nAlways run the tests.\n')
@@ -145,9 +146,10 @@ test('an existing CLAUDE.md is edited in place; Load from file… replaces it; c
   await load.click()
   await expect(box).toHaveValue('# Mine\n\nAlways run the tests.\n')
   await expect(dialog.getByRole('status')).toHaveText('Saved')
-  expect(readFileSync(join(agent, 'CLAUDE.md'), 'utf8')).toBe('# Mine\n\nAlways run the tests.\n')
+  const crlf = '# Mine\r\n\r\nAlways run the tests.\r\n' // the file's own line endings
+  expect(readFileSync(join(agent, 'CLAUDE.md'), 'utf8')).toBe(crlf)
   expect(readdirSync(agent)).toEqual(['CLAUDE.md']) // not shadowed by a new AGENTS.md
-  expect((await piGlobal(agent))?.content).toBe('# Mine\n\nAlways run the tests.\n')
+  expect((await piGlobal(agent))?.content).toBe(crlf)
 
   const big = join(temp(), 'big.txt')
   writeFileSync(big, 'x'.repeat(256 * 1024 + 1))
@@ -155,8 +157,24 @@ test('an existing CLAUDE.md is edited in place; Load from file… replaces it; c
   await load.click()
   await expect(dialog.getByRole('alert')).toHaveText("big.txt is over 256 KB. Pi's instructions must be 256 KB or less.")
   await expect(box).toHaveValue('# Mine\n\nAlways run the tests.\n')
-  expect(readFileSync(join(agent, 'CLAUDE.md'), 'utf8')).toBe('# Mine\n\nAlways run the tests.\n')
+  expect(readFileSync(join(agent, 'CLAUDE.md'), 'utf8')).toBe(crlf)
   expect(errors).toEqual([])
+})
+
+test('a CLAUDE.md that is not UTF-8 is shown as an error, the box is disabled, and closing writes nothing', async () => {
+  const agent = temp()
+  const cp1252 = Buffer.from('Caf\xe9 rules', 'latin1') // Windows-1252 "Café rules"
+  writeFileSync(join(agent, 'CLAUDE.md'), cp1252)
+  const { win } = await launch(agent)
+  const dialog = await openSettings(win)
+  await expect(dialog.getByRole('alert')).toContainText(`${join(agent, 'CLAUDE.md')} isn't UTF-8 text`)
+  await expect(dialog.getByRole('textbox', { name: 'Instructions' })).toBeDisabled()
+  await expect(dialog.getByRole('button', { name: 'Load from file…' })).toBeDisabled()
+  await win.keyboard.press('Escape')
+  await expect(dialog).toBeHidden()
+  await openSettings(win) // a save on close would have run before this read
+  expect(readFileSync(join(agent, 'CLAUDE.md'))).toEqual(cp1252)
+  expect(readdirSync(agent)).toEqual(['CLAUDE.md'])
 })
 
 test('setInstructions rejects bad input; a failed write shows the error and keeps the text', async () => {

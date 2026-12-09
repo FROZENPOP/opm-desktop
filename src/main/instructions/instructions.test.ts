@@ -66,7 +66,7 @@ describe('which file', () => {
 
 describe('saving', () => {
   it('writes exactly the text where Pi reads it, through a temp file and rename', async () => {
-    const text = 'Use tabs.\n\n- Ünïcode ✓\r\nend'
+    const text = 'Use tabs.\n\n- Ünïcode ✓\nend'
     await setInstructions(text, dir)
     expect(readFileSync(join(dir, 'AGENTS.md'), 'utf8')).toBe(text)
     expect(readdirSync(dir)).toEqual(['AGENTS.md']) // no temp left behind
@@ -110,6 +110,55 @@ describe('saving', () => {
     await Promise.all(all)
     expect(readFileSync(join(dir, 'AGENTS.md'), 'utf8')).toBe('d'.repeat(100_000))
   })
+
+  it('getInstructions waits for a save still running, so reopening Settings shows the saved text', async () => {
+    writeFileSync(join(dir, 'AGENTS.md'), 'old')
+    const real = (await vi.importActual<typeof fsp>('node:fs/promises')).rename
+    vi.mocked(fsp.rename).mockImplementationOnce(async (a, b) => {
+      await new Promise((r) => setTimeout(r, 100)) // a slow disk
+      return real(a, b)
+    })
+    const saving = setInstructions('new', dir) // the flush on close, not awaited
+    expect((await getInstructions(dir)).text).toBe('new')
+    await saving
+  })
+})
+
+describe('encodings and line endings', () => {
+  const file = (): string => join(dir, 'CLAUDE.md')
+
+  it('a file that is not UTF-8 (Windows-1252 "café") is a read error and is never written over', async () => {
+    const cp1252 = Buffer.from([0x63, 0x61, 0x66, 0xe9]) // café
+    writeFileSync(file(), cp1252)
+    await expect(getInstructions(dir)).rejects.toThrow(`${file()} isn't UTF-8 text, so OPM Desktop won't edit it.`)
+    await expect(setInstructions('café, edited', dir)).rejects.toThrow("isn't UTF-8 text") // even if the renderer tries
+    expect(readFileSync(file())).toEqual(cp1252)
+    expect(readdirSync(dir)).toEqual(['CLAUDE.md'])
+  })
+
+  it('a CRLF file reads as LF and is written back with CRLF; an LF file and a new file stay LF', async () => {
+    writeFileSync(file(), 'one\r\ntwo\r\n')
+    expect((await getInstructions(dir)).text).toBe('one\ntwo\n')
+    await setInstructions('one\ntwo\nthree\n', dir)
+    expect(readFileSync(file(), 'utf8')).toBe('one\r\ntwo\r\nthree\r\n')
+    expect(piReads()?.content).toBe('one\r\ntwo\r\nthree\r\n')
+
+    writeFileSync(file(), 'one\ntwo\n')
+    await setInstructions('a\nb', dir)
+    expect(readFileSync(file(), 'utf8')).toBe('a\nb')
+
+    rmSync(file())
+    await setInstructions('a\nb', dir)
+    expect(readFileSync(join(dir, 'AGENTS.md'), 'utf8')).toBe('a\nb')
+  })
+
+  it('a BOM is kept on write and not shown in the text', async () => {
+    const bom = Buffer.from([0xef, 0xbb, 0xbf])
+    writeFileSync(file(), Buffer.concat([bom, Buffer.from('hi')]))
+    expect((await getInstructions(dir)).text).toBe('hi')
+    await setInstructions('bye', dir)
+    expect(readFileSync(file())).toEqual(Buffer.concat([bom, Buffer.from('bye')]))
+  })
 })
 
 describe('load from file', () => {
@@ -117,6 +166,8 @@ describe('load from file', () => {
     const f = join(dir, 'mine.md')
     writeFileSync(f, Buffer.concat([Buffer.from([0xef, 0xbb, 0xbf]), Buffer.from('hello ✓')]))
     expect(await readInstructionsFile(f)).toBe('hello ✓')
+    writeFileSync(f, 'a\r\nb\r\n')
+    expect(await readInstructionsFile(f)).toBe('a\nb\n') // as the text box holds it
   })
 
   it('refuses a file over 256 KB or not UTF-8, readably', async () => {
@@ -125,7 +176,7 @@ describe('load from file', () => {
     await expect(readInstructionsFile(big)).rejects.toThrow("big.md is over 256 KB. Pi's instructions must be 256 KB or less.")
     const bin = join(dir, 'bin.txt')
     writeFileSync(bin, Buffer.from([0xff, 0xfe, 0x00, 0x81]))
-    await expect(readInstructionsFile(bin)).rejects.toThrow("bin.txt isn't UTF-8 text.")
+    await expect(readInstructionsFile(bin)).rejects.toThrow("bin.txt isn't UTF-8 text, so OPM Desktop won't edit it.")
     expect(existsSync(join(dir, 'AGENTS.md'))).toBe(false)
   })
 })
