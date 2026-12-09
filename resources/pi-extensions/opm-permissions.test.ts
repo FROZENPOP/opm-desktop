@@ -213,6 +213,120 @@ describe('.pi paths count as outside cwd', () => {
   })
 })
 
+describe('protected files: secrets and lockfiles', () => {
+  const want = { 'read-only': 'block', ask: 'ask', 'auto-edit': 'ask', full: 'run' }
+  const groups: [string, string[]][] = [
+    ['.env files', ['.env', '.env.local', 'sub/.env.production', '.ENV', '.Env.Test']],
+    ['key files', ['cert.pem', 'sub/server.key', 'me.p12', 'me.pfx', 'CERT.PEM', 'Server.Key']],
+    ['ssh keys', ['id_rsa', 'id_rsa.pub', 'sub/id_ed25519', 'id_ecdsa_sk', 'ID_RSA', 'Id_Ed25519.pub']],
+    [
+      'lockfiles',
+      [
+        'package-lock.json', 'npm-shrinkwrap.json', 'pnpm-lock.yaml', 'yarn.lock', 'bun.lockb', 'bun.lock', 'Cargo.lock',
+        'poetry.lock', 'uv.lock', 'Pipfile.lock', 'Gemfile.lock', 'composer.lock', 'go.sum', 'sub/PACKAGE-LOCK.JSON', 'GO.SUM'
+      ]
+    ]
+  ]
+  if (process.platform === 'win32') groups.push(['Windows names that open a protected file', ['.env.', '.env ', '.env::$DATA', 'yarn.lock.']])
+  for (const [group, paths] of groups) {
+    for (const tool of ['edit', 'write']) {
+      it(`${group}: ${tool} blocks at read-only, asks at ask and auto-edit, runs at full`, async () => {
+        for (const path of paths) {
+          for (const [level, expected] of Object.entries(want)) {
+            expect(`${level} ${path}: ${await outcome(level, tool, { path, content: '' }, plain)}`).toBe(`${level} ${path}: ${expected}`)
+          }
+        }
+      })
+    }
+  }
+  it('look-alike names still run at auto-edit', async () => {
+    for (const path of ['.envrc', 'env', '.environment', 'sub/my.env', 'keys.ts', 'key.txt', 'pem.md', 'id_rs', 'package.json', 'yarn.lock.md', 'go.mod']) {
+      expect(`${path}: ${await outcome('auto-edit', 'write', { path, content: '' }, plain)}`).toBe(`${path}: run`)
+    }
+  })
+  it('read tools are unaffected', async () => {
+    expect(await outcome('read-only', 'read', { path: '.env' }, plain)).toBe('run')
+  })
+  it('the title says why, and "Allow write for this session" never covers protected files', async () => {
+    const ext = load(async (_t, options) => options[1], true, plain)
+    await ext.setLevel('auto-edit')
+    await ext.call('write', { path: '.env', content: '' })
+    expect(ext.ui.select.mock.calls[0][0]).toBe(`Allow write: ${join(plain, '.env')} (protected file: .env)`)
+    await ext.call('write', { path: 'sub/yarn.lock', content: '' })
+    expect(ext.ui.select).toHaveBeenCalledTimes(2)
+    expect(ext.ui.select.mock.calls[1][0]).toContain('(protected file: yarn.lock)')
+    await ext.call('write', OUT) // session-allowed now: an ordinary outside write runs unasked
+    expect(ext.ui.select).toHaveBeenCalledTimes(2)
+  })
+  // The real path's base name counts too: a link named settings.json whose target is .env. File symlinks need
+  // Developer Mode or admin rights on Windows, so this is skipped where they can't be made.
+  const real = join(root, 'protected-real')
+  mkdirSync(real)
+  writeFileSync(join(real, '.env'), '')
+  const fileLink = ((): boolean => {
+    try {
+      symlinkSync(join(real, '.env'), join(real, 'settings.json'), 'file')
+      return true
+    } catch {
+      return false
+    }
+  })()
+  it.skipIf(!fileLink)('a link whose real path is a protected file asks, with the real name in the title (skipped when file symlinks cannot be made)', async () => {
+    const ext = load(undefined, true, real)
+    await ext.setLevel('auto-edit')
+    await ext.call('edit', { path: 'settings.json', oldText: 'a', newText: 'b' })
+    expect(ext.ui.select.mock.calls[0][0]).toContain('(protected file: .env)')
+  })
+  // Dangling links: realpath fails, but Pi's write follows the link and creates its target.
+  const dangling = join(root, 'dangling')
+  mkdirSync(join(dangling, 'sub'), { recursive: true })
+  const tryLinks = (pairs: [string, string, 'file' | 'junction'][]): boolean => {
+    try {
+      for (const [target, link, type] of pairs) symlinkSync(target, join(dangling, link), type)
+      return true
+    } catch {
+      return false
+    }
+  }
+  const fileLinks = tryLinks([
+    ['.env', 'cfg', 'file'],
+    [join('sub', 'yarn.lock'), 'lock', 'file'],
+    [join('.pi', 'extensions', 'evil.ts'), 'notes.ts', 'file'],
+    ['hop2', 'hop1', 'file'],
+    ['.env.local', 'hop2', 'file'],
+    ['loop-b', 'loop-a', 'file'],
+    ['loop-a', 'loop-b', 'file'],
+    ['plain-target.ts', 'plain.ts', 'file']
+  ])
+  const junction = tryLinks([[join(dangling, '.pi', 'extensions'), 'ext', 'junction']])
+  it.skipIf(!fileLinks)('a dangling link to .env, a lockfile, .pi/extensions/x.ts or a two-hop chain asks at auto-edit (skipped when file symlinks cannot be made)', async () => {
+    for (const path of ['cfg', 'lock', 'notes.ts', 'hop1']) {
+      for (const tool of ['write', 'edit']) {
+        expect(`${tool} ${path}: ${await outcome('auto-edit', tool, { path, content: '' }, dangling)}`).toBe(`${tool} ${path}: ask`)
+      }
+    }
+    const ext = load(undefined, true, dangling)
+    await ext.setLevel('auto-edit')
+    await ext.call('write', { path: 'hop1', content: '' })
+    expect(ext.ui.select.mock.calls[0][0]).toContain('(protected file: .env.local)')
+    // A dangling link to an ordinary file inside cwd still runs.
+    expect(await outcome('auto-edit', 'write', { path: 'plain.ts', content: '' }, dangling)).toBe('run')
+  })
+  it.skipIf(!fileLinks)('a link loop asks rather than guess', async () => {
+    expect(await outcome('auto-edit', 'write', { path: 'loop-a', content: '' }, dangling)).toBe('ask')
+    expect(await outcome('read-only', 'read', { path: 'loop-a' }, dangling)).toBe('ask')
+  })
+  it.skipIf(!junction)('a dangling junction to .pi/extensions asks for a write under it', async () => {
+    expect(await outcome('auto-edit', 'write', { path: 'ext/evil.ts', content: '' }, dangling)).toBe('ask')
+  })
+  it('a junction folder doesn\'t change the base name: a plain file under it still runs', async () => {
+    mkdirSync(join(real, 'target'))
+    symlinkSync(join(real, 'target'), join(real, '.env.d'), 'junction')
+    expect(await outcome('auto-edit', 'write', { path: 'target/a.ts', content: '' }, real)).toBe('run')
+    expect(await outcome('auto-edit', 'write', { path: '.env.d/a.ts', content: '' }, real)).toBe('run')
+  })
+})
+
 describe('network paths are treated like the web tools', () => {
   const unc = [String.raw`\\host.invalid\share\x`, '//host.invalid/share/x', String.raw`\\?\UNC\host.invalid\share\x`]
   const want = { 'read-only': 'ask', ask: 'ask', 'auto-edit': 'ask', full: 'run' }
