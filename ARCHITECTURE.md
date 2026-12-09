@@ -283,6 +283,33 @@ The app follows Windows light/dark today. A Settings window gets a **General** s
 - **Opening Settings:** a gear button (lucide `Settings`, `aria-label="Settings"`, title "Settings (Ctrl+,)") in the shell chrome beside the right-pane toggle (the right rail on wide windows, the top bar on compact ones), and the shortcut Ctrl+, in `app/shortcuts.ts`.
 - **Settings window** (`features/settings`, mounted by the shell): a modal dialog in the app's own look (`role="dialog"`, `aria-modal="true"`, labelled "Settings"), about 560 px wide, raised background, hairline border, radius 8, a close button (×) top right. One section today, heading **General**. Row **Theme**, with a one-line muted hint ("System follows Windows"), and a segmented control on the right: `role="radiogroup"` labelled "Theme" with three radios System / Light / Dark (lucide `Monitor`, `Sun`, `Moon` beside the words), arrow keys move and select, the current one checked. Picking applies at once and persists across restarts. Esc, the × or a click on the backdrop closes it; focus is trapped inside while open and returns to what opened it. Light and dark, desktop and phone widths. Later settings go in this window as more rows or sections; don't build sections that have nothing in them.
 
+## v7: new-session screen, composer row, session search, close to tray
+
+Three tasks, in parallel, in separate files.
+
+### newsession (frontend): `features/chat/*`, `features/controls/*`, `store/*`
+
+- **Pi starts at once.** When the app opens with no session and a recent folder exists (`recentFolders()[0]`), a new session opens there right away, so the model and effort menu works before the first message. The folder chip's Recent folders or "Choose another folder…" moves the new session: the unused Pi closes and one opens in the picked folder. First run with no recent folder: unchanged ("Choose folder", the model chip disabled with "Choose a folder first").
+- **At most one empty session.** An empty session (no messages, not running, no queued input) is closed when the user opens another session from the sidebar, starts one in another folder, or presses Ctrl+N / "New session" (which then reuses it: no second Pi in the same folder; focus goes to the composer). An empty session never appears in the sidebar list and leaves no session file behind; if Pi writes one, deleting it is part of closing.
+- **New-session screen** (the active session has no messages, or there is no session): no wordmark. One centred group in the conversation column (max 760 px), a little above the vertical middle: a heading "What should we work on?" (20 px, `--text`, weight 500), then the composer box, then the folder chip directly under the box on the left (muted, `Folder` icon, folder name, chevron; the same menu as today). The session's error, if any, shows above the heading. After the first message the composer docks at the bottom as today and the folder chip is not shown (the top bar shows the folder).
+- **Composer box** (both screens): the text area, then ONE toolbar row that never wraps. Left: Attach (paperclip icon button), then the permission chip. Right: the model and effort chip, tokens/s and the context ring when present, the mic icon button, then Send/Stop. Chips keep their content on one line and shorten with an ellipsis as the window narrows; below 480 px the permission chip shows only its icon (its name stays in `aria-label` and title). Icon buttons are 32 px, chips 28 px tall, 8 px gaps, the box's padding 12 px; Send is a 32 px round accent button. No left column of icons, no second row.
+- Out of scope: sidebar, main process, new IPC.
+
+### search (frontend): `features/sidebar/*`, `app/*`
+
+- A search field under "New session" in the sidebar: `role="searchbox"`, `aria-label="Search sessions"`, placeholder "Search sessions", a `Search` icon, a clear (×) button while it has text. Ctrl+K focuses it from anywhere, opening the sidebar first if it is collapsed (or the drawer on narrow windows); the shortcut lives in `app/shortcuts.ts` beside the others.
+- Matching: case-insensitive; the query splits on whitespace and every word must appear in the session's name, its first prompt, or its folder path. Groups with no matching session are hidden; nothing matching shows "No sessions match". Enter opens the first match; ArrowDown moves into the results; Esc clears the field (a second Esc leaves it).
+- Titles, first prompts and folders only; searching message content is out of scope.
+
+### tray (builder): `src/main/index.ts`, `src/main/tray/*`, `src/main/pi/notifications*`, `electron-builder.yml`, `test/packaged/*`
+
+- **Close hides.** Closing the window (×, Alt+F4) hides it instead of quitting: no taskbar button, Pi sessions keep running, and done notifications still appear (the window isn't focused); clicking one shows and focuses the window on that session.
+- **Tray icon** in the Windows notification area, the app icon, tooltip "OPM Desktop". Left click shows and focuses the window (restoring it if minimized). Right click opens a menu: "Open OPM Desktop", a separator, "Quit OPM Desktop". Quit runs the existing quit path (every Pi closed, then exit).
+- **One instance.** `app.requestSingleInstanceLock()`: starting the app again (Start menu, desktop shortcut) shows and focuses the running window, and the new process exits.
+- **Icon file:** `build/icon.ico` ships as `resources/icon.ico` (`extraResources`); in dev the tray reads `build/icon.ico` from the app path.
+- **Headless (`OPM_HEADLESS=1`):** no tray, no single-instance lock, and closing the window quits as before, so tests are unchanged.
+- The decisions (hide or quit on close; which window action a tray click or second instance takes) are plain functions with unit tests; Electron objects are passed in.
+
 ## Working alongside other builders
 
 All feature builders run at the same time, each in its own worktree and its own folders.
@@ -308,7 +335,7 @@ All feature builders run at the same time, each in its own worktree and its own 
 
 ## UI
 
-**Direction:** the layout and calm feel of Claude Code's desktop app, with its own identity. Own name ("OPM Desktop"), own mark (a plain "OPM" wordmark), own accent colour. Do not use Anthropic's or Claude's names, logos, icons, fonts or artwork anywhere.
+**Direction:** the layout and calm feel of Claude Code's desktop app, with its own identity. Own name ("OPM Desktop"), own mark (the prompt icon in `build/icon.ico`; no wordmark in the UI), own accent colour. Do not use Anthropic's or Claude's names, logos, icons, fonts or artwork anywhere.
 
 **Tone:** quiet, warm-neutral, content first. No gradients, no glow, no drop shadows heavier than a hairline. Motion only for streaming and pane open/close (150 ms ease-out), off under `prefers-reduced-motion`.
 
@@ -332,7 +359,7 @@ Type: `system-ui` for UI at 13 px; conversation text 15 px / 1.6; code in `ui-mo
 
 1. **Sidebar** (260 px, collapsible): "New session" button at top; sessions grouped by folder name, newest first, each row showing name or first prompt and a relative time; a running session shows a small pulsing dot. Right-click: Rename, Delete. 
 2. **Conversation** (centre, text column max 760 px): top bar with session name and folder; user messages as right-aligned raised bubbles; assistant text unboxed; thinking as a collapsed "Thought for Ns" row that expands; each tool call as a one-line row (icon, tool name, short argument summary, duration, status) that expands to arguments and output, with live output while running; errors in `--danger`. Auto-scrolls while at the bottom, stops when the user scrolls up, with a "Jump to latest" button.
-3. **Composer** (pinned at the bottom of the centre column): multi-line box, Enter sends, Shift+Enter newline. Attachments show as removable chips (image thumbnails, file names) above the text. Below the text: paperclip, mic, folder chip, the model and effort menu and permission level on the left; on the right, tokens/s and a context-use ring, then Send, which becomes Stop while running. While running, Enter steers and Alt+Enter queues a follow-up; queued messages show as removable chips above the box.
+3. **Composer** (pinned at the bottom of the centre column): multi-line box, Enter sends, Shift+Enter newline. Attachments show as removable chips (image thumbnails, file names) above the text. Below the text, one row (v7): paperclip and permission level on the left; on the right the model and effort menu, tokens/s and a context-use ring, the mic, then Send, which becomes Stop while running. The folder chip sits under the box on the new-session screen only. While running, Enter steers and Alt+Enter queues a follow-up; queued messages show as removable chips above the box.
 4. **Right pane** (420 px, hidden until used): a tab strip Changes, Context, Environment, Activity, plus a close button; a pane toggle owned by the shell (top right of the window, Ctrl+J) opens and closes it, and the pane remembers its last tab.
    - **Changes:** opens when an edit/write tool row is clicked; tabs per file; unified diff with line numbers; "View file" switches to the current file contents.
    - **Context:** a bar of context used vs the window, tokens in/out, cache, cost if any, message counts; "Compact now" and an auto-compaction switch.
@@ -340,6 +367,6 @@ Type: `system-ui` for UI at 13 px; conversation text 15 px / 1.6; code in `ui-mo
    - **Activity:** every open session that is running, with elapsed time; its running tools and subagents with elapsed time; queued steer/follow-up messages; approvals waiting. A row click switches to that session.
 5. **Dialogs:** an approval request is a card pinned above the composer of its session (tool, a one-line summary of its arguments, Allow once / Allow for session / Deny, keyboard reachable, focus moves to it); other extension dialogs (select, confirm, input, editor) use the same card. Notifications are toasts at the bottom right that fade after 5 s (errors stay until dismissed).
 
-**Empty state:** centred "OPM" wordmark, "What should we work on?", the composer, and the folder + model pickers. Keyboard: Ctrl+N new session, Ctrl+B toggle sidebar, Esc stops a run.
+**Empty state:** see v7 (newsession): "What should we work on?", the composer, and the folder chip under it, with Pi already started in the last folder. Keyboard: Ctrl+N new session, Ctrl+K search sessions, Ctrl+B toggle sidebar, Ctrl+J right pane, Ctrl+, Settings, Esc stops a run.
 
 **Accessibility:** every control reachable by keyboard with a visible focus ring; icon buttons have `aria-label`; text contrast at least 4.5:1; the transcript is an `aria-live="polite"` log.

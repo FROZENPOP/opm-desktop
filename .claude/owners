@@ -1,14 +1,3 @@
-core src/main/pi/notifications.ts src/renderer/index.html src/renderer/src/main.tsx src/renderer/src/env.d.ts src/renderer/src/styles/* src/main/env/* test/e2e/core.spec.ts
-chat src/renderer/src/store/* test/fake-pi/* src/renderer/src/features/sidebar/*
-sidebar src/main/sessions/*
-controls src/renderer/src/features/controls/* test/e2e/controls.spec.ts test/e2e/smoke.spec.ts
-undo src/main/files/* resources/pi-extensions/opm-undo.ts resources/pi-extensions/opm-undo.test.ts
-voice src/main/voice/index.ts src/main/voice/fake-whisper.mjs src/renderer/src/features/voice/*
-gate resources/pi-extensions/opm-permissions.ts resources/pi-extensions/opm-permissions.test.ts src/renderer/src/features/permissions/* resources/pi-extensions/opm-subagents/*
-web resources/pi-extensions/opm-web.ts resources/pi-extensions/opm-web.test.ts
-context resources/pi-extensions/opm-context.ts resources/pi-extensions/opm-context.test.ts
-todo resources/pi-extensions/opm-todo.ts resources/pi-extensions/opm-todo.test.ts src/renderer/src/features/panels/* test/e2e/panels.spec.ts
-diffperf src/renderer/src/features/chat/* src/renderer/src/features/diff/*
-flaky src/main/voice/index.test.ts
-package electron-builder.yml build/* package.json package-lock.json src/main/pi/pi-process.ts src/main/pi/pi-process.test.ts test/packaged/* playwright.packaged.config.ts
-theme src/main/theme/* src/renderer/src/features/settings/* src/shared/* src/preload/* src/main/ipc.ts src/main/ipc.test.ts src/main/index.ts src/renderer/src/app/* test/e2e/settings.spec.ts src/main/web-preferences.ts src/main/web-preferences.test.ts
+newsession src/renderer/src/features/chat/* src/renderer/src/features/controls/* src/renderer/src/store/* test/fake-pi/* test/e2e/smoke.spec.ts test/e2e/settings.spec.ts test/e2e/controls.spec.ts test/e2e/new-session.spec.ts
+search src/renderer/src/features/sidebar/* src/renderer/src/app/* test/e2e/search.spec.ts
+tray src/main/index.ts src/main/tray/* src/main/pi/notifications.ts src/main/pi/notifications.test.ts electron-builder.yml test/packaged/* playwright.packaged.config.ts
