@@ -356,7 +356,7 @@ Like the project groups in Claude Code's desktop sidebar (layout only, none of i
 
 ### builtins (frontend + main): app commands in the slash menu, and renaming
 
-Pi's own built-in commands live in its terminal interface and don't exist in RPC mode, so the app implements the useful ones itself with Pi's RPC commands (docs: rpc-commands.md). They appear in the slash list (from "slash") above Pi's commands, marked by nothing but their place; a Pi command with the same name as an app command is hidden. Each is handled by the app and never sent as text. Ones that change the session (`/compact`, `/fork`, `/clone`) are refused during a run with the same inline note as extension commands; the rest work any time.
+Pi's own built-in commands live in its terminal interface and don't exist in RPC mode, so the app implements the useful ones itself with Pi's RPC commands (docs: rpc-commands.md). They appear in the slash list (from "slash") above Pi's commands, marked by nothing but their place; a Pi command with the same name as an app command is hidden. Each is handled by the app and never sent as text. Ones that change the session (`/compact`, `/fork`, `/clone`, `/reload`) are refused during a run with the same inline note as extension commands; the rest work any time.
 
 | Command | What happens |
 |---|---|
@@ -367,8 +367,19 @@ Pi's own built-in commands live in its terminal interface and don't exist in RPC
 | `/export` | A native Save dialog (main process, `dialog.showSaveDialog`, default name `<session title>.html` in Downloads, filter HTML), then `export_html` with that `outputPath`; a notice "Exported" with a "Show in folder" button (`shell.showItemInFolder`). Cancel: nothing. |
 | `/copy` | `get_last_assistant_text` into the clipboard; notice "Copied the last reply", or "No reply to copy yet" when `text` is null. |
 | `/tree` | A dialog showing the session as a tree from `get_tree`: one line per user message and reply (role icon, first line of text, time), indented at branches, the current point (`leafId`) marked, entries off the current branch muted. User messages on the current branch have "Fork from here" (same as picking it in `/fork`). Read only otherwise: Pi's RPC has no way to move to another branch. |
-| `/new` | Same as New session (Ctrl+N) in the same folder. |
+| `/new`, `/clear` | Same as New session (Ctrl+N) in the same folder. |
 | `/model` | Opens the model menu. |
+| `/name <name>` | Same as `/rename` (Pi's own name for it). |
+| `/resume` | Shows the sidebar if hidden and focuses its search (same as Ctrl+K). |
+| `/session` | Shows the right pane with the Context section expanded (tokens, compaction) and the Environment section expanded (folder, model, session). |
+| `/settings` | Opens Settings. |
+| `/instructions` | Opens Settings with the Instructions box focused. |
+| `/theme [system\|light\|dark]` | Sets the theme like Settings does; with no argument, opens Settings. An unknown value shows an inline note listing the three. |
+| `/reload` | Restarts this session's Pi on the same session file, so changed instructions, extensions, skills and prompt templates load; the conversation stays. Refused during a run. Notice: "Pi restarted". |
+| `/help`, `/hotkeys` | A dialog listing the app's commands (name and one line each, the same text the slash list shows) and its keyboard shortcuts (Enter, Shift+Enter, Alt+Enter, Esc, Ctrl+N, Ctrl+K, Ctrl+B, Ctrl+J, Ctrl+, and any others the app binds; collect them from the code, one list, so it can't drift). |
+| `/quit`, `/exit` | Quits the app, same as the tray's Quit (main's existing quit path, which closes every Pi). If any session is running, first a confirm: "Pi is still working in N sessions. Quit anyway?" |
+
+Left out on purpose: `/thinking` (removed), `/login`, `/logout`, `/trust`, `/scoped-models`, `/changelog`, `/import` (need Pi's terminal or don't fit the app), `/share` (uploads the session to the internet), `/bug`. Extension commands Pi itself lists (like `/llama`, `/mcp`) come through Pi's list unchanged.
 
 **After fork and clone**, the live Pi has switched to the new session file: the store refreshes that session's state and messages (`get_state`, `get_messages`) so the conversation, title and sidebar show the new session as active, and the sidebar lists the original file as a closed session. The name: Pi's, else the sidebar's usual title.
 
@@ -378,7 +389,7 @@ Pi's own built-in commands live in its terminal interface and don't exist in RPC
 - `/rename` as above. All three use the same store action.
 - The header title is the same title the sidebar shows (name, else the first user message, else "New session"); today it says "New session" for an unnamed session with messages.
 
-Files: `features/chat/*`, `features/sidebar/session-row.tsx` (+ its test), `src/main` for the save dialog and show-in-folder IPC (`src/main/ipc.ts`, `src/shared` channel names and the preload bridge), `test/fake-pi/*` (fake `compact`, `fork`, `get_fork_messages`, `clone`, `export_html`, `get_last_assistant_text`, `get_tree`), `test/e2e/builtins.spec.ts`.
+Files: `features/chat/*`, `features/sidebar/session-row.tsx` (+ its test), and small hooks into `app/app.tsx`, `features/settings/*` and `features/panels/*` to open them; `src/main` for the save dialog, show-in-folder and quit IPC (`src/main/ipc.ts`, `src/shared` channel names and the preload bridge), `test/fake-pi/*` (fake `compact`, `fork`, `get_fork_messages`, `clone`, `export_html`, `get_last_assistant_text`, `get_tree`), `test/e2e/builtins.spec.ts`.
 
 ## Working alongside other builders
 
