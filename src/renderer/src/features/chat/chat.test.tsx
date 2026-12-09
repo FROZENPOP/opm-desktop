@@ -300,7 +300,7 @@ describe('states', () => {
     await u.type(screen.getByRole('textbox', { name: 'Message' }), 'half a thought')
     expect(setDraft).toHaveBeenLastCalledWith('k', true)
     act(() =>
-      usePiStore.setState((st) => ({ sessions: { ...st.sessions, k2: emptySession('k2', 'C:\other') }, activeKey: 'k2' }))
+      usePiStore.setState((st) => ({ sessions: { ...st.sessions, k2: emptySession('k2', 'C:\\other') }, activeKey: 'k2' }))
     )
     expect(screen.getByRole('textbox', { name: 'Message' })).toHaveValue('')
     act(() => usePiStore.setState({ activeKey: 'k' }))
