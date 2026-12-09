@@ -27,9 +27,21 @@ export function isThemeMode(v: unknown): v is ThemeMode {
 }
 
 export function createTheme(deps: ThemeDeps): Theme {
+  const why = (e: unknown): string => (e instanceof Error ? e.message : String(e))
+  const notSaved = (e: unknown): Error =>
+    new Error(`The theme changed, but it couldn't be saved for next time (${deps.file}): ${why(e)}`, { cause: e })
+  /** A missing file or one that isn't a JSON object is empty. Any other read error (a lock, no access) throws, so
+   * set() never overwrites keys it couldn't see. */
   const readSettings = async (): Promise<Record<string, unknown>> => {
+    let text: string
     try {
-      const v: unknown = JSON.parse(await deps.readFile(deps.file))
+      text = await deps.readFile(deps.file)
+    } catch (e) {
+      if ((e as NodeJS.ErrnoException | undefined)?.code === 'ENOENT') return {}
+      throw e
+    }
+    try {
+      const v: unknown = JSON.parse(text)
       return typeof v === 'object' && v !== null && !Array.isArray(v) ? (v as Record<string, unknown>) : {}
     } catch {
       return {}
@@ -37,7 +49,7 @@ export function createTheme(deps: ThemeDeps): Theme {
   }
   return {
     async load() {
-      const { theme } = await readSettings()
+      const { theme } = await readSettings().catch(() => ({ theme: undefined }))
       const mode = isThemeMode(theme) ? theme : 'system'
       deps.nativeTheme.themeSource = mode
       return mode
@@ -46,12 +58,11 @@ export function createTheme(deps: ThemeDeps): Theme {
     async set(mode) {
       if (!isThemeMode(mode)) throw new Error(`The theme must be system, light or dark, not ${String(mode)}.`)
       deps.nativeTheme.themeSource = mode
-      const settings = await readSettings()
       try {
+        const settings = await readSettings()
         await deps.writeFile(deps.file, JSON.stringify({ ...settings, theme: mode }, null, 2))
       } catch (e) {
-        const why = e instanceof Error ? e.message : String(e)
-        throw new Error(`The theme changed, but it couldn't be saved for next time (${deps.file}): ${why}`, { cause: e })
+        throw notSaved(e)
       }
     },
     background: () => (deps.nativeTheme.shouldUseDarkColors ? BACKGROUND.dark : BACKGROUND.light)

@@ -12,7 +12,8 @@ interface Setup {
   writeFile: ReturnType<typeof vi.fn>
 }
 
-function setup(content: string | undefined, osDark = false, writeFails = false): Setup {
+/** `readError`: the code every read fails with, as an antivirus lock would (EBUSY). */
+function setup(content: string | undefined, osDark = false, writeFails = false, readError?: string): Setup {
   const nativeTheme = {
     themeSource: 'system' as ThemeMode,
     get shouldUseDarkColors(): boolean {
@@ -21,8 +22,9 @@ function setup(content: string | undefined, osDark = false, writeFails = false):
   }
   const files = new Map<string, string>(content === undefined ? [] : [[FILE, content]])
   const readFile = vi.fn(async (p: string) => {
+    if (readError) throw Object.assign(new Error(`${readError}: resource busy or locked`), { code: readError })
     const v = files.get(p)
-    if (v === undefined) throw new Error('ENOENT: no such file')
+    if (v === undefined) throw Object.assign(new Error('ENOENT: no such file'), { code: 'ENOENT' })
     return v
   })
   const writeFile = vi.fn(async (p: string, data: string) => {
@@ -90,6 +92,15 @@ describe('set', () => {
     await expect(theme.set(bad)).rejects.toThrow('The theme must be system, light or dark')
     expect(nativeTheme.themeSource).toBe('light')
     expect(writeFile).not.toHaveBeenCalled()
+  })
+
+  it.each(['EBUSY', 'EACCES'])('a %s read rejects without overwriting the file, but the theme still changes', async (code) => {
+    const { theme, nativeTheme, files, writeFile } = setup('{"theme":"light","keep":1}', false, false, code)
+    expect(await theme.load()).toBe('system') // unreadable at startup: system for display
+    await expect(theme.set('dark')).rejects.toThrow(new RegExp(`The theme changed, but it couldn't be saved .*${code}`))
+    expect(writeFile).not.toHaveBeenCalled()
+    expect(files.get(FILE)).toBe('{"theme":"light","keep":1}')
+    expect(nativeTheme.themeSource).toBe('dark')
   })
 
   it('a failed write rejects with a readable message, but the theme still changes', async () => {

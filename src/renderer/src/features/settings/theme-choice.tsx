@@ -24,7 +24,7 @@ export function ThemeChoice(): React.JSX.Element {
     if (!window.pi.getTheme) return
     let live = true
     window.pi.getTheme().then(
-      (m) => live && setMode(m),
+      (m) => live && setMode((picked) => picked ?? m), // a pick made while this was loading wins
       (e: unknown) => live && setError(`Couldn't read the theme: ${message(e)}`)
     )
     return () => {

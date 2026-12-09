@@ -79,6 +79,11 @@ test('Settings: pick Dark, then Light, then Dark again; the choice survives a re
   expect(await windowBg(app)).toBe('#1f1e1d')
   await win.screenshot({ path: 'test-results/screens/settings-dark-desktop.png' })
   await win.setViewportSize({ width: 390, height: 800 })
+  // Phone: the gear and the pane toggle sit in the top bar with the 4 px gap other chrome buttons have.
+  const bar = win.getByTestId('shell-topbar')
+  const gearBox = (await bar.getByRole('button', { name: 'Settings' }).boundingBox())!
+  const paneBox = (await bar.getByRole('button', { name: /right pane/ }).boundingBox())!
+  expect(paneBox.x - (gearBox.x + gearBox.width)).toBeGreaterThanOrEqual(4)
   await win.screenshot({ path: 'test-results/screens/settings-dark-phone.png' })
 
   // Arrow keys select too: Left from Dark is Light.

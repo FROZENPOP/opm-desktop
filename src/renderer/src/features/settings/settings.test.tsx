@@ -83,6 +83,16 @@ describe('Settings dialog', () => {
     expect(setTheme.mock.calls.map((c) => c[0])).toEqual(['dark', 'system', 'dark', 'light', 'system', 'dark'])
   })
 
+  it('a pick made before getTheme answers is kept', async () => {
+    let answer: (m: ThemeMode) => void = () => {}
+    getTheme.mockReturnValueOnce(new Promise<ThemeMode>((r) => (answer = r)))
+    render(<SettingsDialog onClose={onClose} />)
+    await act(async () => void fireEvent.click(radio('Dark')))
+    await act(async () => answer('light'))
+    expect(checked()).toEqual(['Dark'])
+    expect(setTheme).toHaveBeenCalledWith('dark')
+  })
+
   it('a failed setTheme shows its message', async () => {
     setTheme.mockRejectedValueOnce(new Error("The theme changed, but it couldn't be saved for next time: EPERM"))
     await open()
