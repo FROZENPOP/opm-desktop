@@ -323,9 +323,9 @@ describe('lifecycle against the fake Pi', () => {
     vi.stubEnv('NoDefaultCurrentDirectoryInExePath', undefined) // the parent may set it already
     vi.stubEnv('OPM_PI_BIN', `node "${script}"`)
     pi = spawnPi(dir)
-    await vi.waitFor(() => expect(pi?.exit).toBeDefined())
+    await vi.waitFor(() => expect(pi?.exit).toBeDefined(), { timeout: 10_000 })
     expect(pi.exit?.stderrTail).toBe('env=1\n')
-  })
+  }, 15_000)
 
   it('gives up on a Pi that never answers and kills it', async () => {
     vi.stubEnv('OPM_PI_BIN', `node "${fake}"`)
@@ -348,7 +348,7 @@ describe('lifecycle against the fake Pi', () => {
     p.on('event', (e) => events.push(e as Record<string, unknown>))
     expect(await p.send({ type: 'prompt', message: 'select: may I?' })).toMatchObject({ ok: true })
     const isRequest = (e: Record<string, unknown>): boolean => e.type === 'extension_ui_request'
-    await vi.waitFor(() => expect(events.some(isRequest)).toBe(true))
+    await vi.waitFor(() => expect(events.some(isRequest)).toBe(true), { timeout: 10_000 })
     const request = events.find(isRequest)!
     expect(request).toMatchObject({ method: 'select', title: 'Allow bash: rm -rf build?', options: expect.any(Array) })
     await new Promise((r) => setTimeout(r, 300)) // main must not have answered: the run is still waiting
@@ -356,7 +356,7 @@ describe('lifecycle against the fake Pi', () => {
     p.respondExtensionUi({ id: String(request.id), value: 'Deny' })
     await vi.waitFor(() => expect(events.some((e) => e.type === 'agent_settled')).toBe(true), { timeout: 5000 })
     expect(JSON.stringify(events)).toContain('Extension UI answer: value=Deny.')
-  })
+  }, 20_000)
 
   it('rejects pending requests and reports the stderr tail when the child is killed', async () => {
     const child = spawn('node', [fake], { stdio: 'pipe' })

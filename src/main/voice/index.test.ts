@@ -1,5 +1,5 @@
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
-import { existsSync } from 'node:fs'
+import { existsSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -7,15 +7,31 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } 
 const FAKE = resolve(__dirname, 'fake-whisper.mjs')
 
 // Runs the real child process, but as `node fake-whisper.mjs <args>` (a .mjs can't be exec'd directly on Windows),
-// and shortens the timeout so the hang case finishes quickly. Every call's original arguments are kept.
+// with every call's original arguments, timeout included. The hang case would wait out the real 60 s, so it is killed
+// the way execFile's timeout kills (err.killed), but only once it has written its log: a node that starts slowly
+// under load must still be the one that logged.
 const calls = vi.hoisted(() => [] as { file: string; args: string[]; opts: Record<string, unknown> }[])
 vi.mock('node:child_process', async (importOriginal) => {
   const real = await importOriginal<typeof import('node:child_process')>()
+  const { readFileSync } = await import('node:fs')
+  const logged = (): boolean => {
+    try {
+      JSON.parse(readFileSync(process.env.FAKE_WHISPER_LOG!, 'utf8'))
+      return true
+    } catch {
+      return false
+    }
+  }
   return {
     ...real,
     execFile: (file: string, args: string[], opts: Record<string, unknown>, cb: Parameters<typeof real.execFile>[3]) => {
       calls.push({ file, args, opts })
-      return real.execFile(process.execPath, [file, ...args], { ...opts, timeout: 1500 }, cb)
+      const child = real.execFile(process.execPath, [file, ...args], opts, cb)
+      if (process.env.FAKE_WHISPER === 'hang') {
+        const poll = setInterval(() => logged() && child.kill(), 20)
+        child.on('exit', () => clearInterval(poll))
+      }
+      return child
     }
   }
 })
@@ -83,6 +99,7 @@ describe('voiceStatus', () => {
 
 async function run(mode: string): Promise<{ result: Awaited<ReturnType<typeof transcribe>>; args: string[]; existed: boolean }> {
   process.env.FAKE_WHISPER = mode
+  rmSync(log, { force: true }) // a log from an earlier run must never satisfy this one (node:fs, so rmSpy is untouched)
   const result = await transcribe(wav)
   const logged = JSON.parse(await readFile(log, 'utf8')) as { args: string[]; existed: boolean }
   return { result, ...logged }
