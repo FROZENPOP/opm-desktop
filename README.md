@@ -2,12 +2,24 @@
 
 A desktop app for the [Pi](https://www.npmjs.com/package/@earendil-works/pi-coding-agent) coding agent: pick a folder, type a prompt, and watch the answer from `pi --mode rpc` stream in. Electron + React + TypeScript. The design contract is [ARCHITECTURE.md](ARCHITECTURE.md).
 
-## Prerequisites
+## Download
+
+**[Download OPM Desktop for Windows](https://github.com/FROZENPOP/opm-desktop/releases/latest/download/OPM-Desktop-Setup-0.1.0.exe)** (0.1.0, about 106 MB), or see all builds on the [Releases page](https://github.com/FROZENPOP/opm-desktop/releases/latest).
+
+1. Run `OPM-Desktop-Setup-0.1.0.exe`. It installs for your user only (no admin prompt) and adds Start menu and desktop shortcuts.
+2. The installer isn't code-signed, so Windows SmartScreen may warn: click **More info**, then **Run anyway**.
+3. The app needs [Pi](https://www.npmjs.com/package/@earendil-works/pi-coding-agent) 1.8+ installed and configured, with `pi` on PATH (check with `pi --version`). Pi's own settings pick the model.
+
+Uninstall from Settings → Apps → Installed apps → OPM Desktop. Your settings and sessions are kept.
+
+## Building from source
+
+### Prerequisites
 
 - Windows, Node 22
 - Pi 1.8+ installed and configured, with `pi` on PATH (`pi --version`)
 
-## Scripts
+### Scripts
 
 | Script | What it does |
 |---|---|
@@ -17,6 +29,7 @@ A desktop app for the [Pi](https://www.npmjs.com/package/@earendil-works/pi-codi
 | `npm run lint` | ESLint, no warnings allowed |
 | `npm test` | Unit tests (vitest) |
 | `npm run test:e2e` | Build, then the Playwright smoke test against the fake Pi |
+| `npm run dist` | Build the installer into `dist/OPM-Desktop-Setup-<version>.exe` |
 
 ## Using a different Pi
 
