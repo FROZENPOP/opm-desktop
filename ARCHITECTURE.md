@@ -310,6 +310,22 @@ Three tasks, in parallel, in separate files.
 - **Headless (`OPM_HEADLESS=1`):** no tray, no single-instance lock, and closing the window quits as before, so tests are unchanged.
 - The decisions (hide or quit on close; which window action a tray click or second instance takes) are plain functions with unit tests; Electron objects are passed in.
 
+### instructions (builder): Settings > General > Instructions
+
+The owner's global instructions for Pi, the way a CLAUDE.md works: one text Pi reads in every folder.
+
+- **The file:** in Pi's agent folder (`PI_CODING_AGENT_DIR`, else `~/.pi/agent`; reuse the helper in `src/main/env`), the first that exists of `AGENTS.override.md`, `AGENTS.md`, `CLAUDE.md` (case-insensitive on Windows); none means `AGENTS.md`, created on the first save of non-empty text. Writes are atomic (temp file in the same folder, then rename), so a crash never truncates it.
+- **IPC** (`src/shared/ipc.ts`, `window.pi`, optional in `PiApi` like getTheme): `getInstructions(): Promise<{ path: string; text: string }>`; `setInstructions(text: string): Promise<void>` (rejects a non-string or more than 256 KB, with a readable message); `loadInstructionsFile(): Promise<string | null>` (main shows an open dialog for .md/.txt, reads the picked file, at most 256 KB UTF-8, and returns its text; null when cancelled). The renderer never sends a path.
+- **UI** (`features/settings`): under Theme, a row **Instructions** with the hint "Pi follows these in every folder, like an AGENTS.md or CLAUDE.md. Sessions started after a change use it." A text area (monospace 13 px, about 12 rows, grows to the dialog's height then scrolls, resizable vertically), the file's path in muted text under it, and a "Load from file…" button that replaces the text with the picked file's contents. Saving is automatic: 500 ms after typing stops, on blur and when Settings closes; a muted status reads "Saved" or shows the error in `--danger`, and a failed save keeps the text in the box.
+- Out of scope: per-folder instruction files, editing SYSTEM.md.
+
+### pane (frontend, after search merges): the right pane as one column of collapsible sections
+
+- No tab strip. The pane is one scrolling column of four sections, in order: **Changes**, **Context**, **Environment**, **Activity**, separated by hairlines, with the close × kept at the top right.
+- Each section's header is a full-width button (`aria-expanded`, `aria-controls`): the title and a chevron that turns 90° when open on the left, a one-line summary on the right in muted text. Summaries: Changes "N files" or "No changes"; Context "NN%" with a small bar; Environment the folder name (and git branch when known); Activity "N running" or "Idle". The body below is today's panel, unchanged inside.
+- Which sections are open is remembered (localStorage), Changes open by default. Clicking an edit/write tool row opens the pane, opens Changes and scrolls it into view (replacing "switch to the Changes tab").
+- Files: `app/right-pane.*`, `app/pane-tabs.ts` (becomes `pane-sections.ts`), `app/app.tsx` where it opens the pane, `features/panels/*`, `features/diff/*` only where a body needs a summary value.
+
 ## Working alongside other builders
 
 All feature builders run at the same time, each in its own worktree and its own folders.
@@ -360,7 +376,7 @@ Type: `system-ui` for UI at 13 px; conversation text 15 px / 1.6; code in `ui-mo
 1. **Sidebar** (260 px, collapsible): "New session" button at top; sessions grouped by folder name, newest first, each row showing name or first prompt and a relative time; a running session shows a small pulsing dot. Right-click: Rename, Delete. 
 2. **Conversation** (centre, text column max 760 px): top bar with session name and folder; user messages as right-aligned raised bubbles; assistant text unboxed; thinking as a collapsed "Thought for Ns" row that expands; each tool call as a one-line row (icon, tool name, short argument summary, duration, status) that expands to arguments and output, with live output while running; errors in `--danger`. Auto-scrolls while at the bottom, stops when the user scrolls up, with a "Jump to latest" button.
 3. **Composer** (pinned at the bottom of the centre column): multi-line box, Enter sends, Shift+Enter newline. Attachments show as removable chips (image thumbnails, file names) above the text. Below the text, one row (v7): paperclip and permission level on the left; on the right the model and effort menu, tokens/s and a context-use ring, the mic, then Send, which becomes Stop while running. The folder chip sits under the box on the new-session screen only. While running, Enter steers and Alt+Enter queues a follow-up; queued messages show as removable chips above the box.
-4. **Right pane** (420 px, hidden until used): a tab strip Changes, Context, Environment, Activity, plus a close button; a pane toggle owned by the shell (top right of the window, Ctrl+J) opens and closes it, and the pane remembers its last tab.
+4. **Right pane** (420 px, hidden until used): Changes, Context, Environment and Activity as collapsible sections in one column (v7 pane), plus a close button; a pane toggle owned by the shell (top right of the window, Ctrl+J) opens and closes it, and the pane remembers its last tab.
    - **Changes:** opens when an edit/write tool row is clicked; tabs per file; unified diff with line numbers; "View file" switches to the current file contents.
    - **Context:** a bar of context used vs the window, tokens in/out, cache, cost if any, message counts; "Compact now" and an auto-compaction switch.
    - **Environment:** folder, git branch and changed-file count, Pi version, model and provider endpoint, permission level, bundled extensions, and Pi's commands (extension, prompt and skill) from `get_commands`.
