@@ -34,4 +34,4 @@ nsis:
   # Per-user never elevates; no blockmap, there is no auto-update.
   packElevateHelper: false
   differentialPackage: false
-  artifactName: OPM-Desktop-Setup-${version}.${ext}
+  artifactName: OPM-Desktop-Setup.${ext}

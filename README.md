@@ -4,11 +4,12 @@ A desktop app for the [Pi](https://www.npmjs.com/package/@earendil-works/pi-codi
 
 ## Download
 
-**[Download OPM Desktop for Windows](https://github.com/FROZENPOP/opm-desktop/releases/latest/download/OPM-Desktop-Setup-0.1.0.exe)** (0.1.0, about 106 MB), or see all builds on the [Releases page](https://github.com/FROZENPOP/opm-desktop/releases/latest).
+**[Download OPM Desktop for Windows](https://github.com/FROZENPOP/opm-desktop/releases/latest/download/OPM-Desktop-Setup.exe)** (about 106 MB), or see all builds on the [Releases page](https://github.com/FROZENPOP/opm-desktop/releases/latest).
 
-1. Run `OPM-Desktop-Setup-0.1.0.exe`. It installs for your user only (no admin prompt) and adds Start menu and desktop shortcuts.
+1. Run `OPM-Desktop-Setup.exe`. It installs for your user only (no admin prompt) and adds Start menu and desktop shortcuts.
 2. The installer isn't code-signed, so Windows SmartScreen may warn: click **More info**, then **Run anyway**.
 3. The app needs [Pi](https://www.npmjs.com/package/@earendil-works/pi-coding-agent) 1.8+ installed and configured, with `pi` on PATH (check with `pi --version`). Pi's own settings pick the model.
+4. Closing the window keeps OPM Desktop running in the system tray (the ^ arrow at the bottom right of the taskbar). Click the tray icon to bring it back; right-click it and choose **Quit OPM Desktop** to end it.
 
 Uninstall from Settings → Apps → Installed apps → OPM Desktop. Your settings and sessions are kept.
 
@@ -29,7 +30,7 @@ Uninstall from Settings → Apps → Installed apps → OPM Desktop. Your settin
 | `npm run lint` | ESLint, no warnings allowed |
 | `npm test` | Unit tests (vitest) |
 | `npm run test:e2e` | Build, then the Playwright smoke test against the fake Pi |
-| `npm run dist` | Build the installer into `dist/OPM-Desktop-Setup-<version>.exe` |
+| `npm run dist` | Build the installer into `dist/OPM-Desktop-Setup.exe` |
 
 ## Using a different Pi
 
