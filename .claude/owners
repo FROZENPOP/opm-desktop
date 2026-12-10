@@ -1,1 +1,0 @@
-parallel resources/pi-extensions/opm-subagents/* src/renderer/src/features/panels/activity-panel.tsx src/renderer/src/features/panels/panels.test.tsx README.md docs/customizing.md
