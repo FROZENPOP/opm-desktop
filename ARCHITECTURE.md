@@ -405,6 +405,10 @@ Owner decision 2026-12-10: the main agent can send several independent jobs to h
 - **Done when:** a call with three tasks runs three children at the same time (the fake child's timings show overlap); one failing child leaves the others' output in the result; abort kills all of them; 5 tasks, an unknown agent or an over-long task are refused before anything starts; single and chain behave as before; the Activity pane lists each running helper. Tests use `fake-child.mjs`.
 - **Out of scope:** user-defined agents, write-capable helpers, agents messaging each other.
 
+## Versions
+
+Owner decision 2026-12-10: releases stay at 0.x, titled "OPM Desktop 0.x.y (beta)", until the app has had user feedback and has no known functional bugs. Only the owner decides when it becomes 1.0. Releases are never marked as GitHub pre-releases, because that would break the `releases/latest/download/OPM-Desktop-Setup.exe` link.
+
 ## Working alongside other builders
 
 All feature builders run at the same time, each in its own worktree and its own folders.
