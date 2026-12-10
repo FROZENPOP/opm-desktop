@@ -10,9 +10,10 @@ It is built to be bent to your taste. Everything Pi can be taught (instructions,
 
 **[Download OPM Desktop for Windows](https://github.com/FROZENPOP/opm-desktop/releases/latest/download/OPM-Desktop-Setup.exe)** (about 106 MB). All versions and release notes are on the [Releases page](https://github.com/FROZENPOP/opm-desktop/releases).
 
-1. Install [Pi](https://github.com/earendil-works/pi) 1.8 or newer and a local model server such as [Ollama](https://ollama.com) (the [setup guide](docs/setup.md) walks through both).
-2. Run `OPM-Desktop-Setup.exe`. It installs for your user only, with no admin prompt, and adds Start menu and desktop shortcuts. It isn't code-signed yet, so Windows SmartScreen may warn: click **More info**, then **Run anyway**.
-3. Open OPM Desktop, choose a folder, and type a message.
+1. **Install Pi** 1.8 or newer. In PowerShell: `powershell -c "irm https://pi.dev/install.ps1 | iex"`.
+2. **Set up a local model.** Install [Ollama](https://ollama.com/download), [llama.cpp](https://github.com/ggml-org/llama.cpp/releases) or [LM Studio](https://lmstudio.ai), download a model, and add it to `%USERPROFILE%\.pi\agent\models.json`. Check it with `pi --list-models`. The [setup guide](docs/setup.md#2-set-up-a-local-model) has step-by-step instructions and a ready-to-copy `models.json` for each one.
+3. **Install OPM Desktop.** Run `OPM-Desktop-Setup.exe`. It installs for your user only, with no admin prompt, and adds Start menu and desktop shortcuts. It isn't code-signed yet, so Windows SmartScreen may warn: click **More info**, then **Run anyway**.
+4. **Start your model server** (open Ollama, or start `llama-server` or LM Studio). Then open OPM Desktop, choose a folder, pick your model from the menu, and type a message.
 
 Closing the window keeps the app in the system tray so Pi can keep working; right-click the tray icon and choose **Quit OPM Desktop** to end it. Uninstall from Settings → Apps → Installed apps; your sessions and settings are kept.
 

@@ -12,30 +12,103 @@ Or with npm (Node 22.19+): `npm install -g --ignore-scripts @earendil-works/pi-c
 
 Check it with `pi --version`. If that says `pi` isn't recognised, open a new terminal; the app needs `pi` on PATH too.
 
-## 2. Choose a model
+## 2. Set up a local model
 
-OPM Desktop is built for models that run on your own machine: free, private, and working offline. Pi's own configuration lists the models, and the app shows whatever Pi offers.
+OPM Desktop is built for models that run on your own computer: free, private, and offline. The app doesn't find model servers by itself. It shows whatever Pi lists, and Pi reads them from one file:
 
-**A local model with Ollama (recommended).** Install [Ollama](https://ollama.com), pull a model (for example `ollama pull qwen2.5-coder:7b`), then tell Pi about it in `%USERPROFILE%\.pi\agent\models.json`:
-
-```json
-{
-  "providers": {
-    "ollama": {
-      "baseUrl": "http://localhost:11434/v1",
-      "api": "openai-completions",
-      "apiKey": "ollama",
-      "models": [{ "id": "qwen2.5-coder:7b", "contextWindow": 32768, "maxTokens": 4096 }]
-    }
-  }
-}
+```
+%USERPROFILE%\.pi\agent\models.json
 ```
 
-Ollama has to be running for the model to answer (its tray app starts it).
+Set up one of the servers below, add it to that file, then check it in step 2d. If the file already exists, add your server as another entry under `"providers"` rather than replacing what's there.
 
-Pick a model that fits your GPU's memory; coding-tuned models (Qwen Coder, for example) work well with Pi's tools. A context window of 32K tokens or more gives the agent room to read files; set `contextWindow` to what you run the model with. llama.cpp, LM Studio and vLLM work the same way through their OpenAI-compatible endpoints.
+### 2a. Ollama (easiest)
 
-**A cloud provider (optional).** The app is designed around local models, but cloud ones work too: run `pi` once in a terminal and use `/login` (or set the provider's API key as Pi's docs describe). Pi's [models documentation](https://github.com/earendil-works/pi/blob/main/packages/coding-agent/docs/models.md) covers every provider and option.
+1. Install [Ollama](https://ollama.com/download) and open it once. It sits in the system tray, and the model server runs only while it does.
+2. Download a model. In PowerShell:
+
+   ```powershell
+   ollama pull qwen2.5-coder:7b
+   ```
+
+   Choose one that fits your graphics card's memory. Models tuned for coding, such as Qwen Coder, work well with Pi's tools.
+3. Give Ollama a bigger context window. Its default is too small for an agent that reads files. In Ollama's settings, set **Context length** to 32K or more. Or set the `OLLAMA_CONTEXT_LENGTH` environment variable, for example to `32768`, then restart Ollama.
+4. Add it to `models.json`. Put the context length from step 3 in `contextWindow`:
+
+   ```json
+   {
+     "providers": {
+       "ollama": {
+         "baseUrl": "http://localhost:11434/v1",
+         "api": "openai-completions",
+         "apiKey": "ollama",
+         "models": [{ "id": "qwen2.5-coder:7b", "contextWindow": 32768, "maxTokens": 4096 }]
+       }
+     }
+   }
+   ```
+
+   Each model you pull gets its own line in `"models"`. Its `id` is the name `ollama list` shows.
+
+### 2b. llama.cpp
+
+1. Download a build from [llama.cpp releases](https://github.com/ggml-org/llama.cpp/releases): the CUDA one for NVIDIA cards, the Vulkan one for other cards. Then download a `.gguf` model.
+2. Start the server. `--jinja` is needed for tool calls, and `-c` sets the context size:
+
+   ```powershell
+   llama-server -m C:\models\qwen2.5-coder-7b-q4_k_m.gguf -c 32768 --jinja --alias qwen-coder --port 8080
+   ```
+
+   Leave that window open: the model answers only while it runs.
+3. Add it to `models.json`. `id` is the name given to `--alias`:
+
+   ```json
+   {
+     "providers": {
+       "llamacpp": {
+         "baseUrl": "http://localhost:8080/v1",
+         "api": "openai-completions",
+         "apiKey": "none",
+         "models": [{ "id": "qwen-coder", "contextWindow": 32768, "maxTokens": 4096 }]
+       }
+     }
+   }
+   ```
+
+### 2c. LM Studio
+
+1. In [LM Studio](https://lmstudio.ai), download a model and load it with a context length of 32K or more.
+2. In the **Developer** tab, start the server (port 1234 by default).
+3. Add it to `models.json`, with the model's identifier as LM Studio shows it:
+
+   ```json
+   {
+     "providers": {
+       "lmstudio": {
+         "baseUrl": "http://localhost:1234/v1",
+         "api": "openai-completions",
+         "apiKey": "lm-studio",
+         "models": [{ "id": "qwen2.5-coder-7b-instruct", "contextWindow": 32768, "maxTokens": 4096 }]
+       }
+     }
+   }
+   ```
+
+vLLM and other OpenAI-compatible servers are set up the same way: their `/v1` address goes in `baseUrl`.
+
+### 2d. Check it
+
+```powershell
+pi --list-models
+```
+
+Your model should be listed. If it is, it will appear in the app's model menu. If it isn't, check `models.json` for a missing comma or quote.
+
+### Several servers, or a cloud provider
+
+One `models.json` can list Ollama, llama.cpp and LM Studio side by side. Give each its own key under `"providers"`.
+
+Cloud models work too, though the app is built around local ones. Run `pi` once in a terminal and use `/login`, or set the provider's API key as Pi's docs describe. Pi's [models documentation](https://github.com/earendil-works/pi/blob/main/packages/coding-agent/docs/models.md) covers every provider and option.
 
 ## 3. First run
 
@@ -92,6 +165,8 @@ An approval card shows the whole command or path before you allow it. `.git` and
 ## Troubleshooting
 
 - **Pi won't start.** Run `pi --version` in a new terminal. If it works there but not in the app, sign out and in again so the app sees the updated PATH.
-- **The model never answers.** For Ollama, check it's running (`ollama ps`, or open the Ollama app). The Environment section shows the endpoint the session uses.
+- **The model isn't in the menu.** Run `pi --list-models`. If it isn't there, `models.json` has a mistake or is in the wrong folder. After fixing it, use `/reload` in the app.
+- **The model never answers.** The model server isn't running. For Ollama, open the Ollama app (`ollama ps` checks it). For llama.cpp or LM Studio, start the server again. The Environment section shows the address the session uses.
+- **The model forgets files or stops partway through.** The context window is too small. Raise the server's context length (step 2a.3, `-c`, or LM Studio's load settings) and `contextWindow` to match.
 - **SmartScreen blocks the installer.** The installer isn't signed yet: More info → Run anyway.
 - **Something else.** The Environment section shows the Pi version, model and folder; include them in an [issue](https://github.com/FROZENPOP/opm-desktop/issues).
