@@ -413,6 +413,7 @@ All feature builders run at the same time, each in its own worktree and its own 
 - A test for each acceptance criterion in your brief. Unit tests live beside the code as `*.test.ts(x)`. Unit and e2e tests use `test/fake-pi` through `OPM_PI_BIN` so they stay fast and repeatable. Checks against the owner's real Pi and models are allowed; give them a throwaway sessions folder and Electron profile.
 - New dependencies: ask the architect (package manifests are unowned).
 - Gate for every task: `npm run typecheck && npm run lint && npm test` all exit 0.
+- **Pace (owner's decision, 2026-12-10): fast by default.** While building, run only the unit tests and e2e specs your change touches. Once, before READY: `npm run typecheck && npm run lint && npm test && npm run test:e2e` in your worktree as it is (a fresh `npm ci` only if `package.json` or the lockfile changed); `npm run dist && npm run test:packaged` only if you touched `src/main`, `src/preload`, `resources/` or packaging. No revert ("mutation") runs, except for permission, path-safety or other security logic. Screenshots: one light and one dark desktop shot of the changed screen, unless the brief asks for more. Run long commands in the foreground and never end your turn while something runs in the background. Small changes (one file, labels, colours, tweaks) the architect makes directly, without a builder or reviewer; anything larger still gets the independent review before merge.
 
 ## UI
 
