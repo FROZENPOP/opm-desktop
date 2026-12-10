@@ -470,12 +470,12 @@ export default function opmSubagents(pi: ExtensionAPI): void {
 
 type Update = ((partial: { content: { type: 'text'; text: string }[]; details: SubagentDetails }) => void) | undefined
 
-/** One section per task, in order, each cut to an equal share of the output cap. */
+/** One section per task, in order, each cut to an equal share of the output cap (4 lines per section kept for its heading and spacing). */
 function parallelText(results: SingleResult[]): string {
   const n = results.length
   const sections = results.map((r, i) => {
     const body = r.status === 'running' ? getFinalOutput(r.messages) || '(running...)' : isFailed(r) ? failureText(r) : getFinalOutput(r.messages) || '(no output)'
-    return `## ${r.agent} (${i + 1}/${n})\n\n${capOutput(body, Math.floor((MAX_BYTES - 512) / n), Math.floor((MAX_LINES - 10) / n))}`
+    return `## ${r.agent} (${i + 1}/${n})\n\n${capOutput(body, Math.floor((MAX_BYTES - 512) / n), Math.floor((MAX_LINES - 10) / n) - 4)}`
   })
   const failed = results.filter(isFailed).length
   const finished = results.filter((r) => r.status === 'completed').length
