@@ -315,7 +315,7 @@ test('/export saves through the Save dialog and offers Show in folder; cancel do
       return g.cancel ? { canceled: true } : { canceled: false, filePath: file }
     }) as typeof dialog.showSaveDialog
     shell.showItemInFolder = (p: string) => void g.shown.push(p)
-    clipboard.writeText = ((t: string) => void g.copied.push(t)) as typeof clipboard.writeText
+    clipboard.writeText = async (t: string) => void g.copied.push(t)
   }, out)
   const host = <T>(key: 'saves' | 'shown' | 'copied'): Promise<T> =>
     a.evaluate((_e, k) => (globalThis as unknown as Record<string, unknown>)[k], key) as Promise<T>

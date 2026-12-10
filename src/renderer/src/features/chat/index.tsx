@@ -35,27 +35,33 @@ function Title({ session, editRequest }: { session: SessionState; editRequest: n
       .then((r) => !r.ok && notify(`Couldn't rename: ${r.error}`))
   }
 
+  // The input sits over a hidden copy of its text, which sizes it (and keeps the title in the header's text).
   return (
-    <input
-      ref={input}
-      className={styles.title}
-      aria-label="Session name"
-      title="Rename"
-      spellCheck={false}
-      value={draft ?? title}
-      onChange={(e) => setDraft(e.target.value)}
-      onKeyDown={(e) => {
-        if (e.nativeEvent.isComposing) return
-        if (e.key === 'Enter') {
-          e.preventDefault()
-          save()
-        } else if (e.key === 'Escape') {
-          e.preventDefault() // chat stops a run on any un-prevented window Esc
-          setDraft(undefined)
-        }
-      }}
-      onBlur={save}
-    />
+    <span className={styles.titleWrap}>
+      <span className={styles.sizer} aria-hidden>
+        {draft ?? title}
+      </span>
+      <input
+        ref={input}
+        className={styles.title}
+        aria-label="Session name"
+        title="Rename"
+        spellCheck={false}
+        value={draft ?? title}
+        onChange={(e) => setDraft(e.target.value)}
+        onKeyDown={(e) => {
+          if (e.nativeEvent.isComposing) return
+          if (e.key === 'Enter') {
+            e.preventDefault()
+            save()
+          } else if (e.key === 'Escape') {
+            e.preventDefault() // chat stops a run on any un-prevented window Esc
+            setDraft(undefined)
+          }
+        }}
+        onBlur={save}
+      />
+    </span>
   )
 }
 

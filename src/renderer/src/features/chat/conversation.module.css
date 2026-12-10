@@ -15,14 +15,33 @@
   border-bottom: 1px solid var(--border);
 }
 
-.title {
+/* The title field is as wide as its text (the sizer under it), up to half the bar. */
+.titleWrap {
   flex: 0 1 auto;
-  field-sizing: content; /* as wide as the title, up to half the bar */
+  display: inline-grid;
   min-width: 4ch;
   max-width: 50%;
   margin: -3px -6px;
+}
+
+.sizer,
+.title {
+  grid-area: 1 / 1;
+  min-width: 0;
   padding: 2px 5px;
   border: 1px solid transparent;
+  font: inherit;
+  font-weight: 600;
+  white-space: pre;
+}
+
+.sizer {
+  visibility: hidden;
+  overflow: hidden;
+}
+
+.title {
+  width: 100%;
   border-radius: 6px;
   background: transparent;
   color: var(--text);
