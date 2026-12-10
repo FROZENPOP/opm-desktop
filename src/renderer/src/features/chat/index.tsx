@@ -46,6 +46,7 @@ function Title({ session, editRequest }: { session: SessionState; editRequest: n
         className={styles.title}
         aria-label="Session name"
         title="Rename"
+        size={1} // no intrinsic width: the sizer sets it
         spellCheck={false}
         value={draft ?? title}
         onChange={(e) => setDraft(e.target.value)}
