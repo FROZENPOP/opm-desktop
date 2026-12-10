@@ -63,8 +63,8 @@ beforeEach(() => {
 })
 
 describe('opm-subagents', () => {
-  it('offers single and chain only; unknown agents fail with the list of available agents', async () => {
-    expect(Object.keys(parameters.properties).sort()).toEqual(['agent', 'chain', 'task'])
+  it('offers single, chain and parallel only; unknown agents fail with the list of available agents', async () => {
+    expect(Object.keys(parameters.properties).sort()).toEqual(['agent', 'chain', 'task', 'tasks'])
     const r = await run({ agent: 'worker', task: 'x' })
     expect(r.isError).toBe(true)
     expect(text(r)).toContain('Unknown agent: "worker". Available agents: "researcher", "scout".')
@@ -245,5 +245,96 @@ describe('opm-subagents', () => {
     expect(Buffer.byteLength(text(r))).toBeLessThanOrEqual(50 * 1024)
     expect(text(r)).toMatch(/\[Output truncated: \d+ bytes omitted\.\]$/)
     expect(capOutput('short')).toBe('short')
+  })
+
+  describe('parallel', () => {
+    type Section = { agent: string; status: string; step?: number }
+    const results = (r: Result): Section[] => r.details.results as unknown as Section[]
+
+    it('runs three children at the same time and returns one section per task, in order', async () => {
+      process.env.FAKE_CHILD = 'slow'
+      const updates: { details: { mode: string; results: Section[] } }[] = []
+      const r = await run(
+        { tasks: [{ agent: 'scout', task: 'one {previous}' }, { agent: 'researcher', task: 'two' }, { agent: 'scout', task: 'three' }] },
+        undefined,
+        (u) => updates.push(u as (typeof updates)[number])
+      )
+      expect(r.isError).toBeUndefined()
+      const log = readLog()
+      const starts = log.filter((e) => e.event === 'start').map((e) => e.at ?? 0)
+      const ends = log.filter((e) => e.event === 'end').map((e) => e.at ?? 0)
+      expect(starts).toHaveLength(3)
+      // Every child started before any child finished.
+      expect(Math.max(...starts)).toBeLessThan(Math.min(...ends))
+      expect(text(r)).toBe(
+        [
+          '3 of 3 helpers finished.',
+          '## scout (1/3)\n\necho: Task: one {previous}',
+          '## researcher (2/3)\n\necho: Task: two',
+          '## scout (3/3)\n\necho: Task: three'
+        ].join('\n\n')
+      )
+      expect(r.details).toMatchObject({ mode: 'parallel', isError: false })
+      expect(results(r).map((x) => [x.agent, x.status])).toEqual([['scout', 'completed'], ['researcher', 'completed'], ['scout', 'completed']])
+      expect(updates.length).toBeGreaterThan(0)
+      for (const u of updates) expect(u.details.results).toHaveLength(3)
+      expect(updates[0].details.results.map((x) => x.status)).toEqual(['running', 'running', 'running'])
+    })
+
+    it('keeps the others\' output when one child fails; isError only when all fail', async () => {
+      const r = await run({ tasks: [{ agent: 'scout', task: 'a' }, { agent: 'researcher', task: 'fail b' }, { agent: 'scout', task: 'c' }] })
+      expect(r.isError).toBeUndefined()
+      expect(text(r).split('\n')[0]).toBe('2 of 3 helpers finished; 1 failed.')
+      expect(text(r)).toContain('## scout (1/3)\n\necho: Task: a')
+      expect(text(r)).toContain('## researcher (2/3)\n\nSubagent exited with code 3')
+      expect(text(r)).toContain('Error: model not found')
+      expect(text(r)).toContain('## scout (3/3)\n\necho: Task: c')
+      const all = await run({ tasks: [{ agent: 'scout', task: 'fail a' }, { agent: 'researcher', task: 'fail b' }] })
+      expect(all.isError).toBe(true)
+      expect(all.details).toMatchObject({ mode: 'parallel', isError: true })
+      expect(text(all).split('\n')[0]).toBe('0 of 2 helpers finished; 2 failed.')
+    })
+
+    it('abort kills every running child and its tree', async () => {
+      const controller = new AbortController()
+      const pending = run({ tasks: [{ agent: 'scout', task: 'hang a' }, { agent: 'researcher', task: 'hang b' }, { agent: 'scout', task: 'hang c' }] }, controller.signal)
+      await until(() => readLog().filter((e) => e.event === 'hang').length === 3)
+      const hangs = readLog().filter((e) => e.event === 'hang')
+      controller.abort()
+      const r = await pending
+      expect(r.isError).toBe(true)
+      expect(results(r).map((x) => x.status)).toEqual(['aborted', 'aborted', 'aborted'])
+      await until(() => hangs.every((h) => !alive(h.pid) && !alive(h.grandchild ?? 0)))
+    })
+
+    it('refuses 5 tasks, an unknown agent or an over-long task before any child starts', async () => {
+      const five = await run({ tasks: Array.from({ length: 5 }, (_, i) => ({ agent: 'scout', task: `t${i}` })) })
+      expect(five.isError).toBe(true)
+      expect(text(five)).toContain('Too many parallel tasks (5). The limit is 4')
+      const unknown = await run({ tasks: [{ agent: 'scout', task: 'a' }, { agent: 'worker', task: 'b' }] })
+      expect(unknown.isError).toBe(true)
+      expect(text(unknown)).toContain('Unknown agent: "worker"')
+      const long = await run({ tasks: [{ agent: 'scout', task: 'a' }, { agent: 'researcher', task: 'x'.repeat(8001) }] })
+      expect(long.isError).toBe(true)
+      expect(text(long)).toContain('8001 characters; the limit is 8000')
+      const mixed = await run({ agent: 'scout', task: 'a', tasks: [{ agent: 'scout', task: 'b' }] })
+      expect(mixed.isError).toBe(true)
+      expect(vi.mocked(spawn)).not.toHaveBeenCalled()
+    })
+
+    it('gives each section a fair share of the output cap', async () => {
+      process.env.FAKE_CHILD = 'big'
+      const r = await run({ tasks: [{ agent: 'scout', task: 'big' }, { agent: 'researcher', task: 'small' }, { agent: 'scout', task: 'big' }] })
+      const out = text(r)
+      expect(Buffer.byteLength(out)).toBeLessThanOrEqual(50 * 1024)
+      const one = out.indexOf('## scout (1/3)')
+      const two = out.indexOf('## researcher (2/3)\n\necho: Task: small')
+      const three = out.indexOf('## scout (3/3)')
+      expect(0 < one && one < two && two < three).toBe(true)
+      // The first long answer is cut to its share, so the others still arrive whole.
+      expect(out.slice(one, two)).toMatch(/\[Output truncated: \d+ bytes omitted\.\]\n\n$/)
+      expect(out.slice(three)).toMatch(/line \d+ x+\n\n\[Output truncated: \d+ bytes omitted\.\]$/)
+      expect(Buffer.byteLength(out.slice(one, two))).toBeLessThanOrEqual(Math.ceil((50 * 1024) / 3))
+    })
   })
 })

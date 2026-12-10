@@ -53,6 +53,30 @@ function subagentLine(t: ToolRun): { agent?: string; line?: string } {
   return { agent, line }
 }
 
+/** A parallel `subagent` call: one line per helper still running, its agent and the last line of its output. */
+function parallelHelpers(t: ToolRun): { agent: string; line?: string }[] | undefined {
+  const details = rec(rec(t.partialResult)?.details)
+  if (details?.mode !== 'parallel' || !Array.isArray(details.results)) return undefined
+  return details.results.flatMap((r) => {
+    const res = rec(r)
+    if (res?.status !== 'running') return []
+    const messages = Array.isArray(res.messages) ? res.messages : []
+    const text = messages
+      .filter((m) => rec(m)?.role === 'assistant')
+      .flatMap((m) => {
+        const c = rec(m)?.content
+        return Array.isArray(c) ? c.map((b) => (rec(b)?.type === 'text' ? String(rec(b)?.text) : '')) : []
+      })
+      .join('\n')
+    const line = text
+      .split('\n')
+      .filter((l) => l.trim())
+      .at(-1)
+      ?.trim()
+    return [{ agent: String(res.agent), line }]
+  })
+}
+
 interface Todo {
   id: number
   text: string
@@ -135,7 +159,8 @@ function Session({ s, approvals, now }: { s: SessionState; approvals: number; no
         <ul className={styles.subList}>
           {running.map((t) => {
             const t0 = toolStart(s.key, t.toolCallId)
-            const sub = t.toolName === 'subagent' ? subagentLine(t) : undefined
+            const helpers = t.toolName === 'subagent' ? parallelHelpers(t) : undefined
+            const sub = t.toolName === 'subagent' && !helpers ? subagentLine(t) : undefined
             return (
               <li key={t.toolCallId}>
                 <div className={styles.row}>
@@ -146,6 +171,12 @@ function Session({ s, approvals, now }: { s: SessionState; approvals: number; no
                   <span className={styles.muted}>{t0 !== undefined && elapsed(now - t0)}</span>
                 </div>
                 {sub?.line && <div className={styles.progress}>{sub.line}</div>}
+                {helpers?.map((h, i) => (
+                  <div key={i} className={styles.progress}>
+                    <span className={styles.mono}>{h.agent}</span>
+                    {h.line && ` · ${h.line}`}
+                  </div>
+                ))}
               </li>
             )
           })}

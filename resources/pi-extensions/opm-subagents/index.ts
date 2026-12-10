@@ -1,6 +1,7 @@
 /**
  * opm-subagents: a `subagent` tool that hands a search or research job to a read-only helper agent
- * running in a child Pi with its own clean context. Modes single and chain, one child at a time.
+ * running in a child Pi with its own clean context. Modes single, chain (one child at a time) and parallel
+ * (up to 4 children at once).
  *
  * Adapted from Pi's example examples/extensions/subagent (@earendil-works/pi-coding-agent 1.8.0),
  * which is under the MIT licence:
@@ -22,10 +23,11 @@
  *   DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
  *   OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
  *
- * Changes: no parallel mode, no user/project agent scopes (agents come only from ./agents), no TUI
- * renderers, children spawned as process.execPath + Pi's CLI script with shell: false, no discovered
- * extensions or project-local files, and only opm-permissions at read-only, one child at a time, the
- * process tree killed on abort, tasks capped at 8,000 characters, progress updates bounded.
+ * Changes: parallel mode capped at 4 tasks, all started at once, each section given an equal share of the
+ * output cap; no user/project agent scopes (agents come only from ./agents), no TUI renderers, children
+ * spawned as process.execPath + Pi's CLI script with shell: false, no discovered extensions or
+ * project-local files, and only opm-permissions at read-only, one call's children at a time, the process
+ * tree killed on abort, tasks capped at 8,000 characters, progress updates bounded.
  */
 
 import { type ChildProcess, spawn } from 'node:child_process'
@@ -49,6 +51,8 @@ const STDERR_TAIL = 4000
 const KILL_GRACE_MS = 5000
 /** {previous} goes on the next child's command line; Windows caps that near 32K. */
 const MAX_PREVIOUS = 8000
+// ponytail: 4 is for one local GPU; the model server queues what it can't answer at once. Raise it for a bigger server.
+export const MAX_PARALLEL = 4
 
 export interface AgentConfig {
   name: string
@@ -82,8 +86,10 @@ interface SingleResult {
   step?: number
 }
 
+type Mode = 'single' | 'chain' | 'parallel'
+
 interface SubagentDetails {
-  mode: 'single' | 'chain'
+  mode: Mode
   results: SingleResult[]
   isError: boolean
 }
@@ -123,13 +129,13 @@ function failureText(r: SingleResult): string {
   return [r.errorMessage, r.killError, tail && `stderr: ${tail}`, getFinalOutput(r.messages)].filter(Boolean).join('\n\n') || '(no output)'
 }
 
-/** Keeps the first MAX_LINES lines / MAX_BYTES bytes and says what was cut. */
-export function capOutput(output: string): string {
+/** Keeps the first maxLines lines / maxBytes bytes and says what was cut. */
+export function capOutput(output: string, maxBytes = MAX_BYTES, maxLines = MAX_LINES): string {
   const totalBytes = Buffer.byteLength(output, 'utf8')
   const lines = output.split('\n')
-  if (totalBytes <= MAX_BYTES && lines.length <= MAX_LINES) return output
-  let kept = lines.slice(0, MAX_LINES - 2).join('\n')
-  const budget = MAX_BYTES - 256
+  if (totalBytes <= maxBytes && lines.length <= maxLines) return output
+  let kept = lines.slice(0, maxLines - 2).join('\n')
+  const budget = maxBytes - 256
   while (Buffer.byteLength(kept, 'utf8') > budget) kept = kept.slice(0, Math.floor(kept.length * 0.9))
   const omitted = totalBytes - Buffer.byteLength(kept, 'utf8')
   return `${kept}\n\n[Output truncated: ${omitted} bytes omitted.]`
@@ -201,6 +207,7 @@ function killTree(proc: ChildProcess, onFail: (message: string) => void): Promis
 
 // ponytail: one child per Pi process; the GPU fits one model, so helpers queue behind each other.
 let queueTail: Promise<unknown> = Promise.resolve()
+// A parallel call queues as one job; its children skip the queue and start together.
 function oneAtATime<T>(fn: () => Promise<T>): Promise<T> {
   const run = queueTail.then(fn, fn)
   queueTail = run.catch(() => undefined)
@@ -219,7 +226,8 @@ function runAgent(
   task: string,
   step: number | undefined,
   signal: AbortSignal | undefined,
-  emit: (r: SingleResult) => void
+  emit: (r: SingleResult) => void,
+  queue: (fn: () => Promise<SingleResult>) => Promise<SingleResult> = oneAtATime
 ): Promise<SingleResult> {
   const result: SingleResult = {
     agent: agent.name,
@@ -232,7 +240,7 @@ function runAgent(
     model: dispatch.model,
     step
   }
-  return oneAtATime(async () => {
+  return queue(async () => {
     if (signal?.aborted) {
       result.status = 'aborted'
       result.errorMessage = 'Subagent was aborted before starting'
@@ -342,14 +350,19 @@ interface Step {
 }
 
 /** Returns the steps to run, or an error message. */
-function parseParams(params: unknown): { mode: 'single' | 'chain'; steps: Step[] } | string {
+function parseParams(params: unknown): { mode: Mode; steps: Step[] } | string {
   const p = (typeof params === 'object' && params !== null ? params : {}) as Record<string, unknown>
   const isStep = (s: unknown): s is Step =>
     typeof s === 'object' && s !== null && typeof (s as Step).agent === 'string' && typeof (s as Step).task === 'string'
   const hasSingle = typeof p.agent === 'string' && typeof p.task === 'string'
   const chain = Array.isArray(p.chain) ? p.chain : []
-  if (hasSingle === chain.length > 0) return 'Invalid parameters. Provide exactly one mode: agent + task, or chain.'
+  const tasks = Array.isArray(p.tasks) ? p.tasks : []
+  if ([hasSingle, chain.length > 0, tasks.length > 0].filter(Boolean).length !== 1) {
+    return 'Invalid parameters. Provide exactly one mode: agent + task, chain, or tasks.'
+  }
   if (hasSingle) return { mode: 'single', steps: [{ agent: p.agent as string, task: p.task as string }] }
+  if (tasks.length > MAX_PARALLEL) return `Too many parallel tasks (${tasks.length}). The limit is ${MAX_PARALLEL}; split the work or send it in two calls.`
+  if (tasks.length > 0) return tasks.every(isStep) ? { mode: 'parallel', steps: tasks } : 'Invalid parameters. Each parallel task needs agent and task.'
   if (!chain.every(isStep)) return 'Invalid parameters. Each chain step needs agent and task.'
   return { mode: 'chain', steps: chain }
 }
@@ -368,7 +381,13 @@ export const parameters = {
   properties: {
     agent: { type: 'string', description: 'Name of the agent to invoke (single mode)' },
     task: { type: 'string', description: 'Task to delegate (single mode)' },
-    chain: { type: 'array', items: stepSchema, description: 'Steps run one after another (chain mode)' }
+    chain: { type: 'array', items: stepSchema, description: 'Steps run one after another (chain mode)' },
+    tasks: {
+      type: 'array',
+      items: stepSchema,
+      maxItems: MAX_PARALLEL,
+      description: `Independent jobs run at the same time, at most ${MAX_PARALLEL} (parallel mode)`
+    }
   }
 }
 
@@ -381,14 +400,15 @@ export default function opmSubagents(pi: ExtensionAPI): void {
     label: 'Subagent',
     description: [
       'Hand a search or research job to a read-only helper agent with its own clean context; it reads this folder and returns a short summary.',
-      'Modes: single (agent + task) or chain (steps run in order; {previous} in a task is replaced by the prior step\'s output).',
+      'Modes: single (agent + task), chain (steps run in order; {previous} in a task is replaced by the prior step\'s output),',
+      `or parallel (tasks: up to ${MAX_PARALLEL} independent jobs at once, for example searching three areas of the code; the helpers share one model server, so they may take turns).`,
       `Agents: ${agentList}.`
     ].join(' '),
     parameters,
 
     async execute(_toolCallId, params, signal, onUpdate, ctx): Promise<ToolResult> {
       const parsed = parseParams(params)
-      const fail = (text: string, mode: 'single' | 'chain' = 'single', results: SingleResult[] = []): ToolResult => ({
+      const fail = (text: string, mode: Mode = 'single', results: SingleResult[] = []): ToolResult => ({
         content: [{ type: 'text', text: capOutput(text) }],
         details: { mode, results, isError: true },
         isError: true
@@ -417,6 +437,8 @@ export default function opmSubagents(pi: ExtensionAPI): void {
         model: ctx.model ? `${ctx.model.provider}/${ctx.model.id}` : undefined,
         thinkingLevel: ctx.thinkingLevel
       }
+      if (mode === 'parallel') return runParallel(dispatch, steps, resolved, signal, onUpdate)
+
       const results: SingleResult[] = []
       let previous = ''
       for (let i = 0; i < steps.length; i++) {
@@ -443,5 +465,42 @@ export default function opmSubagents(pi: ExtensionAPI): void {
         details: { mode, results, isError: false }
       }
     }
+  })
+}
+
+type Update = ((partial: { content: { type: 'text'; text: string }[]; details: SubagentDetails }) => void) | undefined
+
+/** One section per task, in order, each cut to an equal share of the output cap. */
+function parallelText(results: SingleResult[]): string {
+  const n = results.length
+  const sections = results.map((r, i) => {
+    const body = r.status === 'running' ? getFinalOutput(r.messages) || '(running...)' : isFailed(r) ? failureText(r) : getFinalOutput(r.messages) || '(no output)'
+    return `## ${r.agent} (${i + 1}/${n})\n\n${capOutput(body, Math.floor((MAX_BYTES - 512) / n), Math.floor((MAX_LINES - 10) / n))}`
+  })
+  const failed = results.filter(isFailed).length
+  const finished = results.filter((r) => r.status === 'completed').length
+  const head = `${finished} of ${n} helpers finished${failed ? `; ${failed} failed` : ''}.`
+  return capOutput([head, ...sections].join('\n\n'))
+}
+
+/** Starts every child at once (the whole call queues as one job) and waits for all of them. */
+function runParallel(dispatch: Dispatch, steps: Step[], agents: AgentConfig[], signal: AbortSignal | undefined, onUpdate: Update): Promise<ToolResult> {
+  const live: SingleResult[] = []
+  const update = (): void => {
+    const results = live.map(boundResult)
+    onUpdate?.({ content: [{ type: 'text', text: parallelText(live) }], details: { mode: 'parallel', results, isError: false } })
+  }
+  return oneAtATime(async () => {
+    const done = await Promise.all(
+      steps.map((s, i) =>
+        runAgent(dispatch, agents[i], s.task, i + 1, signal, (r) => {
+          live[i] = r
+          if (live.filter(Boolean).length === steps.length) update()
+        }, (fn) => fn())
+      )
+    )
+    const results = done.map(boundResult)
+    const isError = done.every(isFailed)
+    return { content: [{ type: 'text', text: parallelText(done) }], details: { mode: 'parallel', results, isError }, ...(isError && { isError }) }
   })
 }
