@@ -73,9 +73,9 @@ async function ask(command) {
   }
 }
 const commands = (await ask({ id: 'cmds', type: 'get_commands' })).data.commands
-assert.deepEqual(commands.map((c) => c.source), ['extension', 'prompt', 'skill'])
+assert.deepEqual(commands.map((c) => c.source), ['extension', 'extension', 'extension', 'extension', 'prompt', 'skill'])
 assert.deepEqual(
-  commands.map(({ sourceInfo: { source, scope, origin } }) => [source, scope, origin]),
+  commands.slice(3).map(({ sourceInfo: { source, scope, origin } }) => [source, scope, origin]),
   [['cli', 'temporary', 'top-level'], ['local', 'project', 'top-level'], ['local', 'user', 'top-level']]
 )
 assert.ok(commands.every((c) => isAbsolute(c.sourceInfo.path)))
@@ -96,4 +96,20 @@ assert.deepEqual(
 assert.equal((await ask({ id: 'st2', type: 'get_session_stats' })).data.contextUsage.tokens, null) // like Pi, until the next reply
 await run({ id: 'after', message: 'hello' })
 assert.equal((await ask({ id: 'st3', type: 'get_session_stats' })).data.contextUsage.tokens, 3200)
+
+// builtins: fork at a user message continues in a new file without it; the tree and the last reply follow.
+const forkable = (await ask({ id: 'fm', type: 'get_fork_messages' })).data.messages
+assert.deepEqual(forkable.map((m) => m.text).slice(-1), ['hello'])
+const lastText = (await ask({ id: 'lt', type: 'get_last_assistant_text' })).data.text
+assert.ok(typeof lastText === 'string' && lastText.length > 0)
+const before = (await ask({ id: 'gs4', type: 'get_state' })).data.messageCount
+const forked = await ask({ id: 'fk', type: 'fork', entryId: forkable.at(-1).entryId })
+assert.deepEqual(forked.data, { text: 'hello', cancelled: false })
+const after = (await ask({ id: 'gs5', type: 'get_state' })).data
+assert.ok(after.messageCount < before && isAbsolute(after.sessionFile))
+const { tree, leafId } = (await ask({ id: 'tr', type: 'get_tree' })).data
+assert.equal(tree.length, 1)
+assert.ok(leafId)
+assert.equal((await ask({ id: 'cl', type: 'clone' })).data.cancelled, false)
+assert.notEqual((await ask({ id: 'gs6', type: 'get_state' })).data.sessionFile, after.sessionFile)
 p.stdin.end()

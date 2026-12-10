@@ -127,12 +127,15 @@ describe('the slash list', () => {
 })
 
 describe('/rename, /name and the header title', () => {
+  const title = (): HTMLInputElement => screen.getByRole('textbox', { name: 'Session name' })
+
   it('the header shows the name, else the first user message, else New session (the sidebar’s title)', () => {
-    expect(screen.getByRole('button', { name: 'first question' })).toHaveAttribute('title', 'Rename')
+    expect(title()).toHaveValue('first question')
+    expect(title()).toHaveAttribute('title', 'Rename')
     show({ name: 'Named', messages: [user('first question')] })
-    expect(screen.getByRole('button', { name: 'Named' })).toBeInTheDocument()
+    expect(title()).toHaveValue('Named')
     show({ messages: [] })
-    expect(screen.getByRole('button', { name: 'New session' })).toBeInTheDocument()
+    expect(title()).toHaveValue('New session')
     expect(sessionTitle({ ...emptySession('k', 'C:/w'), messages: [user('  a\n\n b  ')] })).toBe('a b')
     expect(sessionTitle({ ...emptySession('k', 'C:/w'), messages: [user('x'.repeat(200))] })).toHaveLength(120)
   })
@@ -145,33 +148,33 @@ describe('/rename, /name and the header title', () => {
     expect(box()).toHaveValue('')
   })
 
-  it('/rename alone edits the header title; Enter saves through the same store action', async () => {
+  it('/rename alone puts the caret in the header title, all selected; Enter saves through the same store action', async () => {
     await run('/rename')
-    const input = screen.getByRole('textbox', { name: 'Session name' })
-    expect(input).toHaveFocus()
-    expect(input).toHaveValue('first question')
-    await userEvent.clear(input)
-    await userEvent.type(input, 'From the header{Enter}')
+    expect(title()).toHaveFocus()
+    expect([title().selectionStart, title().selectionEnd]).toEqual([0, 'first question'.length])
+    await userEvent.keyboard('From the header{Enter}')
     expect(actions.renameSession).toHaveBeenCalledWith('k', 'From the header')
-    expect(screen.queryByRole('textbox', { name: 'Session name' })).toBeNull()
-    expect(screen.getByRole('button', { name: 'first question' })).toHaveFocus()
+    expect(actions.renameSession).toHaveBeenCalledTimes(1)
+    act(() => title().blur()) // nothing more to save
+    expect(actions.renameSession).toHaveBeenCalledTimes(1)
   })
 
-  it('a click on the title edits it; Escape cancels without stopping a run, empty keeps the name, blur saves', async () => {
+  it('a click edits it; Escape puts the title back without stopping a run, empty keeps the name, leaving saves', async () => {
     show({ messages: [user('first question')], status: 'running' })
-    await userEvent.click(screen.getByRole('button', { name: 'first question' }))
-    await userEvent.type(screen.getByRole('textbox', { name: 'Session name' }), ' more{Escape}')
-    expect(actions.renameSession).not.toHaveBeenCalled()
+    await userEvent.click(title())
+    await userEvent.type(title(), ' more')
+    expect(title()).toHaveValue('first question more')
+    await userEvent.keyboard('{Escape}')
+    expect(title()).toHaveValue('first question')
     expect(actions.abort).not.toHaveBeenCalled()
 
-    await userEvent.click(screen.getByRole('button', { name: 'first question' }))
-    await userEvent.clear(screen.getByRole('textbox', { name: 'Session name' }))
+    await userEvent.clear(title())
     await userEvent.keyboard('{Enter}')
+    expect(title()).toHaveValue('first question')
     expect(actions.renameSession).not.toHaveBeenCalled()
 
-    await userEvent.click(screen.getByRole('button', { name: 'first question' }))
-    await userEvent.type(screen.getByRole('textbox', { name: 'Session name' }), '!')
-    act(() => screen.getByRole('textbox', { name: 'Session name' }).blur())
+    await userEvent.type(title(), '!')
+    act(() => title().blur())
     expect(actions.renameSession).toHaveBeenCalledWith('k', 'first question!')
     expect(actions.renameSession).toHaveBeenCalledTimes(1)
   })

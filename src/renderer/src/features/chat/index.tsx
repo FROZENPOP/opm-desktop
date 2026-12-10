@@ -8,62 +8,54 @@ import { Transcript } from './transcript'
 import styles from './conversation.module.css'
 
 export type { AppActions } from './builtins'
-export { SHORTCUTS } from './hotkeys'
 
 /**
- * The header's title, the same one the sidebar shows. A click (or /rename with no name) edits it in place: Enter or
- * blur saves, Escape cancels, an empty name keeps the old one. Saving uses the store's renameSession, as the sidebar
- * does.
+ * The header's title, the same one the sidebar shows, as a field that edits in place: a click (or /rename with no
+ * name) puts the caret in it; Enter or leaving it saves, Escape puts the old title back, an empty name keeps the old
+ * one. Saving uses the store's renameSession, as the sidebar does.
  */
-function Title({ session, editing, setEditing }: { session: SessionState; editing: boolean; setEditing: (on: boolean) => void }): React.JSX.Element {
+function Title({ session, editRequest }: { session: SessionState; editRequest: number }): React.JSX.Element {
   const title = sessionTitle(session)
-  const button = useRef<HTMLButtonElement>(null)
-  const done = useRef(false)
-  const refocus = useRef(false)
+  // The text being typed; undefined while the field just shows the title.
+  const [draft, setDraft] = useState<string>()
+  const input = useRef<HTMLInputElement>(null)
   useEffect(() => {
-    if (editing) done.current = false
-    else if (refocus.current) button.current?.focus()
-    refocus.current = false
-  }, [editing])
+    if (!editRequest) return
+    input.current?.focus()
+    input.current?.select()
+  }, [editRequest])
 
-  const finish = (name: string | undefined, fromKey: boolean): void => {
-    if (done.current) return
-    done.current = true
-    refocus.current = fromKey
-    setEditing(false)
-    const next = name?.trim()
-    if (!next || next === title) return
+  const save = (): void => {
+    const name = draft?.trim()
+    setDraft(undefined)
+    if (!name || name === title) return
     void usePiStore
       .getState()
-      .renameSession(session.key, next)
+      .renameSession(session.key, name)
       .then((r) => !r.ok && notify(`Couldn't rename: ${r.error}`))
   }
 
-  if (editing)
-    return (
-      <input
-        className={styles.titleInput}
-        aria-label="Session name"
-        defaultValue={title}
-        autoFocus
-        onFocus={(e) => e.currentTarget.select()}
-        onKeyDown={(e) => {
-          if (e.nativeEvent.isComposing) return
-          if (e.key === 'Enter') {
-            e.preventDefault()
-            finish(e.currentTarget.value, true)
-          } else if (e.key === 'Escape') {
-            e.preventDefault() // chat stops a run on any un-prevented window Esc
-            finish(undefined, true)
-          }
-        }}
-        onBlur={(e) => finish(e.currentTarget.value, false)}
-      />
-    )
   return (
-    <button ref={button} type="button" className={styles.title} title="Rename" onClick={() => setEditing(true)}>
-      {title}
-    </button>
+    <input
+      ref={input}
+      className={styles.title}
+      aria-label="Session name"
+      title="Rename"
+      spellCheck={false}
+      value={draft ?? title}
+      onChange={(e) => setDraft(e.target.value)}
+      onKeyDown={(e) => {
+        if (e.nativeEvent.isComposing) return
+        if (e.key === 'Enter') {
+          e.preventDefault()
+          save()
+        } else if (e.key === 'Escape') {
+          e.preventDefault() // chat stops a run on any un-prevented window Esc
+          setDraft(undefined)
+        }
+      }}
+      onBlur={save}
+    />
   )
 }
 
@@ -89,7 +81,8 @@ export function Conversation({
   const empty = !session || session.messages.length === 0
 
   const error = session?.error ?? globalError
-  const [renaming, setRenaming] = useState(false)
+  // /rename with no name: put the caret in the header title.
+  const [renameRequest, setRenameRequest] = useState(0)
 
   // One tree for both screens, with the composer keyed in the same place, so sending the first message docks it
   // without remounting (focus, attachments and a pending send survive).
@@ -97,7 +90,7 @@ export function Conversation({
     <div className={styles.conversation} data-empty={empty || undefined}>
       {session && (
         <header className={styles.top}>
-          <Title session={session} editing={renaming} setEditing={setRenaming} />
+          <Title session={session} editRequest={renameRequest} />
           <span className={styles.folder} data-testid="session-folder" title={session.cwd}>
             {session.cwd}
           </span>
@@ -121,7 +114,7 @@ export function Conversation({
         </pre>
       )}
       {/* Keyed: draft, attachments and refusals belong to one session and never carry over to another. */}
-      <Composer key={session?.key} session={session} controls={controls} voice={voice} dialog={dialog} setPermissionLevel={setPermissionLevel} app={app} onRename={() => setRenaming(true)} />
+      <Composer key={session?.key} session={session} controls={controls} voice={voice} dialog={dialog} setPermissionLevel={setPermissionLevel} app={app} onRename={() => setRenameRequest((n) => n + 1)} />
       {empty && <div className={styles.below} />}
       <NoticeStack />
     </div>

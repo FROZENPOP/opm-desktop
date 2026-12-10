@@ -18,6 +18,10 @@ const h = vi.hoisted(() => ({
   setTheme: vi.fn(async (mode: unknown) => {
     if (mode !== 'light') throw new Error('The theme must be system, light or dark, not blue.')
   }),
+  showSaveDialog: vi.fn(async (..._args: unknown[]): Promise<{ canceled: boolean; filePath?: string }> => ({ canceled: true })),
+  showItemInFolder: vi.fn(),
+  writeText: vi.fn(),
+  quit: vi.fn(),
   showOpenDialog: vi.fn(async (..._args: unknown[]): Promise<{ canceled: boolean; filePaths: string[] }> => ({ canceled: true, filePaths: [] })),
   quitting: false,
   focused: true,
@@ -26,9 +30,18 @@ const h = vi.hoisted(() => ({
 }))
 
 vi.mock('electron', () => ({
-  app: { setAppUserModelId: h.setAppUserModelId, whenReady: () => new Promise(() => {}), on: vi.fn(), isPackaged: true },
+  app: {
+    setAppUserModelId: h.setAppUserModelId,
+    whenReady: () => new Promise(() => {}),
+    on: vi.fn(),
+    isPackaged: true,
+    getPath: (name: string) => (name === 'downloads' ? 'C:/Users/me/Downloads' : ''),
+    quit: h.quit
+  },
   BrowserWindow: class {},
-  dialog: { showOpenDialog: h.showOpenDialog },
+  clipboard: { writeText: h.writeText },
+  shell: { showItemInFolder: h.showItemInFolder },
+  dialog: { showOpenDialog: h.showOpenDialog, showSaveDialog: h.showSaveDialog },
   ipcMain: { handle: (channel: string, fn: (...args: unknown[]) => unknown) => h.handlers.set(channel, fn) }
 }))
 vi.mock('./voice', () => ({ voiceStatus: async () => ({ ready: true }), transcribe: h.transcribe }))
@@ -58,7 +71,7 @@ const startWith = (fn: (pi: ReturnType<typeof fakePi>) => Promise<void> | void):
     return pi
   }) as Start)
 
-const { registerIpc, isExtensionUiResponse, isNetworkPath, refuseNetworkFolder, closeAll, closeAllWhenRendererResets } = await import('./ipc')
+const { registerIpc, htmlFileName, isExtensionUiResponse, isNetworkPath, refuseNetworkFolder, closeAll, closeAllWhenRendererResets } = await import('./ipc')
 const win = {
   isDestroyed: () => false,
   isFocused: () => h.focused,
@@ -466,5 +479,40 @@ describe('instructions', () => {
     writeFileSync(f, 'x'.repeat(256 * 1024 + 1))
     h.showOpenDialog.mockResolvedValueOnce({ canceled: false, filePaths: [f] })
     await expect(call(Channels.loadInstructionsFile)).rejects.toThrow('mine.txt is over 256 KB')
+  })
+})
+
+describe('builtins', () => {
+  it('htmlFileName drops reserved characters and trailing dots, caps the length and never comes back empty', () => {
+    expect(htmlFileName('Fix: a/b\\c "x" <y>?*|\u0007')).toBe('Fix a b c x y.html')
+    expect(htmlFileName('ends with dots...')).toBe('ends with dots.html')
+    expect(htmlFileName('a'.repeat(300))).toBe(`${'a'.repeat(100)}.html`)
+    expect(htmlFileName('  ')).toBe('session.html')
+    expect(htmlFileName(undefined)).toBe('session.html')
+  })
+
+  it('saveHtmlDialog starts at <name>.html in Downloads with an HTML filter; cancel is null', async () => {
+    expect(await call(Channels.saveHtmlDialog, 'My work')).toBeNull()
+    const opts = h.showSaveDialog.mock.calls[0][1] as { defaultPath: string; filters: { extensions: string[] }[] }
+    expect(opts.defaultPath).toBe(join('C:/Users/me/Downloads', 'My work.html'))
+    expect(opts.filters).toEqual([{ name: 'HTML', extensions: ['html'] }])
+    h.showSaveDialog.mockResolvedValueOnce({ canceled: false, filePath: 'C:/out/x.html' })
+    expect(await call(Channels.saveHtmlDialog, 'My work')).toBe('C:/out/x.html')
+  })
+
+  it('showInFolder shows an absolute .html path and refuses anything else', async () => {
+    await call(Channels.showInFolder, 'C:/out/x.html')
+    expect(h.showItemInFolder).toHaveBeenCalledWith('C:/out/x.html')
+    expect(() => call(Channels.showInFolder, 'C:/Windows/notepad.exe')).toThrow('Only an exported .html file')
+    expect(() => call(Channels.showInFolder, 'x.html')).toThrow('Only an exported .html file')
+    expect(h.showItemInFolder).toHaveBeenCalledTimes(1)
+  })
+
+  it('copyText writes a string to the clipboard; quit calls app.quit', async () => {
+    await call(Channels.copyText, 'hello')
+    expect(h.writeText).toHaveBeenCalledWith('hello')
+    expect(() => call(Channels.copyText, 3)).toThrow('text must be a string')
+    await call(Channels.quit)
+    expect(h.quit).toHaveBeenCalledTimes(1)
   })
 })

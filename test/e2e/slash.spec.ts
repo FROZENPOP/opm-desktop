@@ -2,6 +2,7 @@ import { _electron as electron, expect, test, type ElectronApplication, type Pag
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
+import { APP_COMMANDS } from '../../src/renderer/src/features/chat/builtins'
 
 // The composer's slash-command list against the fake Pi, whose get_commands lists permissions/undo with their opm-
 // aliases, a prompt template and a skill. Set SHOTS=<dir> to also save screenshots, dark and light.
@@ -85,14 +86,17 @@ test('on the new-session screen, / lists the commands without opm- names; keys p
   const box = win.getByRole('combobox', { name: 'Message' })
   await box.press('/')
   const list = win.getByRole('listbox', { name: 'Commands' })
-  await expect(list.getByRole('option')).toHaveText([
-    /^\/fix-testsFix failing tests/,
-    /^\/permissionsSet the permission level/,
-    /^\/skill:reviewReview a diff/,
-    /^\/undoPut back/
-  ])
+  // The app's own commands come first (builtins), then Pi's.
+  await expect(list.getByRole('option')).toHaveCount(APP_COMMANDS.length + 4)
+  await expect(list.getByRole('option').first()).toHaveText(/^\/clearStart a new session/)
+  await expect(list.getByRole('option').locator('nth=-4')).toHaveText(/^\/fix-testsFix failing tests/)
+  await expect(list.getByRole('option').locator('nth=-3')).toHaveText(/^\/permissionsSet the permission level/)
+  await expect(list.getByRole('option').locator('nth=-2')).toHaveText(/^\/skill:reviewReview a diff/)
+  await expect(list.getByRole('option').locator('nth=-1')).toHaveText(/^\/undoPut back/)
   await expect(box).toHaveAttribute('aria-expanded', 'true')
-  await box.press('ArrowDown')
+  await box.press('ArrowUp') // wraps to /undo
+  await box.press('ArrowUp')
+  await box.press('ArrowUp')
   await expect(list.getByRole('option', { selected: true })).toContainText('/permissions')
   await shoot(a, win, 'slash-list-desktop')
   await win.setViewportSize({ width: 390, height: 844 })

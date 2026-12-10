@@ -15,25 +15,20 @@
   border-bottom: 1px solid var(--border);
 }
 
-.title,
-.titleInput {
-  flex: none;
+.title {
+  flex: 0 1 auto;
+  field-sizing: content; /* as wide as the title, up to half the bar */
+  min-width: 4ch;
   max-width: 50%;
-  min-width: 0;
   margin: -3px -6px;
   padding: 2px 5px;
   border: 1px solid transparent;
   border-radius: 6px;
+  background: transparent;
+  color: var(--text);
   font: inherit;
   font-weight: 600;
-  color: var(--text);
-}
-
-.title {
-  overflow: hidden;
-  white-space: nowrap;
   text-overflow: ellipsis;
-  background: transparent;
   cursor: text;
 }
 
@@ -41,13 +36,7 @@
   border-color: var(--border);
 }
 
-.title:focus-visible {
-  outline: 2px solid var(--accent);
-  outline-offset: 1px;
-}
-
-.titleInput {
-  width: 50%;
+.title:focus {
   border-color: var(--accent);
   background: var(--bg-raised);
   outline: none;
