@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import { existsSync, realpathSync, statSync } from 'node:fs'
-import { isAbsolute } from 'node:path'
-import { BrowserWindow, dialog, ipcMain, Notification, type WebContents } from 'electron'
+import { isAbsolute, join } from 'node:path'
+import { app, BrowserWindow, clipboard, dialog, ipcMain, Notification, shell, type WebContents } from 'electron'
 import {
   Channels,
   MAX_WAV_BYTES,
@@ -65,6 +65,17 @@ export function refuseNetworkFolder(cwd: string, realpath: (p: string) => string
     return // missing: the folder check reports it
   }
   if (isNetworkPath(real)) refuse()
+}
+
+/** A Windows-safe file name for `<title>.html`: no reserved characters, at most 100 characters, never empty. */
+export function htmlFileName(title: unknown): string {
+  const base = (typeof title === 'string' ? title : '')
+    .replace(/[<>:"/\\|?*\p{Cc}]/gu, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, 100)
+    .replace(/[. ]+$/, '')
+  return `${base || 'session'}.html`
 }
 
 function str(v: unknown, what: string): string {
@@ -248,6 +259,29 @@ export function registerIpc(
     const file = r.canceled ? undefined : r.filePaths[0]
     return file ? readInstructionsFile(file) : null
   })
+
+  // Show in folder takes only a file this run's save dialog returned, so the renderer can't reveal any other path.
+  const exported = new Set<string>()
+  ipcMain.handle(Channels.saveHtmlDialog, async (_e, name: unknown) => {
+    const win = getWindow()
+    const opts = {
+      title: 'Export session',
+      defaultPath: join(app.getPath('downloads'), htmlFileName(name)),
+      filters: [{ name: 'HTML', extensions: ['html'] }]
+    }
+    const r = win ? await dialog.showSaveDialog(win, opts) : await dialog.showSaveDialog(opts)
+    if (r.canceled || !r.filePath) return null
+    exported.add(r.filePath)
+    return r.filePath
+  })
+  ipcMain.handle(Channels.showInFolder, (_e, path: unknown) => {
+    const file = str(path, 'path')
+    if (!exported.has(file) || isNetworkPath(file)) throw new Error('Only a file exported here can be shown in its folder.')
+    shell.showItemInFolder(file)
+  })
+  ipcMain.handle(Channels.copyText, (_e, text: unknown) => clipboard.writeText(str(text, 'text')))
+  // The tray's Quit: before-quit (src/main/index.ts) closes every Pi, then the app exits.
+  ipcMain.handle(Channels.quit, () => app.quit())
 
   if (theme) {
     ipcMain.handle(Channels.getTheme, () => theme.get())

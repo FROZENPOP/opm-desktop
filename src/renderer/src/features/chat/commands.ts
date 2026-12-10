@@ -2,11 +2,13 @@
 // session closes.
 import type { SessionKey } from '../../../../shared/ipc'
 import { usePiStore } from '../../store'
+import { APP_COMMANDS, isAppCommand } from './builtins'
 
 export interface PiCommand {
   name: string
   description?: string
-  source: 'extension' | 'prompt' | 'skill'
+  /** 'app': one of the app's own commands (builtins.ts), handled in the app and never sent to Pi. */
+  source: 'extension' | 'prompt' | 'skill' | 'app'
 }
 
 /** The app's own aliases (`/opm-permissions`, `/opm-undo`): Pi still lists them, the owner never sees them. */
@@ -53,3 +55,9 @@ export function filterCommands(commands: PiCommand[], query: string): PiCommand[
 
 /** The one argument of `/permissions <level>`, or undefined for any other message. */
 export const permissionsArg = (text: string): string | undefined => /^\/permissions\s+(\S+)$/.exec(text.trim())?.[1]
+
+/** The slash list: the app's commands first, then Pi's (minus hidden ones and any an app command shadows). */
+export const slashItems = (pi: PiCommand[] | undefined, query: string): PiCommand[] => [
+  ...filterCommands([...APP_COMMANDS], query),
+  ...filterCommands((pi ?? []).filter((c) => !isAppCommand(c.name)), query)
+]

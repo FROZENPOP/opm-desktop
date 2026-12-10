@@ -1,16 +1,81 @@
-import type { ReactNode } from 'react'
-import { usePiStore } from '../../store'
+import { useEffect, useRef, useState, type ReactNode } from 'react'
+import { usePiStore, type SessionState } from '../../store'
+import { sessionTitle, type AppActions } from './builtins'
 import { Composer } from './composer'
+import { NoticeStack } from './notice-stack'
+import { notify } from './notices'
 import { Transcript } from './transcript'
 import styles from './conversation.module.css'
+
+export type { AppActions } from './builtins'
+
+/**
+ * The header's title, the same one the sidebar shows, as a field that edits in place: a click (or /rename with no
+ * name) puts the caret in it; Enter or leaving it saves, Escape puts the old title back, an empty name keeps the old
+ * one. Saving uses the store's renameSession, as the sidebar does.
+ */
+function Title({ session, editRequest }: { session: SessionState; editRequest: number }): React.JSX.Element {
+  const title = sessionTitle(session)
+  // The text being typed; undefined while the field just shows the title.
+  const [draft, setDraft] = useState<string>()
+  const input = useRef<HTMLInputElement>(null)
+  useEffect(() => {
+    if (!editRequest) return
+    input.current?.focus()
+    input.current?.select()
+  }, [editRequest])
+
+  const save = (): void => {
+    const name = draft?.trim()
+    setDraft(undefined)
+    if (!name || name === title) return
+    void usePiStore
+      .getState()
+      .renameSession(session.key, name)
+      .then((r) => !r.ok && notify(`Couldn't rename: ${r.error}`))
+  }
+
+  // The input sits over a hidden copy of its text, which sizes it (and keeps the title in the header's text).
+  return (
+    <span className={styles.titleWrap}>
+      <span className={styles.sizer} aria-hidden>
+        {draft ?? title}
+      </span>
+      <input
+        ref={input}
+        className={styles.title}
+        aria-label="Session name"
+        title="Rename"
+        size={1} // no intrinsic width: the sizer sets it
+        spellCheck={false}
+        value={draft ?? title}
+        onChange={(e) => setDraft(e.target.value)}
+        onKeyDown={(e) => {
+          if (e.nativeEvent.isComposing) return
+          if (e.key === 'Enter') {
+            e.preventDefault()
+            save()
+          } else if (e.key === 'Escape') {
+            e.preventDefault() // chat stops a run on any un-prevented window Esc
+            setDraft(undefined)
+          }
+        }}
+        onBlur={save}
+      />
+    </span>
+  )
+}
 
 export function Conversation({
   controls,
   voice,
   dialog,
-  setPermissionLevel
+  setPermissionLevel,
+  app
 }: {
   controls: ReactNode
+  /** The shell's actions for the app's slash commands. */
+  app?: AppActions
   /** The active session's extension dialog (an approval card), shown directly above the composer box. */
   dialog?: ReactNode
   /** Rendered in the composer's tool row; `insert` puts text at the caret (with a space if needed) and focuses the box. */
@@ -23,6 +88,8 @@ export function Conversation({
   const empty = !session || session.messages.length === 0
 
   const error = session?.error ?? globalError
+  // /rename with no name: put the caret in the header title.
+  const [renameRequest, setRenameRequest] = useState(0)
 
   // One tree for both screens, with the composer keyed in the same place, so sending the first message docks it
   // without remounting (focus, attachments and a pending send survive).
@@ -30,7 +97,7 @@ export function Conversation({
     <div className={styles.conversation} data-empty={empty || undefined}>
       {session && (
         <header className={styles.top}>
-          <span className={styles.title}>{session.name ?? 'New session'}</span>
+          <Title session={session} editRequest={renameRequest} />
           <span className={styles.folder} data-testid="session-folder" title={session.cwd}>
             {session.cwd}
           </span>
@@ -54,8 +121,9 @@ export function Conversation({
         </pre>
       )}
       {/* Keyed: draft, attachments and refusals belong to one session and never carry over to another. */}
-      <Composer key={session?.key} session={session} controls={controls} voice={voice} dialog={dialog} setPermissionLevel={setPermissionLevel} />
+      <Composer key={session?.key} session={session} controls={controls} voice={voice} dialog={dialog} setPermissionLevel={setPermissionLevel} app={app} onRename={() => setRenameRequest((n) => n + 1)} />
       {empty && <div className={styles.below} />}
+      <NoticeStack />
     </div>
   )
 }

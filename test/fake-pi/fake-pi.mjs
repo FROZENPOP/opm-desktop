@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
-import { homedir } from 'node:os'
-import { join } from 'node:path'
+import { homedir, tmpdir } from 'node:os'
+import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { createTwoFilesPatch } from 'diff'
 // A dependency-free stand-in for `pi --mode rpc`. Speaks strict JSONL on stdin/stdout.
@@ -216,9 +216,50 @@ const state = {
   compacting: false,
   compacted: false, // 'pending' right after a compact (context use unknown), true once an assistant message follows
   steering: [], // queued { text, images }
-  followUp: []
+  followUp: [],
+  // The session as Pi keeps it: every entry (branches included), the current leaf, and the messages on its chain.
+  entries: [],
+  leafId: null
 }
 let nextCallId = 1
+let nextEntryId = 1
+
+/** Append a message entry under the current leaf, as Pi does, and keep it in the conversation. */
+function addMessage(message) {
+  const entry = { type: 'message', id: `m${process.pid}-${nextEntryId++}`, parentId: state.leafId, timestamp: new Date().toISOString(), message }
+  state.entries.push(entry)
+  state.leafId = entry.id
+  state.messages.push(message)
+}
+
+/** The entries from the root to `id`. */
+function chainTo(id) {
+  const byId = new Map(state.entries.map((e) => [e.id, e]))
+  const chain = []
+  for (let e = byId.get(id); e && !chain.includes(e); e = byId.get(e.parentId)) chain.unshift(e)
+  return chain
+}
+
+const textOf = (m) =>
+  typeof m.content === 'string' ? m.content : m.content.filter((b) => b.type === 'text').map((b) => b.text).join('\n')
+
+/**
+ * Fork and clone: Pi continues in a new session file holding `chain` (written now, so the sidebar lists it next to
+ * the original). FAKE_PI_CANCEL_FORK=1: an extension cancels both.
+ */
+function continueIn(chain, kind) {
+  const dir = state.sessionFile ? dirname(state.sessionFile) : join(process.env.PI_CODING_AGENT_SESSION_DIR ?? join(tmpdir(), 'fake-pi-sessions'), 'forks')
+  mkdirSync(dir, { recursive: true })
+  const id = `${kind}-${process.pid}-${nextEntryId++}`
+  const file = join(dir, `${new Date().toISOString().replace(/[:.]/g, '-')}_${id}.jsonl`)
+  const header = { type: 'session', version: 3, id, timestamp: new Date().toISOString(), cwd: process.cwd(), parentSession: state.sessionFile }
+  writeFileSync(file, [header, ...chain].map((e) => JSON.stringify(e)).join('\n') + '\n')
+  state.sessionFile = file
+  state.entries = [...chain]
+  state.leafId = chain.at(-1)?.id ?? null
+  state.messages = chain.filter((e) => e.type === 'message').map((e) => e.message)
+  state.sessionName = undefined
+}
 
 const out = (record) => process.stdout.write(JSON.stringify(record) + '\n')
 const respond = (cmd, data, extra = {}) =>
@@ -289,14 +330,14 @@ async function streamAssistant(turn) {
   } catch (e) {
     message.stopReason = 'aborted'
     out({ type: 'message_end', message })
-    state.messages.push(message)
+    addMessage(message)
     throw e
   }
   usage.input = 100
   usage.totalTokens = usage.input + usage.output
   message.stopReason = turn.tools ? 'toolUse' : 'stop'
   out({ type: 'message_end', message })
-  state.messages.push(message)
+  addMessage(message)
   if (state.compacted === 'pending') state.compacted = true
   return message
 }
@@ -326,7 +367,7 @@ async function runTool(toolCall, tool) {
   const msg = { role: 'toolResult', toolCallId, toolName, ...result, isError, timestamp: Date.now() }
   out({ type: 'message_start', message: msg })
   out({ type: 'message_end', message: msg })
-  state.messages.push(msg)
+  addMessage(msg)
 }
 
 const emitQueue = () =>
@@ -358,7 +399,7 @@ function userMessage(text, images = []) {
   const user = { role: 'user', content, timestamp: Date.now() }
   out({ type: 'message_start', message: user })
   out({ type: 'message_end', message: user })
-  state.messages.push(user)
+  addMessage(user)
 }
 
 async function run(prompt, images) {
@@ -417,10 +458,11 @@ function loadSession(path) {
       // malformed or blank line
     }
   }
-  const byId = new Map(entries.map((e) => [e.id, e]))
-  const chain = []
-  for (let e = entries.at(-1); e && !chain.includes(e); e = byId.get(e.parentId)) chain.unshift(e)
-  state.messages = chain.filter((e) => e.type === 'message').map((e) => e.message)
+  state.entries = entries
+  state.leafId = entries.at(-1)?.id ?? null
+  state.messages = chainTo(state.leafId)
+    .filter((e) => e.type === 'message')
+    .map((e) => e.message)
   state.sessionName = entries.filter((e) => e.type === 'session_info').at(-1)?.name
 }
 
@@ -553,6 +595,43 @@ const handlers = {
       ]
     })
   },
+  get_fork_messages(cmd) {
+    const users = chainTo(state.leafId).filter((e) => e.type === 'message' && e.message.role === 'user')
+    respond(cmd, { messages: users.map((e) => ({ entryId: e.id, text: textOf(e.message) })) })
+  },
+  fork(cmd) {
+    if (state.running) return fail(cmd, 'Cannot fork while the agent is running.')
+    const chain = chainTo(state.leafId)
+    const at = chain.findIndex((e) => e.id === cmd.entryId)
+    if (at === -1 || chain[at].message?.role !== 'user') return fail(cmd, `Entry not found: ${cmd.entryId}`)
+    if (process.env.FAKE_PI_CANCEL_FORK === '1') return respond(cmd, { cancelled: true })
+    const text = textOf(chain[at].message)
+    continueIn(chain.slice(0, at), 'fork')
+    respond(cmd, { text, cancelled: false })
+  },
+  clone(cmd) {
+    if (state.running) return fail(cmd, 'Cannot clone while the agent is running.')
+    if (process.env.FAKE_PI_CANCEL_FORK === '1') return respond(cmd, { cancelled: true })
+    continueIn(chainTo(state.leafId), 'clone')
+    respond(cmd, { cancelled: false })
+  },
+  // Every entry under its parent; the leaf is the current point.
+  get_tree(cmd) {
+    const nodes = new Map(state.entries.map((e) => [e.id, { entry: e, children: [] }]))
+    const tree = []
+    for (const n of nodes.values()) (nodes.get(n.entry.parentId)?.children ?? tree).push(n)
+    respond(cmd, { tree, leafId: state.leafId })
+  },
+  get_last_assistant_text(cmd) {
+    const last = [...state.messages].reverse().find((m) => m.role === 'assistant' && textOf(m).trim())
+    respond(cmd, { text: last ? textOf(last) : null })
+  },
+  export_html(cmd) {
+    const path = String(cmd.outputPath ?? join(process.cwd(), 'session.html'))
+    const body = state.messages.map((m) => `<p>${m.role}: ${textOf(m)}</p>`).join('\n')
+    writeFileSync(path, `<!doctype html><title>${state.sessionName ?? 'Session'}</title>\n${body}\n`)
+    respond(cmd, { path })
+  },
   set_auto_compaction(cmd) {
     state.autoCompaction = cmd.enabled === true
     respond(cmd)
@@ -592,6 +671,10 @@ function handle(line) {
   // FAKE_PI_COMMAND_LOG: append each command's type there, so tests can check what the app sent.
   if (process.env.FAKE_PI_COMMAND_LOG) appendFileSync(process.env.FAKE_PI_COMMAND_LOG, `${cmd.type}\n`)
   // FAKE_PI_MESSAGE_LOG: append each prompt/steer/follow_up as a JSON line { type, message }.
+  // A compact's instructions are logged the same way, as its message.
+  if (process.env.FAKE_PI_MESSAGE_LOG && cmd.type === 'compact' && typeof cmd.customInstructions === 'string') {
+    appendFileSync(process.env.FAKE_PI_MESSAGE_LOG, `${JSON.stringify({ type: cmd.type, message: cmd.customInstructions })}\n`)
+  }
   if (process.env.FAKE_PI_MESSAGE_LOG && typeof cmd.message === 'string') {
     appendFileSync(process.env.FAKE_PI_MESSAGE_LOG, `${JSON.stringify({ type: cmd.type, message: cmd.message })}\n`)
   }

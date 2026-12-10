@@ -1,14 +1,15 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { PanelLeftClose, PanelLeftOpen, PanelRightClose, PanelRightOpen, Settings } from 'lucide-react'
 import { connectPi, usePiStore } from '../store'
 import { Sidebar } from '../features/sidebar'
-import { Conversation } from '../features/chat'
+import { Conversation, type AppActions } from '../features/chat'
 import { Controls } from '../features/controls'
+import { openModelMenu } from '../features/controls/open-request'
 import { ExtensionUiCard, ExtensionUiHost, PermissionPicker } from '../features/permissions'
 import { applyLevelText } from '../features/permissions/level'
 import { VoiceButton } from '../features/voice'
 import { SettingsDialog } from '../features/settings'
-import { handleShellKey } from './shortcuts'
+import { handleShellKey, newSession } from './shortcuts'
 import { FeatureBoundary } from './feature-boundary'
 import { RightPane } from './right-pane'
 import { rememberedSections, rememberSections, type PaneSection } from './pane-sections'
@@ -39,8 +40,9 @@ export function App(): React.JSX.Element {
   const toggleRef = useRef<HTMLButtonElement>(null)
   const asideRef = useRef<HTMLElement>(null)
   const paneToggleRef = useRef<HTMLButtonElement>(null)
-  const [settingsOpen, setSettingsOpen] = useState(false)
-  const openSettings = useCallback((): void => setSettingsOpen(true), [])
+  // Settings: closed, or open (focused on the Instructions box for /instructions).
+  const [settings, setSettings] = useState<{ focus?: 'instructions' }>()
+  const openSettings = useCallback((): void => setSettings({}), [])
 
   // The right pane: open or closed, and which sections are open (remembered across launches).
   const [pane, setPane] = useState(() => ({ open: false, sections: rememberedSections(), reveal: 0 }))
@@ -160,6 +162,28 @@ export function App(): React.JSX.Element {
     return () => window.removeEventListener('keydown', onKey)
   }, [compact, togglePane, openSettings, focusSearch])
 
+  // The shell's side of the composer's app commands (/new, /model, /resume, /session, /settings, /theme, /quit).
+  const appActions = useMemo<AppActions>(
+    () => ({
+      newSession,
+      openModelMenu,
+      focusSearch,
+      showSession: () =>
+        setPane((p) => {
+          const sections = { ...p.sections, context: true, environment: true }
+          rememberSections(sections)
+          return { ...p, open: true, sections }
+        }),
+      openSettings: (focus) => setSettings(focus ? { focus } : {}),
+      setTheme: async (mode) => {
+        if (!window.pi.setTheme) throw new Error("Theme settings aren't available in this build.")
+        await window.pi.setTheme(mode)
+      },
+      quit: () => void window.pi.quit?.()
+    }),
+    [focusSearch]
+  )
+
   const paneToggle = (
     <button
       ref={paneToggleRef}
@@ -226,6 +250,7 @@ export function App(): React.JSX.Element {
           <FeatureBoundary name="Conversation" resetKey={activeKey}>
             <Conversation
               setPermissionLevel={applyLevelText}
+              app={appActions}
               controls={
                 <>
                   <FeatureBoundary name="Controls" resetKey={activeKey}>
@@ -262,9 +287,9 @@ export function App(): React.JSX.Element {
       <FeatureBoundary name="Extension dialogs">
         <ExtensionUiHost />
       </FeatureBoundary>
-      {settingsOpen && (
+      {settings && (
         <FeatureBoundary name="Settings">
-          <SettingsDialog onClose={() => setSettingsOpen(false)} />
+          <SettingsDialog focus={settings.focus} onClose={() => setSettings(undefined)} />
         </FeatureBoundary>
       )}
     </div>

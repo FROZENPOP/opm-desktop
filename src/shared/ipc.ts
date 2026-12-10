@@ -93,6 +93,15 @@ export interface PiApi {
   setInstructions?(text: string): Promise<void>
   /** Main's open dialog for a .md/.txt file; its text (at most MAX_INSTRUCTIONS_BYTES of UTF-8), or null if cancelled. */
   loadInstructionsFile?(): Promise<string | null>
+  /** Main's Save dialog for an HTML export, starting at `<name>.html` in Downloads; the chosen path, or null if
+   * cancelled. Optional like getTheme (as are the three below). */
+  saveHtmlDialog?(name: string): Promise<string | null>
+  /** Shows an exported .html file in Explorer. */
+  showInFolder?(path: string): Promise<void>
+  /** Puts text on the clipboard. */
+  copyText?(text: string): Promise<void>
+  /** Quits the app the tray's way: every Pi closes first. */
+  quit?(): Promise<void>
 }
 
 export const Channels = {
@@ -115,7 +124,11 @@ export const Channels = {
   setTheme: 'settings:set-theme',
   getInstructions: 'settings:get-instructions',
   setInstructions: 'settings:set-instructions',
-  loadInstructionsFile: 'settings:load-instructions-file'
+  loadInstructionsFile: 'settings:load-instructions-file',
+  saveHtmlDialog: 'host:save-html-dialog',
+  showInFolder: 'host:show-in-folder',
+  copyText: 'host:copy-text',
+  quit: 'host:quit'
 } as const
 
 export const MAX_WAV_BYTES = 10 * 1024 * 1024

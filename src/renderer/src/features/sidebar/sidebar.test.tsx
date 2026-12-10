@@ -161,6 +161,19 @@ describe('Sidebar', () => {
     }
   })
 
+  it('a double-click on a row starts the same inline rename (the store action for an open session)', async () => {
+    openOne('idle')
+    pi.send.mockResolvedValue({ ok: true, data: null })
+    const user = userEvent.setup()
+    render(<Sidebar />)
+    await user.dblClick((await rows())[2])
+    const input = screen.getByRole('textbox', { name: 'Session name' })
+    expect(input).toHaveFocus()
+    await user.type(input, '{Control>}a{/Control}Twice{Enter}')
+    await waitFor(() => expect(pi.send).toHaveBeenCalledWith('k1', { type: 'set_session_name', name: 'Twice' }))
+    expect(pi.renameSession).not.toHaveBeenCalled()
+  })
+
   it('renames an open session whose Pi exited through its file, not through Pi', async () => {
     openOne('exited')
     const user = userEvent.setup()

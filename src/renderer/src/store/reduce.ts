@@ -69,7 +69,7 @@ export function reduce(state: SessionState, event: PiEvent, now: number): Sessio
     state.status === 'exited' ? 'exited' : status
   switch (e.type) {
     case 'agent_start':
-      return { ...state, status: live('running'), error: undefined }
+      return { ...state, status: live('running'), error: undefined, compaction: undefined }
     case 'agent_settled':
       return { ...state, status: live('idle') }
 
@@ -144,7 +144,8 @@ export function reduce(state: SessionState, event: PiEvent, now: number): Sessio
         ...state,
         // Manual compaction runs outside a run; automatic compaction is followed by more work or agent_settled.
         status: live(e.reason === 'manual' && !e.willRetry ? 'idle' : 'running'),
-        error: e.errorMessage ?? state.error
+        error: e.errorMessage ?? state.error,
+        compaction: e.result ? { before: e.result.tokensBefore, after: e.result.estimatedTokensAfter } : state.compaction
       }
 
     case 'auto_retry_start':

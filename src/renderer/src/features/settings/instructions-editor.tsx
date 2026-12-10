@@ -13,7 +13,7 @@ type Status = { saving: true } | { saved: true } | { error: string } | undefined
  * The Instructions row: Pi's global instructions file, edited in place. Saves 500 ms after typing stops, on blur and
  * when Settings closes (unmount). A failed save keeps the text in the box and shows why.
  */
-export function InstructionsEditor(): React.JSX.Element {
+export function InstructionsEditor({ autoFocus = false }: { autoFocus?: boolean }): React.JSX.Element {
   const [text, setText] = useState('')
   const [path, setPath] = useState<string>()
   const [status, setStatus] = useState<Status>()
@@ -26,6 +26,7 @@ export function InstructionsEditor(): React.JSX.Element {
   const timer = useRef<ReturnType<typeof setTimeout>>(undefined)
   const labelId = useId()
   const hintId = useId()
+  const box = useRef<HTMLTextAreaElement>(null)
   const available = typeof window.pi.getInstructions === 'function' && typeof window.pi.setInstructions === 'function'
 
   // Reads only refs and state setters, so one function serves every render, the timer and the unmount flush.
@@ -81,6 +82,12 @@ export function InstructionsEditor(): React.JSX.Element {
   }
 
   const loaded = path !== undefined
+  // Once enabled (the text has loaded), so the focus lands; the caret goes to the end.
+  useEffect(() => {
+    if (!autoFocus || !loaded || !box.current) return
+    box.current.focus()
+    box.current.setSelectionRange(box.current.value.length, box.current.value.length)
+  }, [autoFocus, loaded])
   return (
     <div className={`${styles.row} ${styles.stacked}`}>
       <div className={styles.rowText}>
@@ -93,6 +100,7 @@ export function InstructionsEditor(): React.JSX.Element {
         {!available && <div className={styles.error}>Instructions aren&apos;t available in this build.</div>}
       </div>
       <textarea
+        ref={box}
         aria-labelledby={labelId}
         aria-describedby={hintId}
         className={styles.instructions}
