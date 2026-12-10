@@ -1,6 +1,6 @@
 {
   "name": "opm-desktop",
-  "version": "0.9.3",
+  "version": "0.9.4",
   "license": "MIT",
   "private": true,
   "description": "A desktop app for the Pi coding agent",
