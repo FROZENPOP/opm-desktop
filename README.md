@@ -4,6 +4,8 @@ A desktop app for the [Pi](https://github.com/earendil-works/pi) coding agent on
 
 The app is tuned for what local models are like: it keeps tool output short and compacts the conversation early so a smaller context window goes further, shows how full the context is at a glance, and skips settings that only matter to cloud models. Cloud providers that Pi supports still work if you want them.
 
+> **Beta.** OPM Desktop is at 0.x while it gets real-world use. Version 1.0 will come once it has had feedback from users and has no known functional bugs. Please [report anything that breaks](https://github.com/FROZENPOP/opm-desktop/issues).
+
 It is built to be bent to your taste. Everything Pi can be taught (instructions, prompt templates, skills, extensions, models) shows up in the app, and the app itself is a small, readable Electron + React codebase you are invited to fork and reshape. See [Make it yours](docs/customizing.md).
 
 ## Download
