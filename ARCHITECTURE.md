@@ -167,9 +167,9 @@ interface SessionState {
 | subagents | `resources/pi-extensions/opm-subagents` | The `subagent` tool and its bundled agents |
 | panels | `src/main/env`, `features/panels` | Context, Environment, Activity tabs |
 
-v3 (review fixes and three extensions) regroups ownership; `.claude/owners` is the source of truth: **core** = skeleton's files plus `src/main/env`; **chat** = chat, store, fake Pi, smoke e2e, plus `features/sidebar`; **gate** = opm-permissions (extension and `features/permissions`) plus `opm-subagents`; **context** = `opm-context.ts`; **todo** = `opm-todo.ts` plus `features/panels` and the panels e2e.
+v3 (review fixes and three extensions) regroups ownership; the architect's owners list is the source of truth: **core** = skeleton's files plus `src/main/env`; **chat** = chat, store, fake Pi, smoke e2e, plus `features/sidebar`; **gate** = opm-permissions (extension and `features/permissions`) plus `opm-subagents`; **context** = `opm-context.ts`; **todo** = `opm-todo.ts` plus `features/panels` and the panels e2e.
 
-Attachments are chat's (composer and store). Package manifests, configs, `ARCHITECTURE.md` and `.claude/` are the architect's.
+Attachments are chat's (composer and store). Package manifests, configs and `ARCHITECTURE.md` are the architect's.
 
 ### How the shell composes v2 features (skeleton wires it)
 
@@ -241,7 +241,7 @@ Renderer (chat):
 
 ## v4 (add-ons)
 
-Ownership for v4 (`.claude/owners`): **core** (done notifications), **undo** (`opm-undo.ts` plus the Changes tab: `features/diff` and `src/main/files`), **controls** (the model and effort menu), **gate** (protected paths, after its nested-`.git` PR).
+Ownership for v4: **core** (done notifications), **undo** (`opm-undo.ts` plus the Changes tab: `features/diff` and `src/main/files`), **controls** (the model and effort menu), **gate** (protected paths, after its nested-`.git` PR).
 
 **Protected paths (gate).** In opm-permissions, `edit` and `write` to a protected file ask at `ask` and `auto-edit` (blocked at `read-only`, run at `full`), and "Allow for session" never covers them: `.env` and `.env.*`, `*.pem`, `*.key`, `*.p12`, `*.pfx`, `id_rsa*`, `id_ed25519*`, `id_ecdsa*`, and the lockfiles `package-lock.json`, `npm-shrinkwrap.json`, `pnpm-lock.yaml`, `yarn.lock`, `bun.lockb`, `bun.lock`, `Cargo.lock`, `poetry.lock`, `uv.lock`, `Pipfile.lock`, `Gemfile.lock`, `composer.lock`, `go.sum`. Names match case-insensitively on the base name of the literal and the real path. The approval title says why ("protected file: .env").
 
