@@ -74,7 +74,7 @@ async function launch(): Promise<{
 
 test('Context shows tokens and compaction, Environment shows Pi and its commands', async () => {
   const { win, errors, expand, panel, shoot, shots } = await launch()
-  const box = win.getByRole('textbox', { name: 'Message' })
+  const box = win.getByRole('combobox', { name: 'Message' })
   if (shots) {
     // A long run with a queued follow-up, for the Activity section.
     await box.fill('busy: build it and look around')
@@ -117,7 +117,8 @@ test('Context shows tokens and compaction, Environment shows Pi and its commands
   await expect(env.getByText('1.8.0-fake')).toBeVisible()
   await expect(env.getByText('fake/fake-model')).toBeVisible()
   await expect(env.getByText('http://localhost:11434/v1')).toBeVisible()
-  await expect(env.getByRole('list', { name: 'Extension commands' })).toContainText('/opm-permissions')
+  await expect(env.getByRole('list', { name: 'Extension commands' })).toContainText('/permissions')
+  await expect(env.getByRole('list', { name: 'Extension commands' })).not.toContainText('/opm-')
   await expect(env.getByRole('list', { name: 'Prompts' })).toContainText('/fix-tests')
   await expect(env.getByRole('list', { name: 'Skills' })).toContainText('/skill:review')
   await expect(env.getByText('secret')).toHaveCount(0)
@@ -132,7 +133,7 @@ test('Context shows tokens and compaction, Environment shows Pi and its commands
 
 test("Activity shows the session's todo list from the model's todo calls", async () => {
   const { win, errors, expand, panel, shoot } = await launch()
-  const box = win.getByRole('textbox', { name: 'Message' })
+  const box = win.getByRole('combobox', { name: 'Message' })
   await box.fill('todo: plan the fix')
   await box.press('Enter')
   await expect(win.getByText('Two of five done.')).toBeVisible({ timeout: 30_000 })

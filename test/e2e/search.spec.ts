@@ -174,7 +174,7 @@ test('Ctrl+K focuses the search from the composer, opening the collapsed sidebar
   // Phone width: the sidebar is a drawer behind the top-bar toggle; Ctrl+K opens it on the search field.
   await size(app, 390, 844)
   await expect(sidebar(win)).toHaveCount(0)
-  await win.getByRole('textbox', { name: 'Message' }).focus()
+  await win.getByRole('combobox', { name: 'Message' }).focus()
   await win.keyboard.press('Control+k')
   await expect(win.getByRole('button', { name: 'Hide sessions' })).toHaveAttribute('aria-expanded', 'true')
   await expect(search(win)).toBeFocused()

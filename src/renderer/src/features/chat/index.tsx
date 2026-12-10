@@ -7,13 +7,16 @@ import styles from './conversation.module.css'
 export function Conversation({
   controls,
   voice,
-  dialog
+  dialog,
+  setPermissionLevel
 }: {
   controls: ReactNode
   /** The active session's extension dialog (an approval card), shown directly above the composer box. */
   dialog?: ReactNode
   /** Rendered in the composer's tool row; `insert` puts text at the caret (with a space if needed) and focuses the box. */
   voice?: (insert: (text: string) => void) => ReactNode
+  /** The permission chip's setter; `/permissions <level>` typed in the composer goes through it. */
+  setPermissionLevel?: (level: string) => false | Promise<string | undefined>
 }): React.JSX.Element {
   const session = usePiStore((s) => (s.activeKey ? s.sessions[s.activeKey] : undefined))
   const globalError = usePiStore((s) => s.error)
@@ -51,7 +54,7 @@ export function Conversation({
         </pre>
       )}
       {/* Keyed: draft, attachments and refusals belong to one session and never carry over to another. */}
-      <Composer key={session?.key} session={session} controls={controls} voice={voice} dialog={dialog} />
+      <Composer key={session?.key} session={session} controls={controls} voice={voice} dialog={dialog} setPermissionLevel={setPermissionLevel} />
       {empty && <div className={styles.below} />}
     </div>
   )

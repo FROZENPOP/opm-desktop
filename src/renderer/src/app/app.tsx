@@ -5,6 +5,7 @@ import { Sidebar } from '../features/sidebar'
 import { Conversation } from '../features/chat'
 import { Controls } from '../features/controls'
 import { ExtensionUiCard, ExtensionUiHost, PermissionPicker } from '../features/permissions'
+import { applyLevelText } from '../features/permissions/level'
 import { VoiceButton } from '../features/voice'
 import { SettingsDialog } from '../features/settings'
 import { handleShellKey } from './shortcuts'
@@ -224,6 +225,7 @@ export function App(): React.JSX.Element {
         <main className={styles.center} style={narrow && pane.open ? HIDDEN_KEEP_MOUNTED : undefined}>
           <FeatureBoundary name="Conversation" resetKey={activeKey}>
             <Conversation
+              setPermissionLevel={applyLevelText}
               controls={
                 <>
                   <FeatureBoundary name="Controls" resetKey={activeKey}>

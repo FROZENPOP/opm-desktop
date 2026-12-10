@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { PiApi, PiEvent, RpcCommandInput } from '../../../../shared/ipc'
 import { emptySession, usePiStore, type SessionState } from '../../store'
 import { ExtensionUiCard, ExtensionUiHost, PermissionPicker } from '.'
+import { applyLevelText } from './level'
 import { usePending, usePendingApprovals } from './pending'
 
 let emit: (key: string, event: PiEvent) => void
@@ -109,6 +110,27 @@ describe('PermissionPicker', () => {
     await userEvent.click(screen.getByRole('button', { name: 'Permissions: Ask' }))
     await userEvent.click(screen.getByRole('option', { name: /Read only/ }))
     expect(screen.getByRole('alert')).toHaveTextContent("Couldn't set permissions to read-only: Pi has exited")
+  })
+
+  it('applyLevelText (a typed /permissions <level>) moves the chip and sends to every session; junk is refused', async () => {
+    openSessions('a', 'a', 'b')
+    render(<PermissionPicker />)
+    await act(async () => void expect(await applyLevelText('full')).toBeUndefined())
+    expect(screen.getByRole('button', { name: 'Permissions: Full access' })).toBeInTheDocument()
+    expect(localStorage.getItem('opm.permissionLevel')).toBe('full')
+    expect(levelPrompts()).toEqual([
+      ['a', '/opm-permissions full'],
+      ['b', '/opm-permissions full']
+    ])
+    expect(applyLevelText('yolo')).toBe(false)
+    expect(screen.getByRole('button', { name: 'Permissions: Full access' })).toBeInTheDocument()
+    expect(levelPrompts()).toHaveLength(2)
+  })
+
+  it('applyLevelText resolves to the error when a session refuses, so a caller without the chip can show it', async () => {
+    pi.send.mockResolvedValueOnce({ ok: false, error: 'Pi has exited' })
+    openSessions('a', 'a')
+    expect(await applyLevelText('read-only')).toBe("Couldn't set permissions to read-only: Pi has exited")
   })
 
   it('a newly opened session receives the saved level', async () => {

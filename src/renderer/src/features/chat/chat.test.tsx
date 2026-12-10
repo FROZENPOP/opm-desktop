@@ -199,7 +199,7 @@ describe('transcript', () => {
 })
 
 describe('composer', () => {
-  const box = (): HTMLElement => screen.getByRole('textbox', { name: 'Message' })
+  const box = (): HTMLElement => screen.getByRole('combobox', { name: 'Message' })
 
   it('5. idle: Enter sends, Shift+Enter is a newline, whitespace sends nothing', async () => {
     show()
@@ -287,7 +287,7 @@ describe('states', () => {
   it('shows the new-session screen: no wordmark, the heading, then the composer', () => {
     expect(document.body).not.toHaveTextContent(/OPM/)
     const heading = screen.getByRole('heading', { name: 'What should we work on?' })
-    const box = screen.getByRole('textbox', { name: 'Message' })
+    const box = screen.getByRole('combobox', { name: 'Message' })
     expect(box).toBeDisabled()
     expect(heading.compareDocumentPosition(box) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
   })
@@ -297,14 +297,14 @@ describe('states', () => {
     usePiStore.setState({ setDraft })
     show()
     const u = userEvent.setup()
-    await u.type(screen.getByRole('textbox', { name: 'Message' }), 'half a thought')
+    await u.type(screen.getByRole('combobox', { name: 'Message' }), 'half a thought')
     expect(setDraft).toHaveBeenLastCalledWith('k', true)
     act(() =>
       usePiStore.setState((st) => ({ sessions: { ...st.sessions, k2: emptySession('k2', 'C:\\other') }, activeKey: 'k2' }))
     )
-    expect(screen.getByRole('textbox', { name: 'Message' })).toHaveValue('')
+    expect(screen.getByRole('combobox', { name: 'Message' })).toHaveValue('')
     act(() => usePiStore.setState({ activeKey: 'k' }))
-    const box = screen.getByRole('textbox', { name: 'Message' })
+    const box = screen.getByRole('combobox', { name: 'Message' })
     expect(box).toHaveValue('half a thought')
     await u.clear(box)
     expect(setDraft).toHaveBeenLastCalledWith('k', false)
@@ -312,7 +312,7 @@ describe('states', () => {
 
   it('a new or reused session puts focus in the composer', () => {
     show()
-    const box = screen.getByRole('textbox', { name: 'Message' })
+    const box = screen.getByRole('combobox', { name: 'Message' })
     expect(box).not.toHaveFocus()
     act(() => usePiStore.setState((s) => ({ composerFocus: s.composerFocus + 1 })))
     expect(box).toHaveFocus()
@@ -321,7 +321,7 @@ describe('states', () => {
   it('8. an exited process shows its stderr tail', () => {
     show({ messages: [user('hi')], status: 'exited', error: 'Pi exited (code 1).\nmodel not found' })
     expect(screen.getByRole('alert')).toHaveTextContent('model not found')
-    expect(screen.getByRole('textbox', { name: 'Message' })).toBeDisabled()
+    expect(screen.getByRole('combobox', { name: 'Message' })).toBeDisabled()
   })
 
   it('8. a failed send shows its error', async () => {
@@ -330,7 +330,7 @@ describe('states', () => {
     const { prompt } = usePiStore.getInitialState()
     act(() => usePiStore.setState({ prompt }))
     show({ messages: [user('hi')] })
-    await userEvent.type(screen.getByRole('textbox', { name: 'Message' }), 'again{Enter}')
+    await userEvent.type(screen.getByRole('combobox', { name: 'Message' }), 'again{Enter}')
     expect(await screen.findByRole('alert')).toHaveTextContent('Agent is streaming')
   })
 

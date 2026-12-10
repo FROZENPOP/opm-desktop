@@ -57,7 +57,7 @@ test('prompt streams markdown and tool output, steer while running, then stop', 
     await win.getByRole('button', { name: 'Choose folder' }).click()
     await expect(win.getByTestId('session-folder')).toHaveText(folder)
 
-    const box = win.getByRole('textbox', { name: 'Message' })
+    const box = win.getByRole('combobox', { name: 'Message' })
     const send = win.getByRole('button', { name: 'Send' })
     const stop = win.getByRole('button', { name: 'Stop' })
     await box.fill('md: show me the plan')
@@ -148,7 +148,7 @@ test('attach an image and a text file, send, and the fake Pi reports the image',
     await win.getByRole('button', { name: 'Choose folder' }).click()
     await expect(win.getByTestId('session-folder')).toHaveText(folder)
 
-    const box = win.getByRole('textbox', { name: 'Message' })
+    const box = win.getByRole('combobox', { name: 'Message' })
     await win.getByLabel('Attach files').setInputFiles([shot, join(files, 'notes.md'), join(files, 'spec.pdf')])
     const chips = win.getByRole('list', { name: 'Attachments' })
     await expect(chips.getByRole('img', { name: 'shot.png' })).toBeVisible()
@@ -212,7 +212,7 @@ test('an approval card answers Pi: allow, deny and Esc, then focus returns to th
     await win.getByRole('button', { name: 'Choose folder' }).click()
     await expect(win.getByTestId('session-folder')).toHaveText(folder)
 
-    const box = win.getByRole('textbox', { name: 'Message' })
+    const box = win.getByRole('combobox', { name: 'Message' })
     const log = win.getByRole('log')
     const card = win.getByRole('dialog', { name: 'Allow bash: rm -rf build?' })
     const cases = [
@@ -368,7 +368,7 @@ test('a 5,000-line write row stays expanded while text streams, without blocking
   const win = await app.firstWindow()
   await win.setViewportSize({ width: 860, height: 800 }) // conversation under its 760 px max
   await win.getByRole('button', { name: 'Choose folder' }).click()
-  const box = win.getByRole('textbox', { name: 'Message' })
+  const box = win.getByRole('combobox', { name: 'Message' })
   await box.fill('bigwrite: go')
   await box.press('Enter')
   await expect(win.getByRole('log').getByText('Done writing big.txt.')).toBeVisible()
@@ -404,7 +404,7 @@ test('a Pi that dies mid-tool: the tool row stops spinning and the exit reason s
   win.on('console', (m) => (m.type() === 'error' || m.type() === 'warning') && errors.push(m.text()))
   await win.setViewportSize({ width: 1100, height: 800 })
   await win.getByRole('button', { name: 'Choose folder' }).click()
-  const box = win.getByRole('textbox', { name: 'Message' })
+  const box = win.getByRole('combobox', { name: 'Message' })
   await box.fill('crash: build it')
   await box.press('Enter')
 

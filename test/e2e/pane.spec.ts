@@ -62,7 +62,7 @@ const expanded = async (win: Page): Promise<(string | null)[]> =>
   Promise.all(SECTIONS.map((s) => header(win, s).getAttribute('aria-expanded')))
 
 async function send(win: Page, text: string): Promise<void> {
-  const box = win.getByRole('textbox', { name: 'Message' })
+  const box = win.getByRole('combobox', { name: 'Message' })
   await box.fill(text)
   await box.press('Enter')
 }
@@ -150,7 +150,7 @@ test('phone width: the pane takes the window and its sections still open and clo
   await expect(summary(win, 'changes')).toHaveText('2 files')
   await pane(win).getByRole('button', { name: 'Close pane' }).click()
   await expect(pane(win)).toBeHidden()
-  await expect(win.getByRole('textbox', { name: 'Message' })).toBeVisible()
+  await expect(win.getByRole('combobox', { name: 'Message' })).toBeVisible()
   expect(errors).toEqual([])
 })
 

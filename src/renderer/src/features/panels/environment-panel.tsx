@@ -54,7 +54,8 @@ async function fetchData(key: SessionKey): Promise<Data> {
     return {
       key,
       env: 'error' in env ? undefined : env,
-      commands: cmds.ok ? cmds.data.commands : undefined,
+      // opm- names are the app's internal aliases (`/opm-permissions`, `/opm-undo`); the owner types the short ones.
+      commands: cmds.ok ? cmds.data.commands.filter((c) => !c.name.startsWith('opm-')) : undefined,
       error: 'error' in env ? env.error : !cmds.ok ? cmds.error : undefined
     }
   } catch (e) {

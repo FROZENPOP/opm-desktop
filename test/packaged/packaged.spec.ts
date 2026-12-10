@@ -64,7 +64,7 @@ test('the packaged app streams an answer from the fake Pi, started with the bund
     expect(await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().map((w) => w.isVisible()))).toEqual([false])
     await expect(win.getByRole('complementary', { name: 'Sessions' })).toContainText('No sessions yet')
     await win.getByRole('button', { name: 'Choose folder' }).click()
-    const box = win.getByRole('textbox', { name: 'Message' })
+    const box = win.getByRole('combobox', { name: 'Message' })
     await box.fill('hello')
     await box.press('Enter')
     await expect(win.getByRole('log')).toContainText('Hello from the fake Pi.')
