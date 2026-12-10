@@ -1,47 +1,52 @@
 # OPM Desktop
 
-A desktop app for the [Pi](https://www.npmjs.com/package/@earendil-works/pi-coding-agent) coding agent: pick a folder, type a prompt, and watch the answer from `pi --mode rpc` stream in. Electron + React + TypeScript. The design contract is [ARCHITECTURE.md](ARCHITECTURE.md).
+A desktop app for the [Pi](https://github.com/earendil-works/pi) coding agent on Windows. Pick a folder, type what you want done, and watch Pi work: streaming replies, tool calls, file diffs, approvals and undo, all in one window. It works with local models (Ollama, llama.cpp) and any provider Pi supports.
+
+It is built to be bent to your taste. Everything Pi can be taught (instructions, prompt templates, skills, extensions, models) shows up in the app, and the app itself is a small, readable Electron + React codebase you are invited to fork and reshape. See [Make it yours](docs/customizing.md).
 
 ## Download
 
-**[Download OPM Desktop for Windows](https://github.com/FROZENPOP/opm-desktop/releases/latest/download/OPM-Desktop-Setup.exe)** (about 106 MB), or see all builds on the [Releases page](https://github.com/FROZENPOP/opm-desktop/releases/latest).
+**[Download OPM Desktop for Windows](https://github.com/FROZENPOP/opm-desktop/releases/latest/download/OPM-Desktop-Setup.exe)** (about 106 MB). All versions and release notes are on the [Releases page](https://github.com/FROZENPOP/opm-desktop/releases).
 
-1. Run `OPM-Desktop-Setup.exe`. It installs for your user only (no admin prompt) and adds Start menu and desktop shortcuts.
-2. The installer isn't code-signed, so Windows SmartScreen may warn: click **More info**, then **Run anyway**.
-3. The app needs [Pi](https://www.npmjs.com/package/@earendil-works/pi-coding-agent) 1.8+ installed and configured, with `pi` on PATH (check with `pi --version`). Pi's own settings pick the model.
-4. Closing the window keeps OPM Desktop running in the system tray (the ^ arrow at the bottom right of the taskbar). Click the tray icon to bring it back; right-click it and choose **Quit OPM Desktop** to end it.
+1. Install [Pi](https://github.com/earendil-works/pi) 1.8 or newer and set up a model (the [setup guide](docs/setup.md) walks through it, including a free local model with Ollama).
+2. Run `OPM-Desktop-Setup.exe`. It installs for your user only, with no admin prompt, and adds Start menu and desktop shortcuts. It isn't code-signed yet, so Windows SmartScreen may warn: click **More info**, then **Run anyway**.
+3. Open OPM Desktop, choose a folder, and type a message.
 
-Uninstall from Settings → Apps → Installed apps → OPM Desktop. Your settings and sessions are kept.
+Closing the window keeps the app in the system tray so Pi can keep working; right-click the tray icon and choose **Quit OPM Desktop** to end it. Uninstall from Settings → Apps → Installed apps; your sessions and settings are kept.
+
+## What it does
+
+- **Sessions by folder.** Every conversation belongs to a folder; the sidebar groups them, collapses folders, searches them (Ctrl+K), renames them (click the title, double-click a row, or `/rename`).
+- **Slash commands with autocomplete.** Type `/` for the app's commands (`/compact`, `/fork`, `/clone`, `/tree`, `/export`, `/copy`, `/reload`, `/theme`, `/help` and more) and every command Pi offers: your prompt templates, skills and extension commands.
+- **Permissions you control.** Read-only, Ask, Auto-accept edits or Full access, with approval cards that show the exact command or path before anything runs.
+- **Changes and undo.** Every edit shows as a diff in the right pane; Undo last run puts the files back.
+- **Context at a glance.** The right pane shows how full the model's context is, the environment Pi runs in, and live activity, including a todo list for multi-step tasks.
+- **Built-in Pi extensions:** permissions, read-only helper agents, web search and fetch, context trimming, todos and undo.
+- **Instructions** that apply everywhere, edited in Settings (like an `AGENTS.md` for all your folders).
+- Voice input, image and file attachments, light and dark themes, keyboard shortcuts for everything (`/help` lists them).
+
+## Docs
+
+| | |
+|---|---|
+| [Setup and guide](docs/setup.md) | Installing Pi, choosing a model, a tour of the app, troubleshooting |
+| [Make it yours](docs/customizing.md) | Instructions, prompt templates, skills, extensions, models, themes, and changing the app itself |
+| [Contributing](CONTRIBUTING.md) | Building from source, the rules, and how to send a change |
+| [ARCHITECTURE.md](ARCHITECTURE.md) | The design contract: how the app is put together and why |
 
 ## Building from source
 
-### Prerequisites
-
-- Windows, Node 22
-- Pi 1.8+ installed and configured, with `pi` on PATH (`pi --version`)
-
-### Scripts
-
-| Script | What it does |
-|---|---|
-| `npm run dev` | Start the app with hot reload |
-| `npm run build` | Build main, preload and renderer into `out/` |
-| `npm run typecheck` | `tsc` over every tsconfig |
-| `npm run lint` | ESLint, no warnings allowed |
-| `npm test` | Unit tests (vitest) |
-| `npm run test:e2e` | Build, then the Playwright smoke test against the fake Pi |
-| `npm run dist` | Build the installer into `dist/OPM-Desktop-Setup.exe` |
-
-## Using a different Pi
-
-Set `OPM_PI_BIN` to the command to run instead of `pi` (it runs through the shell, followed by `--mode rpc`), so a script works:
+Windows with Node 22.19+ and Pi on PATH:
 
 ```powershell
-$env:OPM_PI_BIN = "node test/fake-pi/fake-pi.mjs"; npm run dev
+git clone https://github.com/FROZENPOP/opm-desktop.git
+cd opm-desktop
+npm ci
+npm run dev
 ```
 
-`test/fake-pi/fake-pi.mjs` speaks the RPC protocol with canned output (no model needed). Its scenarios are in `SCENARIOS` at the top of the file; start a prompt with `slow:` for a long stream.
+`npm run dist` builds the installer into `dist/OPM-Desktop-Setup.exe`. [CONTRIBUTING.md](CONTRIBUTING.md) lists every script and how the tests work.
 
-## Running without a window
+## License
 
-`OPM_HEADLESS=1` creates the window hidden and never shows or focuses it. The e2e tests always set it; set it for any automated or agent run of the app (`$env:OPM_HEADLESS = "1"; npm run dev`) and read the console instead.
+[MIT](LICENSE). OPM Desktop is an independent project and is not affiliated with Pi's authors.
