@@ -407,7 +407,7 @@ Owner decision 2026-12-10: the main agent can send several independent jobs to h
 
 ## Versions
 
-Owner decision 2026-12-10: releases stay below 1.0, titled "OPM Desktop 0.x.y (beta)" (0.9.x from 0.9.1 on; 0.1.0 to 0.3.0 were the earlier betas), until the app has had user feedback and has no known functional bugs. Only the owner decides when it becomes 1.0. Releases are never marked as GitHub pre-releases, because that would break the `releases/latest/download/OPM-Desktop-Setup.exe` link.
+Owner decision 2026-12-10: releases stay below 1.0, titled "OPM Desktop 0.x.y (beta)" (every release is on the 0.9 line: on 2026-12-10 the first four, 0.1.0, 0.2.0, 0.2.1 and 0.3.0, were renumbered 0.9.0 to 0.9.3; the first three installers still report their old numbers), until the app has had user feedback and has no known functional bugs. Only the owner decides when it becomes 1.0. Releases are never marked as GitHub pre-releases, because that would break the `releases/latest/download/OPM-Desktop-Setup.exe` link.
 
 ## Working alongside other builders
 
