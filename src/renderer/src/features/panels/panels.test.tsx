@@ -269,6 +269,38 @@ describe('ActivityPanel', () => {
     expect(within(rows[1]).getByText('2 approvals waiting')).toBeInTheDocument()
   })
 
+  it('lists each running helper of a parallel subagent call with its last output line', () => {
+    const reply = (text: string): unknown => ({ role: 'assistant', content: [{ type: 'text', text }] })
+    open(
+      'run',
+      session('run', {
+        status: 'running',
+        tools: {
+          t1: tool('t1', 'subagent', {
+            args: { tasks: [{ agent: 'scout', task: 'a' }, { agent: 'researcher', task: 'b' }, { agent: 'scout', task: 'c' }] },
+            partialResult: {
+              content: [{ type: 'text', text: '1 of 3 helpers finished.' }],
+              details: {
+                mode: 'parallel',
+                results: [
+                  { agent: 'scout', status: 'running', messages: [reply('looking in src\nfound main.ts')] },
+                  { agent: 'researcher', status: 'completed', messages: [reply('done')] },
+                  { agent: 'scout', status: 'running', messages: [] }
+                ]
+              }
+            }
+          })
+        }
+      })
+    )
+    render(<ActivityPanel pendingApprovals={{}} />)
+    const item = screen.getByText('subagent').closest('li') as HTMLElement
+    const lines = Array.from(item.children).slice(1).map((d) => d.textContent)
+    expect(lines).toEqual(['scout · found main.ts', 'scout'])
+    expect(within(item).queryByText(/researcher/)).not.toBeInTheDocument()
+    expect(within(item).queryByText(/helpers finished/)).not.toBeInTheDocument()
+  })
+
   it('clicking a session makes it active', async () => {
     open('b', session('a', { status: 'running', name: 'Session A' }), session('b'))
     render(<ActivityPanel pendingApprovals={{}} />)

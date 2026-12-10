@@ -26,7 +26,7 @@ Closing the window keeps the app in the system tray so Pi can keep working; righ
 - **Permissions you control.** Read-only, Ask, Auto-accept edits or Full access, with approval cards that show the exact command or path before anything runs.
 - **Changes and undo.** Every edit shows as a diff in the right pane; Undo last run puts the files back.
 - **Context at a glance.** The right pane shows how full the model's context is, the environment Pi runs in, and live activity, including a todo list for multi-step tasks.
-- **Built-in Pi extensions:** permissions, read-only helper agents, web search and fetch, context trimming for small context windows, todos and undo.
+- **Built-in Pi extensions:** permissions, read-only helper agents (one at a time, in a chain, or up to four at once), web search and fetch, context trimming for small context windows, todos and undo.
 - **Instructions** that apply everywhere, edited in Settings (like an `AGENTS.md` for all your folders).
 - Voice input, image and file attachments, light and dark themes, keyboard shortcuts for everything (`/help` lists them).
 

@@ -1,9 +1,10 @@
 // Test stand-in for Pi's CLI script: the subagent tests put this path in process.argv[1].
-// FAKE_CHILD picks the behaviour (ok, slow, fail, hang, big, split, many); FAKE_CHILD_LOG gets one JSON line per event.
+// FAKE_CHILD picks the behaviour (ok, slow, fail, hang, big, split, many); a task starting with "slow", "fail" or
+// "hang" picks it for that child alone (parallel tests). FAKE_CHILD_LOG gets one JSON line per event.
 import { appendFileSync } from 'node:fs'
 import { spawn } from 'node:child_process'
 
-const mode = process.env.FAKE_CHILD ?? 'ok'
+const mode = /^Task: (slow|fail|hang)\b/.exec(process.argv.at(-1) ?? '')?.[1] ?? process.env.FAKE_CHILD ?? 'ok'
 const log = (entry) => process.env.FAKE_CHILD_LOG && appendFileSync(process.env.FAKE_CHILD_LOG, JSON.stringify(entry) + '\n')
 const reply = (text) =>
   process.stdout.write(
