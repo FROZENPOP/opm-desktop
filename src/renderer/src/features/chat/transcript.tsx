@@ -1,6 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { ArrowDown } from 'lucide-react'
 import type { SessionState } from '../../store'
+import { compactionLine } from './builtins'
 import { MessageView, type ToolResultMessage } from './message-view'
 import styles from './transcript.module.css'
 
@@ -64,6 +65,11 @@ export function Transcript({ session }: { session: SessionState }): React.JSX.El
               isLast={i === session.messages.length - 1}
             />
           ))}
+          {session.compaction && !statusLine && (
+            <div role="status" className={styles.statusLine} data-testid="compacted">
+              {compactionLine(session.compaction)}
+            </div>
+          )}
           {statusLine && (
             <div role="status" className={styles.statusLine}>
               {statusLine}

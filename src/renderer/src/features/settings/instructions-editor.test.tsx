@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import '@testing-library/jest-dom/vitest'
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { PiApi } from '../../../../shared/ipc'
@@ -36,6 +37,15 @@ const wait = (ms: number): Promise<void> => act(async () => void (await vi.advan
 const status = (): string => screen.getByRole('status').textContent ?? ''
 
 describe('Instructions', () => {
+  it('autoFocus (/instructions) puts the caret at the end of the text once it has loaded', async () => {
+    await act(async () => void render(<InstructionsEditor autoFocus />))
+    expect(box()).toHaveFocus()
+    expect(box().selectionStart).toBe('Be brief.'.length)
+    cleanup()
+    await open()
+    expect(box()).not.toHaveFocus()
+  })
+
   it("shows the file's text and path, with the hint", async () => {
     await open()
     expect(box().value).toBe('Be brief.')

@@ -346,3 +346,15 @@
   color: var(--text-muted);
   font-size: var(--text-ui);
 }
+
+/* /fork's picker: the slash list's look; the list itself has focus. */
+.commands:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
+.forkText {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}

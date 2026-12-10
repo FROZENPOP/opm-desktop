@@ -140,6 +140,13 @@ describe('reduce', () => {
     expect(run([{ ...end, reason: 'manual', errorMessage: 'no' }], s).error).toBe('no')
   })
 
+  it('compaction_end with a result keeps its token counts until the next run starts', () => {
+    const result = { summary: 's', firstKeptEntryId: 'e', tokensBefore: 150000, estimatedTokensAfter: 32000, details: {} }
+    const s = run([{ type: 'compaction_start', reason: 'manual' }, { type: 'compaction_end', reason: 'manual', result, aborted: false, willRetry: false }])
+    expect(s.compaction).toEqual({ before: 150000, after: 32000 })
+    expect(run([{ type: 'agent_start' }], s).compaction).toBeUndefined()
+  })
+
   it('auto_retry_start / auto_retry_end', () => {
     const s = run([{ type: 'auto_retry_start', attempt: 1, maxAttempts: 3, delayMs: 10, errorMessage: '529' }])
     expect(s.status).toBe('retrying')

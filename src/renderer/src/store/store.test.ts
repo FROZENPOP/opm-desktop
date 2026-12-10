@@ -447,3 +447,80 @@ describe('launch auto-start and waiting for an open', () => {
     expect(st().sessions.l9).toBeDefined()
   })
 })
+
+describe('builtins actions', () => {
+  let pi: ReturnType<typeof fakeApi>
+  let file = 'C:/old.jsonl'
+  beforeEach(() => {
+    pi = fakeApi()
+    file = 'C:/old.jsonl'
+    pi.send = vi.fn(async (_k: SessionKey, cmd: { type: string }) => {
+      if (cmd.type === 'get_state') return { ok: true as const, data: { sessionFile: file, isStreaming: false, isCompacting: false } }
+      if (cmd.type === 'get_messages') return { ok: true as const, data: { messages: [{ role: 'user', content: `in ${file}`, timestamp: 1 }] } }
+      if (cmd.type === 'fork') {
+        file = 'C:/fork.jsonl'
+        return { ok: true as const, data: { text: 'picked', cancelled: false } }
+      }
+      if (cmd.type === 'clone') {
+        file = 'C:/clone.jsonl'
+        return { ok: true as const, data: { cancelled: false } }
+      }
+      return { ok: true as const, data: {} }
+    }) as PiApi['send']
+    vi.stubGlobal('window', { pi })
+    usePiStore.setState({ sessions: {}, activeKey: undefined, error: undefined, opening: undefined })
+  })
+  const sent = (): { type: string }[] => vi.mocked(pi.send).mock.calls.map((c) => c[1])
+
+  it('compact sends customInstructions only when given', async () => {
+    await usePiStore.getState().openSession({ cwd: 'C:/w', sessionFile: 'C:/old.jsonl' })
+    await usePiStore.getState().compact('k1', '  keep the API notes ')
+    await usePiStore.getState().compact('k1')
+    expect(sent().filter((c) => c.type === 'compact')).toEqual([
+      { type: 'compact', customInstructions: 'keep the API notes' },
+      { type: 'compact' }
+    ])
+  })
+
+  it("fork and clone refresh the session onto Pi's new file with its messages; the old tool runs go", async () => {
+    await usePiStore.getState().openSession({ cwd: 'C:/w', sessionFile: 'C:/old.jsonl' })
+    usePiStore.getState().applyEvent('k1', { type: 'tool_execution_start', toolCallId: 't', toolName: 'bash', args: {} })
+    const r = await usePiStore.getState().fork('k1', 'e2')
+    expect(r).toEqual({ ok: true, data: { text: 'picked', cancelled: false } })
+    expect(sent()).toContainEqual({ type: 'fork', entryId: 'e2' })
+    let s = usePiStore.getState().sessions.k1
+    expect(s.sessionFile).toBe('C:/fork.jsonl')
+    expect(s.messages).toEqual([{ role: 'user', content: 'in C:/fork.jsonl', timestamp: 1 }])
+    expect(s.tools).toEqual({})
+
+    await usePiStore.getState().clone('k1')
+    s = usePiStore.getState().sessions.k1
+    expect(s.sessionFile).toBe('C:/clone.jsonl')
+    expect(s.messages[0]).toMatchObject({ content: 'in C:/clone.jsonl' })
+  })
+
+  it('a cancelled fork leaves the session as it was', async () => {
+    await usePiStore.getState().openSession({ cwd: 'C:/w', sessionFile: 'C:/old.jsonl' })
+    const before = sent().length
+    vi.mocked(pi.send).mockResolvedValueOnce({ ok: true, data: { cancelled: true } })
+    expect(await usePiStore.getState().fork('k1', 'e2')).toEqual({ ok: true, data: { cancelled: true } })
+    expect(sent().length).toBe(before + 1) // no get_state / get_messages
+    expect(usePiStore.getState().sessions.k1.sessionFile).toBe('C:/old.jsonl')
+  })
+
+  it('reload closes the Pi and opens a new one on the same file; a session without messages starts afresh', async () => {
+    await usePiStore.getState().openSession({ cwd: 'C:/w', sessionFile: 'C:/old.jsonl' })
+    vi.mocked(pi.open).mockResolvedValueOnce({ key: 'k2' })
+    expect(await usePiStore.getState().reload('k1')).toBe('k2')
+    expect(pi.close).toHaveBeenCalledWith('k1')
+    expect(pi.open).toHaveBeenLastCalledWith({ cwd: 'C:/w', sessionFile: 'C:/old.jsonl' })
+    expect(usePiStore.getState().activeKey).toBe('k2')
+    expect(Object.keys(usePiStore.getState().sessions)).toEqual(['k2'])
+    expect(usePiStore.getState().sessions.k2.messages).toHaveLength(1)
+
+    usePiStore.setState({ sessions: { k2: { ...usePiStore.getState().sessions.k2, messages: [] } } })
+    vi.mocked(pi.open).mockResolvedValueOnce({ key: 'k3' })
+    await usePiStore.getState().reload('k2')
+    expect(pi.open).toHaveBeenLastCalledWith({ cwd: 'C:/w', sessionFile: undefined })
+  })
+})

@@ -3,10 +3,15 @@ import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { PiApi } from '../../../shared/ipc'
 import { emptySession, usePiStore } from '../store'
+import type { AppActions } from '../features/chat'
+import { SHORTCUTS } from '../features/chat/hotkeys'
+import { openModelMenu } from '../features/controls/open-request'
 import { App } from './app'
 
 // The shell is under test, not the features. Setting `boom.section` makes that feature throw while rendering.
 const boom = vi.hoisted(() => ({ section: '' }))
+// The app actions the shell passes to Conversation for the composer's slash commands.
+const passed = vi.hoisted(() => ({ app: undefined as AppActions | undefined }))
 const maybeThrow = (name: string): void => {
   if (boom.section === name) throw new Error(`${name} exploded`)
 }
@@ -22,8 +27,14 @@ vi.mock('../features/sidebar', () => ({
   }
 }))
 vi.mock('../features/chat', () => ({
-  Conversation: (props: { controls?: React.ReactNode; dialog?: React.ReactNode; voice?: (insert: (text: string) => void) => React.ReactNode }) => {
+  Conversation: (props: {
+    controls?: React.ReactNode
+    dialog?: React.ReactNode
+    voice?: (insert: (text: string) => void) => React.ReactNode
+    app?: AppActions
+  }) => {
     maybeThrow('Conversation')
+    passed.app = props.app
     return (
       <div data-testid="conversation">
         {props.controls}
@@ -669,3 +680,51 @@ describe('settings', () => {
     expect(onWindowKey).toHaveBeenCalledTimes(1) // only the Ctrl+J after it closed
   })
 })
+
+describe("the composer's app commands", () => {
+  const app = (): AppActions => passed.app as AppActions
+  const header = (name: string): HTMLElement => screen.getByRole('button', { name: new RegExp(`^${name}$`) })
+
+  it('every Ctrl shortcut the shell answers is in the /help list, and every listed one is answered', () => {
+    render(<App />)
+    const answered = [...'abcdefghijklmnopqrstuvwxyz,./;'].filter((key) => !press(key)) // defaultPrevented
+    expect(answered.sort()).toEqual(SHORTCUTS.flatMap((s) => (s.ctrl ? [s.ctrl] : [])).sort())
+  })
+
+  it('/session shows the right pane with Context and Environment expanded, and remembers them', () => {
+    render(<App />)
+    expect(document.getElementById('right-pane')!.hidden).toBe(true)
+    act(() => app().showSession())
+    expect(document.getElementById('right-pane')!.hidden).toBe(false)
+    expect(header('Context').getAttribute('aria-expanded')).toBe('true')
+    expect(header('Environment').getAttribute('aria-expanded')).toBe('true')
+    expect(JSON.parse(localStorage.getItem('opm.pane.sections') ?? '{}')).toMatchObject({ context: true, environment: true })
+  })
+
+  it('/settings and /instructions open Settings; /resume focuses the search; /model is the menu opener', () => {
+    render(<App />)
+    act(() => app().openSettings('instructions'))
+    expect(screen.getByRole('dialog', { name: 'Settings' })).toBeTruthy()
+    act(() => void fireEvent.click(screen.getByRole('button', { name: 'Close settings' })))
+    act(() => app().openSettings())
+    expect(screen.getByRole('dialog', { name: 'Settings' })).toBeTruthy()
+    act(() => void fireEvent.click(screen.getByRole('button', { name: 'Close settings' })))
+    act(() => app().focusSearch())
+    expect(document.activeElement).toBe(screen.getByRole('searchbox', { name: 'Search sessions' }))
+    expect(app().openModelMenu).toBe(openModelMenu)
+  })
+
+  it('/theme goes to main like Settings; /quit takes the tray path; /new starts a session in the same folder', async () => {
+    const setTheme = vi.fn(async () => {})
+    const quit = vi.fn(async () => {})
+    vi.stubGlobal('pi', { ...window.pi, setTheme, quit })
+    render(<App />)
+    await app().setTheme('dark')
+    expect(setTheme).toHaveBeenCalledWith('dark')
+    app().quit()
+    expect(quit).toHaveBeenCalledTimes(1)
+    act(() => app().newSession())
+    expect(open).toHaveBeenCalledWith({ cwd: 'C:/work' })
+  })
+})
+

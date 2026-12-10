@@ -45,6 +45,8 @@ export interface SessionState {
   actionError?: string
   /** toolCallId of the edit/write shown in the right pane; set by openDiff, cleared by closeDiff. */
   diffTarget?: string
+  /** The latest compaction's token counts (Pi's estimate after), shown as one line until the next run starts. */
+  compaction?: { before: number; after?: number }
   /** Thinking block timings, keyed by thinkingKey(message timestamp, contentIndex). */
   thinkingTimes?: Record<string, { start: number; end?: number }>
 }

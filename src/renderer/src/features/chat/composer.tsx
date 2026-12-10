@@ -4,13 +4,22 @@ import { ArrowUp, Paperclip, Square, X } from 'lucide-react'
 import { usePiStore, type SessionState } from '../../store'
 import { AttachmentChips } from './attachment-chips'
 import { CommandList } from './command-list'
-import { filterCommands, loadCommands, optionId, permissionsArg, slashQuery, type PiCommand } from './commands'
+import { loadCommands, optionId, permissionsArg, slashItems, slashQuery, type PiCommand } from './commands'
+import { copyText, exportHtml, lastReply, saveHtmlDialog, showInFolder } from './api'
+import { CHANGES_SESSION, isAppCommand, parseCommand, sessionTitle, THEMES, type AppActions, type ThemeName } from './builtins'
+import { ForkPicker } from './fork-picker'
+import { HelpDialog } from './help-dialog'
+import { notify } from './notices'
+import { QuitDialog } from './quit-dialog'
+import { TreeDialog } from './tree-dialog'
 import { inlineFiles, limitImages, readAttachments, toImages, type Attachment } from './attachments'
 import { drafts } from './drafts'
 import { Stats } from './stats'
 import styles from './composer.module.css'
 
 const appendLines = (draft: string, texts: string[]): string => [draft, ...texts].filter(Boolean).join('\n')
+
+const reason = (e: unknown): string => (e instanceof Error ? e.message : String(e))
 
 const isBusy = (s: SessionState | undefined): boolean =>
   s !== undefined && (s.status === 'running' || s.status === 'compacting' || s.status === 'retrying')
@@ -19,16 +28,23 @@ const isBusy = (s: SessionState | undefined): boolean =>
  * Attachments come from the paperclip, paste and drag-drop; they stay until a send succeeds.
  * Idle: Enter sends, Shift+Enter is a newline. Running: Enter steers, Alt+Enter queues a follow-up,
  * Esc (anywhere) or the Stop button aborts. `/` at the start opens Pi's commands; `/permissions <level>` goes through
- * `setPermissionLevel` (the permission chip's setter) instead of being sent.
+ * `setPermissionLevel` (the permission chip's setter) instead of being sent. The app's own commands (builtins.ts) are
+ * handled here and never sent.
  */
 export function Composer({
   session,
   controls,
   voice,
   dialog,
-  setPermissionLevel
+  setPermissionLevel,
+  app,
+  onRename
 }: {
   session?: SessionState
+  /** The shell's actions for /new, /model, /resume, /session, /settings, /instructions, /theme and /quit. */
+  app?: AppActions
+  /** /rename with no name: start editing the header title. */
+  onRename?: () => void
   controls: ReactNode
   dialog?: ReactNode
   /** False for an invalid level; otherwise applies it and resolves to the error, if a session refused it. */
@@ -55,6 +71,8 @@ export function Composer({
   const [highlight, setHighlight] = useState({ query: '', index: 0 })
   const [dismissed, setDismissed] = useState<string>()
   const [note, setNote] = useState<string>()
+  // An app command's picker or dialog: /fork's list (in the slash list's place), /tree, /help, the quit confirm.
+  const [panel, setPanel] = useState<'fork' | 'tree' | 'help' | 'quit'>()
   const listId = useId()
 
   /** Put text at the caret, with a space on either side where it would touch other text, and focus the box. */
@@ -101,7 +119,7 @@ export function Composer({
   const query = slashQuery(draft)
   const wanted = query !== undefined && draft !== dismissed
   const mine = commands?.key === key ? commands : undefined
-  const items = query !== undefined && mine?.list ? filterCommands(mine.list, query) : []
+  const items = query !== undefined ? slashItems(mine?.list, query) : []
   const listStatus = !key
     ? 'Commands load once Pi has started'
     : mine?.error
@@ -157,9 +175,107 @@ export function Composer({
     return () => window.removeEventListener('keydown', onKey)
   }, [busy, key, abort])
 
+  /** Put text in the box with the caret at its end. */
+  const setBox = (text: string): void => {
+    flushSync(() => setDraft(text))
+    input?.focus()
+    input?.setSelectionRange(text.length, text.length)
+  }
+  const closePanel = (): void => {
+    setPanel(undefined)
+    input?.focus()
+  }
+
+  /** /fork's pick and the tree's "Fork from here": Pi continues in a new file; the message goes back in the box. */
+  const fork = async (entryId: string): Promise<void> => {
+    closePanel()
+    if (!key) return
+    if (isBusy(usePiStore.getState().sessions[key])) return setNote('Wait for the run to finish to run /fork')
+    const r = await usePiStore.getState().fork(key, entryId) // a failure shows in the session
+    if (!r.ok) return
+    if (r.data.cancelled) notify('Fork was cancelled')
+    else setBox(r.data.text ?? '')
+  }
+
+  /** One of the app's commands; never sent to Pi. Errors show in the note under the box. */
+  const runApp = async (name: string, arg: string): Promise<void> => {
+    if (!key || !session) return
+    if (busy && CHANGES_SESSION.has(name)) return setNote(`Wait for the run to finish to run /${name}`)
+    if (name === 'theme' && arg && !(THEMES as readonly string[]).includes(arg.toLowerCase()))
+      return setNote(`There's no theme "${arg}". Use system, light or dark.`)
+    setDraft('')
+    const st = usePiStore.getState()
+    try {
+      switch (name) {
+        case 'rename':
+        case 'name': {
+          if (!arg) return onRename?.()
+          const r = await st.renameSession(key, arg)
+          if (!r.ok) setNote(`Couldn't rename: ${r.error}`)
+          return
+        }
+        case 'compact':
+          await st.compact(key, arg) // the result line and any error show in the conversation
+          return
+        case 'fork':
+        case 'tree':
+        case 'help':
+        case 'hotkeys':
+          return setPanel(name === 'hotkeys' ? 'help' : name)
+        case 'clone': {
+          const r = await st.clone(key)
+          if (r.ok) notify(r.data.cancelled ? 'Clone was cancelled' : 'Cloned. The original is still in the sidebar.')
+          return
+        }
+        case 'export': {
+          const path = await saveHtmlDialog(sessionTitle(session))
+          if (!path) return
+          const out = await exportHtml(key, path)
+          return notify('Exported', {
+            label: 'Show in folder',
+            run: () => void showInFolder(out).catch((e: unknown) => notify(reason(e)))
+          })
+        }
+        case 'copy': {
+          const text = await lastReply(key)
+          if (text === null) return notify('No reply to copy yet')
+          await copyText(text)
+          return notify('Copied the last reply')
+        }
+        case 'new':
+        case 'clear':
+          return app?.newSession()
+        case 'model':
+          return app?.openModelMenu()
+        case 'resume':
+          return app?.focusSearch()
+        case 'session':
+          return app?.showSession()
+        case 'settings':
+          return app?.openSettings()
+        case 'instructions':
+          return app?.openSettings('instructions')
+        case 'theme':
+          if (!arg) return app?.openSettings()
+          return await app?.setTheme(arg.toLowerCase() as ThemeName)
+        case 'reload':
+          if (await st.reload(key)) notify('Pi restarted')
+          return
+        case 'quit':
+        case 'exit':
+          if (Object.values(st.sessions).some(isBusy)) return setPanel('quit')
+          return app?.quit()
+      }
+    } catch (e) {
+      setNote(reason(e))
+    }
+  }
+
   const submit = async (asFollowUp: boolean): Promise<void> => {
     const text = draft.trim()
     if (!key || disabled || sending || blocked || (!text && !attachments.length)) return
+    const command = parseCommand(text)
+    if (command && isAppCommand(command.name)) return runApp(command.name, command.arg)
     // Through the chip's setter, so the chip and Pi never disagree; an invalid level goes to Pi, which answers it.
     const arg = permissionsArg(text)
     const applied = arg !== undefined && setPermissionLevel?.(arg)
@@ -315,8 +431,10 @@ export function Composer({
                   setHighlight({ query: query ?? '', index: (active + step + items.length) % items.length })
                   return
                 }
-                // Alt+Enter keeps its meaning (queue a follow-up); it falls through to submit below.
-                if (e.key === 'Tab' || (e.key === 'Enter' && !e.shiftKey && !e.altKey)) {
+                // Alt+Enter keeps its meaning (queue a follow-up); it falls through to submit below. So does Enter on an
+                // app command typed in full (`/help`): it runs, as there is nothing left to complete.
+                const typed = items[active].source === 'app' && query === items[active].name
+                if (e.key === 'Tab' || (e.key === 'Enter' && !e.shiftKey && !e.altKey && !typed)) {
                   e.preventDefault()
                   pick(items[active])
                   return
@@ -329,6 +447,9 @@ export function Composer({
               }
             }}
           />
+          {panel === 'fork' && key && (
+            <ForkPicker sessionKey={key} onPick={(m) => void fork(m.entryId)} onClose={closePanel} />
+          )}
           {listOpen && (
             <CommandList
               id={listId}
@@ -380,6 +501,15 @@ export function Composer({
           <p role="status" className={styles.slashNote}>
             {note}
           </p>
+        )}
+        {panel === 'tree' && key && <TreeDialog sessionKey={key} onFork={(id) => void fork(id)} onClose={closePanel} />}
+        {panel === 'help' && <HelpDialog onClose={closePanel} />}
+        {panel === 'quit' && (
+          <QuitDialog
+            running={Object.values(usePiStore.getState().sessions).filter(isBusy).length}
+            onQuit={() => app?.quit()}
+            onClose={closePanel}
+          />
         )}
       </div>
     </div>

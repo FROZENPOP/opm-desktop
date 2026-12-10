@@ -81,6 +81,20 @@ export interface PiStore {
   /** Through Pi (set_session_name) while it runs; once it has exited, straight to the session file. */
   renameSession(key: SessionKey, name: string): Promise<RpcResult<unknown>>
   refreshState(key: SessionKey, withMessages?: boolean): Promise<void>
+  /** Pi's compact, with `customInstructions` when given; the result line comes from compaction_end (see reduce). */
+  compact(key: SessionKey, instructions?: string): Promise<RpcResult<unknown>>
+  /**
+   * Pi's fork at a user message's entry: Pi continues in a new session file holding the conversation before it. The
+   * session's state and messages are then refreshed. Resolves to the message's text, or `cancelled`.
+   */
+  fork(key: SessionKey, entryId: string): Promise<RpcResult<{ text?: string; cancelled: boolean }>>
+  /** Pi's clone: Pi continues in a copy of the session at the current point; then refreshed like fork. */
+  clone(key: SessionKey): Promise<RpcResult<{ cancelled: boolean }>>
+  /**
+   * Restart the session's Pi on the same session file (a session with no messages starts afresh), so changed
+   * instructions, extensions, skills and templates load. Resolves to the new key, or undefined if it failed to open.
+   */
+  reload(key: SessionKey): Promise<SessionKey | undefined>
 
   applyEvent(key: SessionKey, event: PiEvent): void
   applyExit(key: SessionKey, info: ExitInfo): void
@@ -303,6 +317,8 @@ export const usePiStore = create<PiStore>()((set, get) => {
         const d = r.data
         patch(key, (s) => ({
           ...s,
+          // A fork or clone moves Pi to another file: the transcript is reloaded, so per-message extras go.
+          ...(withMessages && d.sessionFile !== s.sessionFile ? { tools: {}, thinkingTimes: undefined, compaction: undefined } : {}),
           sessionFile: d.sessionFile ?? s.sessionFile,
           name: d.sessionName,
           model: d.model ? { provider: d.model.provider, id: d.model.id, input: modelInput(d.model) } : undefined,
@@ -313,6 +329,27 @@ export const usePiStore = create<PiStore>()((set, get) => {
       if (!withMessages) return
       const m = await send<{ messages: UiMessage[] }>(key, { type: 'get_messages' })
       if (m.ok) patch(key, (s) => ({ ...s, messages: m.data.messages }))
+    },
+
+    compact(key, instructions) {
+      const text = instructions?.trim()
+      return send(key, text ? { type: 'compact', customInstructions: text } : { type: 'compact' })
+    },
+    async fork(key, entryId) {
+      const r = await send<{ text?: string; cancelled: boolean }>(key, { type: 'fork', entryId })
+      if (r.ok && !r.data.cancelled) await get().refreshState(key, true)
+      return r
+    },
+    async clone(key) {
+      const r = await send<{ cancelled: boolean }>(key, { type: 'clone' })
+      if (r.ok && !r.data.cancelled) await get().refreshState(key, true)
+      return r
+    },
+    async reload(key) {
+      const s = get().sessions[key]
+      if (!s) return undefined
+      await get().closeSession(key)
+      return get().openSession({ cwd: s.cwd, sessionFile: s.messages.length > 0 ? s.sessionFile : undefined })
     },
 
     applyEvent(key, event) {

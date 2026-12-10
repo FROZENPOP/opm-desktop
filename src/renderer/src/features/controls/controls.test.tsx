@@ -7,6 +7,7 @@ import type { PiApi, RpcCommandInput, RpcResult } from '../../../../shared/ipc'
 import { usePiStore } from '../../store'
 import { Controls } from '.'
 import { contextLabel } from './model-info'
+import { openModelMenu } from './open-request'
 
 const model = (
   provider: string,
@@ -284,6 +285,20 @@ const topRows = (): string[] =>
     .getAllByRole('menuitemradio')
     .map(nameOf)
 const stored = (key: string): unknown => JSON.parse(localStorage.getItem(key) ?? 'null')
+
+describe('model menu: opened from outside (/model)', () => {
+  it('openModelMenu opens it with focus on the current model; not while the chip is disabled', async () => {
+    render(<Controls />)
+    act(() => openModelMenu()) // no session: the chip is disabled, so nothing opens
+    expect(screen.queryByRole('menu', { name: 'Models' })).toBeNull()
+    await openIn('/a')
+    await modelButton()
+    act(() => openModelMenu())
+    expect(await screen.findByRole('menu', { name: 'Models' })).toBeInTheDocument()
+    await waitFor(() => expect(topRows()).toEqual(['Qwen 3 32B']))
+    expect(screen.getByRole('menu', { name: 'Models' }).contains(document.activeElement)).toBe(true)
+  })
+})
 
 describe('model menu: favorites (1)', () => {
   it('stars go to the top in starring order and persist; unstarring removes; none starred shows three recent', async () => {

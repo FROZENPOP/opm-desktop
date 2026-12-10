@@ -8,6 +8,10 @@ import { emptySession, usePiStore, type SessionState } from '../../store'
 import { Conversation } from '.'
 import { drafts } from './drafts'
 import { filterCommands, type PiCommand } from './commands'
+import { APP_COMMANDS } from './builtins'
+
+/** The app's commands the list shows for a query, in order; they come before Pi's. */
+const appNames = (q: string): string[] => filterCommands([...APP_COMMANDS], q).map((c) => `/${c.name}`)
 
 const COMMANDS: PiCommand[] = [
   { name: 'permissions', description: 'Set the permission level', source: 'extension' },
@@ -73,13 +77,13 @@ describe('the slash list', () => {
   it("/ at the start opens the session's commands minus opm- names; no match or a space closes it", async () => {
     await userEvent.type(box(), '/')
     expect(await screen.findByRole('option', { name: /\/permissions/ })).toBeInTheDocument()
-    expect(names()).toEqual(['/fix-tests', '/permissions', '/skill:review', '/undo'])
+    expect(names()).toEqual([...appNames(''), '/fix-tests', '/permissions', '/skill:review', '/undo'])
     expect(box()).toHaveAttribute('aria-expanded', 'true')
     expect(box()).toHaveAttribute('aria-controls', list().id)
     expect(send).toHaveBeenCalledWith('k', { type: 'get_commands' })
 
     await userEvent.type(box(), 'S')
-    expect(names()).toEqual(['/skill:review', '/fix-tests', '/permissions']) // starts with s, then contains s
+    expect(names()).toEqual([...appNames('s'), '/skill:review', '/fix-tests', '/permissions']) // starts with s, then contains s
     await userEvent.type(box(), 'zz')
     expect(screen.queryByRole('listbox')).toBeNull()
     expect(box()).toHaveAttribute('aria-expanded', 'false')
@@ -119,17 +123,18 @@ describe('keys and mouse', () => {
   it('arrows move and wrap; Tab and Enter insert /name without sending; Escape closes and keeps the text', async () => {
     await userEvent.type(box(), '/')
     await screen.findByRole('option', { name: /\/undo/ })
-    expect(highlighted()).toBe('/fix-tests')
+    const [first, second] = appNames('')
+    expect(highlighted()).toBe(first)
     await userEvent.keyboard('{ArrowUp}')
     expect(highlighted()).toBe('/undo')
     await userEvent.keyboard('{ArrowDown}')
-    expect(highlighted()).toBe('/fix-tests')
+    expect(highlighted()).toBe(first)
     await userEvent.keyboard('{ArrowDown}')
-    expect(highlighted()).toBe('/permissions')
-    expect(screen.getByRole('option', { name: /\/permissions/ })).toHaveAttribute('aria-selected', 'true')
+    expect(highlighted()).toBe(second)
+    expect(screen.getByRole('option', { name: new RegExp(`^${second}`) })).toHaveAttribute('aria-selected', 'true')
 
     await userEvent.keyboard('{Tab}')
-    expect(box()).toHaveValue('/permissions ')
+    expect(box()).toHaveValue(`${second} `)
     expect(box()).toHaveFocus()
     expect(screen.queryByRole('listbox')).toBeNull()
 
@@ -176,7 +181,7 @@ describe('keys and mouse', () => {
     await userEvent.type(box(), '/')
     await screen.findByRole('option', { name: /\/undo/ })
     fireEvent.keyDown(box(), { key: 'ArrowDown', isComposing: true })
-    expect(highlighted()).toBe('/fix-tests')
+    expect(highlighted()).toBe(appNames('')[0])
     fireEvent.keyDown(box(), { key: 'Enter', isComposing: true })
     expect(box()).toHaveValue('/')
     fireEvent.keyDown(box(), { key: 'Escape', isComposing: true })

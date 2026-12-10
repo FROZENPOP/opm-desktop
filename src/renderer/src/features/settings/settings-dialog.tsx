@@ -10,7 +10,14 @@ const FOCUSABLE = 'button:not(:disabled), [href], input:not(:disabled), select, 
  * The Settings window: a modal over the shell. Esc, the × or a backdrop click closes it; Tab stays inside; focus goes
  * back to what had it before (the gear button, or wherever Ctrl+, was pressed). Mount it only while open.
  */
-export function SettingsDialog({ onClose }: { onClose: () => void }): React.JSX.Element {
+export function SettingsDialog({
+  onClose,
+  focus
+}: {
+  onClose: () => void
+  /** 'instructions' (the composer's /instructions) puts the caret in the Instructions box once it has loaded. */
+  focus?: 'instructions'
+}): React.JSX.Element {
   const [opener] = useState(() => document.activeElement)
   const dialog = useRef<HTMLDivElement>(null)
   const titleId = useId()
@@ -71,7 +78,7 @@ export function SettingsDialog({ onClose }: { onClose: () => void }): React.JSX.
             General
           </h3>
           <ThemeChoice />
-          <InstructionsEditor />
+          <InstructionsEditor autoFocus={focus === 'instructions'} />
         </section>
       </div>
     </div>

@@ -27,7 +27,11 @@ const api: PiApi = {
   setTheme: (mode) => ipcRenderer.invoke(Channels.setTheme, mode),
   getInstructions: () => ipcRenderer.invoke(Channels.getInstructions),
   setInstructions: (text) => ipcRenderer.invoke(Channels.setInstructions, text),
-  loadInstructionsFile: () => ipcRenderer.invoke(Channels.loadInstructionsFile)
+  loadInstructionsFile: () => ipcRenderer.invoke(Channels.loadInstructionsFile),
+  saveHtmlDialog: (name) => ipcRenderer.invoke(Channels.saveHtmlDialog, name),
+  showInFolder: (path) => ipcRenderer.invoke(Channels.showInFolder, path),
+  copyText: (text) => ipcRenderer.invoke(Channels.copyText, text),
+  quit: () => ipcRenderer.invoke(Channels.quit)
 }
 
 contextBridge.exposeInMainWorld('pi', api)

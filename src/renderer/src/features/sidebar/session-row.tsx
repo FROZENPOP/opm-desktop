@@ -87,6 +87,7 @@ export function SessionRow({ session, active, running, onOpen, onRename, onDelet
         aria-current={active ? 'true' : undefined}
         title={title}
         onClick={onOpen}
+        onDoubleClick={() => setMode('rename')}
         onContextMenu={(e) => {
           e.preventDefault()
           setMode('menu')

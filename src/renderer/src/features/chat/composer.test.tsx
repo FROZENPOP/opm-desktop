@@ -287,7 +287,7 @@ describe('sent messages with attachments', () => {
 
   it('3. an inlined file shows as a chip with its text collapsed under it', async () => {
     show({ messages: [sent] })
-    const chip = screen.getByRole('button', { name: /a\.ts/ })
+    const chip = within(screen.getByRole('log')).getByRole('button', { name: /a\.ts/ })
     expect(chip).toHaveAttribute('aria-expanded', 'false')
     expect(screen.queryByText('const a = 1')).toBeNull()
     expect(screen.getByRole('log')).not.toHaveTextContent('File: a.ts')

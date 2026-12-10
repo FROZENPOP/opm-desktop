@@ -1,4 +1,5 @@
 import { Fragment, useEffect, useId, useLayoutEffect, useRef, useState, type KeyboardEvent } from 'react'
+import { useOpenRequests } from './open-request'
 import { Check, ChevronDown, ChevronRight, Cpu, Star } from 'lucide-react'
 import { usePiStore, type PiModel } from '../../store'
 import { useKeepInWindow } from './keep-in-window'
@@ -105,6 +106,13 @@ export function ModelMenu({ sessionKey }: { sessionKey?: string }): React.JSX.El
     )
     setFlyout(undefined)
     setOpen(true)
+  }
+  // /model in the composer: open as a click would, once per request, never while the chip is disabled.
+  const requested = useOpenRequests()
+  const [seenRequest, setSeenRequest] = useState(requested)
+  if (requested !== seenRequest) {
+    setSeenRequest(requested)
+    if (!why && !open) show()
   }
   const close = (): void => {
     setOpen(false)
