@@ -1,6 +1,8 @@
 # OPM Desktop
 
-A desktop app for the [Pi](https://github.com/earendil-works/pi) coding agent on Windows. Pick a folder, type what you want done, and watch Pi work: streaming replies, tool calls, file diffs, approvals and undo, all in one window. It works with local models (Ollama, llama.cpp) and any provider Pi supports.
+A desktop app for the [Pi](https://github.com/earendil-works/pi) coding agent on Windows, **built for local models**. Run a model on your own machine with Ollama, llama.cpp or LM Studio, pick a folder, type what you want done, and watch Pi work: streaming replies, tool calls, file diffs, approvals and undo, all in one window. Your code and prompts never leave your computer.
+
+The app is tuned for what local models are like: it keeps tool output short and compacts the conversation early so a smaller context window goes further, shows how full the context is at a glance, and skips settings that only matter to cloud models. Cloud providers that Pi supports still work if you want them.
 
 It is built to be bent to your taste. Everything Pi can be taught (instructions, prompt templates, skills, extensions, models) shows up in the app, and the app itself is a small, readable Electron + React codebase you are invited to fork and reshape. See [Make it yours](docs/customizing.md).
 
@@ -8,7 +10,7 @@ It is built to be bent to your taste. Everything Pi can be taught (instructions,
 
 **[Download OPM Desktop for Windows](https://github.com/FROZENPOP/opm-desktop/releases/latest/download/OPM-Desktop-Setup.exe)** (about 106 MB). All versions and release notes are on the [Releases page](https://github.com/FROZENPOP/opm-desktop/releases).
 
-1. Install [Pi](https://github.com/earendil-works/pi) 1.8 or newer and set up a model (the [setup guide](docs/setup.md) walks through it, including a free local model with Ollama).
+1. Install [Pi](https://github.com/earendil-works/pi) 1.8 or newer and a local model server such as [Ollama](https://ollama.com) (the [setup guide](docs/setup.md) walks through both).
 2. Run `OPM-Desktop-Setup.exe`. It installs for your user only, with no admin prompt, and adds Start menu and desktop shortcuts. It isn't code-signed yet, so Windows SmartScreen may warn: click **More info**, then **Run anyway**.
 3. Open OPM Desktop, choose a folder, and type a message.
 
@@ -21,7 +23,7 @@ Closing the window keeps the app in the system tray so Pi can keep working; righ
 - **Permissions you control.** Read-only, Ask, Auto-accept edits or Full access, with approval cards that show the exact command or path before anything runs.
 - **Changes and undo.** Every edit shows as a diff in the right pane; Undo last run puts the files back.
 - **Context at a glance.** The right pane shows how full the model's context is, the environment Pi runs in, and live activity, including a todo list for multi-step tasks.
-- **Built-in Pi extensions:** permissions, read-only helper agents, web search and fetch, context trimming, todos and undo.
+- **Built-in Pi extensions:** permissions, read-only helper agents, web search and fetch, context trimming for small context windows, todos and undo.
 - **Instructions** that apply everywhere, edited in Settings (like an `AGENTS.md` for all your folders).
 - Voice input, image and file attachments, light and dark themes, keyboard shortcuts for everything (`/help` lists them).
 

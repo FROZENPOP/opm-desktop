@@ -14,9 +14,9 @@ Check it with `pi --version`. If that says `pi` isn't recognised, open a new ter
 
 ## 2. Choose a model
 
-Pi's own configuration picks the models; the app lists whatever Pi offers. Two common routes:
+OPM Desktop is built for models that run on your own machine: free, private, and working offline. Pi's own configuration lists the models, and the app shows whatever Pi offers.
 
-**A local model with Ollama (free, private, runs on your machine).** Install [Ollama](https://ollama.com), pull a model (for example `ollama pull qwen2.5-coder:7b`), then tell Pi about it in `%USERPROFILE%\.pi\agent\models.json`:
+**A local model with Ollama (recommended).** Install [Ollama](https://ollama.com), pull a model (for example `ollama pull qwen2.5-coder:7b`), then tell Pi about it in `%USERPROFILE%\.pi\agent\models.json`:
 
 ```json
 {
@@ -33,7 +33,9 @@ Pi's own configuration picks the models; the app lists whatever Pi offers. Two c
 
 Ollama has to be running for the model to answer (its tray app starts it).
 
-**A cloud provider.** Run `pi` once in a terminal and use `/login` (or set the provider's API key as Pi's docs describe). Pi's [models documentation](https://github.com/earendil-works/pi/blob/main/packages/coding-agent/docs/models.md) covers every provider and option.
+Pick a model that fits your GPU's memory; coding-tuned models (Qwen Coder, for example) work well with Pi's tools. A context window of 32K tokens or more gives the agent room to read files; set `contextWindow` to what you run the model with. llama.cpp, LM Studio and vLLM work the same way through their OpenAI-compatible endpoints.
+
+**A cloud provider (optional).** The app is designed around local models, but cloud ones work too: run `pi` once in a terminal and use `/login` (or set the provider's API key as Pi's docs describe). Pi's [models documentation](https://github.com/earendil-works/pi/blob/main/packages/coding-agent/docs/models.md) covers every provider and option.
 
 ## 3. First run
 
