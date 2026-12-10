@@ -197,6 +197,20 @@ test('rename: header title matches the sidebar; /rename, /name, a header click a
   expect(errors).toEqual([])
 })
 
+test('a double-click on a closed row opens it and keeps the rename field until the user ends it', async () => {
+  const { win, errors, folder, sessions } = await launch()
+  seed(folder, sessions)
+  await rows(win, /Plan the parser/).dblclick()
+  await expect(win.getByRole('log').getByText('Tests written.')).toBeVisible() // the open has settled
+  const rowInput = sidebar(win).getByRole('textbox', { name: 'Session name' })
+  await expect(rowInput).toBeFocused()
+  await win.keyboard.type('Renamed while opening')
+  await win.keyboard.press('Enter')
+  await expect(win.getByRole('main').getByRole('textbox', { name: 'Session name' })).toHaveValue('Renamed while opening')
+  await expect(rows(win, /Renamed while opening/)).toHaveCount(1)
+  expect(errors).toEqual([])
+})
+
 test('/compact passes its instructions and shows the result line; session commands wait for a run to finish', async () => {
   const { win, errors, sent } = await launch({ FAKE_PI_DELTA_MS: '60' })
   await start(win)

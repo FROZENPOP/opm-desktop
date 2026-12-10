@@ -92,9 +92,11 @@ export interface PiStore {
   clone(key: SessionKey): Promise<RpcResult<{ cancelled: boolean }>>
   /**
    * Restart the session's Pi on the same session file (a session with no messages starts afresh), so changed
-   * instructions, extensions, skills and templates load. Resolves to the new key, or undefined if it failed to open.
+   * instructions, extensions, skills and templates load. Resolves to the new key, or undefined if it failed to open
+   * (the error is the store's). Throws, closing nothing, while another session is opening. `onKey` runs with the new
+   * key before the session appears, so its composer can start with the old one's draft.
    */
-  reload(key: SessionKey): Promise<SessionKey | undefined>
+  reload(key: SessionKey, onKey?: (key: SessionKey) => void): Promise<SessionKey | undefined>
 
   applyEvent(key: SessionKey, event: PiEvent): void
   applyExit(key: SessionKey, info: ExitInfo): void
@@ -156,10 +158,11 @@ export const usePiStore = create<PiStore>()((set, get) => {
   }
 
   // The open itself; openSession guards it and remembers it for opened().
-  const open = async (opts: OpenOptions): Promise<SessionKey | undefined> => {
+  const open = async (opts: OpenOptions, onKey?: (key: SessionKey) => void): Promise<SessionKey | undefined> => {
     const st = get()
     const empty = Object.values(st.sessions).find(isEmpty)
     if (empty && empty.status !== 'exited' && !opts.sessionFile && norm(empty.cwd) === norm(opts.cwd)) {
+      onKey?.(empty.key)
       set({ activeKey: empty.key, composerFocus: st.composerFocus + 1 })
       return empty.key
     }
@@ -167,6 +170,7 @@ export const usePiStore = create<PiStore>()((set, get) => {
     if (empty) await get().closeSession(empty.key)
     try {
       const { key } = await api().open(opts)
+      onKey?.(key)
       const early = earlyExits.get(key)
       earlyExits.delete(key)
       if (!opts.sessionFile) fresh.add(key)
@@ -184,6 +188,12 @@ export const usePiStore = create<PiStore>()((set, get) => {
       set({ error: errorMessage(e), opening: undefined })
       return undefined
     }
+  }
+
+  const start = (opts: OpenOptions, onKey?: (key: SessionKey) => void): Promise<SessionKey | undefined> => {
+    const p = open(opts, onKey)
+    pending = p
+    return p
   }
 
   return {
@@ -212,9 +222,7 @@ export const usePiStore = create<PiStore>()((set, get) => {
 
     openSession(opts) {
       if (get().opening) return Promise.resolve(undefined) // one Pi starting at a time
-      const p = open(opts)
-      pending = p
-      return p
+      return start(opts)
     },
     async closeSession(key) {
       const s = get().sessions[key]
@@ -345,11 +353,15 @@ export const usePiStore = create<PiStore>()((set, get) => {
       if (r.ok && !r.data.cancelled) await get().refreshState(key, true)
       return r
     },
-    async reload(key) {
+    async reload(key, onKey) {
       const s = get().sessions[key]
       if (!s) return undefined
+      if (get().opening) throw new Error('Wait for the other session to open to run /reload')
+      // Hold the one-open slot while the old Pi closes, so nothing else can start and leave this one unopened.
+      set({ opening: { cwd: s.cwd } })
       await get().closeSession(key)
-      return get().openSession({ cwd: s.cwd, sessionFile: s.messages.length > 0 ? s.sessionFile : undefined })
+      set({ opening: undefined })
+      return start({ cwd: s.cwd, sessionFile: s.messages.length > 0 ? s.sessionFile : undefined }, onKey)
     },
 
     applyEvent(key, event) {

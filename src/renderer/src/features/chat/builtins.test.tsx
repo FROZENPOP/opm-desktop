@@ -357,8 +357,30 @@ describe('the shell commands', () => {
 
   it('/reload restarts Pi and says so', async () => {
     await run('/reload')
-    expect(actions.reload).toHaveBeenCalledWith('k')
+    expect(actions.reload).toHaveBeenCalledWith('k', expect.any(Function))
     expect(notices()).toEqual(['Pi restarted'])
+  })
+
+  it('/reload keeps the attachments in the box for the restarted session', async () => {
+    const note = { id: 1, kind: 'text' as const, name: 'notes.md', size: 5, text: 'notes' }
+    act(() => usePiStore.setState({ sessions: {}, activeKey: undefined }))
+    drafts.set('k', { text: '', attachments: [note] })
+    show({ messages: [user('first question')] }) // remounts the composer with that draft
+    actions.reload.mockImplementationOnce(async (_key, onKey) => {
+      ;(onKey as (k: string) => void)('k2')
+      return 'k2'
+    })
+    await run('/reload')
+    expect(drafts.get('k2')).toEqual({ text: '', attachments: [note] })
+  })
+
+  it('/reload is refused with the inline note while another session is opening; nothing closes', async () => {
+    act(() => usePiStore.setState({ opening: { cwd: 'C:/other' } }))
+    await run('/reload')
+    expect(screen.getByRole('status')).toHaveTextContent('Wait for the other session to open to run /reload')
+    expect(box()).toHaveValue('/reload')
+    expect(actions.reload).not.toHaveBeenCalled()
+    act(() => usePiStore.setState({ opening: undefined }))
   })
 
   it('/help and /hotkeys list every app command (the slash list’s text) and every shortcut', async () => {

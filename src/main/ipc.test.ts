@@ -500,11 +500,17 @@ describe('builtins', () => {
     expect(await call(Channels.saveHtmlDialog, 'My work')).toBe('C:/out/x.html')
   })
 
-  it('showInFolder shows an absolute .html path and refuses anything else', async () => {
-    await call(Channels.showInFolder, 'C:/out/x.html')
-    expect(h.showItemInFolder).toHaveBeenCalledWith('C:/out/x.html')
-    expect(() => call(Channels.showInFolder, 'C:/Windows/notepad.exe')).toThrow('Only an exported .html file')
-    expect(() => call(Channels.showInFolder, 'x.html')).toThrow('Only an exported .html file')
+  it('showInFolder shows only a path the save dialog returned, never a network path', async () => {
+    const refused = 'Only a file exported here can be shown in its folder.'
+    expect(() => call(Channels.showInFolder, 'C:/out/y.html')).toThrow(refused) // a .html main never returned
+    h.showSaveDialog.mockResolvedValueOnce({ canceled: false, filePath: 'C:/out/y.html' })
+    await call(Channels.saveHtmlDialog, 'y')
+    await call(Channels.showInFolder, 'C:/out/y.html')
+    expect(h.showItemInFolder).toHaveBeenCalledWith('C:/out/y.html')
+    expect(() => call(Channels.showInFolder, 'C:/Windows/notepad.exe')).toThrow(refused)
+    h.showSaveDialog.mockResolvedValueOnce({ canceled: false, filePath: '//host/share/z.html' })
+    await call(Channels.saveHtmlDialog, 'z')
+    expect(() => call(Channels.showInFolder, '//host/share/z.html')).toThrow(refused)
     expect(h.showItemInFolder).toHaveBeenCalledTimes(1)
   })
 

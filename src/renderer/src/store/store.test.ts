@@ -523,4 +523,34 @@ describe('builtins actions', () => {
     await usePiStore.getState().reload('k2')
     expect(pi.open).toHaveBeenLastCalledWith({ cwd: 'C:/w', sessionFile: undefined })
   })
+
+  it('reload hands the new key over before the session appears', async () => {
+    await usePiStore.getState().openSession({ cwd: 'C:/w', sessionFile: 'C:/old.jsonl' })
+    vi.mocked(pi.open).mockResolvedValueOnce({ key: 'k2' })
+    const seen: unknown[] = []
+    await usePiStore.getState().reload('k1', (k) => seen.push([k, usePiStore.getState().sessions[k]]))
+    expect(seen).toEqual([['k2', undefined]])
+  })
+
+  it('reload while another session is opening refuses and closes nothing', async () => {
+    await usePiStore.getState().openSession({ cwd: 'C:/w', sessionFile: 'C:/old.jsonl' })
+    vi.mocked(pi.open).mockImplementationOnce(() => new Promise(() => {}))
+    void usePiStore.getState().openSession({ cwd: 'C:/x' })
+    await expect(usePiStore.getState().reload('k1')).rejects.toThrow('Wait for the other session to open to run /reload')
+    expect(pi.close).not.toHaveBeenCalled()
+    expect(usePiStore.getState().sessions.k1).toBeDefined()
+  })
+
+  it('nothing else starts while reload closes the old Pi; a failed reopen shows the error', async () => {
+    await usePiStore.getState().openSession({ cwd: 'C:/w', sessionFile: 'C:/old.jsonl' })
+    let closed: () => void = () => {}
+    vi.mocked(pi.close).mockImplementationOnce(() => new Promise<void>((r) => (closed = r)))
+    vi.mocked(pi.open).mockRejectedValueOnce(new Error('Pi did not answer within 30 s.'))
+    const reloading = usePiStore.getState().reload('k1')
+    expect(await usePiStore.getState().openSession({ cwd: 'C:/x' })).toBeUndefined() // the slot is taken
+    closed()
+    expect(await reloading).toBeUndefined()
+    expect(pi.open).toHaveBeenLastCalledWith({ cwd: 'C:/w', sessionFile: 'C:/old.jsonl' })
+    expect(usePiStore.getState()).toMatchObject({ opening: undefined, error: 'Pi did not answer within 30 s.' })
+  })
 })

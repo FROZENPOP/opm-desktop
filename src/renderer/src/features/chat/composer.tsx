@@ -88,10 +88,11 @@ export function Composer({
     input.focus()
     input.setSelectionRange(caret, caret)
   }
-  // A new session, or Ctrl+N landing on the empty one, puts the caret here.
+  // A new session, or Ctrl+N landing on the empty one, puts the caret here; never while a sidebar row is being
+  // renamed (a double-click on a closed row opens it, then renames it).
   const focusRequest = usePiStore((s) => s.composerFocus)
   useEffect(() => {
-    if (focusRequest) input?.focus()
+    if (focusRequest && !document.activeElement?.closest('[data-rename]')) input?.focus()
   }, [focusRequest, input])
 
   // Keep the draft for this session, and tell the store: a session with a draft is never closed as empty.
@@ -201,6 +202,7 @@ export function Composer({
   const runApp = async (name: string, arg: string): Promise<void> => {
     if (!key || !session) return
     if (busy && CHANGES_SESSION.has(name)) return setNote(`Wait for the run to finish to run /${name}`)
+    if (name === 'reload' && usePiStore.getState().opening) return setNote('Wait for the other session to open to run /reload')
     if (name === 'theme' && arg && !(THEMES as readonly string[]).includes(arg.toLowerCase()))
       return setNote(`There's no theme "${arg}". Use system, light or dark.`)
     setDraft('')
@@ -230,10 +232,10 @@ export function Composer({
         case 'export': {
           const path = await saveHtmlDialog(sessionTitle(session))
           if (!path) return
-          const out = await exportHtml(key, path)
+          await exportHtml(key, path)
           return notify('Exported', {
-            label: 'Show in folder',
-            run: () => void showInFolder(out).catch((e: unknown) => notify(reason(e)))
+            label: 'Show in folder', // main shows only the path its save dialog returned
+            run: () => void showInFolder(path).catch((e: unknown) => notify(reason(e)))
           })
         }
         case 'copy': {
@@ -258,9 +260,13 @@ export function Composer({
         case 'theme':
           if (!arg) return app?.openSettings()
           return await app?.setTheme(arg.toLowerCase() as ThemeName)
-        case 'reload':
-          if (await st.reload(key)) notify('Pi restarted')
+        case 'reload': {
+          // The new session's composer starts with this box's attachments (the old key's draft closes with it).
+          const kept = current.current
+          const k = await st.reload(key, (next) => kept.length > 0 && drafts.set(next, { text: '', attachments: kept }))
+          if (k) notify('Pi restarted') // otherwise the store's error shows in the conversation
           return
+        }
         case 'quit':
         case 'exit':
           if (Object.values(st.sessions).some(isBusy)) return setPanel('quit')

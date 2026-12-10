@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import { existsSync, realpathSync, statSync } from 'node:fs'
-import { extname, isAbsolute, join } from 'node:path'
+import { isAbsolute, join } from 'node:path'
 import { app, BrowserWindow, clipboard, dialog, ipcMain, Notification, shell, type WebContents } from 'electron'
 import {
   Channels,
@@ -260,6 +260,8 @@ export function registerIpc(
     return file ? readInstructionsFile(file) : null
   })
 
+  // Show in folder takes only a file this run's save dialog returned, so the renderer can't reveal any other path.
+  const exported = new Set<string>()
   ipcMain.handle(Channels.saveHtmlDialog, async (_e, name: unknown) => {
     const win = getWindow()
     const opts = {
@@ -268,11 +270,13 @@ export function registerIpc(
       filters: [{ name: 'HTML', extensions: ['html'] }]
     }
     const r = win ? await dialog.showSaveDialog(win, opts) : await dialog.showSaveDialog(opts)
-    return r.canceled || !r.filePath ? null : r.filePath
+    if (r.canceled || !r.filePath) return null
+    exported.add(r.filePath)
+    return r.filePath
   })
   ipcMain.handle(Channels.showInFolder, (_e, path: unknown) => {
     const file = str(path, 'path')
-    if (!isAbsolute(file) || extname(file).toLowerCase() !== '.html') throw new Error('Only an exported .html file can be shown.')
+    if (!exported.has(file) || isNetworkPath(file)) throw new Error('Only a file exported here can be shown in its folder.')
     shell.showItemInFolder(file)
   })
   ipcMain.handle(Channels.copyText, (_e, text: unknown) => clipboard.writeText(str(text, 'text')))
