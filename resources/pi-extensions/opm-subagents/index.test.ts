@@ -333,7 +333,7 @@ describe('opm-subagents', () => {
       expect(0 < one && one < two && two < three).toBe(true)
       // The first long answer is cut to its share, so the others still arrive whole.
       expect(out.slice(one, two)).toMatch(/\[Output truncated: \d+ bytes omitted\.\]\n\n$/)
-      expect(out.slice(three)).toMatch(/line \d+ x+\n\n\[Output truncated: \d+ bytes omitted\.\]$/)
+      expect(out.slice(three)).toMatch(/^## scout \(3\/3\)\n\nline 0 x+\n[^]*\n\n\[Output truncated: \d+ bytes omitted\.\]$/)
       expect(Buffer.byteLength(out.slice(one, two))).toBeLessThanOrEqual(Math.ceil((50 * 1024) / 3))
     })
   })
