@@ -1,6 +1,6 @@
 # OPM Desktop
 
-A desktop app for the [Pi](https://github.com/earendil-works/pi) coding agent on Windows, **built for local models**. Run a model on your own machine with Ollama, llama.cpp or LM Studio, pick a folder, type what you want done, and watch Pi work: streaming replies, tool calls, file diffs, approvals and undo, all in one window. Your code and prompts never leave your computer.
+A desktop app for the [Pi](https://github.com/earendil-works/pi) coding agent on Windows, **built for local models**. Run a model on your own machine with Ollama, llama.cpp or LM Studio, pick a folder, type what you want done, and watch Pi work: streaming replies, tool calls, file diffs, approvals and undo, all in one window. With a local model, your code and prompts stay on your computer; Pi only goes online when you allow a web search or page fetch.
 
 The app is tuned for what local models are like: it keeps tool output short and compacts the conversation early so a smaller context window goes further, shows how full the context is at a glance, and skips settings that only matter to cloud models. Cloud providers that Pi supports still work if you want them.
 
