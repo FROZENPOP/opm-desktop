@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import { createReadStream } from 'node:fs'
-import { access, appendFile, mkdir, readdir, readFile, realpath, rename, stat, writeFile } from 'node:fs/promises'
+import { access, appendFile, mkdir, readdir, readFile, realpath, rename, rm, stat, writeFile } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { shell } from 'electron'
@@ -218,9 +218,19 @@ export async function moveSession(file: string, cwd: string, root = sessionsRoot
   if (elsewhere) {
     if (await access(dest).then(() => true, () => false)) throw new Error('A session with this file name is already in that folder.')
     await mkdir(dir, { recursive: true })
+    await rename(path, dest) // fails with nothing changed
   }
-  await writeFile(path, moved)
-  if (elsewhere) await rename(path, dest)
+  // The new header goes in through a temp file renamed over the session, so a full disk or a crash never leaves
+  // it cut short. If that fails, the file goes back where it was, untouched.
+  const temp = `${dest}.moving`
+  try {
+    await writeFile(temp, moved, { flag: 'wx' })
+    await rename(temp, dest)
+  } catch (e) {
+    await rm(temp, { force: true }).catch(() => {}) // only the temp copy; the session file is whole
+    if (elsewhere) await rename(dest, path)
+    throw e
+  }
   cache.delete(file)
   return dest
 }

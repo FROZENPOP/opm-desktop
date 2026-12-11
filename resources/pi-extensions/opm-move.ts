@@ -3,7 +3,7 @@
 // details.moveTo; OPM Desktop moves the session once the run has settled. Contract in ARCHITECTURE.md.
 import { statSync } from 'node:fs'
 import type { ExtensionAPI, ExtensionContext } from '@earendil-works/pi-coding-agent'
-import { resolveToolPath } from './opm-permissions'
+import { isNetworkPath, resolveToolPath } from './opm-permissions'
 
 export const DESCRIPTION =
   "Move this whole session (the conversation and every later tool call) to another folder, when the user asks you " +
@@ -15,6 +15,8 @@ const reply = (text: string, moveTo?: string): Result => ({ content: [{ type: 't
 
 export async function moveSession(input: string, ctx: Pick<ExtensionContext, 'cwd' | 'hasUI' | 'ui'>): Promise<Result> {
   const to = resolveToolPath(input, ctx.cwd)
+  // Checked before anything touches it: a stat of a share would send the user's Windows sign-in to it.
+  if (isNetworkPath(to)) return reply(`Not moved: ${to} is a network or WSL folder, which OPM Desktop can't run Pi in.`)
   let dir = false
   try {
     dir = statSync(to).isDirectory()

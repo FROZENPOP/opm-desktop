@@ -25,6 +25,7 @@ describe('move_session', () => {
     expect((await moveSession(join(dir, 'nope'), c)).details).toEqual({})
     expect((await moveSession('.', c)).content[0].text).toContain('already runs')
     expect((await moveSession(dir, ctx(true, false))).details).toEqual({})
+    expect((await moveSession('\\\\host\\share', c)).content[0].text).toContain('network')
     expect((c as { ui: { confirm: ReturnType<typeof vi.fn> } }).ui.confirm).not.toHaveBeenCalled()
   })
 })

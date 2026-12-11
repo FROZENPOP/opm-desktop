@@ -126,6 +126,8 @@ const fresh = new Set<SessionKey>()
 const drafted = new Set<SessionKey>()
 // Folders the model asked to move a session to (the move_session tool); done once its run has ended.
 const moves = new Map<SessionKey, string>()
+// Model-requested moves run one after another, so a second never finds the first one's open in progress.
+let moving: Promise<unknown> = Promise.resolve()
 /** The folder a successful move_session result names (its details.moveTo). */
 const moveTarget = (event: PiEvent): string | undefined => {
   if (event.type !== 'tool_execution_end' || !('toolName' in event) || event.toolName !== 'move_session') return undefined
@@ -211,6 +213,37 @@ export const usePiStore = create<PiStore>()((set, get) => {
     return p
   }
 
+  /** The move itself; moveSession holds `pending` for it. */
+  const move = async (key: SessionKey, cwd: string): Promise<SessionKey | undefined> => {
+    const s = get().sessions[key]
+    if (!s) return undefined
+    if (get().opening) throw new Error('Wait for the other session to open before moving one')
+    if (s.status !== 'idle' && s.status !== 'exited') throw new Error('Stop the run before moving this session')
+    const others = get().activeKey !== key ? get().activeKey : undefined
+    const back = (k: SessionKey | undefined): SessionKey | undefined => {
+      if (others && get().sessions[others]) set({ activeKey: others }) // a background move keeps the view
+      return k
+    }
+    if (isEmpty(s) || !s.sessionFile) {
+      await get().closeSession(key)
+      return back(await start({ cwd }))
+    }
+    set({ opening: { cwd } })
+    await get().closeSession(key)
+    let to = { cwd, sessionFile: s.sessionFile }
+    let problem: string | undefined
+    try {
+      to.sessionFile = await api().moveSession(s.sessionFile, cwd)
+    } catch (e) {
+      problem = `Couldn't move the session: ${errorMessage(e)}`
+      to = { cwd: s.cwd, sessionFile: s.sessionFile } // reopen it where it was
+    }
+    set({ opening: undefined })
+    const next = await start(to)
+    if (problem && next) fail(next, problem) // the reopened session shows why it stayed
+    return back(next)
+  }
+
   return {
     sessions: {},
     diffRequest: 0,
@@ -244,6 +277,7 @@ export const usePiStore = create<PiStore>()((set, get) => {
       const leftover = s && isEmpty(s) ? s.sessionFile : undefined
       fresh.delete(key)
       drafted.delete(key)
+      moves.delete(key)
       set((st) => {
         const sessions = { ...st.sessions }
         delete sessions[key]
@@ -379,34 +413,10 @@ export const usePiStore = create<PiStore>()((set, get) => {
       return start({ cwd: s.cwd, sessionFile: s.messages.length > 0 ? s.sessionFile : undefined }, onKey)
     },
 
-    async moveSession(key, cwd) {
-      const s = get().sessions[key]
-      if (!s) return undefined
-      if (get().opening) throw new Error('Wait for the other session to open before moving one')
-      if (s.status !== 'idle' && s.status !== 'exited') throw new Error('Stop the run before moving this session')
-      const others = get().activeKey !== key ? get().activeKey : undefined
-      const back = (k: SessionKey | undefined): SessionKey | undefined => {
-        if (others && get().sessions[others]) set({ activeKey: others }) // a background move keeps the view
-        return k
-      }
-      if (isEmpty(s) || !s.sessionFile) {
-        await get().closeSession(key)
-        return back(await start({ cwd }))
-      }
-      set({ opening: { cwd } })
-      await get().closeSession(key)
-      let to = { cwd, sessionFile: s.sessionFile }
-      let problem: string | undefined
-      try {
-        to.sessionFile = await api().moveSession(s.sessionFile, cwd)
-      } catch (e) {
-        problem = `Couldn't move the session: ${errorMessage(e)}`
-        to = { cwd: s.cwd, sessionFile: s.sessionFile } // reopen it where it was
-      }
-      set({ opening: undefined })
-      const next = await start(to)
-      if (problem && next) fail(next, problem) // the reopened session shows why it stayed
-      return back(next)
+    moveSession(key, cwd) {
+      const p = move(key, cwd)
+      pending = p.catch(() => undefined) // opened() waits for the whole move, close included
+      return p
     },
 
     applyEvent(key, event) {
@@ -417,8 +427,8 @@ export const usePiStore = create<PiStore>()((set, get) => {
       if (event.type === 'agent_settled' && moves.has(key)) {
         const dest = moves.get(key)!
         moves.delete(key)
-        void get()
-          .opened()
+        moving = moving
+          .then(() => get().opened())
           .then(() => get().moveSession(key, dest))
           .catch((e: unknown) => fail(key, `Couldn't move the session: ${errorMessage(e)}`))
       }

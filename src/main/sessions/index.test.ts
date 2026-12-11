@@ -260,6 +260,22 @@ describe('moveSession', () => {
     }
   })
 
+  it('refuses a destination name already taken there and leaves the session untouched', async () => {
+    const target = mkdtempSync(join(tmpdir(), 'opm-target-'))
+    try {
+      const before = [header('s', 'C:\\old'), msg('m1', null, 'user', 'hi')]
+      const file = write('--C--old--', '1.jsonl', before, 1)
+      const taken = join(sessionDirFor(target, root), '1.jsonl')
+      mkdirSync(sessionDirFor(target, root), { recursive: true })
+      writeFileSync(taken, 'other\n')
+      await expect(moveSession(file, target, root)).rejects.toThrow('already in that folder')
+      expect(readFileSync(file, 'utf8')).toBe(before.join('\n') + '\n')
+      expect(readFileSync(taken, 'utf8')).toBe('other\n')
+    } finally {
+      rmSync(target, { recursive: true, force: true })
+    }
+  })
+
   it('names the folder the way Pi does', () => {
     expect(sessionDirFor('C:\\Users\\me\\proj', 'R')).toBe(join('R', '--C--Users-me-proj--'))
   })

@@ -249,6 +249,16 @@ describe('open', () => {
   })
 })
 
+describe('moveSession', () => {
+  it.each(['\\\\host\\share', '//host/share'])('refuses the network folder %s', async (cwd) => {
+    await expect(call(Channels.moveSession, 'C:\\s\\a.jsonl', cwd)).rejects.toThrow('network or WSL folder')
+  })
+  it('refuses a missing folder and non-string arguments', async () => {
+    await expect(call(Channels.moveSession, 'C:\\s\\a.jsonl', join(process.cwd(), 'no-such-folder'))).rejects.toThrow('Folder does not exist.')
+    await expect(call(Channels.moveSession, 1, process.cwd())).rejects.toThrow()
+  })
+})
+
 describe('renderer resets', () => {
   const contents = (): EventEmitter => new EventEmitter()
 

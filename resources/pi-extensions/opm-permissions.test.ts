@@ -94,6 +94,8 @@ describe('opm-permissions levels', () => {
     ['find', 'find', { pattern: 'x' }, { 'read-only': 'run', ask: 'run', 'auto-edit': 'run', full: 'run' }],
     ['ls', 'ls', {}, { 'read-only': 'run', ask: 'run', 'auto-edit': 'run', full: 'run' }],
     ['subagent', 'subagent', { agent: 'scout', task: 'x' }, { 'read-only': 'run', ask: 'run', 'auto-edit': 'run', full: 'run' }],
+    // move_session asks with its own confirm card, so the gate adds no second prompt.
+    ['move_session', 'move_session', { path: 'C:\\x' }, { 'read-only': 'run', ask: 'run', 'auto-edit': 'run', full: 'run' }],
     ['web_search', 'web_search', { query: 'x' }, { 'read-only': 'ask', ask: 'ask', 'auto-edit': 'ask', full: 'run' }],
     ['web_fetch', 'web_fetch', { url: 'https://x' }, { 'read-only': 'ask', ask: 'ask', 'auto-edit': 'ask', full: 'run' }],
     ['edit inside', 'edit', IN, { 'read-only': 'block', ask: 'ask', 'auto-edit': 'run', full: 'run' }],

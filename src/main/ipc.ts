@@ -210,7 +210,7 @@ export function registerIpc(
     renameSession(str(file, 'file'), str(name, 'name'))
   )
   ipcMain.handle(Channels.deleteSession, (_e, file: unknown) => deleteSession(str(file, 'file')))
-  ipcMain.handle(Channels.moveSession, (_e, file: unknown, cwd: unknown) => {
+  ipcMain.handle(Channels.moveSession, async (_e, file: unknown, cwd: unknown) => {
     const f = str(file, 'file')
     const dir = str(cwd, 'cwd')
     refuseNetworkFolder(dir)

@@ -578,6 +578,39 @@ describe('builtins actions', () => {
     expect(usePiStore.getState().sessions.k2.error).toBe("Couldn't move the session: Folder does not exist.")
   })
 
+  it('moveSession refuses while another session is opening, and an empty session just opens anew in the folder', async () => {
+    await usePiStore.getState().openSession({ cwd: 'C:/w', sessionFile: 'C:/old.jsonl' })
+    vi.mocked(pi.open).mockImplementationOnce(() => new Promise(() => {}))
+    void usePiStore.getState().openSession({ cwd: 'C:/x' })
+    await expect(usePiStore.getState().moveSession('k1', 'C:/new')).rejects.toThrow('Wait for the other session')
+    expect(pi.close).not.toHaveBeenCalled()
+
+    usePiStore.setState({ opening: undefined })
+    vi.mocked(pi.open).mockResolvedValueOnce({ key: 'e1' })
+    await usePiStore.getState().openSession({ cwd: 'C:/w' })
+    vi.mocked(pi.open).mockResolvedValueOnce({ key: 'e2' })
+    expect(await usePiStore.getState().moveSession('e1', 'C:/new')).toBe('e2')
+    expect(pi.moveSession).not.toHaveBeenCalled()
+    expect(pi.open).toHaveBeenLastCalledWith({ cwd: 'C:/new' })
+  })
+
+  it('two sessions that settle together both move, one after the other', async () => {
+    vi.mocked(pi.open).mockResolvedValueOnce({ key: 'a' }).mockResolvedValueOnce({ key: 'b' })
+    await usePiStore.getState().openSession({ cwd: 'C:/w', sessionFile: 'C:/a.jsonl' })
+    await usePiStore.getState().openSession({ cwd: 'C:/w', sessionFile: 'C:/b.jsonl' })
+    const { applyEvent } = usePiStore.getState()
+    for (const k of ['a', 'b']) {
+      applyEvent(k, { type: 'tool_execution_end', toolCallId: k, toolName: 'move_session', result: { content: [], details: { moveTo: `C:/to-${k}` } }, isError: false } as PiEvent)
+    }
+    vi.mocked(pi.open).mockResolvedValueOnce({ key: 'a2' }).mockResolvedValueOnce({ key: 'b2' })
+    applyEvent('a', { type: 'agent_settled' } as PiEvent)
+    applyEvent('b', { type: 'agent_settled' } as PiEvent)
+    await vi.waitFor(() => expect(usePiStore.getState().sessions.b2).toBeDefined())
+    // This suite's get_state reports one file for every session: the folders show both moves ran, in order.
+    expect(vi.mocked(pi.moveSession).mock.calls.map(([, cwd]) => cwd)).toEqual(['C:/to-a', 'C:/to-b'])
+    expect(usePiStore.getState().sessions.a2).toBeDefined()
+  })
+
   it('a move_session result moves the session once its run ends, and keeps another session in view', async () => {
     await usePiStore.getState().openSession({ cwd: 'C:/w', sessionFile: 'C:/old.jsonl' })
     const { applyEvent } = usePiStore.getState()
