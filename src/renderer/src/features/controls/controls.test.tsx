@@ -57,6 +57,7 @@ function setup(): void {
     listSessions: vi.fn(async () => []),
     renameSession: vi.fn(async () => {}),
     deleteSession: vi.fn(async () => {}),
+    moveSession: vi.fn(async () => ({ file: "moved.jsonl" })),
     pickFolder: vi.fn(async () => null),
     readFile: vi.fn(async () => ({ text: '' })),
     respondExtensionUi: vi.fn(async () => {}),

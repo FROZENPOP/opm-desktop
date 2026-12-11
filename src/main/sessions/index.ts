@@ -1,10 +1,10 @@
 import { randomUUID } from 'node:crypto'
 import { createReadStream } from 'node:fs'
-import { appendFile, readdir, readFile, realpath, stat } from 'node:fs/promises'
+import { access, appendFile, mkdir, readdir, readFile, realpath, rename, rm, stat, writeFile } from 'node:fs/promises'
 import { homedir } from 'node:os'
-import { isAbsolute, join, relative, resolve, sep } from 'node:path'
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { shell } from 'electron'
-import type { SessionList, SessionSummary } from '../../shared/ipc'
+import type { MoveResult, SessionList, SessionSummary } from '../../shared/ipc'
 
 /** Pi's sessions directory: PI_CODING_AGENT_SESSION_DIR, else <PI_CODING_AGENT_DIR or ~/.pi/agent>/sessions. */
 export function sessionsRoot(env: NodeJS.ProcessEnv = process.env): string {
@@ -192,6 +192,54 @@ export async function renameSession(file: string, name: string, root = sessionsR
     name: name.replace(/[\r\n]+/g, ' ').trim()
   }
   await appendFile(path, (text.endsWith('\n') || text === '' ? '' : '\n') + JSON.stringify(entry) + '\n')
+}
+
+/** Pi's folder for a cwd's sessions, named the way its SessionManager names it. */
+export const sessionDirFor = (cwd: string, root = sessionsRoot()): string =>
+  join(root, `--${resolve(cwd).replace(/^[/\\]/, '').replace(/[/\\:]/g, '-')}--`)
+
+/**
+ * Move a session to another folder: Pi runs its tools in the cwd of the file's header, so the header gets the new
+ * cwd. The moved copy goes into that folder's sessions folder and the old file to the Recycle Bin (in a flat
+ * PI_CODING_AGENT_SESSION_DIR it is rewritten where it is). The session's Pi must not be running. Resolves to the
+ * file's new path, and `leftover` when the old file couldn't be recycled.
+ */
+export async function moveSession(
+  file: string,
+  cwd: string,
+  root = sessionsRoot(),
+  trash: (path: string) => Promise<void> = async (p) => shell.trashItem(p)
+): Promise<MoveResult> {
+  const path = await checked(file, root)
+  const text = await readFile(path, 'utf8')
+  const nl = text.indexOf('\n')
+  const header = parse(nl === -1 ? text : text.slice(0, nl).replace(/\r$/, ''))
+  if (header?.type !== 'session') throw new Error('Not a Pi session file.')
+  const target = resolve(cwd)
+  const moved = JSON.stringify({ ...header, cwd: target }) + (nl === -1 ? '\n' : text.slice(nl))
+  const realRoot = await realpath(root)
+  const dir = dirname(path) === realRoot ? realRoot : sessionDirFor(target, realRoot)
+  const dest = join(dir, basename(path))
+  const elsewhere = dest.toLowerCase() !== path.toLowerCase()
+  if (elsewhere && (await access(dest).then(() => true, () => false))) {
+    throw new Error('A session with this file name is already in that folder.')
+  }
+  await mkdir(dir, { recursive: true })
+  // The moved copy is written whole to a temp file, then renamed into place: until that rename nothing has
+  // changed, and a full disk or a crash never leaves a session cut short. A leftover temp file is overwritten.
+  const temp = `${dest}.moving`
+  try {
+    await writeFile(temp, moved)
+    await rename(temp, dest)
+  } catch (e) {
+    await rm(temp, { force: true }).catch(() => {}) // only our temp copy
+    throw e
+  }
+  cache.delete(file)
+  // The old file goes to the Recycle Bin, never a permanent delete. If that fails the move still stands, and the
+  // caller says so: the old copy stays behind, whole, under its old folder.
+  if (elsewhere && !(await trash(path).then(() => true, () => false))) return { file: dest, leftover: path }
+  return { file: dest }
 }
 
 /** Move a session file to the Recycle Bin. Never a permanent delete. */

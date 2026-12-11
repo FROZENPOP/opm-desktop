@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react'
 import { ChevronDown, ChevronRight, Search, SquarePen, X } from 'lucide-react'
-import type { SessionKey, SessionSummary } from '../../../../shared/ipc'
+import { leftoverNote, type SessionKey, type SessionSummary } from '../../../../shared/ipc'
 import { errorMessage, usePiStore } from '../../store'
 import { SessionRow } from './session-row'
 import { groupByFolder, matchSessions, folderKey, rememberCollapsed, rememberedCollapsed, samePath } from './sessions'
@@ -131,6 +131,25 @@ export function Sidebar(): React.JSX.Element {
         if (!r.ok) throw new Error(r.error)
       } else await window.pi.renameSession(s.file, name)
     })
+
+  // A live session moves through the store (its Pi closes, then resumes there); a closed one is just its file.
+  const move = async (s: SessionSummary): Promise<void> => {
+    let note: string | undefined
+    await act(async () => {
+      const cwd = await window.pi.pickFolder()
+      if (!cwd || samePath(cwd) === samePath(s.cwd)) return
+      const key = openByFile.get(samePath(s.file))
+      const live = key ? usePiStore.getState().sessions[key] : undefined
+      if (key && live?.status !== 'exited') await usePiStore.getState().moveSession(key, cwd)
+      else {
+        if (key) await usePiStore.getState().closeSession(key)
+        const r = await window.pi.moveSession(s.file, cwd)
+        if (r.leftover) note = leftoverNote(r.leftover)
+      }
+      setFolderOpen(cwd, true)
+    })
+    if (note) setError(note) // after act's refresh, which clears the alert
+  }
 
   const remove = (s: SessionSummary): Promise<void> =>
     act(async () => {
@@ -294,6 +313,7 @@ export function Sidebar(): React.JSX.Element {
                       running={running}
                       onOpen={() => void open(s)}
                       onRename={(name) => void rename(s, name)}
+                      onMove={() => void move(s)}
                       onDelete={() => void remove(s)}
                     />
                   ))}

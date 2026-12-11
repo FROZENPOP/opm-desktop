@@ -35,6 +35,7 @@ resources/pi-extensions/  Pi extensions the app loads into every Pi it spawns (p
   opm-context.ts       Keeps a small model's context lean: caps tool output, compacts early
   opm-todo.ts          A `todo` tool the model keeps; the Activity tab shows the list
   opm-undo.ts          Saves each file before edit/write touches it; `/opm-undo` puts the last run's files back
+  opm-move.ts          `move_session`: the model asks (a confirm card) to move the session to another folder
 src/preload/           contextBridge: exposes `window.pi` exactly as typed in src/shared/ipc.ts
 src/renderer/src/
   app/                 Shell layout, theme, routing between sessions
@@ -55,7 +56,7 @@ test/e2e/              Playwright smoke test
 
 ### Pi RPC (main ⇄ pi)
 
-One `pi --mode rpc` child per open session, started with `cwd` = the session's folder. The only other arguments are the bundled extensions: `--extension "<app>/resources/pi-extensions/opm-permissions.ts" --extension "<app>/resources/pi-extensions/opm-subagents/index.ts" --extension "<app>/resources/pi-extensions/opm-web.ts" --extension "<app>/resources/pi-extensions/opm-context.ts" --extension "<app>/resources/pi-extensions/opm-todo.ts" --extension "<app>/resources/pi-extensions/opm-undo.ts"`, where `<app>` is `app.getAppPath()`. They are part of the constant command line (decided by main at startup, quoted, and main refuses to start if the path contains `"` or `%`). To resume, main sends `switch_session` with the file path over stdin right after start, before `open` resolves; a failed or cancelled switch fails `open`. Models are chosen with `set_model` over stdin, never `--model`. Protocol reference: the installed package's `docs/rpc.md`, `docs/rpc-commands.md`, `docs/json.md` (under `%LOCALAPPDATA%\pi-node\current\node_modules\@earendil-works\pi-coding-agent\docs`). Rules that bite:
+One `pi --mode rpc` child per open session, started with `cwd` = the session's folder. The only other arguments are the bundled extensions: `--extension "<app>/resources/pi-extensions/opm-permissions.ts" --extension "<app>/resources/pi-extensions/opm-subagents/index.ts" --extension "<app>/resources/pi-extensions/opm-web.ts" --extension "<app>/resources/pi-extensions/opm-context.ts" --extension "<app>/resources/pi-extensions/opm-todo.ts" --extension "<app>/resources/pi-extensions/opm-undo.ts" --extension "<app>/resources/pi-extensions/opm-move.ts"`, where `<app>` is `app.getAppPath()`. They are part of the constant command line (decided by main at startup, quoted, and main refuses to start if the path contains `"` or `%`). To resume, main sends `switch_session` with the file path over stdin right after start, before `open` resolves; a failed or cancelled switch fails `open`. Models are chosen with `set_model` over stdin, never `--model`. Protocol reference: the installed package's `docs/rpc.md`, `docs/rpc-commands.md`, `docs/json.md` (under `%LOCALAPPDATA%\pi-node\current\node_modules\@earendil-works\pi-coding-agent\docs`). Rules that bite:
 
 - Strict JSONL: split stdout on `\n` only (strip a trailing `\r`). **Never use Node `readline`.** stderr is diagnostics, not protocol.
 - Every command gets a unique string `id`; match responses by `id`, not order.
@@ -404,6 +405,14 @@ Owner decision 2026-12-10: the main agent can send several independent jobs to h
 - **Docs.** README's built-in extensions line and `docs/customizing.md` mention parallel helpers if they describe the subagent modes.
 - **Done when:** a call with three tasks runs three children at the same time (the fake child's timings show overlap); one failing child leaves the others' output in the result; abort kills all of them; 5 tasks, an unknown agent or an over-long task are refused before anything starts; single and chain behave as before; the Activity pane lists each running helper. Tests use `fake-child.mjs`.
 - **Out of scope:** user-defined agents, write-capable helpers, agents messaging each other (owner decision 2026-12-10: not planned; users can set that up themselves with Pi extensions).
+
+## move: moving a session to another folder
+
+Pi runs every tool in the cwd of the session file's header, not in the folder its process started in. So a session moves by rewriting that header.
+- **Main:** `moveSession(file, cwd)` (`sessions:move`). It writes the file, with the header's `cwd` changed, to a temp file in `<sessions>/--<cwd encoded the way Pi does>--/`, then renames it into place. A failure before that rename changes nothing. It then sends the old file to the Recycle Bin. If that fails, the old copy stays and the move still stands, and the result carries `leftover` with its path. The store puts that note on the moved session; the sidebar shows it in its alert. In a flat `PI_CODING_AGENT_SESSION_DIR` the file is rewritten in place the same way. Same path guard as rename and delete. It refuses a network folder or a missing one, and a name already taken there.
+- **Store:** `moveSession(key, cwd)` closes the session's Pi, moves the file and resumes it in `cwd`. It refuses during a run or while another session opens. A failed move reopens the session where it was, with the reason on it. An empty session just becomes a new one there. A move of a session that isn't in view keeps the current one in view.
+- **Sidebar:** each row's menu has "Move to folder…" (the folder dialog). A closed session moves by its file alone.
+- **Model:** `opm-move.ts` registers `move_session { path }`. It refuses network paths (links and junctions included, via `isNetwork`) before touching the folder, checks it exists and isn't the current one, then asks with `ctx.ui.confirm`. Only on yes does the result carry `details.moveTo`. The store remembers it and moves the session on that session's next `agent_settled`, once the run and anything queued are done. opm-permissions treats `move_session` as a read tool, so the confirm card is the only prompt.
 
 ## Versions
 
