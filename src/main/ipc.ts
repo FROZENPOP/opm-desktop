@@ -16,7 +16,7 @@ import {
 import { startPi, type PiProcess } from './pi/pi-process'
 import { createNotifier, type Notifier, type ShowNotification } from './pi/notifications'
 import { isHeadless } from './web-preferences'
-import { deleteSession, listSessions, renameSession } from './sessions'
+import { deleteSession, listSessions, moveSession, renameSession } from './sessions'
 import { readFile } from './files'
 import { transcribe, voiceStatus } from './voice'
 import { getEnvironment } from './env'
@@ -210,6 +210,13 @@ export function registerIpc(
     renameSession(str(file, 'file'), str(name, 'name'))
   )
   ipcMain.handle(Channels.deleteSession, (_e, file: unknown) => deleteSession(str(file, 'file')))
+  ipcMain.handle(Channels.moveSession, (_e, file: unknown, cwd: unknown) => {
+    const f = str(file, 'file')
+    const dir = str(cwd, 'cwd')
+    refuseNetworkFolder(dir)
+    if (!isDir(dir)) throw new Error('Folder does not exist.')
+    return moveSession(f, dir) // the renderer closes the session's Pi first
+  })
 
   ipcMain.handle(Channels.pickFolder, async () => {
     const win = getWindow()

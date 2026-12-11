@@ -97,6 +97,12 @@ export interface PiStore {
    * key before the session appears, so its composer can start with the old one's draft.
    */
   reload(key: SessionKey, onKey?: (key: SessionKey) => void): Promise<SessionKey | undefined>
+  /**
+   * Move a session to another folder: its Pi closes, the file is pointed at `cwd` and the session resumes there.
+   * Resolves to the new key, or undefined when it couldn't reopen (the error is the store's). Throws, changing
+   * nothing, while a run is going or another session is opening. An empty session just becomes a new one in `cwd`.
+   */
+  moveSession(key: SessionKey, cwd: string): Promise<SessionKey | undefined>
 
   applyEvent(key: SessionKey, event: PiEvent): void
   applyExit(key: SessionKey, info: ExitInfo): void
@@ -118,6 +124,15 @@ const earlyExits = new Map<SessionKey, ExitInfo>()
 const fresh = new Set<SessionKey>()
 // Sessions whose composer holds unsent text or attachments.
 const drafted = new Set<SessionKey>()
+// Folders the model asked to move a session to (the move_session tool); done once its run has ended.
+const moves = new Map<SessionKey, string>()
+/** The folder a successful move_session result names (its details.moveTo). */
+const moveTarget = (event: PiEvent): string | undefined => {
+  if (event.type !== 'tool_execution_end' || !('toolName' in event) || event.toolName !== 'move_session') return undefined
+  if (('isError' in event && event.isError) || !('result' in event)) return undefined
+  const to = (event.result as { details?: { moveTo?: unknown } } | undefined)?.details?.moveTo
+  return typeof to === 'string' ? to : undefined
+}
 // The open in progress; opened() waits on it.
 let pending: Promise<unknown> = Promise.resolve()
 
@@ -364,8 +379,49 @@ export const usePiStore = create<PiStore>()((set, get) => {
       return start({ cwd: s.cwd, sessionFile: s.messages.length > 0 ? s.sessionFile : undefined }, onKey)
     },
 
+    async moveSession(key, cwd) {
+      const s = get().sessions[key]
+      if (!s) return undefined
+      if (get().opening) throw new Error('Wait for the other session to open before moving one')
+      if (s.status !== 'idle' && s.status !== 'exited') throw new Error('Stop the run before moving this session')
+      const others = get().activeKey !== key ? get().activeKey : undefined
+      const back = (k: SessionKey | undefined): SessionKey | undefined => {
+        if (others && get().sessions[others]) set({ activeKey: others }) // a background move keeps the view
+        return k
+      }
+      if (isEmpty(s) || !s.sessionFile) {
+        await get().closeSession(key)
+        return back(await start({ cwd }))
+      }
+      set({ opening: { cwd } })
+      await get().closeSession(key)
+      let to = { cwd, sessionFile: s.sessionFile }
+      let problem: string | undefined
+      try {
+        to.sessionFile = await api().moveSession(s.sessionFile, cwd)
+      } catch (e) {
+        problem = `Couldn't move the session: ${errorMessage(e)}`
+        to = { cwd: s.cwd, sessionFile: s.sessionFile } // reopen it where it was
+      }
+      set({ opening: undefined })
+      const next = await start(to)
+      if (problem && next) fail(next, problem) // the reopened session shows why it stayed
+      return back(next)
+    },
+
     applyEvent(key, event) {
       patch(key, (s) => reduce(s, event, Date.now()))
+      const to = moveTarget(event)
+      if (to) moves.set(key, to)
+      // agent_settled: the run and anything queued after it are done.
+      if (event.type === 'agent_settled' && moves.has(key)) {
+        const dest = moves.get(key)!
+        moves.delete(key)
+        void get()
+          .opened()
+          .then(() => get().moveSession(key, dest))
+          .catch((e: unknown) => fail(key, `Couldn't move the session: ${errorMessage(e)}`))
+      }
     },
 
     applyExit(key, info) {

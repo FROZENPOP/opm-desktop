@@ -216,7 +216,8 @@ export const EXTENSIONS = [
   'opm-web.ts',
   'opm-context.ts',
   'opm-todo.ts',
-  'opm-undo.ts'
+  'opm-undo.ts',
+  'opm-move.ts'
 ]
 
 /**

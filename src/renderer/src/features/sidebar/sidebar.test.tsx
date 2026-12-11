@@ -27,6 +27,7 @@ beforeEach(() => {
     listSessions: vi.fn(async () => ({ sessions: list, unreadable: 0 })),
     renameSession: vi.fn(async () => {}),
     deleteSession: vi.fn(async () => {}),
+    moveSession: vi.fn(async (_file: string, cwd: string) => `${cwd}\\moved.jsonl`),
     pickFolder: vi.fn(),
     readFile: vi.fn(),
     respondExtensionUi: vi.fn(),
@@ -216,6 +217,24 @@ describe('Sidebar', () => {
     expect(usePiStore.getState().closeSession).toHaveBeenCalledWith('k1')
   })
 
+  it('Move to folder moves a closed session by its file, and a live one through the store', async () => {
+    pi.pickFolder.mockResolvedValue('C:\\work\\new')
+    const moveSession = vi.fn(async () => 'k2')
+    usePiStore.setState({ moveSession } as never)
+    const user = userEvent.setup()
+    render(<Sidebar />)
+    await user.pointer({ keys: '[MouseRight]', target: (await rows())[0] })
+    await user.click(screen.getByRole('menuitem', { name: 'Move to folder…' }))
+    await waitFor(() => expect(pi.moveSession).toHaveBeenCalledWith(list[0].file, 'C:\\work\\new'))
+    expect(moveSession).not.toHaveBeenCalled()
+
+    openOne('idle')
+    await user.pointer({ keys: '[MouseRight]', target: (await rows())[2] })
+    await user.click(screen.getByRole('menuitem', { name: 'Move to folder…' }))
+    await waitFor(() => expect(moveSession).toHaveBeenCalledWith('k1', 'C:\\work\\new'))
+    expect(pi.moveSession).toHaveBeenCalledTimes(1)
+  })
+
   it('keyboard: Tab and arrows reach rows, Enter opens, the menu opens from the keyboard, New session', async () => {
     const user = userEvent.setup()
     render(<Sidebar />)
@@ -234,6 +253,8 @@ describe('Sidebar', () => {
 
     await user.keyboard('{Shift>}{F10}{/Shift}')
     expect(screen.getByRole('menuitem', { name: 'Rename' })).toHaveFocus()
+    await user.keyboard('{ArrowDown}')
+    expect(screen.getByRole('menuitem', { name: 'Move to folder…' })).toHaveFocus()
     await user.keyboard('{ArrowDown}')
     expect(screen.getByRole('menuitem', { name: 'Delete' })).toHaveFocus()
     await user.keyboard('{Escape}')

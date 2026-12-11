@@ -16,6 +16,7 @@ const api: PiApi = {
   listSessions: () => ipcRenderer.invoke(Channels.listSessions),
   renameSession: (file, name) => ipcRenderer.invoke(Channels.renameSession, file, name),
   deleteSession: (file) => ipcRenderer.invoke(Channels.deleteSession, file),
+  moveSession: (file, cwd) => ipcRenderer.invoke(Channels.moveSession, file, cwd),
   pickFolder: () => ipcRenderer.invoke(Channels.pickFolder),
   readFile: (key, path) => ipcRenderer.invoke(Channels.readFile, key, path),
   respondExtensionUi: (key, response) => ipcRenderer.invoke(Channels.respondExtensionUi, key, response),

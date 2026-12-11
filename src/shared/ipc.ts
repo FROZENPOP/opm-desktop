@@ -70,6 +70,8 @@ export interface PiApi {
   listSessions(): Promise<SessionList>
   renameSession(file: string, name: string): Promise<void>
   deleteSession(file: string): Promise<void>
+  /** Points a closed session at another folder (see main's moveSession); resolves to the file's new path. */
+  moveSession(file: string, cwd: string): Promise<string>
   pickFolder(): Promise<string | null>
   readFile(key: SessionKey, path: string): Promise<{ text: string } | { error: string }>
   /** Writes one extension_ui_response line to that session's Pi. */
@@ -113,6 +115,7 @@ export const Channels = {
   listSessions: 'sessions:list',
   renameSession: 'sessions:rename',
   deleteSession: 'sessions:delete',
+  moveSession: 'sessions:move',
   pickFolder: 'host:pick-folder',
   readFile: 'host:read-file',
   respondExtensionUi: 'pi:respond-extension-ui',

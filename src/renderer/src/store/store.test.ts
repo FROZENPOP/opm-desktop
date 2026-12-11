@@ -30,6 +30,7 @@ function fakeApi(): PiApi & {
     listSessions: async () => ({ sessions: [], unreadable: 0 }),
     renameSession: async () => {},
     deleteSession: async () => {},
+    moveSession: vi.fn(async (_f: string, cwd: string) => `${cwd}\\s.jsonl`),
     pickFolder: async () => null,
     readFile: async () => ({ error: 'Not implemented yet' }),
     respondExtensionUi: async () => {},
@@ -552,5 +553,44 @@ describe('builtins actions', () => {
     expect(await reloading).toBeUndefined()
     expect(pi.open).toHaveBeenLastCalledWith({ cwd: 'C:/w', sessionFile: 'C:/old.jsonl' })
     expect(usePiStore.getState()).toMatchObject({ opening: undefined, error: 'Pi did not answer within 30 s.' })
+  })
+  it('moveSession closes the Pi, points the file at the folder and resumes it there', async () => {
+    await usePiStore.getState().openSession({ cwd: 'C:/w', sessionFile: 'C:/old.jsonl' })
+    vi.mocked(pi.open).mockResolvedValueOnce({ key: 'k2' })
+    expect(await usePiStore.getState().moveSession('k1', 'C:\\new')).toBe('k2')
+    expect(pi.close).toHaveBeenCalledWith('k1')
+    expect(pi.moveSession).toHaveBeenCalledWith('C:/old.jsonl', 'C:\\new')
+    expect(pi.open).toHaveBeenLastCalledWith({ cwd: 'C:\\new', sessionFile: 'C:\\new\\s.jsonl' })
+    expect(usePiStore.getState()).toMatchObject({ activeKey: 'k2', opening: undefined })
+  })
+
+  it('moveSession refuses while a run is going; a failed move reopens the session where it was', async () => {
+    await usePiStore.getState().openSession({ cwd: 'C:/w', sessionFile: 'C:/old.jsonl' })
+    usePiStore.getState().applyEvent('k1', { type: 'agent_start' })
+    await expect(usePiStore.getState().moveSession('k1', 'C:/new')).rejects.toThrow('Stop the run')
+    expect(pi.close).not.toHaveBeenCalled()
+    usePiStore.getState().applyEvent('k1', { type: 'agent_settled' } as PiEvent)
+
+    vi.mocked(pi.moveSession).mockRejectedValueOnce(new Error('Folder does not exist.'))
+    vi.mocked(pi.open).mockResolvedValueOnce({ key: 'k2' })
+    await usePiStore.getState().moveSession('k1', 'C:/new')
+    expect(pi.open).toHaveBeenLastCalledWith({ cwd: 'C:/w', sessionFile: 'C:/old.jsonl' })
+    expect(usePiStore.getState().sessions.k2.error).toBe("Couldn't move the session: Folder does not exist.")
+  })
+
+  it('a move_session result moves the session once its run ends, and keeps another session in view', async () => {
+    await usePiStore.getState().openSession({ cwd: 'C:/w', sessionFile: 'C:/old.jsonl' })
+    const { applyEvent } = usePiStore.getState()
+    applyEvent('k1', { type: 'agent_start' })
+    applyEvent('k1', { type: 'tool_execution_end', toolCallId: 't', toolName: 'move_session', result: { content: [], details: { moveTo: 'C:/new' } }, isError: false } as PiEvent)
+    usePiStore.setState({ activeKey: 'other', sessions: { ...usePiStore.getState().sessions, other: { ...usePiStore.getState().sessions.k1, key: 'other' } } })
+    expect(pi.moveSession).not.toHaveBeenCalled() // not mid-run
+    vi.mocked(pi.open).mockResolvedValueOnce({ key: 'k2' })
+    applyEvent('k1', { type: 'agent_end', messages: [] } as PiEvent)
+    expect(pi.moveSession).not.toHaveBeenCalled() // queued messages may still run
+    applyEvent('k1', { type: 'agent_settled' } as PiEvent)
+    await vi.waitFor(() => expect(pi.open).toHaveBeenLastCalledWith({ cwd: 'C:/new', sessionFile: 'C:/new\\s.jsonl' }))
+    await vi.waitFor(() => expect(usePiStore.getState().sessions.k2).toBeDefined())
+    expect(usePiStore.getState().activeKey).toBe('other')
   })
 })

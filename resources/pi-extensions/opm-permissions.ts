@@ -9,8 +9,8 @@ import type { ExtensionAPI, ExtensionContext, ToolCallEvent, ToolCallEventResult
 export const LEVELS = ['read-only', 'ask', 'auto-edit', 'full'] as const
 export type Level = (typeof LEVELS)[number]
 
-// subagent counts as a read tool: its helpers only get read-only tools.
-const READ_TOOLS = new Set(['read', 'grep', 'find', 'ls', 'subagent'])
+// subagent counts as a read tool: its helpers only get read-only tools. move_session asks the user itself.
+const READ_TOOLS = new Set(['read', 'grep', 'find', 'ls', 'subagent', 'move_session'])
 // Read tools whose `path` (default: cwd) is checked for network paths.
 const READ_PATH_TOOLS = new Set(['read', 'grep', 'find', 'ls'])
 const EDIT_TOOLS = new Set(['edit', 'write'])

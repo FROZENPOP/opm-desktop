@@ -9,12 +9,13 @@ interface Props {
   running: boolean
   onOpen(): void
   onRename(name: string): void
+  onMove(): void
   onDelete(): void
 }
 
 type Mode = 'view' | 'menu' | 'rename' | 'confirm'
 
-export function SessionRow({ session, active, running, onOpen, onRename, onDelete }: Props): React.JSX.Element {
+export function SessionRow({ session, active, running, onOpen, onRename, onMove, onDelete }: Props): React.JSX.Element {
   const [mode, setMode] = useState<Mode>('view')
   const rowRef = useRef<HTMLButtonElement>(null)
   const menuRef = useRef<HTMLDivElement>(null)
@@ -112,6 +113,17 @@ export function SessionRow({ session, active, running, onOpen, onRename, onDelet
         >
           <button type="button" role="menuitem" onClick={() => setMode('rename')}>
             Rename
+          </button>
+          <button
+            type="button"
+            role="menuitem"
+            title={session.cwd}
+            onClick={() => {
+              setMode('view')
+              onMove()
+            }}
+          >
+            Move to folder…
           </button>
           <button type="button" role="menuitem" className={styles.danger} onClick={() => setMode('confirm')}>
             Delete

@@ -38,7 +38,7 @@ vi.mock('node:fs/promises', async (orig) => {
   }
 })
 
-import { deleteSession, listSessions as scanSessions, renameSession, sessionsRoot } from '.'
+import { deleteSession, listSessions as scanSessions, moveSession, renameSession, sessionDirFor, sessionsRoot } from '.'
 
 const listSessions = async (root: string): Promise<SessionSummary[]> => (await scanSessions(root)).sessions
 
@@ -238,5 +238,36 @@ describe('deleteSession', () => {
     expect(trash).toHaveBeenCalledWith(file)
     expect(fsCalls.unlink).toBe(0)
     expect(existsSync(file)).toBe(true) // the injected trash did nothing, so nothing else removed it
+  })
+})
+
+describe('moveSession', () => {
+  it("rewrites only the header's cwd and moves the file into that folder's sessions folder, never unlinking", async () => {
+    const file = write('--C--old--', '1.jsonl', [header('s', 'C:\\old'), msg('m1', null, 'user', 'hi')], 1)
+    const target = mkdtempSync(join(tmpdir(), 'opm-target-'))
+    fsCalls.unlink = 0
+    try {
+      const dest = await moveSession(file, target, root)
+      expect(dest).toBe(join(sessionDirFor(target, root), '1.jsonl'))
+      expect(existsSync(file)).toBe(false)
+      const lines = readFileSync(dest, 'utf8').split('\n')
+      expect(JSON.parse(lines[0])).toMatchObject({ type: 'session', id: 's', version: 3, cwd: target })
+      expect(lines[1]).toBe(msg('m1', null, 'user', 'hi'))
+      expect(fsCalls.unlink).toBe(0)
+      expect((await listSessions(root)).map((x) => x.cwd)).toEqual([target])
+    } finally {
+      rmSync(target, { recursive: true, force: true })
+    }
+  })
+
+  it('names the folder the way Pi does', () => {
+    expect(sessionDirFor('C:\\Users\\me\\proj', 'R')).toBe(join('R', '--C--Users-me-proj--'))
+  })
+
+  it('keeps a file in a flat sessions folder where it is, and refuses a file outside the root', async () => {
+    const file = write('', 'flat.jsonl', [header('s', 'C:\\old')], 1)
+    expect(await moveSession(file, tmpdir(), root)).toBe(file)
+    expect(JSON.parse(readFileSync(file, 'utf8').split('\n')[0]).cwd).toBe(tmpdir())
+    await expect(moveSession(join(tmpdir(), 'x.jsonl'), tmpdir(), root)).rejects.toThrow()
   })
 })

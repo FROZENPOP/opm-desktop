@@ -1,8 +1,8 @@
 import { randomUUID } from 'node:crypto'
 import { createReadStream } from 'node:fs'
-import { appendFile, readdir, readFile, realpath, stat } from 'node:fs/promises'
+import { access, appendFile, mkdir, readdir, readFile, realpath, rename, stat, writeFile } from 'node:fs/promises'
 import { homedir } from 'node:os'
-import { isAbsolute, join, relative, resolve, sep } from 'node:path'
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { shell } from 'electron'
 import type { SessionList, SessionSummary } from '../../shared/ipc'
 
@@ -192,6 +192,37 @@ export async function renameSession(file: string, name: string, root = sessionsR
     name: name.replace(/[\r\n]+/g, ' ').trim()
   }
   await appendFile(path, (text.endsWith('\n') || text === '' ? '' : '\n') + JSON.stringify(entry) + '\n')
+}
+
+/** Pi's folder for a cwd's sessions, named the way its SessionManager names it. */
+export const sessionDirFor = (cwd: string, root = sessionsRoot()): string =>
+  join(root, `--${resolve(cwd).replace(/^[/\\]/, '').replace(/[/\\:]/g, '-')}--`)
+
+/**
+ * Move a session to another folder: Pi runs its tools in the cwd of the file's header, so the header gets the new
+ * cwd. The file moves into that folder's sessions folder (it stays put in a flat PI_CODING_AGENT_SESSION_DIR). The
+ * session's Pi must not be running. Resolves to the file's new path.
+ */
+export async function moveSession(file: string, cwd: string, root = sessionsRoot()): Promise<string> {
+  const path = await checked(file, root)
+  const text = await readFile(path, 'utf8')
+  const nl = text.indexOf('\n')
+  const header = parse(nl === -1 ? text : text.slice(0, nl).replace(/\r$/, ''))
+  if (header?.type !== 'session') throw new Error('Not a Pi session file.')
+  const target = resolve(cwd)
+  const moved = JSON.stringify({ ...header, cwd: target }) + (nl === -1 ? '\n' : text.slice(nl))
+  const realRoot = await realpath(root)
+  const dir = dirname(path) === realRoot ? realRoot : sessionDirFor(target, realRoot)
+  const dest = join(dir, basename(path))
+  const elsewhere = dest.toLowerCase() !== path.toLowerCase()
+  if (elsewhere) {
+    if (await access(dest).then(() => true, () => false)) throw new Error('A session with this file name is already in that folder.')
+    await mkdir(dir, { recursive: true })
+  }
+  await writeFile(path, moved)
+  if (elsewhere) await rename(path, dest)
+  cache.delete(file)
+  return dest
 }
 
 /** Move a session file to the Recycle Bin. Never a permanent delete. */

@@ -132,6 +132,21 @@ export function Sidebar(): React.JSX.Element {
       } else await window.pi.renameSession(s.file, name)
     })
 
+  // A live session moves through the store (its Pi closes, then resumes there); a closed one is just its file.
+  const move = (s: SessionSummary): Promise<void> =>
+    act(async () => {
+      const cwd = await window.pi.pickFolder()
+      if (!cwd || samePath(cwd) === samePath(s.cwd)) return
+      const key = openByFile.get(samePath(s.file))
+      const live = key ? usePiStore.getState().sessions[key] : undefined
+      if (key && live?.status !== 'exited') await usePiStore.getState().moveSession(key, cwd)
+      else {
+        if (key) await usePiStore.getState().closeSession(key)
+        await window.pi.moveSession(s.file, cwd)
+      }
+      setFolderOpen(cwd, true)
+    })
+
   const remove = (s: SessionSummary): Promise<void> =>
     act(async () => {
       const key = openByFile.get(samePath(s.file))
@@ -294,6 +309,7 @@ export function Sidebar(): React.JSX.Element {
                       running={running}
                       onOpen={() => void open(s)}
                       onRename={(name) => void rename(s, name)}
+                      onMove={() => void move(s)}
                       onDelete={() => void remove(s)}
                     />
                   ))}
