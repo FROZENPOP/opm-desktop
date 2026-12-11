@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react'
 import { ChevronDown, ChevronRight, Search, SquarePen, X } from 'lucide-react'
-import type { SessionKey, SessionSummary } from '../../../../shared/ipc'
+import { leftoverNote, type SessionKey, type SessionSummary } from '../../../../shared/ipc'
 import { errorMessage, usePiStore } from '../../store'
 import { SessionRow } from './session-row'
 import { groupByFolder, matchSessions, folderKey, rememberCollapsed, rememberedCollapsed, samePath } from './sessions'
@@ -142,7 +142,8 @@ export function Sidebar(): React.JSX.Element {
       if (key && live?.status !== 'exited') await usePiStore.getState().moveSession(key, cwd)
       else {
         if (key) await usePiStore.getState().closeSession(key)
-        await window.pi.moveSession(s.file, cwd)
+        const r = await window.pi.moveSession(s.file, cwd)
+        if (r.leftover) throw new Error(leftoverNote(r.leftover)) // shown in the sidebar's alert
       }
       setFolderOpen(cwd, true)
     })

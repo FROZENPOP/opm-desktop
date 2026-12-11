@@ -256,7 +256,8 @@ describe('moveSession', () => {
     const target = mkdtempSync(join(tmpdir(), 'opm-target-'))
     fsCalls.unlink = 0
     try {
-      const dest = await moveSession(file, target, root, trash)
+      const { file: dest, leftover } = await moveSession(file, target, root, trash)
+      expect(leftover).toBeUndefined()
       expect(trash).toHaveBeenCalledWith(file)
       expect(dest).toBe(join(sessionDirFor(target, root), '1.jsonl'))
       expect(existsSync(file)).toBe(false)
@@ -292,7 +293,7 @@ describe('moveSession', () => {
 
   it('keeps a file in a flat sessions folder where it is, and refuses a file outside the root', async () => {
     const file = write('', 'flat.jsonl', [header('s', 'C:\\old')], 1)
-    expect(await moveSession(file, tmpdir(), root, trash)).toBe(file)
+    expect(await moveSession(file, tmpdir(), root, trash)).toEqual({ file })
     expect(JSON.parse(readFileSync(file, 'utf8').split('\n')[0]).cwd).toBe(tmpdir())
     expect(trash).not.toHaveBeenCalled()
     await expect(moveSession(join(tmpdir(), 'x.jsonl'), tmpdir(), root, trash)).rejects.toThrow()
@@ -314,7 +315,8 @@ describe('moveSession', () => {
 
       fsCalls.failWrite = false
       trash.mockRejectedValueOnce(new Error('busy'))
-      const dest = await moveSession(file, target, root, trash)
+      const { file: dest, leftover } = await moveSession(file, target, root, trash)
+      expect(leftover).toBe(file) // reported, never hidden
       expect(JSON.parse(readFileSync(dest, 'utf8').split('\n')[0]).cwd).toBe(target)
       expect(readFileSync(file, 'utf8')).toBe(lines.join('\n') + '\n')
     } finally {

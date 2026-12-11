@@ -25,6 +25,16 @@ export interface SessionList {
   unreadable: number
 }
 
+/** A moved session's new file, and `leftover` when its old file couldn't go to the Recycle Bin. */
+export interface MoveResult {
+  file: string
+  leftover?: string
+}
+
+/** What to tell the user about a move whose old copy stayed behind. */
+export const leftoverNote = (path: string): string =>
+  `Moved, but the old copy couldn't go to the Recycle Bin, so this session also shows in its old folder: ${path}`
+
 export interface ExitInfo {
   code: number | null
   stderrTail: string
@@ -70,8 +80,8 @@ export interface PiApi {
   listSessions(): Promise<SessionList>
   renameSession(file: string, name: string): Promise<void>
   deleteSession(file: string): Promise<void>
-  /** Points a closed session at another folder (see main's moveSession); resolves to the file's new path. */
-  moveSession(file: string, cwd: string): Promise<string>
+  /** Points a closed session at another folder (see main's moveSession). */
+  moveSession(file: string, cwd: string): Promise<MoveResult>
   pickFolder(): Promise<string | null>
   readFile(key: SessionKey, path: string): Promise<{ text: string } | { error: string }>
   /** Writes one extension_ui_response line to that session's Pi. */

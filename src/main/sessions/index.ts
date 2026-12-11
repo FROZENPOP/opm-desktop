@@ -4,7 +4,7 @@ import { access, appendFile, mkdir, readdir, readFile, realpath, rename, rm, sta
 import { homedir } from 'node:os'
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { shell } from 'electron'
-import type { SessionList, SessionSummary } from '../../shared/ipc'
+import type { MoveResult, SessionList, SessionSummary } from '../../shared/ipc'
 
 /** Pi's sessions directory: PI_CODING_AGENT_SESSION_DIR, else <PI_CODING_AGENT_DIR or ~/.pi/agent>/sessions. */
 export function sessionsRoot(env: NodeJS.ProcessEnv = process.env): string {
@@ -201,14 +201,15 @@ export const sessionDirFor = (cwd: string, root = sessionsRoot()): string =>
 /**
  * Move a session to another folder: Pi runs its tools in the cwd of the file's header, so the header gets the new
  * cwd. The moved copy goes into that folder's sessions folder and the old file to the Recycle Bin (in a flat
- * PI_CODING_AGENT_SESSION_DIR it is rewritten where it is). The session's Pi must not be running. Resolves to the file's new path.
+ * PI_CODING_AGENT_SESSION_DIR it is rewritten where it is). The session's Pi must not be running. Resolves to the
+ * file's new path, and `leftover` when the old file couldn't be recycled.
  */
 export async function moveSession(
   file: string,
   cwd: string,
   root = sessionsRoot(),
   trash: (path: string) => Promise<void> = async (p) => shell.trashItem(p)
-): Promise<string> {
+): Promise<MoveResult> {
   const path = await checked(file, root)
   const text = await readFile(path, 'utf8')
   const nl = text.indexOf('\n')
@@ -235,10 +236,10 @@ export async function moveSession(
     throw e
   }
   cache.delete(file)
-  // The old file goes to the Recycle Bin, never a permanent delete. If that fails the move still stands: the old
-  // copy stays behind, whole, under its old folder.
-  if (elsewhere) await trash(path).catch(() => {})
-  return dest
+  // The old file goes to the Recycle Bin, never a permanent delete. If that fails the move still stands, and the
+  // caller says so: the old copy stays behind, whole, under its old folder.
+  if (elsewhere && !(await trash(path).then(() => true, () => false))) return { file: dest, leftover: path }
+  return { file: dest }
 }
 
 /** Move a session file to the Recycle Bin. Never a permanent delete. */

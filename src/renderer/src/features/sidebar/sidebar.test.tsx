@@ -27,7 +27,7 @@ beforeEach(() => {
     listSessions: vi.fn(async () => ({ sessions: list, unreadable: 0 })),
     renameSession: vi.fn(async () => {}),
     deleteSession: vi.fn(async () => {}),
-    moveSession: vi.fn(async (_file: string, cwd: string) => `${cwd}\\moved.jsonl`),
+    moveSession: vi.fn(async (_file: string, cwd: string): Promise<{ file: string; leftover?: string }> => ({ file: `${cwd}\\moved.jsonl` })),
     pickFolder: vi.fn(),
     readFile: vi.fn(),
     respondExtensionUi: vi.fn(),
@@ -227,12 +227,18 @@ describe('Sidebar', () => {
     await user.click(screen.getByRole('menuitem', { name: 'Move to folder…' }))
     await waitFor(() => expect(pi.moveSession).toHaveBeenCalledWith(list[0].file, 'C:\\work\\new'))
     expect(moveSession).not.toHaveBeenCalled()
+    expect(screen.queryByRole('alert')).toBeNull()
+
+    pi.moveSession.mockResolvedValueOnce({ file: 'x', leftover: list[0].file })
+    await user.pointer({ keys: '[MouseRight]', target: (await rows())[0] })
+    await user.click(screen.getByRole('menuitem', { name: 'Move to folder…' }))
+    expect(await screen.findByRole('alert')).toHaveTextContent("old copy couldn't go to the Recycle Bin")
 
     openOne('idle')
     await user.pointer({ keys: '[MouseRight]', target: (await rows())[2] })
     await user.click(screen.getByRole('menuitem', { name: 'Move to folder…' }))
     await waitFor(() => expect(moveSession).toHaveBeenCalledWith('k1', 'C:\\work\\new'))
-    expect(pi.moveSession).toHaveBeenCalledTimes(1)
+    expect(pi.moveSession).toHaveBeenCalledTimes(2)
   })
 
   it('keyboard: Tab and arrows reach rows, Enter opens, the menu opens from the keyboard, New session', async () => {

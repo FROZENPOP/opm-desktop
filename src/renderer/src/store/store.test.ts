@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import type { PiApi, PiEvent, SessionKey } from '../../../shared/ipc'
+import type { MoveResult, PiApi, PiEvent, SessionKey } from '../../../shared/ipc'
 import type { ExitInfo } from '../../../shared/ipc'
 import { connectPi, errorMessage, usePiStore } from '.'
 
@@ -30,7 +30,7 @@ function fakeApi(): PiApi & {
     listSessions: async () => ({ sessions: [], unreadable: 0 }),
     renameSession: async () => {},
     deleteSession: async () => {},
-    moveSession: vi.fn(async (_f: string, cwd: string) => `${cwd}\\s.jsonl`),
+    moveSession: vi.fn(async (_f: string, cwd: string): Promise<MoveResult> => ({ file: `${cwd}\\s.jsonl` })),
     pickFolder: async () => null,
     readFile: async () => ({ error: 'Not implemented yet' }),
     respondExtensionUi: async () => {},
@@ -562,6 +562,15 @@ describe('builtins actions', () => {
     expect(pi.moveSession).toHaveBeenCalledWith('C:/old.jsonl', 'C:\\new')
     expect(pi.open).toHaveBeenLastCalledWith({ cwd: 'C:\\new', sessionFile: 'C:\\new\\s.jsonl' })
     expect(usePiStore.getState()).toMatchObject({ activeKey: 'k2', opening: undefined })
+  })
+
+  it('a move whose old copy could not be recycled says so on the moved session', async () => {
+    await usePiStore.getState().openSession({ cwd: 'C:/w', sessionFile: 'C:/old.jsonl' })
+    vi.mocked(pi.moveSession).mockResolvedValueOnce({ file: 'C:/new/s.jsonl', leftover: 'C:/old.jsonl' })
+    vi.mocked(pi.open).mockResolvedValueOnce({ key: 'k2' })
+    await usePiStore.getState().moveSession('k1', 'C:/new')
+    expect(pi.open).toHaveBeenLastCalledWith({ cwd: 'C:/new', sessionFile: 'C:/new/s.jsonl' })
+    expect(usePiStore.getState().sessions.k2.error).toMatch(/old copy couldn't go to the Recycle Bin.*C:\/old\.jsonl/)
   })
 
   it('moveSession refuses while a run is going; a failed move reopens the session where it was', async () => {

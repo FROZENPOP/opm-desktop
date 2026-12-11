@@ -9,6 +9,7 @@ import type {
   RpcResult,
   SessionKey
 } from '../../../shared/ipc'
+import { leftoverNote } from '../../../shared/ipc'
 import { reduce, reduceExit } from './reduce'
 import { emptySession, type ImageContent, type ModelInput, type SessionState, type UiMessage } from './types'
 
@@ -233,14 +234,16 @@ export const usePiStore = create<PiStore>()((set, get) => {
     let to = { cwd, sessionFile: s.sessionFile }
     let problem: string | undefined
     try {
-      to.sessionFile = await api().moveSession(s.sessionFile, cwd)
+      const r = await api().moveSession(s.sessionFile, cwd)
+      to.sessionFile = r.file
+      if (r.leftover) problem = leftoverNote(r.leftover)
     } catch (e) {
       problem = `Couldn't move the session: ${errorMessage(e)}`
       to = { cwd: s.cwd, sessionFile: s.sessionFile } // reopen it where it was
     }
     set({ opening: undefined })
     const next = await start(to)
-    if (problem && next) fail(next, problem) // the reopened session shows why it stayed
+    if (problem && next) fail(next, problem) // why it stayed, or the copy left behind
     return back(next)
   }
 
