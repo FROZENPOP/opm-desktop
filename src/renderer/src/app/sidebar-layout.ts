@@ -91,7 +91,8 @@ export interface Fit extends Widths {
  */
 export function fitWidths(w: Widths, width: number, o: { wide: boolean; sidebarOpen: boolean; paneOpen: boolean }): Fit {
   const rail = o.wide ? RAIL : 0
-  const sidebarMax = o.wide ? Math.min(SIDEBAR_MAX, width - rail - (o.paneOpen ? PANE_MIN + CENTRE_MIN : 0)) : SIDEBAR_MAX
+  // The sidebar gives way before the conversation goes under 420 (and before the pane goes under 280), down to 200.
+  const sidebarMax = o.wide ? Math.min(SIDEBAR_MAX, width - rail - CENTRE_MIN - (o.paneOpen ? PANE_MIN : 0)) : SIDEBAR_MAX
   const sidebar = clamp(w.sidebar, SIDEBAR_MIN, sidebarMax)
   const left = !o.wide ? 0 : o.sidebarOpen ? sidebar : RAIL
   const paneMax = Math.max(PANE_MIN, width - rail - left - CENTRE_MIN)

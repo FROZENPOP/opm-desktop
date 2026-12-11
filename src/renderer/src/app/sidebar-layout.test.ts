@@ -31,6 +31,14 @@ describe('column widths', () => {
     expect(fitWidths({ sidebar: 333.4, pane: 420 }, 1400, wide).sidebar).toBe(333)
   })
 
+  it('pane closed: the sidebar gives way so the conversation keeps 420, but never goes under 200', () => {
+    // 720 - rail 40 - centre 420 = 260
+    expect(fitWidths({ sidebar: 480, pane: 420 }, 720, wide)).toMatchObject({ sidebar: 260, sidebarMax: 260 })
+    expect(fitWidths({ sidebar: 480, pane: 420 }, 940, wide)).toMatchObject({ sidebar: 480, sidebarMax: 480 })
+    expect(fitWidths({ sidebar: 480, pane: 420 }, 701, wide)).toMatchObject({ sidebar: 241 })
+    expect(fitWidths({ sidebar: 480, pane: 420 }, 600, wide)).toMatchObject({ sidebar: 200, sidebarMax: 200 })
+  })
+
   it('gives the pane at least 280 and never takes the conversation under 420', () => {
     const open = { ...wide, paneOpen: true }
     // 1400 - rail 40 - sidebar 300 - centre 420 = 640

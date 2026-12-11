@@ -66,7 +66,15 @@ export function App(): React.JSX.Element {
   const [remembered] = useState(rememberedLayout)
   const [layout, setLayout] = useState(() => ({ ...initialSidebar, wideOpen: remembered.open }))
   const [widths, setWidths] = useState<Widths>(() => ({ sidebar: remembered.sidebar, pane: remembered.pane }))
-  useEffect(() => rememberLayout({ open: layout.wideOpen, ...widths }), [layout.wideOpen, widths])
+  // Saved once a drag ends, not on every pointer move.
+  const [dragging, setDragging] = useState(false)
+  useEffect(() => {
+    if (!dragging) rememberLayout({ open: layout.wideOpen, ...widths })
+  }, [layout.wideOpen, widths, dragging])
+  const resize = (side: keyof Widths) => (width: number, live?: boolean) => {
+    setDragging(live === true)
+    setWidths((w) => ({ ...w, [side]: width }))
+  }
   const activeKey = usePiStore((st) => st.activeKey)
   const diffRequest = usePiStore((st) => st.diffRequest)
   const toggleRef = useRef<HTMLButtonElement>(null)
@@ -308,7 +316,7 @@ export function App(): React.JSX.Element {
             min={SIDEBAR_MIN}
             max={fit.sidebarMax}
             dir={1}
-            onChange={(sidebar) => setWidths((w) => ({ ...w, sidebar }))}
+            onChange={resize('sidebar')}
             onReset={() => setWidths((w) => ({ ...w, sidebar: SIDEBAR_DEFAULT }))}
           />
         )}
@@ -348,7 +356,7 @@ export function App(): React.JSX.Element {
             min={PANE_MIN}
             max={fit.paneMax}
             dir={-1}
-            onChange={(p) => setWidths((w) => ({ ...w, pane: p }))}
+            onChange={resize('pane')}
             onReset={() => setWidths((w) => ({ ...w, pane: PANE_DEFAULT }))}
           />
         )}

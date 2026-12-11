@@ -115,6 +115,29 @@ test('dragging the sidebar handle resizes it within 200-480, survives a reload, 
   await drag(win, h, 600)
   await expect(h).toHaveAttribute('aria-valuenow', '480')
   expect(await width(sidebar(win))).toBe(480)
+
+  // Pane closed, window shrinking: the sidebar gives way so the conversation keeps 420, down to 200; the stored
+  // width comes back once there is room.
+  for (const [w, fits] of [[900, 440], [720, 260], [701, 241]] as const) {
+    await win.setViewportSize({ width: w, height: 900 })
+    await expect(h).toHaveAttribute('aria-valuenow', String(fits))
+    expect(await width(sidebar(win))).toBe(fits)
+    expect(await width(win.getByRole('main'))).toBe(420)
+  }
+  await win.setViewportSize({ width: 1400, height: 900 })
+  await expect(h).toHaveAttribute('aria-valuenow', '480')
+
+  // Saved when the drag ends, not on every move.
+  const saved = (): Promise<unknown> => win.evaluate(() => JSON.parse(localStorage.getItem('opm.layout') ?? '{}').sidebar)
+  expect(await saved()).toBe(480)
+  const hb = (await h.boundingBox())!
+  await win.mouse.move(hb.x + 4, hb.y + 100)
+  await win.mouse.down()
+  await win.mouse.move(hb.x + 4 - 100, hb.y + 100, { steps: 4 })
+  await expect(h).toHaveAttribute('aria-valuenow', '380')
+  expect(await saved()).toBe(480)
+  await win.mouse.up()
+  await expect.poll(saved).toBe(380)
   await drag(win, h, -600)
   await expect(h).toHaveAttribute('aria-valuenow', '200')
   expect(await width(sidebar(win))).toBe(200)
