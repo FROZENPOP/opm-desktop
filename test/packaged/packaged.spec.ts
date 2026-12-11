@@ -9,7 +9,7 @@ const unpacked = resolve('dist/win-unpacked')
 const resources = join(unpacked, 'resources')
 const extensions = join(resources, 'pi-extensions')
 // pi-process's EXTENSIONS list.
-const ENTRY_FILES = ['opm-permissions.ts', 'opm-subagents/index.ts', 'opm-web.ts', 'opm-context.ts', 'opm-todo.ts', 'opm-undo.ts']
+const ENTRY_FILES = ['opm-permissions.ts', 'opm-subagents/index.ts', 'opm-web.ts', 'opm-context.ts', 'opm-todo.ts', 'opm-undo.ts', 'opm-move.ts']
 
 function walk(dir: string): string[] {
   return readdirSync(dir, { recursive: true, withFileTypes: true })
