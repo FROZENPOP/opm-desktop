@@ -4,7 +4,7 @@ import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { SessionSummary } from '../../shared/ipc'
 
-const fsCalls = vi.hoisted(() => ({ unlink: 0, failRead: new Set<string>(), failDir: new Set<string>(), open: 0, maxOpen: 0 }))
+const fsCalls = vi.hoisted(() => ({ failWrite: false, unlink: 0, failRead: new Set<string>(), failDir: new Set<string>(), open: 0, maxOpen: 0 }))
 vi.mock('node:fs', async (orig) => {
   const real = await orig<typeof import('node:fs')>()
   return {
@@ -27,6 +27,8 @@ vi.mock('node:fs/promises', async (orig) => {
       fsCalls.unlink++
       return real.unlink(...a)
     },
+    writeFile: ((...a: Parameters<typeof real.writeFile>) =>
+      fsCalls.failWrite ? Promise.reject(Object.assign(new Error('ENOSPC: no space left'), { code: 'ENOSPC' })) : real.writeFile(...a)) as typeof real.writeFile,
     readdir: ((path: string, ...rest: unknown[]) => {
       if ([...fsCalls.failDir].some((d) => path.endsWith(d))) return Promise.reject(Object.assign(new Error('EACCES'), { code: 'EACCES' }))
       return (real.readdir as (...a: unknown[]) => unknown)(path, ...rest)
@@ -242,12 +244,20 @@ describe('deleteSession', () => {
 })
 
 describe('moveSession', () => {
-  it("rewrites only the header's cwd and moves the file into that folder's sessions folder, never unlinking", async () => {
+  // Stands in for the Recycle Bin.
+  const trash = vi.fn(async (p: string) => rmSync(p))
+  beforeEach(() => {
+    trash.mockClear()
+    fsCalls.failWrite = false
+  })
+
+  it("rewrites only the header's cwd, writes it into that folder's sessions folder and recycles the old file", async () => {
     const file = write('--C--old--', '1.jsonl', [header('s', 'C:\\old'), msg('m1', null, 'user', 'hi')], 1)
     const target = mkdtempSync(join(tmpdir(), 'opm-target-'))
     fsCalls.unlink = 0
     try {
-      const dest = await moveSession(file, target, root)
+      const dest = await moveSession(file, target, root, trash)
+      expect(trash).toHaveBeenCalledWith(file)
       expect(dest).toBe(join(sessionDirFor(target, root), '1.jsonl'))
       expect(existsSync(file)).toBe(false)
       const lines = readFileSync(dest, 'utf8').split('\n')
@@ -268,7 +278,7 @@ describe('moveSession', () => {
       const taken = join(sessionDirFor(target, root), '1.jsonl')
       mkdirSync(sessionDirFor(target, root), { recursive: true })
       writeFileSync(taken, 'other\n')
-      await expect(moveSession(file, target, root)).rejects.toThrow('already in that folder')
+      await expect(moveSession(file, target, root, trash)).rejects.toThrow('already in that folder')
       expect(readFileSync(file, 'utf8')).toBe(before.join('\n') + '\n')
       expect(readFileSync(taken, 'utf8')).toBe('other\n')
     } finally {
@@ -282,8 +292,33 @@ describe('moveSession', () => {
 
   it('keeps a file in a flat sessions folder where it is, and refuses a file outside the root', async () => {
     const file = write('', 'flat.jsonl', [header('s', 'C:\\old')], 1)
-    expect(await moveSession(file, tmpdir(), root)).toBe(file)
+    expect(await moveSession(file, tmpdir(), root, trash)).toBe(file)
     expect(JSON.parse(readFileSync(file, 'utf8').split('\n')[0]).cwd).toBe(tmpdir())
-    await expect(moveSession(join(tmpdir(), 'x.jsonl'), tmpdir(), root)).rejects.toThrow()
+    expect(trash).not.toHaveBeenCalled()
+    await expect(moveSession(join(tmpdir(), 'x.jsonl'), tmpdir(), root, trash)).rejects.toThrow()
+  })
+
+  it('a failed write changes nothing; a failed recycle leaves the old copy whole and the move done', async () => {
+    const lines = [header('s', 'C:\\old'), msg('m1', null, 'user', 'hi')]
+    const file = write('--C--old--', '1.jsonl', lines, 1)
+    const target = mkdtempSync(join(tmpdir(), 'opm-target-'))
+    try {
+      mkdirSync(sessionDirFor(target, root), { recursive: true })
+      writeFileSync(join(sessionDirFor(target, root), '1.jsonl.moving'), 'stale') // a crash's leftover is no obstacle
+      fsCalls.failWrite = true
+      await expect(moveSession(file, target, root, trash)).rejects.toThrow('ENOSPC')
+      expect(readFileSync(file, 'utf8')).toBe(lines.join('\n') + '\n')
+      expect(existsSync(join(sessionDirFor(target, root), '1.jsonl'))).toBe(false)
+      expect(existsSync(join(sessionDirFor(target, root), '1.jsonl.moving'))).toBe(false)
+      expect(trash).not.toHaveBeenCalled()
+
+      fsCalls.failWrite = false
+      trash.mockRejectedValueOnce(new Error('busy'))
+      const dest = await moveSession(file, target, root, trash)
+      expect(JSON.parse(readFileSync(dest, 'utf8').split('\n')[0]).cwd).toBe(target)
+      expect(readFileSync(file, 'utf8')).toBe(lines.join('\n') + '\n')
+    } finally {
+      rmSync(target, { recursive: true, force: true })
+    }
   })
 })

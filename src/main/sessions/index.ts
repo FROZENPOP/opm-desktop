@@ -200,10 +200,15 @@ export const sessionDirFor = (cwd: string, root = sessionsRoot()): string =>
 
 /**
  * Move a session to another folder: Pi runs its tools in the cwd of the file's header, so the header gets the new
- * cwd. The file moves into that folder's sessions folder (it stays put in a flat PI_CODING_AGENT_SESSION_DIR). The
- * session's Pi must not be running. Resolves to the file's new path.
+ * cwd. The moved copy goes into that folder's sessions folder and the old file to the Recycle Bin (in a flat
+ * PI_CODING_AGENT_SESSION_DIR it is rewritten where it is). The session's Pi must not be running. Resolves to the file's new path.
  */
-export async function moveSession(file: string, cwd: string, root = sessionsRoot()): Promise<string> {
+export async function moveSession(
+  file: string,
+  cwd: string,
+  root = sessionsRoot(),
+  trash: (path: string) => Promise<void> = async (p) => shell.trashItem(p)
+): Promise<string> {
   const path = await checked(file, root)
   const text = await readFile(path, 'utf8')
   const nl = text.indexOf('\n')
@@ -215,23 +220,24 @@ export async function moveSession(file: string, cwd: string, root = sessionsRoot
   const dir = dirname(path) === realRoot ? realRoot : sessionDirFor(target, realRoot)
   const dest = join(dir, basename(path))
   const elsewhere = dest.toLowerCase() !== path.toLowerCase()
-  if (elsewhere) {
-    if (await access(dest).then(() => true, () => false)) throw new Error('A session with this file name is already in that folder.')
-    await mkdir(dir, { recursive: true })
-    await rename(path, dest) // fails with nothing changed
+  if (elsewhere && (await access(dest).then(() => true, () => false))) {
+    throw new Error('A session with this file name is already in that folder.')
   }
-  // The new header goes in through a temp file renamed over the session, so a full disk or a crash never leaves
-  // it cut short. If that fails, the file goes back where it was, untouched.
+  await mkdir(dir, { recursive: true })
+  // The moved copy is written whole to a temp file, then renamed into place: until that rename nothing has
+  // changed, and a full disk or a crash never leaves a session cut short. A leftover temp file is overwritten.
   const temp = `${dest}.moving`
   try {
-    await writeFile(temp, moved, { flag: 'wx' })
+    await writeFile(temp, moved)
     await rename(temp, dest)
   } catch (e) {
-    await rm(temp, { force: true }).catch(() => {}) // only the temp copy; the session file is whole
-    if (elsewhere) await rename(dest, path)
+    await rm(temp, { force: true }).catch(() => {}) // only our temp copy
     throw e
   }
   cache.delete(file)
+  // The old file goes to the Recycle Bin, never a permanent delete. If that fails the move still stands: the old
+  // copy stays behind, whole, under its old folder.
+  if (elsewhere) await trash(path).catch(() => {})
   return dest
 }
 
