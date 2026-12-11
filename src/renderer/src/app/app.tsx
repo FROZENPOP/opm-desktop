@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { PanelLeftClose, PanelLeftOpen, PanelRightClose, PanelRightOpen, Settings } from 'lucide-react'
+import { PanelLeft, PanelLeftClose, PanelLeftOpen, PanelRightClose, PanelRightOpen, Settings } from 'lucide-react'
 import { connectPi, usePiStore } from '../store'
 import { Sidebar } from '../features/sidebar'
 import { Conversation, type AppActions } from '../features/chat'
@@ -13,7 +13,24 @@ import { handleShellKey, newSession } from './shortcuts'
 import { FeatureBoundary } from './feature-boundary'
 import { RightPane } from './right-pane'
 import { rememberedSections, rememberSections, type PaneSection } from './pane-sections'
-import { becameNarrow, CROWDED_QUERY, initialSidebar, NARROW_QUERY, openSidebar, sidebarVisible, toggleSidebar } from './sidebar-layout'
+import { ResizeHandle } from './resize-handle'
+import {
+  becameNarrow,
+  CROWDED_QUERY,
+  fitWidths,
+  initialSidebar,
+  NARROW_QUERY,
+  openSidebar,
+  PANE_DEFAULT,
+  PANE_MIN,
+  rememberedLayout,
+  rememberLayout,
+  SIDEBAR_DEFAULT,
+  SIDEBAR_MIN,
+  sidebarVisible,
+  toggleSidebar,
+  type Widths
+} from './sidebar-layout'
 import styles from './app.module.css'
 
 function useMedia(query: string): boolean {
@@ -27,6 +44,16 @@ function useMedia(query: string): boolean {
   return matches
 }
 
+function useWindowWidth(): number {
+  const [width, setWidth] = useState(() => window.innerWidth)
+  useEffect(() => {
+    const onResize = (): void => setWidth(window.innerWidth)
+    window.addEventListener('resize', onResize)
+    return () => window.removeEventListener('resize', onResize)
+  }, [])
+  return width
+}
+
 // Narrow windows with the right pane open: the conversation takes no space and can't be seen or focused, but stays
 // mounted so a running stream, the composer draft and the transcript's scroll position survive.
 const HIDDEN_KEEP_MOUNTED: React.CSSProperties = { visibility: 'hidden', position: 'absolute', inset: 0 }
@@ -34,7 +61,20 @@ const HIDDEN_KEEP_MOUNTED: React.CSSProperties = { visibility: 'hidden', positio
 export function App(): React.JSX.Element {
   const narrow = useMedia(NARROW_QUERY)
   const crowded = useMedia(CROWDED_QUERY)
-  const [layout, setLayout] = useState(initialSidebar)
+  const windowWidth = useWindowWidth()
+  // The wide sidebar's open/closed choice and both column widths survive restarts.
+  const [remembered] = useState(rememberedLayout)
+  const [layout, setLayout] = useState(() => ({ ...initialSidebar, wideOpen: remembered.open }))
+  const [widths, setWidths] = useState<Widths>(() => ({ sidebar: remembered.sidebar, pane: remembered.pane }))
+  // Saved once a drag ends, not on every pointer move.
+  const [dragging, setDragging] = useState(false)
+  useEffect(() => {
+    if (!dragging) rememberLayout({ open: layout.wideOpen, ...widths })
+  }, [layout.wideOpen, widths, dragging])
+  const resize = (side: keyof Widths) => (width: number, live?: boolean) => {
+    setDragging(live === true)
+    setWidths((w) => ({ ...w, [side]: width }))
+  }
   const activeKey = usePiStore((st) => st.activeKey)
   const diffRequest = usePiStore((st) => st.diffRequest)
   const toggleRef = useRef<HTMLButtonElement>(null)
@@ -81,6 +121,8 @@ export function App(): React.JSX.Element {
   }
   const sidebarOpen = sidebarVisible(layout, compact)
   const overlayOpen = compact && sidebarOpen
+  // The drawn widths: the stored ones, clamped to what fits this window.
+  const fit = fitWidths(widths, windowWidth, { wide: !compact, sidebarOpen, paneOpen: pane.open })
 
   // Closing the pane while focus is inside it (close button, Esc) puts focus on the pane toggle.
   const wasPaneOpen = useRef(false)
@@ -217,6 +259,7 @@ export function App(): React.JSX.Element {
       data-sidebar={sidebarOpen ? 'open' : 'closed'}
       data-layout={narrow ? 'narrow' : compact ? 'compact' : 'wide'}
       data-pane={pane.open ? 'open' : 'closed'}
+      style={{ '--sidebar-width': `${fit.sidebar}px`, '--diff-width': `${fit.pane}px` } as React.CSSProperties}
     >
       {compact && (
         // One full-width bar for shell chrome; every column sits in the row below, so no feature renders under it.
@@ -239,12 +282,43 @@ export function App(): React.JSX.Element {
         </div>
       )}
       <div className={styles.columns}>
+        {!compact && (
+          // Wide windows: the sessions toggle at the top-left corner, over the sidebar's empty head row when it is
+          // open and over a slim rail when it is closed, so it stays in one place (and keeps focus) either way.
+          <button
+            type="button"
+            className={`${styles.toggle} ${styles.corner}`}
+            aria-label={sidebarOpen ? 'Hide sessions' : 'Show sessions'}
+            aria-expanded={sidebarOpen}
+            aria-controls="sessions-sidebar"
+            title="Sessions (Ctrl+B)"
+            onClick={() => setLayout((l) => toggleSidebar(l, false))}
+          >
+            <PanelLeft size={16} aria-hidden />
+          </button>
+        )}
+        {!compact && !sidebarOpen && <div className={styles.leftRail} />}
         {sidebarOpen && (
           <aside ref={asideRef} id="sessions-sidebar" tabIndex={-1} className={styles.sidebar} aria-label="Sessions">
-            <FeatureBoundary name="Sidebar">
-              <Sidebar />
-            </FeatureBoundary>
+            {!compact && <div className={styles.sidebarHead} />}
+            <div className={styles.sidebarBody}>
+              <FeatureBoundary name="Sidebar">
+                <Sidebar />
+              </FeatureBoundary>
+            </div>
           </aside>
+        )}
+        {sidebarOpen && !compact && (
+          <ResizeHandle
+            label="Resize sessions sidebar"
+            controls="sessions-sidebar"
+            value={fit.sidebar}
+            min={SIDEBAR_MIN}
+            max={fit.sidebarMax}
+            dir={1}
+            onChange={resize('sidebar')}
+            onReset={() => setWidths((w) => ({ ...w, sidebar: SIDEBAR_DEFAULT }))}
+          />
         )}
         <main className={styles.center} style={narrow && pane.open ? HIDDEN_KEEP_MOUNTED : undefined}>
           <FeatureBoundary name="Conversation" resetKey={activeKey}>
@@ -274,6 +348,18 @@ export function App(): React.JSX.Element {
             />
           </FeatureBoundary>
         </main>
+        {pane.open && !narrow && (
+          <ResizeHandle
+            label="Resize right pane"
+            controls="right-pane"
+            value={fit.pane}
+            min={PANE_MIN}
+            max={fit.paneMax}
+            dir={-1}
+            onChange={resize('pane')}
+            onReset={() => setWidths((w) => ({ ...w, pane: PANE_DEFAULT }))}
+          />
+        )}
         <RightPane open={pane.open} sections={pane.sections} onToggle={toggleSection} onClose={closePane} reveal={pane.reveal} />
         {!compact && (
           // Wide windows: a slim rail on the right edge holds the pane toggle, so it never covers a feature.

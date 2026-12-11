@@ -728,3 +728,71 @@ describe("the composer's app commands", () => {
   })
 })
 
+
+describe('layout: corner toggle and resize handles', () => {
+  const sidebarShown = (): boolean => screen.queryByTestId('sidebar') !== null
+  const corner = (): HTMLElement => screen.getByRole('button', { name: /sessions$/ })
+
+  it('wide: the top-left toggle and Ctrl+B share one state, it keeps focus, and the choice survives a relaunch', () => {
+    const { unmount } = render(<App />)
+    expect(screen.queryByTestId('shell-topbar')).toBeNull()
+    expect(corner().getAttribute('aria-label')).toBe('Hide sessions')
+    expect(corner().getAttribute('aria-expanded')).toBe('true')
+    corner().focus()
+    act(() => void fireEvent.click(corner()))
+    expect(sidebarShown()).toBe(false)
+    expect(document.activeElement).toBe(corner())
+    expect(corner().getAttribute('aria-label')).toBe('Show sessions')
+    act(() => void press('b'))
+    expect(sidebarShown()).toBe(true)
+    expect(corner().getAttribute('aria-expanded')).toBe('true')
+    act(() => void press('b'))
+    unmount()
+    render(<App />)
+    expect(sidebarShown()).toBe(false)
+    expect(corner().getAttribute('aria-label')).toBe('Show sessions')
+  })
+
+  it('compact: no corner toggle and no sidebar handle; the top bar toggle is the only one', () => {
+    render(<App />)
+    setNarrow(true)
+    expect(screen.getAllByRole('button', { name: /sessions$/ })).toHaveLength(1)
+    expect(screen.getByTestId('shell-topbar').contains(corner())).toBe(true)
+    expect(screen.queryByRole('separator')).toBeNull()
+  })
+
+  it('each handle is a separator with its values; arrows resize by 16 px, double-click resets, widths survive', () => {
+    const { unmount } = render(<App />)
+    const sidebarHandle = (): HTMLElement => screen.getByRole('separator', { name: 'Resize sessions sidebar' })
+    expect(sidebarHandle().getAttribute('aria-orientation')).toBe('vertical')
+    expect(sidebarHandle().getAttribute('aria-valuenow')).toBe('260')
+    expect(sidebarHandle().getAttribute('aria-valuemin')).toBe('200')
+    expect(sidebarHandle().getAttribute('aria-valuemax')).toBe('480')
+    act(() => void fireEvent.keyDown(sidebarHandle(), { key: 'ArrowRight' }))
+    expect(sidebarHandle().getAttribute('aria-valuenow')).toBe('276')
+    expect(document.querySelector<HTMLElement>('[data-layout]')?.style.getPropertyValue('--sidebar-width')).toBe('276px')
+    act(() => void fireEvent.doubleClick(sidebarHandle()))
+    expect(sidebarHandle().getAttribute('aria-valuenow')).toBe('260')
+    act(() => void fireEvent.keyDown(sidebarHandle(), { key: 'ArrowLeft' }))
+    expect(sidebarHandle().getAttribute('aria-valuenow')).toBe('244')
+
+    expect(screen.queryByRole('separator', { name: 'Resize right pane' })).toBeNull() // only while the pane is open
+    act(() => void press('j'))
+    const paneHandle = (): HTMLElement => screen.getByRole('separator', { name: 'Resize right pane' })
+    // jsdom's window is 1024 wide: 1024 - rail 40 - sidebar 244 - centre 420 = 320.
+    expect(paneHandle().getAttribute('aria-valuemin')).toBe('280')
+    expect(paneHandle().getAttribute('aria-valuemax')).toBe('320')
+    expect(paneHandle().getAttribute('aria-valuenow')).toBe('320')
+    act(() => void fireEvent.keyDown(paneHandle(), { key: 'ArrowRight' })) // the pane's left edge moves right: narrower
+    expect(paneHandle().getAttribute('aria-valuenow')).toBe('304')
+    act(() => void fireEvent.keyDown(paneHandle(), { key: 'ArrowLeft' }))
+    act(() => void fireEvent.keyDown(paneHandle(), { key: 'ArrowLeft' })) // capped at the max
+    expect(paneHandle().getAttribute('aria-valuenow')).toBe('320')
+    act(() => void fireEvent.keyDown(paneHandle(), { key: 'ArrowRight' }))
+    unmount()
+    render(<App />)
+    expect(sidebarHandle().getAttribute('aria-valuenow')).toBe('244')
+    act(() => void press('j'))
+    expect(paneHandle().getAttribute('aria-valuenow')).toBe('304')
+  })
+})
