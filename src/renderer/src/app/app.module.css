@@ -34,10 +34,11 @@
 
 .sidebar {
   flex: 0 0 var(--sidebar-width);
+  display: flex;
+  flex-direction: column;
   background: var(--bg-sidebar);
   border-right: 1px solid var(--border);
-  overflow-x: hidden;
-  overflow-y: auto;
+  overflow: hidden;
 }
 
 /* Narrow and compact windows: the sidebar floats over the conversation instead of taking width from it. */
@@ -76,4 +77,30 @@
   gap: var(--space-1);
   border-left: 1px solid var(--border);
   background: var(--bg-sidebar);
+}
+
+/* Wide windows: the sessions toggle sits at the top-left corner, in the same place whether the sidebar is open (over
+   its head row) or closed (over the left rail). */
+.corner {
+  position: absolute;
+  top: var(--space-1);
+  left: var(--space-1);
+  z-index: 6;
+}
+
+.leftRail {
+  flex: 0 0 40px;
+  border-right: 1px solid var(--border);
+  background: var(--bg-sidebar);
+}
+
+.sidebarHead {
+  flex: 0 0 40px;
+}
+
+.sidebarBody {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-x: hidden;
+  overflow-y: auto;
 }

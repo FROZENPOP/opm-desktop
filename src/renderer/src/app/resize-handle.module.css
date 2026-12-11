@@ -1,0 +1,29 @@
+/* 8 px wide but takes no width: it straddles the border between two columns. */
+.handle {
+  position: relative;
+  z-index: 5;
+  flex: none;
+  width: 8px;
+  margin: 0 -4px;
+  cursor: col-resize;
+  touch-action: none;
+  user-select: none;
+}
+
+/* The visible part: a 2 px line on the border, accent on hover, while dragging and with keyboard focus. */
+.handle::after {
+  content: '';
+  position: absolute;
+  inset: 0 3px;
+  transition: background-color var(--ease);
+}
+
+.handle:hover::after,
+.handle[data-dragging]::after,
+.handle:focus-visible::after {
+  background: var(--accent);
+}
+
+.handle:focus-visible {
+  outline: none;
+}
