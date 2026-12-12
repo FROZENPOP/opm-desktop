@@ -84,6 +84,8 @@ export interface PiApi {
   moveSession(file: string, cwd: string): Promise<MoveResult>
   pickFolder(): Promise<string | null>
   readFile(key: SessionKey, path: string): Promise<{ text: string } | { error: string }>
+  /** An image inside the session folder (relative, absolute or file: URL); base64 data without a data: prefix. */
+  readImage(key: SessionKey, path: string): Promise<{ data: string; mimeType: string } | { error: string }>
   /** Writes one extension_ui_response line to that session's Pi. */
   respondExtensionUi(key: SessionKey, response: ExtensionUiResponse): Promise<void>
   voiceStatus(): Promise<VoiceStatus>
@@ -128,6 +130,7 @@ export const Channels = {
   moveSession: 'sessions:move',
   pickFolder: 'host:pick-folder',
   readFile: 'host:read-file',
+  readImage: 'host:read-image',
   respondExtensionUi: 'pi:respond-extension-ui',
   voiceStatus: 'voice:status',
   transcribe: 'voice:transcribe',

@@ -2,7 +2,8 @@ import { mkdtemp, mkdir, readFile as fsReadFile, rm, symlink, writeFile } from '
 import { tmpdir } from 'node:os'
 import { join, parse } from 'node:path'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
-import { MAX_BYTES, OUTSIDE, readFile } from '.'
+import { pathToFileURL } from 'node:url'
+import { MAX_BYTES, MAX_IMAGE_BYTES, OUTSIDE, readFile, readImage } from '.'
 
 let base: string
 let cwd: string
@@ -96,5 +97,67 @@ describe('readFile', () => {
     expect(await readFile(cwd, '')).toHaveProperty('error')
     expect(await readFile(cwd, 'a\0b')).toHaveProperty('error')
     expect(await readFile(cwd, 42 as unknown as string)).toHaveProperty('error')
+  })
+})
+
+describe('readImage', () => {
+  const PNG = Buffer.from('89504e470d0a1a0a0000000d49484452', 'hex')
+  let img: string // a folder inside cwd with images
+
+  beforeAll(async () => {
+    img = join(cwd, 'img')
+    await mkdir(img)
+    await writeFile(join(img, 'chart.png'), PNG)
+    await writeFile(join(img, 'photo.jpg'), Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0, 0x10]))
+    await writeFile(join(img, 'anim.gif'), Buffer.from('GIF89a\x01\x00', 'latin1'))
+    await writeFile(join(img, 'pic.webp'), Buffer.from('RIFF\x10\x00\x00\x00WEBPVP8 ', 'latin1'))
+    await writeFile(join(img, 'jpeg-named.png'), Buffer.from([0xff, 0xd8, 0xff, 0xe0]))
+    await writeFile(join(img, 'text.png'), 'not an image\n')
+    await writeFile(join(img, 'pic.svg'), '<svg xmlns="http://www.w3.org/2000/svg"/>')
+    await writeFile(join(img, 'big.png'), Buffer.concat([PNG, Buffer.alloc(MAX_IMAGE_BYTES)]))
+    await writeFile(join(outside, 'out.png'), PNG)
+  })
+
+  const ok = { data: PNG.toString('base64'), mimeType: 'image/png' }
+
+  it('reads an image inside cwd by relative path, absolute path and file: URL', async () => {
+    expect(await readImage(cwd, 'img/chart.png')).toEqual(ok)
+    expect(await readImage(cwd, './img/chart.png')).toEqual(ok)
+    expect(await readImage(cwd, join(img, 'chart.png'))).toEqual(ok)
+    expect(await readImage(cwd, pathToFileURL(join(img, 'chart.png')).href)).toEqual(ok)
+    expect(await readImage(cwd, 'file:///' + join(img, 'chart.png').replace(/\\/g, '/'))).toEqual(ok)
+  })
+
+  it('decides the type from the first bytes, not the extension', async () => {
+    expect(await readImage(cwd, 'img/photo.jpg')).toMatchObject({ mimeType: 'image/jpeg' })
+    expect(await readImage(cwd, 'img/anim.gif')).toMatchObject({ mimeType: 'image/gif' })
+    expect(await readImage(cwd, 'img/pic.webp')).toMatchObject({ mimeType: 'image/webp' })
+    expect(await readImage(cwd, 'img/jpeg-named.png')).toMatchObject({ mimeType: 'image/jpeg' })
+    expect(await readImage(cwd, 'img/text.png')).toEqual({ error: "img/text.png isn't a PNG, JPEG, GIF or WebP image." })
+    expect(await readImage(cwd, 'img/pic.svg')).toEqual({ error: "img/pic.svg isn't a PNG, JPEG, GIF or WebP image." })
+  })
+
+  it('refuses a file over 10 MB', async () => {
+    expect(await readImage(cwd, 'img/big.png')).toEqual({ error: 'img/big.png is too large to show (over 10 MB).' })
+  })
+
+  it('refuses paths outside cwd, links pointing out, network paths and file URLs with a host', async () => {
+    for (const p of [
+      '../outside.png',
+      join(outside, 'out.png'),
+      pathToFileURL(join(outside, 'out.png')).href,
+      'junction-out/out.png',
+      '\\\\opm-no-such-host.invalid\\share\\x.png',
+      'file://opm-no-such-host.invalid/share/x.png'
+    ]) {
+      expect(await readImage(cwd, p), p).toEqual({ error: OUTSIDE })
+    }
+  })
+
+  it('explains a missing file and never throws', async () => {
+    expect(await readImage(cwd, 'img/nope.png')).toEqual({ error: 'img/nope.png does not exist.' })
+    expect(await readImage(cwd, 'file:///%')).toHaveProperty('error')
+    expect(await readImage(cwd, '')).toHaveProperty('error')
+    expect(await readImage(cwd, 42 as unknown as string)).toHaveProperty('error')
   })
 })

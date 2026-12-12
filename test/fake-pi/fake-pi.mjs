@@ -31,7 +31,9 @@ const MODEL = {
 // `detailsAt(n, total)` gives the tool's `details` after n of total lines (for tools whose details change as they run).
 // A turn may start with `ui`: an extension_ui_request (without `id`) sent before the turn streams. For a dialog
 // (select, confirm, input, editor) the run waits for the matching extension_ui_response, and the turn's text is
-// `reply(response)`. A prompt that carries `images` and names no scenario gets the reply "I received 1 image (image/png, N bytes)."
+// `reply(response)`. A turn with `fromPrompt` streams the prompt's text after the scenario name as its reply.
+// An `effect()` may also return `images` (ImageContent blocks), appended to the tool result like Pi's read tool.
+// A prompt that carries `images` and names no scenario gets the reply "I received 1 image (image/png, N bytes)."
 const MARKDOWN = [
   '# Plan',
   '',
@@ -91,6 +93,25 @@ function todoCalls() {
 }
 
 const SCENARIOS = {
+  // Pi's read tool on chart.png in the cwd (an image block in the result), then a reply that is the prompt's text, so a
+  // test can put any markdown image in it.
+  images: [
+    {
+      text: 'Reading the chart.',
+      tools: [
+        {
+          name: 'read',
+          args: { path: 'chart.png' },
+          effect: () => ({
+            output: ['Read image file [image/png]'],
+            details: undefined,
+            images: [{ type: 'image', data: readFileSync('chart.png').toString('base64'), mimeType: 'image/png' }]
+          })
+        }
+      ]
+    },
+    { fromPrompt: true }
+  ],
   todo: [{ text: 'Planning the work.', tools: todoCalls() }, { text: 'Two of five done.' }],
   bigwrite: [
     {
@@ -347,9 +368,9 @@ async function runTool(toolCall, tool) {
   const isError = tool.isError === true
   const started = Date.now()
   out({ type: 'tool_execution_start', toolCallId, toolName, args })
-  const { output: lines, details } = tool.effect ? tool.effect() : { output: tool.output, details: {} }
+  const { output: lines, details, images = [] } = tool.effect ? tool.effect() : { output: tool.output, details: {} }
   const text = (n) => ({
-    content: [{ type: 'text', text: lines.slice(0, n).join('\n') }],
+    content: [{ type: 'text', text: lines.slice(0, n).join('\n') }, ...images],
     details: tool.detailsAt ? tool.detailsAt(n, lines.length) : details
   })
   for (let n = 1; n < lines.length; n++) {
@@ -411,7 +432,7 @@ async function run(prompt, images) {
   let aborted = false
   try {
     const turns = name
-      ? [...SCENARIOS[name]]
+      ? SCENARIOS[name].map((t) => (t.fromPrompt ? { ...t, text: prompt.slice(name.length + 1).trim() } : t))
       : prompt.startsWith('model:')
         ? [{ text: `Answered by ${state.model.id}.` }]
         : images.length

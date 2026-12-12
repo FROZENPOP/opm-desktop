@@ -28,7 +28,7 @@ export function MessageView({
         if (b.type === 'text') {
           return b.text ? (
             <div key={i} data-label="Pi">
-              <Markdown text={b.text} />
+              <Markdown text={b.text} sessionKey={session.key} streaming={streaming} />
             </div>
           ) : null
         }

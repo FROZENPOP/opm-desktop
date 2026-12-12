@@ -19,6 +19,7 @@ const api: PiApi = {
   moveSession: (file, cwd) => ipcRenderer.invoke(Channels.moveSession, file, cwd),
   pickFolder: () => ipcRenderer.invoke(Channels.pickFolder),
   readFile: (key, path) => ipcRenderer.invoke(Channels.readFile, key, path),
+  readImage: (key, path) => ipcRenderer.invoke(Channels.readImage, key, path),
   respondExtensionUi: (key, response) => ipcRenderer.invoke(Channels.respondExtensionUi, key, response),
   voiceStatus: () => ipcRenderer.invoke(Channels.voiceStatus),
   transcribe: (wav) => ipcRenderer.invoke(Channels.transcribe, wav),

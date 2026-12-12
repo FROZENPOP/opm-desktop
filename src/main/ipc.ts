@@ -17,7 +17,7 @@ import { startPi, type PiProcess } from './pi/pi-process'
 import { createNotifier, type Notifier, type ShowNotification } from './pi/notifications'
 import { isHeadless } from './web-preferences'
 import { deleteSession, listSessions, moveSession, renameSession } from './sessions'
-import { readFile } from './files'
+import { readFile, readImage } from './files'
 import { transcribe, voiceStatus } from './voice'
 import { getEnvironment } from './env'
 import { getInstructions, readInstructionsFile, setInstructions } from './instructions'
@@ -229,6 +229,12 @@ export function registerIpc(
     const s = open.get(key)
     if (!s) return { error: 'This session is not running.' }
     return readFile(s.cwd, str(path, 'path'))
+  })
+
+  ipcMain.handle(Channels.readImage, (_e, key: SessionKey, path: unknown) => {
+    const s = open.get(key)
+    if (!s) return { error: 'This session is not running.' }
+    return readImage(s.cwd, str(path, 'path'))
   })
 
   ipcMain.handle(Channels.respondExtensionUi, (_e, key: SessionKey, response: unknown) => {

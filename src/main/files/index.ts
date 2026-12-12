@@ -1,5 +1,6 @@
 import { open, realpath } from 'node:fs/promises'
 import { dirname, isAbsolute, relative, resolve, sep } from 'node:path'
+import { fileURLToPath } from 'node:url'
 
 export const MAX_BYTES = 2 * 1024 * 1024
 const SNIFF_BYTES = 8 * 1024
@@ -20,8 +21,16 @@ export function decode(buf: Buffer): string | undefined {
   return new TextDecoder('utf-8').decode(buf) // strips a UTF-8 BOM
 }
 
-/** Read a text file for the right pane. `path` is resolved against `cwd` and must stay inside it, symlinks followed. */
-export async function readFile(cwd: string, path: string): Promise<{ text: string } | { error: string }> {
+/**
+ * Read a regular file of at most `max` bytes. `path` is resolved against `cwd` and must stay inside it, symlinks and
+ * junctions followed. Errors name `path`; `tooLarge` is the message for a file over `max`.
+ */
+async function readInside(
+  cwd: string,
+  path: string,
+  max: number,
+  tooLarge: string
+): Promise<{ buf: Buffer } | { error: string }> {
   try {
     if (typeof path !== 'string' || path === '' || path.includes('\0')) return { error: 'Not a valid file path.' }
     // Lexical check first: nothing outside cwd (other drives, UNC shares) is touched before it is refused.
@@ -61,22 +70,62 @@ export async function readFile(cwd: string, path: string): Promise<{ text: strin
       const st = await fh.stat()
       if (st.isDirectory()) return { error: `${path} is a folder, not a file.` }
       if (!st.isFile()) return { error: `${path} is not a regular file.` }
-      const tooLarge = { error: `${path} is too large to show (over 2 MB).` }
-      if (st.size > MAX_BYTES) return tooLarge
-      const buf = Buffer.alloc(MAX_BYTES + 1)
+      if (st.size > max) return { error: tooLarge }
+      const buf = Buffer.alloc(max + 1)
       let n = 0
       while (n < buf.length) {
         const { bytesRead } = await fh.read(buf, n, buf.length - n, n)
         if (bytesRead === 0) break
         n += bytesRead
       }
-      if (n > MAX_BYTES) return tooLarge
-      const text = decode(buf.subarray(0, n))
-      return text === undefined ? { error: `${path} looks like a binary file.` } : { text }
+      if (n > max) return { error: tooLarge }
+      return { buf: buf.subarray(0, n) }
     } finally {
       await fh.close()
     }
   } catch (e) {
     return { error: `Could not read ${path}: ${e instanceof Error ? e.message : String(e)}` }
   }
+}
+
+/** Read a text file for the right pane. `path` is resolved against `cwd` and must stay inside it, symlinks followed. */
+export async function readFile(cwd: string, path: string): Promise<{ text: string } | { error: string }> {
+  const r = await readInside(cwd, path, MAX_BYTES, `${path} is too large to show (over 2 MB).`)
+  if ('error' in r) return r
+  const text = decode(r.buf)
+  return text === undefined ? { error: `${path} looks like a binary file.` } : { text }
+}
+
+export const MAX_IMAGE_BYTES = 10 * 1024 * 1024
+
+/** The image type from the file's first bytes (never its extension): png, jpeg, gif or webp. */
+export function sniffImage(b: Buffer): string | undefined {
+  if (b.subarray(0, 8).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]))) return 'image/png'
+  if (b[0] === 0xff && b[1] === 0xd8 && b[2] === 0xff) return 'image/jpeg'
+  const head = b.subarray(0, 12).toString('latin1')
+  if (head.startsWith('GIF87a') || head.startsWith('GIF89a')) return 'image/gif'
+  if (head.startsWith('RIFF') && head.slice(8, 12) === 'WEBP') return 'image/webp'
+  return undefined
+}
+
+/**
+ * Read an image a reply refers to: a path relative to `cwd`, an absolute path, or a `file:` URL without a host.
+ * Same containment as readFile; at most 10 MB; png, jpeg, gif or webp by content.
+ */
+export async function readImage(cwd: string, src: string): Promise<{ data: string; mimeType: string } | { error: string }> {
+  let path = src
+  if (typeof src === 'string' && /^file:/i.test(src)) {
+    try {
+      const url = new URL(src)
+      if (url.host !== '') return { error: OUTSIDE } // file://host/… is a network share
+      path = fileURLToPath(url)
+    } catch {
+      return { error: 'Not a valid file path.' }
+    }
+  }
+  const r = await readInside(cwd, path, MAX_IMAGE_BYTES, `${src} is too large to show (over 10 MB).`)
+  if ('error' in r) return r
+  const mimeType = sniffImage(r.buf)
+  if (!mimeType) return { error: `${src} isn't a PNG, JPEG, GIF or WebP image.` }
+  return { data: r.buf.toString('base64'), mimeType }
 }

@@ -33,6 +33,7 @@ function fakeApi(): PiApi & {
     moveSession: vi.fn(async (_f: string, cwd: string): Promise<MoveResult> => ({ file: `${cwd}\\s.jsonl` })),
     pickFolder: async () => null,
     readFile: async () => ({ error: 'Not implemented yet' }),
+    readImage: async () => ({ error: 'Not implemented yet' }),
     respondExtensionUi: async () => {},
     voiceStatus: async () => ({ ready: false, reason: '' }),
     transcribe: async () => ({ error: '' }),

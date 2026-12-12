@@ -1,4 +1,5 @@
 // Pure helpers for tool-call rows.
+import type { ImageContent } from '../../store'
 
 const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null
 
@@ -25,6 +26,24 @@ export function outputText(result: unknown): string {
     .map((b: unknown) => (isRecord(b) && b.type === 'text' && typeof b.text === 'string' ? b.text : ''))
     .filter(Boolean)
     .join('\n')
+}
+
+const IMAGE_TYPES = new Set(['image/png', 'image/jpeg', 'image/gif', 'image/webp'])
+const BASE64 = /^[A-Za-z0-9+/]+={0,2}$/
+
+/** The png, jpeg, gif and webp image blocks of a tool result or toolResult message; malformed blocks are left out. */
+export function toolImages(result: unknown): ImageContent[] {
+  if (!isRecord(result) || !Array.isArray(result.content)) return []
+  return result.content.filter(
+    (b: unknown): b is ImageContent =>
+      isRecord(b) &&
+      b.type === 'image' &&
+      typeof b.mimeType === 'string' &&
+      IMAGE_TYPES.has(b.mimeType) &&
+      typeof b.data === 'string' &&
+      b.data.length % 4 === 0 &&
+      BASE64.test(b.data)
+  )
 }
 
 /**
