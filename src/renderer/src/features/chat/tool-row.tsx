@@ -15,8 +15,10 @@ import {
   type LucideIcon
 } from 'lucide-react'
 import { usePiStore } from '../../store'
+import { imageBlob } from './attachments'
 import { ClippedPre } from './clipped-pre'
-import { argSummary, formatDuration, opensDiff, outputText } from './tool-info'
+import { ImageThumbs } from './image-thumbs'
+import { argSummary, formatDuration, opensDiff, outputText, toolImages } from './tool-info'
 import styles from './tool-row.module.css'
 
 export type ToolRowState = 'running' | 'done' | 'error' | 'stopped'
@@ -37,6 +39,8 @@ const STATUS: Record<ToolRowState, { Icon: LucideIcon; label: string }> = {
   error: { Icon: CircleAlert, label: 'Error' },
   stopped: { Icon: Square, label: 'Stopped' }
 }
+
+const MAX_THUMBS = 5
 
 // memo: a finished row keeps its props, so streaming elsewhere doesn't re-render it.
 export const ToolRow = memo(function ToolRow({
@@ -60,6 +64,8 @@ export const ToolRow = memo(function ToolRow({
   const Icon = ICONS[name] ?? Wrench
   const { Icon: StatusIcon, label } = STATUS[state]
   const text = useMemo(() => outputText(output), [output])
+  const images = useMemo(() => toolImages(output), [output])
+  const blobs = useMemo(() => images.slice(0, MAX_THUMBS).map(imageBlob), [images])
   const argsText = useMemo(() => (open ? JSON.stringify(args, null, 2) : ''), [open, args])
 
   const click = (): void => {
@@ -77,6 +83,7 @@ export const ToolRow = memo(function ToolRow({
         {durationMs !== undefined && <span className={styles.duration}>{formatDuration(durationMs)}</span>}
         <StatusIcon size={14} className={styles.status} role="img" aria-label={label} />
       </button>
+      <ImageThumbs images={blobs} more={images.length - blobs.length} className={styles.images} />
       {open && (
         <div className={styles.body}>
           <div className={styles.caption}>Arguments</div>

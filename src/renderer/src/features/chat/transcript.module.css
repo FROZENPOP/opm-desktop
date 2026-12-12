@@ -167,3 +167,8 @@
   font-size: var(--text-ui);
   white-space: nowrap;
 }
+
+.thumbsMore {
+  color: var(--text-muted);
+  font-size: var(--text-ui);
+}

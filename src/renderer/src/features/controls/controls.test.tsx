@@ -60,6 +60,7 @@ function setup(): void {
     moveSession: vi.fn(async () => ({ file: "moved.jsonl" })),
     pickFolder: vi.fn(async () => null),
     readFile: vi.fn(async () => ({ text: '' })),
+    readImage: vi.fn(async () => ({ error: 'none' })),
     respondExtensionUi: vi.fn(async () => {}),
     voiceStatus: vi.fn(async () => ({ ready: false as const, reason: '' })),
     transcribe: vi.fn(async () => ({ error: '' })),

@@ -139,6 +139,27 @@ describe('getEnvironment', () => {
   })
 })
 
+describe('readImage', () => {
+  const PNG = Buffer.from('89504e470d0a1a0a0000000d49484452', 'hex')
+
+  it('returns { error } for an unknown key', async () => {
+    expect(await call(Channels.readImage, 'nope', 'a.png')).toEqual({ error: 'This session is not running.' })
+  })
+
+  it("reads an image inside the session's cwd and refuses one outside it", async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'opm-ipc-img-'))
+    try {
+      writeFileSync(join(dir, 'chart.png'), PNG)
+      const { key } = (await call(Channels.open, { cwd: dir })) as { key: string }
+      expect(await call(Channels.readImage, key, 'chart.png')).toEqual({ data: PNG.toString('base64'), mimeType: 'image/png' })
+      expect(await call(Channels.readImage, key, '../x.png')).toEqual({ error: 'That path is outside the session folder.' })
+      await expect(async () => call(Channels.readImage, key, 42)).rejects.toThrow()
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+})
+
 describe('respondExtensionUi', () => {
   it('accepts a string id plus exactly one of value, confirmed or cancelled', () => {
     for (const r of [{ id: 'a', value: '' }, { id: 'a', confirmed: false }, { id: 'a', cancelled: true }]) {

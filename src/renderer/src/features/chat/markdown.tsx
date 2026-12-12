@@ -1,7 +1,10 @@
-import { isValidElement, memo, type ReactNode } from 'react'
-import ReactMarkdown, { type Components } from 'react-markdown'
+import { isValidElement, memo, useMemo, type ReactNode } from 'react'
+import ReactMarkdown, { defaultUrlTransform, type Components, type UrlTransform } from 'react-markdown'
 import remarkGfm from 'remark-gfm'
+import type { SessionKey } from '../../../../shared/ipc'
 import { CodeBlock } from './code-block'
+import { ReplyImageContext } from './image-src'
+import { ReplyImage } from './reply-image'
 import styles from './markdown.module.css'
 
 type MdNode = { type: string; value?: string; children?: MdNode[] }
@@ -32,15 +35,33 @@ const components: Components = {
     const lang = /language-(\S+)/.exec(code?.className ?? '')?.[1] ?? ''
     return <CodeBlock code={String(code?.children ?? '').replace(/\n$/, '')} lang={lang} />
   },
-  img: ({ alt }) => <span>{alt}</span>
+  img: ({ src, alt }) => <ReplyImage src={typeof src === 'string' ? src : undefined} alt={alt} />
 }
 
-export const Markdown = memo(function Markdown({ text }: { text: string }): React.JSX.Element {
+// An image src stays as written (the default blanks file: URLs and drive paths); ReplyImage decides what it reads.
+// Every other URL, links included, gets the default treatment.
+const urlTransform: UrlTransform = (url, key, node) =>
+  key === 'src' && node.tagName === 'img' ? url : defaultUrlTransform(url)
+
+export const Markdown = memo(function Markdown({
+  text,
+  sessionKey,
+  streaming = false
+}: {
+  text: string
+  /** The session whose folder local images are read from; without it they show as alt text. */
+  sessionKey?: SessionKey
+  /** While true, images show as alt text and nothing is read. */
+  streaming?: boolean
+}): React.JSX.Element {
+  const images = useMemo(() => ({ sessionKey, streaming }), [sessionKey, streaming])
   return (
     <div className={styles.md}>
-      <ReactMarkdown remarkPlugins={[remarkGfm, remarkHtmlAsText]} components={components}>
-        {text}
-      </ReactMarkdown>
+      <ReplyImageContext.Provider value={images}>
+        <ReactMarkdown remarkPlugins={[remarkGfm, remarkHtmlAsText]} components={components} urlTransform={urlTransform}>
+          {text}
+        </ReactMarkdown>
+      </ReplyImageContext.Provider>
     </div>
   )
 })

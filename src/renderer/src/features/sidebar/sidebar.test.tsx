@@ -30,6 +30,7 @@ beforeEach(() => {
     moveSession: vi.fn(async (_file: string, cwd: string): Promise<{ file: string; leftover?: string }> => ({ file: `${cwd}\\moved.jsonl` })),
     pickFolder: vi.fn(),
     readFile: vi.fn(),
+    readImage: vi.fn(),
     respondExtensionUi: vi.fn(),
     voiceStatus: vi.fn(),
     transcribe: vi.fn(),

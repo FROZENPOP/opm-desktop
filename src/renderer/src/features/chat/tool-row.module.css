@@ -129,3 +129,8 @@
   color: var(--accent);
   font-size: var(--text-ui);
 }
+
+.images {
+  margin-left: var(--space-6);
+  align-items: center;
+}
