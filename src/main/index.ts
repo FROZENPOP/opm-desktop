@@ -59,7 +59,11 @@ async function createWindow(theme: Theme): Promise<void> {
   win = w
   const save = (): void => windowState?.schedule(() => stateOf(w, zoom))
   // A maximised window is maximised before it is first shown (maximize() shows it), so the small one never flashes.
-  if (!isHeadless()) w.once('ready-to-show', () => (saved?.maximized ? w.maximize() : w.show()))
+  if (!isHeadless())
+    w.once('ready-to-show', () => {
+      if (saved?.maximized) w.maximize()
+      w.show()
+    })
   w.on('resize', save)
   w.on('move', save)
   w.on('maximize', save)
