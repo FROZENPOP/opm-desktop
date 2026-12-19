@@ -440,7 +440,7 @@ Found on 7eb0deb: every delta is its own store update; each one re-renders every
 - **Zoom.** Ctrl+= / Ctrl++ / Ctrl+-, the numpad's + and -, Ctrl+wheel, and Ctrl+0 to reset; clamped to 70%-200%.
 - **Right-click menu.** Text fields: Cut, Copy, Paste, Select all, each enabled only when it applies. Selected text elsewhere: Copy. A web link: Copy link. Nothing to offer: no menu. A renderer element that handles its own right-click (a session row) keeps it.
 - **Crash recovery.** When the page's process dies, its Pis close as today, then the page reloads, so the window is never left blank; sessions are in the sidebar. A third crash within a minute stops reloading and shows a native dialog with Try again and Quit (headless: no dialog). Quitting never triggers a reload.
-- **No network from the spellchecker.** If Electron's spellchecker would download a dictionary, it is turned off.
+- **Spelling, without network.** The spellchecker stays on where Windows' own covers the language (English does); Electron's dictionary download URL points where nothing can be fetched, so other languages go unchecked instead of reaching the web. A misspelled word's right-click menu starts with up to 5 suggestions.
 
 ### find (frontend, after stream merges): `features/chat/*`, `features/find/*`, `app/*`
 
