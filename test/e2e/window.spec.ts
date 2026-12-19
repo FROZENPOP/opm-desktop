@@ -162,6 +162,30 @@ test('right-click: a text field asks for a menu; an element with its own right-c
   expect(await menus()).toEqual([true])
 })
 
+// The spellchecker stays on (English uses Windows' own, no download) while dictionary downloads point nowhere.
+// Whether a word gets marked can't be seen here: Blink marks words only in a focused page, and a headless window
+// never takes focus.
+test('spelling stays on for English with dictionary downloads blocked', async () => {
+  const folder = temp()
+  const { app, win } = await launch()
+  await app.evaluate(({ dialog, session }, d) => {
+    dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [d] })
+    const g = globalThis as unknown as { failed: string[] }
+    g.failed = []
+    session.defaultSession.on('spellcheck-dictionary-download-failure', (_e, lang) => g.failed.push(lang))
+  }, folder)
+  await win.getByRole('button', { name: 'Choose folder' }).click()
+  await expect(win.getByLabel('Message')).toBeVisible()
+  const state = await app.evaluate(({ session }) => ({
+    enabled: session.defaultSession.isSpellCheckerEnabled(),
+    languages: session.defaultSession.getSpellCheckerLanguages()
+  }))
+  expect(state).toEqual({ enabled: true, languages: expect.arrayContaining(['en-US']) })
+  await win.getByLabel('Message').fill('wrold')
+  await win.waitForTimeout(1000)
+  expect(await app.evaluate(() => (globalThis as unknown as { failed: string[] }).failed)).not.toContain('en-US')
+})
+
 test('a crashed page closes its Pis, reloads, and a new session opens', async () => {
   const folder = temp()
   const pidFile = join(temp(), 'pi.pid')

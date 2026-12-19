@@ -1,5 +1,6 @@
-import { describe, expect, it } from 'vitest'
-import { clampZoom, nextZoom, zoomKey } from './zoom'
+import { EventEmitter } from 'node:events'
+import { describe, expect, it, vi } from 'vitest'
+import { clampZoom, handleZoom, nextZoom, zoomKey, type ZoomContents } from './zoom'
 
 type Mods = { control?: boolean; alt?: boolean; meta?: boolean; shift?: boolean }
 const key = (key: string, code: string, mods: Mods = { control: true }): Parameters<typeof zoomKey>[0] => ({
@@ -46,5 +47,38 @@ describe('nextZoom', () => {
     expect(clampZoom(5)).toBe(2)
     expect(clampZoom(0)).toBe(0.7)
     expect(clampZoom(Number.NaN)).toBe(1)
+  })
+})
+
+describe('handleZoom', () => {
+  const setup = (initial = 1): { wc: EventEmitter; factor: () => number; saved: number[] } => {
+    const wc = Object.assign(new EventEmitter(), { setZoomFactor: vi.fn() })
+    const saved: number[] = []
+    handleZoom(wc as unknown as ZoomContents, initial, (z) => saved.push(z))
+    return { wc, factor: () => wc.setZoomFactor.mock.lastCall?.[0] as number, saved }
+  }
+  it('one zoom-changed event (Ctrl+wheel) moves exactly one step', () => {
+    const { wc, factor, saved } = setup()
+    wc.emit('zoom-changed', {}, 'in')
+    expect(factor()).toBe(1.1)
+    wc.emit('zoom-changed', {}, 'out')
+    wc.emit('zoom-changed', {}, 'out')
+    expect(factor()).toBe(0.9)
+    expect(saved).toEqual([1.1, 1, 0.9])
+  })
+  it('starts from the remembered zoom', () => {
+    const { wc, factor } = setup(1.5)
+    wc.emit('zoom-changed', {}, 'in')
+    expect(factor()).toBe(1.75)
+  })
+  it('a zoom key is kept from the page; any other key is not', () => {
+    const { wc, factor } = setup()
+    const zoomEvent = { preventDefault: vi.fn() }
+    wc.emit('before-input-event', zoomEvent, key('=', 'Equal'))
+    expect(zoomEvent.preventDefault).toHaveBeenCalledOnce()
+    expect(factor()).toBe(1.1)
+    const other = { preventDefault: vi.fn() }
+    wc.emit('before-input-event', other, key('b', 'KeyB'))
+    expect(other.preventDefault).not.toHaveBeenCalled()
   })
 })

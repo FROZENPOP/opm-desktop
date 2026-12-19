@@ -5,10 +5,15 @@ export const webPreferences: WebPreferences = {
   preload: join(__dirname, '../preload/index.js'),
   contextIsolation: true,
   nodeIntegration: false,
-  sandbox: true,
-  // Off: for a language Windows' own spellchecker lacks, Chromium downloads a Hunspell dictionary from its CDN.
-  spellcheck: false
+  sandbox: true
 }
+
+/**
+ * Where Electron fetches Hunspell dictionaries for languages Windows' own spellchecker lacks (by default Chromium's
+ * CDN). Loopback on port 9, which Chromium refuses to connect to, so nothing is fetched and those languages go
+ * unchecked; English uses Windows' spellchecker and needs no download.
+ */
+export const NO_DICTIONARY_DOWNLOADS = 'http://127.0.0.1:9/'
 
 /** Only http(s) links may leave the app, and only to the system browser. */
 export function isExternalUrl(url: string): boolean {

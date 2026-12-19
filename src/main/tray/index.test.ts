@@ -31,6 +31,12 @@ const h = vi.hoisted(() => {
     on(event: string, fn: Handler): void {
       this.handlers.set(event, fn)
     }
+    once(event: string, fn: Handler): void {
+      this.handlers.set(event, fn)
+    }
+    getNormalBounds = (): { x: number; y: number; width: number; height: number } => ({ x: 0, y: 0, width: 1280, height: 820 })
+    isMaximized = (): boolean => false
+    maximize = vi.fn()
     isDestroyed = (): boolean => false
     isMinimized = (): boolean => this.minimized
     loadFile = vi.fn(async () => {})
@@ -82,7 +88,15 @@ vi.mock('electron', () => ({
   Menu: { setApplicationMenu: vi.fn(), buildFromTemplate: (t: unknown) => t },
   nativeImage: { createFromPath: s.createFromPath },
   nativeTheme: { on: vi.fn() },
-  session: { defaultSession: { setPermissionRequestHandler: vi.fn(), setPermissionCheckHandler: vi.fn() } },
+  session: {
+    defaultSession: { setPermissionRequestHandler: vi.fn(), setPermissionCheckHandler: vi.fn(), setSpellCheckerDictionaryDownloadURL: vi.fn() }
+  },
+  screen: {
+    getAllDisplays: () => [{ workArea: { x: 0, y: 0, width: 1920, height: 1040 } }],
+    getPrimaryDisplay: () => ({ workArea: { x: 0, y: 0, width: 1920, height: 1040 } })
+  },
+  clipboard: { writeText: vi.fn() },
+  dialog: { showMessageBox: vi.fn() },
   shell: { openExternal: vi.fn() }
 }))
 vi.mock('../ipc', () => ({

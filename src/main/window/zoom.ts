@@ -1,4 +1,4 @@
-import type { Input } from 'electron'
+import type { Event, Input } from 'electron'
 
 export const ZOOM_MIN = 0.7
 export const ZOOM_MAX = 2
@@ -29,4 +29,30 @@ export function zoomKey(input: Pick<Input, 'type' | 'key' | 'code' | 'control' |
   if (input.key === '-' || input.code === 'NumpadSubtract') return 'out'
   if (input.key === '0') return 'reset'
   return null
+}
+
+export interface ZoomContents {
+  on(event: 'before-input-event', listener: (e: Event, input: Input) => void): unknown
+  on(event: 'zoom-changed', listener: (e: Event, direction: 'in' | 'out') => void): unknown
+  setZoomFactor(factor: number): void
+}
+
+/**
+ * Zoom by the zoom keys (which never reach the page; every other key does) and by Ctrl+wheel (one zoom-changed
+ * event, one step). `onChange` gets each new factor, for saving.
+ */
+export function handleZoom(contents: ZoomContents, initial: number, onChange: (zoom: number) => void): void {
+  let zoom = initial
+  const set = (action: ZoomAction): void => {
+    zoom = nextZoom(zoom, action)
+    contents.setZoomFactor(zoom)
+    onChange(zoom)
+  }
+  contents.on('before-input-event', (e, input) => {
+    const action = zoomKey(input)
+    if (!action) return
+    e.preventDefault()
+    set(action)
+  })
+  contents.on('zoom-changed', (_e, direction) => set(direction))
 }

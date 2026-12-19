@@ -7,11 +7,11 @@ import { closeAll, closeAllWhenRendererResets, openCount, registerIpc } from './
 import { extensionsDir, setExtensionsDir } from './pi/pi-process'
 import { createTheme, type Theme } from './theme/theme'
 import { claimSingleInstance, closeAction, createAppTray, showWindow, trayIconPath } from './tray/tray'
-import { allowPermission, isExternalUrl, isHeadless, windowOptions } from './web-preferences'
+import { allowPermission, isExternalUrl, isHeadless, NO_DICTIONARY_DOWNLOADS, windowOptions } from './web-preferences'
 import { contextMenuTemplate } from './window/context-menu'
 import { createCrashPolicy } from './window/crash'
 import { chooseBounds, createWindowStateStore, stateOf, type WindowStateStore } from './window/window-state'
-import { nextZoom, zoomKey } from './window/zoom'
+import { handleZoom } from './window/zoom'
 
 let win: BrowserWindow | null = null
 // Kept here so the icon isn't garbage-collected out of the notification area.
@@ -81,21 +81,15 @@ async function createWindow(theme: Theme): Promise<void> {
   })
 
   const contents = w.webContents
-  const setZoom = (z: number): void => {
+  handleZoom(contents, zoom, (z) => {
     zoom = z
-    contents.setZoomFactor(z)
     save()
-  }
-  // The zoom keys never reach the page; every other key does.
-  contents.on('before-input-event', (e, input) => {
-    const action = zoomKey(input)
-    if (!action) return
-    e.preventDefault()
-    setZoom(nextZoom(zoom, action))
   })
-  contents.on('zoom-changed', (_e, direction) => setZoom(nextZoom(zoom, direction))) // Ctrl+wheel
   contents.on('context-menu', (_e, params) => {
-    const template = contextMenuTemplate(params, (text) => clipboard.writeText(text))
+    const template = contextMenuTemplate(params, {
+      copyText: (text) => clipboard.writeText(text),
+      replaceMisspelling: (word) => contents.replaceMisspelling(word)
+    })
     // Headless: a native menu would open on the owner's screen.
     if (template.length > 0 && !isHeadless()) Menu.buildFromTemplate(template).popup({ window: w })
   })
@@ -155,6 +149,8 @@ app.whenReady().then(async () => {
   setExtensionsDir(extensionsDir(app.isPackaged, process.resourcesPath, app.getAppPath()))
   // No default menu: its Reload (Ctrl+R) would drop the renderer's sessions while their Pis keep running.
   Menu.setApplicationMenu(null)
+  // Before the window loads, so the spellchecker never fetches a dictionary from the web.
+  session.defaultSession.setSpellCheckerDictionaryDownloadURL(NO_DICTIONARY_DOWNLOADS)
   session.defaultSession.setPermissionRequestHandler((_wc, permission, callback, details) => {
     const types = 'mediaTypes' in details ? (details.mediaTypes ?? []) : []
     callback(allowPermission(permission, details.requestingUrl, types, appPage))
