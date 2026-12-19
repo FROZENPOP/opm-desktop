@@ -373,3 +373,23 @@ it('moving to a match near the bottom during a run keeps following off until the
   act(() => void fireEvent.scroll(s))
   expect(screen.queryByRole('button', { name: /Jump to latest/ })).toBeNull()
 })
+
+it('a session switch forgets that find left the bottom: the next session follows again', () => {
+  set([Q, reply('needle top')], 'running')
+  const view = render(<Transcript sessionKey="k" />)
+  const s = screen.getByRole('log').parentElement as HTMLElement
+  let top = 1500
+  Object.defineProperties(s, {
+    clientHeight: { get: () => 500 },
+    scrollHeight: { get: () => 2000 },
+    scrollTop: { get: () => top, set: (v: number) => void (top = Math.max(0, Math.min(v, 1500))) }
+  })
+  ctrlF()
+  type('needle')
+  enter()
+  act(() => void fireEvent.scroll(s)) // at the bottom, but find put it there
+  expect(screen.getByRole('button', { name: /Jump to latest/ })).toBeInTheDocument()
+  view.rerender(<Transcript sessionKey="k2" />)
+  act(() => void fireEvent.scroll(s)) // the other session opens at its bottom
+  expect(screen.queryByRole('button', { name: /Jump to latest/ })).toBeNull()
+})
