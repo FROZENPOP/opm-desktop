@@ -2,6 +2,8 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { ArrowDown } from 'lucide-react'
 import type { SessionKey } from '../../../../shared/ipc'
 import { usePiStore, type SessionState } from '../../store'
+import { FindBar } from '../find/find-bar'
+import { onFindRequest } from '../find/find-request'
 import { compactionLine } from './builtins'
 import { MessageView, type ToolResultMessage } from './message-view'
 import styles from './transcript.module.css'
@@ -53,15 +55,49 @@ export function Transcript({ sessionKey }: { sessionKey: SessionKey }): React.JS
     // updates) isn't the user leaving: while following, only moving up stops it.
     if (follow.current && !bottom && el.scrollTop >= lastTop.current) return toBottom()
     lastTop.current = el.scrollTop
-    follow.current = bottom
-    setAtBottom(bottom)
+    follow.current = bottom && !pinned.current
+    setAtBottom(follow.current)
   }
 
+  // Find (Ctrl+F): 0 while closed (nothing mounted, nothing observed); each Ctrl+F bumps it to refocus the field.
+  const [find, setFind] = useState(0)
+  useEffect(
+    () =>
+      onFindRequest(() => {
+        // Hidden (the right pane covers a narrow window): a bar nobody can see would be no use.
+        if (scroller.current && getComputedStyle(scroller.current).visibility !== 'hidden') setFind((n) => n + 1)
+      }),
+    []
+  )
+  // Switching session closes it.
+  const [findKey, setFindKey] = useState(sessionKey)
+  if (findKey !== sessionKey) {
+    setFindKey(sessionKey)
+    setFind(0)
+  }
+  // Set once find has moved to a match: until the user scrolls or jumps, reaching the bottom doesn't follow again.
+  const pinned = useRef(false)
+  const leave = (): void => {
+    pinned.current = true
+    follow.current = false
+    setAtBottom(false)
+  }
+  const closeFind = (): void => {
+    pinned.current = false
+    setFind(0)
+  }
+  const userScrolls = (): void => void (pinned.current = false)
+
   const jump = (): void => {
+    pinned.current = false
     follow.current = true
     setAtBottom(true)
     toBottom()
   }
+  // Another session starts without what find did to this one.
+  useLayoutEffect(() => {
+    pinned.current = false
+  }, [sessionKey])
 
   const results = useMemo(() => {
     const map = new Map<string, ToolResultMessage>()
@@ -74,7 +110,16 @@ export function Transcript({ sessionKey }: { sessionKey: SessionKey }): React.JS
 
   return (
     <div className={styles.wrap}>
-      <div ref={scroller} className={styles.scroller} onScroll={onScroll}>
+      {find > 0 && <FindBar root={content} scroller={scroller} focusRequest={find} onLeave={leave} onClose={closeFind} />}
+      <div
+        ref={scroller}
+        className={styles.scroller}
+        onScroll={onScroll}
+        onWheel={userScrolls}
+        onPointerDown={userScrolls}
+        onTouchStart={userScrolls}
+        onKeyDown={userScrolls}
+      >
         <div ref={content} className={styles.column} role="log" aria-live="polite" aria-label="Conversation">
           {messages.map((m, i) => (
             <MessageView

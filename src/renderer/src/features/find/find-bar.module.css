@@ -1,0 +1,68 @@
+.bar {
+  position: absolute;
+  top: var(--space-2);
+  right: var(--space-4);
+  z-index: 5;
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
+  width: 320px;
+  max-width: calc(100% - 2 * var(--space-4));
+  padding: var(--space-1);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--bg-raised);
+}
+
+.field {
+  flex: 1 1 auto;
+  min-width: 0;
+  padding: var(--space-1) var(--space-2);
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+}
+
+.count {
+  flex: none;
+  margin-left: var(--space-1); /* clear of the field's focus ring, as the other controls are of each other */
+  color: var(--text-muted);
+  font-size: var(--text-ui);
+  white-space: nowrap;
+}
+
+.icon {
+  flex: none;
+  display: inline-flex;
+  padding: var(--space-1);
+  border: 0;
+  background: transparent;
+  color: var(--text-muted);
+}
+
+.icon:hover:not(:disabled) {
+  color: var(--text);
+}
+
+/* Matches: amber, the current one stronger; both keep the page's text colour at >= 7:1. */
+:global(::highlight(find-match)) {
+  background-color: #fbe3a0;
+  color: #1f1e1d;
+}
+
+:global(::highlight(find-current)) {
+  background-color: #f0a020;
+  color: #1f1e1d;
+}
+
+@media (prefers-color-scheme: dark) {
+  :global(::highlight(find-match)) {
+    background-color: #5c4a14;
+    color: #ebe9e2;
+  }
+
+  :global(::highlight(find-current)) {
+    background-color: #e0a63a;
+    color: #1f1e1d;
+  }
+}

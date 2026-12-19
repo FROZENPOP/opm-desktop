@@ -394,7 +394,7 @@ describe('the shell commands', () => {
       expect(screen.queryByRole('dialog')).toBeNull()
       expect(box()).toHaveFocus()
     }
-    expect(SHORTCUTS.map((s) => s.keys)).toEqual(expect.arrayContaining(['Enter', 'Shift+Enter', 'Alt+Enter', 'Esc', 'Ctrl+N', 'Ctrl+K', 'Ctrl+B', 'Ctrl+J', 'Ctrl+,']))
+    expect(SHORTCUTS.map((s) => s.keys)).toEqual(expect.arrayContaining(['Enter', 'Shift+Enter', 'Alt+Enter', 'Esc', 'Ctrl+N', 'Ctrl+F', 'Ctrl+K', 'Ctrl+B', 'Ctrl+J', 'Ctrl+,', 'Ctrl+= / Ctrl+-', 'Ctrl+0']))
   })
 
   it('/quit quits at once when nothing runs', async () => {

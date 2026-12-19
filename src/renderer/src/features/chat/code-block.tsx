@@ -60,7 +60,7 @@ export function CodeBlock({ code, lang }: { code: string; lang: string }): React
   return (
     <div className={styles.block}>
       <div className={styles.bar}>
-        <span>{lang || 'text'}</span>
+        <span data-no-find>{lang || 'text'}</span>
         {copied === 'failed' && (
           <span role="status" className={styles.failed}>
             Copy failed

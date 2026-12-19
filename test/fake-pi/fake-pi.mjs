@@ -137,6 +137,16 @@ const SCENARIOS = {
     { fromPrompt: true }
   ],
   todo: [{ text: 'Planning the work.', tools: todoCalls() }, { text: 'Two of five done.' }],
+  // Find in the conversation: the reply is the prompt's text; "needle" also sits in text the find bar must skip (the
+  // collapsed thinking, the tool row's button and its collapsed output).
+  find: [
+    {
+      thinking: 'A needle hidden in my thinking.',
+      fromPrompt: true,
+      tools: [{ name: 'bash', args: { command: 'echo needle' }, output: ['needle in the tool output'] }]
+    },
+    { text: 'The last needle.' }
+  ],
   bigwrite: [
     {
       text: 'Writing a large file.',
