@@ -77,7 +77,6 @@ export function Transcript({ sessionKey }: { sessionKey: SessionKey }): React.JS
   }
   // Set once find has moved to a match: until the user scrolls or jumps, reaching the bottom doesn't follow again.
   const pinned = useRef(false)
-  useLayoutEffect(() => void (pinned.current = false), [sessionKey])
   const leave = (): void => {
     pinned.current = true
     follow.current = false
@@ -95,6 +94,10 @@ export function Transcript({ sessionKey }: { sessionKey: SessionKey }): React.JS
     setAtBottom(true)
     toBottom()
   }
+  // Another session starts without what find did to this one.
+  useLayoutEffect(() => {
+    pinned.current = false
+  }, [sessionKey])
 
   const results = useMemo(() => {
     const map = new Map<string, ToolResultMessage>()
