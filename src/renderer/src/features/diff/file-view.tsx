@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react'
 import type { SessionKey } from '../../../../shared/ipc'
 import { ROW_CAP } from './diff-model'
-import { HIGHLIGHT_LIMIT, highlight, type Token } from './highlight'
+import { HIGHLIGHT_LIMIT, highlightFile, type Token } from '../../lib/highlight'
 import styles from './diff-pane.module.css'
 
 type Loaded = { text: string; tokens?: Token[][]; note?: string } | { error: string }
@@ -22,7 +22,7 @@ export function FileView({ sessionKey, path }: { sessionKey: SessionKey; path: s
         if (r.text.length > HIGHLIGHT_LIMIT) return setFile({ text: r.text, note: 'Shown without highlighting: the file is too large.' })
         setFile(r)
         try {
-          const tokens = await highlight(path, r.text)
+          const tokens = await highlightFile(path, r.text)
           if (live && tokens) setFile({ text: r.text, tokens })
         } catch {
           if (live) setFile({ text: r.text, note: 'Shown without highlighting: the highlighter failed.' })

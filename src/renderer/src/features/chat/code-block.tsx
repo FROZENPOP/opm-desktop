@@ -1,6 +1,7 @@
-import { useEffect, useRef, useState } from 'react'
+import { useContext, useEffect, useRef, useState } from 'react'
 import { Check, CircleAlert, Copy } from 'lucide-react'
-import { highlight } from './highlight'
+import { highlightCode, highlightCodeNow } from '../../lib/highlight'
+import { LiveReplyContext } from './live-reply'
 import styles from './code-block.module.css'
 
 /** While a block streams, highlight it at most this often (ms); the latest code always gets a final pass. */
@@ -11,7 +12,8 @@ const COPY_LABEL = { idle: 'Copy code', ok: 'Copied', failed: 'Copy failed' }
 export function CodeBlock({ code, lang }: { code: string; lang: string }): React.JSX.Element {
   // The last highlighted HTML stays on screen while a newer highlight is pending, so a streaming block never
   // flickers back to plain text once it has been highlighted.
-  const [html, setHtml] = useState<string>()
+  const live = useContext(LiveReplyContext)
+  const [html, setHtml] = useState(() => (live ? highlightCodeNow(code, lang) : undefined))
   const [copied, setCopied] = useState<'ok' | 'failed'>()
   const lastStart = useRef(0)
   const seq = useRef({ started: 0, shown: 0 })
@@ -35,7 +37,7 @@ export function CodeBlock({ code, lang }: { code: string; lang: string }): React
           setHtml(h)
         }
         // A failed highlight shows the current code as plain text, never an older highlight.
-        highlight(code, lang).then(show, () => show(undefined))
+        highlightCode(code, lang).then(show, () => show(undefined))
       },
       Math.max(0, lastStart.current + THROTTLE_MS - Date.now())
     )
