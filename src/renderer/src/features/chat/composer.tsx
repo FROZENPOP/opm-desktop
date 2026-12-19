@@ -21,7 +21,10 @@ const appendLines = (draft: string, texts: string[]): string => [draft, ...texts
 
 const reason = (e: unknown): string => (e instanceof Error ? e.message : String(e))
 
-const isBusy = (s: SessionState | undefined): boolean =>
+/** What the composer reads of its session: no messages or counters, so a streaming reply doesn't re-render it. */
+export type ComposerSession = Pick<SessionState, 'key' | 'status' | 'queue' | 'model' | 'actionError'>
+
+const isBusy = (s: Pick<SessionState, 'status'> | undefined): boolean =>
   s !== undefined && (s.status === 'running' || s.status === 'compacting' || s.status === 'retrying')
 
 /**
@@ -40,7 +43,7 @@ export function Composer({
   app,
   onRename
 }: {
-  session?: SessionState
+  session?: ComposerSession
   /** The shell's actions for /new, /model, /resume, /session, /settings, /instructions, /theme and /quit. */
   app?: AppActions
   /** /rename with no name: start editing the header title. */
@@ -230,7 +233,8 @@ export function Composer({
           return
         }
         case 'export': {
-          const path = await saveHtmlDialog(sessionTitle(session))
+          const live = usePiStore.getState().sessions[key]
+          const path = await saveHtmlDialog(live ? sessionTitle(live) : 'New session')
           if (!path) return
           await exportHtml(key, path)
           return notify('Exported', {
@@ -484,7 +488,7 @@ export function Composer({
               />
             </label>
             <div className={styles.controls}>{controls}</div>
-            {session && <Stats session={session} />}
+            {session && <Stats sessionKey={session.key} />}
             <div className={styles.voice}>{voice?.(insert)}</div>
             {busy ? (
               <button type="button" className={styles.send} aria-label="Stop" onClick={() => key && stop(key)}>

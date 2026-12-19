@@ -1,7 +1,9 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react'
-import { usePiStore, type SessionState } from '../../store'
+import { useShallow } from 'zustand/react/shallow'
+import type { SessionKey } from '../../../../shared/ipc'
+import { usePiStore } from '../../store'
 import { sessionTitle, type AppActions } from './builtins'
-import { Composer } from './composer'
+import { Composer, type ComposerSession } from './composer'
 import { NoticeStack } from './notice-stack'
 import { notify } from './notices'
 import { Transcript } from './transcript'
@@ -14,8 +16,8 @@ export type { AppActions } from './builtins'
  * name) puts the caret in it; Enter or leaving it saves, Escape puts the old title back, an empty name keeps the old
  * one. Saving uses the store's renameSession, as the sidebar does.
  */
-function Title({ session, editRequest }: { session: SessionState; editRequest: number }): React.JSX.Element {
-  const title = sessionTitle(session)
+function Title({ sessionKey, editRequest }: { sessionKey: SessionKey; editRequest: number }): React.JSX.Element {
+  const title = usePiStore((st) => (st.sessions[sessionKey] ? sessionTitle(st.sessions[sessionKey]) : ''))
   // The text being typed; undefined while the field just shows the title.
   const [draft, setDraft] = useState<string>()
   const input = useRef<HTMLInputElement>(null)
@@ -31,7 +33,7 @@ function Title({ session, editRequest }: { session: SessionState; editRequest: n
     if (!name || name === title) return
     void usePiStore
       .getState()
-      .renameSession(session.key, name)
+      .renameSession(sessionKey, name)
       .then((r) => !r.ok && notify(`Couldn't rename: ${r.error}`))
   }
 
@@ -83,11 +85,20 @@ export function Conversation({
   /** The permission chip's setter; `/permissions <level>` typed in the composer goes through it. */
   setPermissionLevel?: (level: string) => false | Promise<string | undefined>
 }): React.JSX.Element {
-  const session = usePiStore((s) => (s.activeKey ? s.sessions[s.activeKey] : undefined))
+  // Each part selects only what it shows, so a streaming reply re-renders the transcript's last message and the
+  // token counters, not the header or the composer.
+  const session = usePiStore(
+    useShallow((st): ComposerSession | undefined => {
+      const s = st.activeKey ? st.sessions[st.activeKey] : undefined
+      return s && { key: s.key, status: s.status, queue: s.queue, model: s.model, actionError: s.actionError }
+    })
+  )
+  const cwd = usePiStore((st) => (st.activeKey ? st.sessions[st.activeKey]?.cwd : undefined))
+  const empty = usePiStore((st) => !st.activeKey || !st.sessions[st.activeKey]?.messages.length)
+  const sessionError = usePiStore((st) => (st.activeKey ? st.sessions[st.activeKey]?.error : undefined))
   const globalError = usePiStore((s) => s.error)
-  const empty = !session || session.messages.length === 0
 
-  const error = session?.error ?? globalError
+  const error = sessionError ?? globalError
   // /rename with no name: put the caret in the header title.
   const [renameRequest, setRenameRequest] = useState(0)
 
@@ -97,9 +108,9 @@ export function Conversation({
     <div className={styles.conversation} data-empty={empty || undefined}>
       {session && (
         <header className={styles.top}>
-          <Title session={session} editRequest={renameRequest} />
-          <span className={styles.folder} data-testid="session-folder" title={session.cwd}>
-            {session.cwd}
+          <Title sessionKey={session.key} editRequest={renameRequest} />
+          <span className={styles.folder} data-testid="session-folder" title={cwd}>
+            {cwd}
           </span>
         </header>
       )}
@@ -113,7 +124,7 @@ export function Conversation({
           <h1 className={styles.ask}>What should we work on?</h1>
         </div>
       ) : (
-        <Transcript session={session} />
+        session && <Transcript sessionKey={session.key} />
       )}
       {session && !empty && globalError && (
         <pre role="alert" className={styles.error}>

@@ -6,7 +6,7 @@ import { afterEach, expect, it, vi } from 'vitest'
 import { CodeBlock } from './code-block'
 
 const highlight = vi.hoisted(() => vi.fn(async (code: string) => `<pre class="shiki"><code>${code}</code></pre>`))
-vi.mock('./highlight', () => ({ highlight }))
+vi.mock('../../lib/highlight', () => ({ highlightCode: highlight, highlightCodeNow: () => undefined }))
 afterEach(cleanup)
 
 it('a highlighted block never drops back to plain text while it streams, and highlighting is throttled', async () => {

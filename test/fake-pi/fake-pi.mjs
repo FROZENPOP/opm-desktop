@@ -92,7 +92,31 @@ function todoCalls() {
   return calls
 }
 
+// A long markdown reply (prose, lists, a table and code fences, about 2,400 words), for perf.spec.ts.
+const LONG_REPLY = Array.from({ length: 12 }, (_, n) =>
+  [
+    `## Part ${n + 1}`,
+    '',
+    'This section explains one step of the change in plain prose, with `inline code`, **bold** words and a [link](https://example.com). '.repeat(3),
+    '',
+    '- the first point, which is short',
+    '- the second point, with a nested list:',
+    '  - nested one',
+    '  - nested two',
+    '',
+    '| Name | Value |',
+    '|---|---|',
+    `| part | ${n + 1} |`,
+    '',
+    '```ts',
+    ...Array.from({ length: 12 }, (_, i) => `const value${i} = compute(${i}, 'part ${n + 1}') // step ${i}`),
+    '```',
+    ''
+  ].join('\n')
+).join('\n')
+
 const SCENARIOS = {
+  perf: [{ text: LONG_REPLY }],
   // Pi's read tool on chart.png in the cwd (an image block in the result), then a reply that is the prompt's text, so a
   // test can put any markdown image in it.
   images: [

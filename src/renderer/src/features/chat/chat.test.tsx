@@ -147,6 +147,26 @@ describe('transcript', () => {
     expect(renders).not.toHaveBeenCalled()
   })
 
+  it('message_end keeps the reply text nodes, the selection and the focused Copy button', () => {
+    show({ messages: [user('q')], status: 'running' })
+    const text = 'First paragraph to select.\n\n```ts\nconst a = 1\n```\n\nLast words'
+    act(() => usePiStore.getState().applyEvent('k', { type: 'message_start', message: assistant([], { stopReason: 'pending' }) }))
+    const ev = (e: object): void => act(() => usePiStore.getState().applyEvent('k', { type: 'message_update', usage, assistantMessageEvent: e } as never))
+    ev({ type: 'text_start', contentIndex: 0 })
+    ev({ type: 'text_delta', contentIndex: 0, delta: text })
+    const log = screen.getByRole('log')
+    const p = within(log).getByText('First paragraph to select.')
+    const copy = within(log).getByRole('button', { name: 'Copy code' })
+    copy.focus() // first: jsdom (unlike a browser) collapses the selection when a button takes focus
+    const selection = window.getSelection()!
+    selection.selectAllChildren(p)
+    act(() => usePiStore.getState().applyEvent('k', { type: 'message_end', message: assistant([{ type: 'text', text: text + '.' }]) }))
+    expect(log).toHaveTextContent('Last words.')
+    expect(within(log).getByText('First paragraph to select.')).toBe(p)
+    expect(selection.toString()).toBe('First paragraph to select.')
+    expect(document.activeElement).toBe(copy)
+  })
+
   it('clip keeps at most N lines and M characters', () => {
     expect(clip('a\nb\nc', 2)).toEqual({ text: 'a\nb', more: '1 more line' })
     expect(clip('a\nb', 2)).toEqual({ text: 'a\nb', more: '' })
@@ -179,6 +199,25 @@ describe('transcript', () => {
     await userEvent.click(screen.getByRole('button', { name: 'Jump to latest' }))
     expect(top).toBe(1000)
     expect(screen.queryByRole('button', { name: 'Jump to latest' })).toBeNull()
+  })
+
+  it('content that grows below a following view (a highlight landing) keeps it following', () => {
+    show({ messages: [user('one')] })
+    const scroller = screen.getByRole('log').parentElement as HTMLElement
+    let top = 0
+    let height = 1000
+    Object.defineProperty(scroller, 'scrollHeight', { configurable: true, get: () => height })
+    Object.defineProperty(scroller, 'clientHeight', { configurable: true, get: () => 200 })
+    Object.defineProperty(scroller, 'scrollTop', { configurable: true, get: () => top, set: (v: number) => (top = Math.min(v, height - 200)) })
+    setSession({ messages: [user('one'), user('two')] })
+    expect(top).toBe(800)
+    height = 1040 // grew 40 px with no store update; the scroll event of the last scroll arrives after
+    fireEvent.scroll(scroller)
+    expect(top).toBe(840)
+    expect(screen.queryByRole('button', { name: 'Jump to latest' })).toBeNull()
+    top = 700 // the user scrolls up: following stops
+    fireEvent.scroll(scroller)
+    expect(screen.getByRole('button', { name: 'Jump to latest' })).toBeInTheDocument()
   })
 
   it('9. clicking an edit or write row opens the diff; other rows do not', async () => {

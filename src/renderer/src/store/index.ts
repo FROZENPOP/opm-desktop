@@ -21,6 +21,13 @@ export type PiModel = NonNullable<RpcSessionState['model']>
 
 type QueueData = { steering: string[]; followUp: string[] }
 
+/** An event with the time (ms) it arrived. */
+export interface QueuedEvent {
+  key: SessionKey
+  event: PiEvent
+  at: number
+}
+
 /** The input kinds a model accepts, from Pi's model info (get_state, set_model); undefined when absent. */
 export function modelInput(model: unknown): ModelInput[] | undefined {
   if (typeof model !== 'object' || model === null || !('input' in model) || !Array.isArray(model.input)) return undefined
@@ -106,6 +113,8 @@ export interface PiStore {
   moveSession(key: SessionKey, cwd: string): Promise<SessionKey | undefined>
 
   applyEvent(key: SessionKey, event: PiEvent): void
+  /** Several events in one store update, in order, each reduced at its own arrival time (connectPi batches). */
+  applyEvents(batch: QueuedEvent[]): void
   applyExit(key: SessionKey, info: ExitInfo): void
 }
 
@@ -423,17 +432,41 @@ export const usePiStore = create<PiStore>()((set, get) => {
     },
 
     applyEvent(key, event) {
-      patch(key, (s) => reduce(s, event, Date.now()))
-      const to = moveTarget(event)
-      if (to) moves.set(key, to)
-      // agent_settled: the run and anything queued after it are done.
-      if (event.type === 'agent_settled' && moves.has(key)) {
-        const dest = moves.get(key)!
-        moves.delete(key)
-        moving = moving
-          .then(() => get().opened())
-          .then(() => get().moveSession(key, dest))
-          .catch((e: unknown) => fail(key, `Couldn't move the session: ${errorMessage(e)}`))
+      get().applyEvents([{ key, event, at: Date.now() }])
+    },
+
+    applyEvents(batch) {
+      set((st) => {
+        let sessions = st.sessions
+        for (const { key, event, at } of batch) {
+          const s = sessions[key]
+          if (!s) continue
+          // One malformed event must not lose the rest of the batch (or the exit that flushed it): it shows in the
+          // session's error and the others still apply.
+          let next: SessionState
+          try {
+            next = reduce(s, event, at)
+          } catch (e) {
+            next = { ...s, error: `Couldn't apply Pi's ${event.type} event: ${errorMessage(e)}` }
+          }
+          if (next === s) continue
+          if (sessions === st.sessions) sessions = { ...sessions } // one copy per batch
+          sessions[key] = next
+        }
+        return sessions === st.sessions ? st : { sessions }
+      })
+      for (const { key, event } of batch) {
+        const to = moveTarget(event)
+        if (to) moves.set(key, to)
+        // agent_settled: the run and anything queued after it are done.
+        if (event.type === 'agent_settled' && moves.has(key)) {
+          const dest = moves.get(key)!
+          moves.delete(key)
+          moving = moving
+            .then(() => get().opened())
+            .then(() => get().moveSession(key, dest))
+            .catch((e: unknown) => fail(key, `Couldn't move the session: ${errorMessage(e)}`))
+        }
       }
     },
 
@@ -444,12 +477,40 @@ export const usePiStore = create<PiStore>()((set, get) => {
   }
 })
 
-/** Route main-process events into the store. Call once; returns an unsubscribe. */
+/** How long a streaming delta may wait to share a store update with the ones after it (ms). */
+export const BATCH_MS = 33
+
+/** Events that may wait for the batch; every other event flushes the queue and is applied at once. */
+const deltas = new Set(['message_update', 'tool_execution_update'])
+
+/**
+ * Route main-process events into the store. Call once; returns an unsubscribe, which applies what is queued.
+ * Deltas are queued in arrival order and applied together at most BATCH_MS later (setTimeout, which keeps running
+ * while the window is hidden); any other event and every exit applies the queue first, so order never changes.
+ */
 export function connectPi(pi: PiApi = window.pi): () => void {
-  const { applyEvent, applyExit } = usePiStore.getState()
-  const offEvent = pi.onEvent((key, event) => applyEvent(key, event))
-  const offExit = pi.onExit((key, info) => applyExit(key, info))
+  const { applyEvents, applyExit } = usePiStore.getState()
+  let queue: QueuedEvent[] = []
+  let timer: ReturnType<typeof setTimeout> | undefined
+  const flush = (): void => {
+    clearTimeout(timer)
+    timer = undefined
+    if (!queue.length) return
+    const batch = queue
+    queue = []
+    applyEvents(batch)
+  }
+  const offEvent = pi.onEvent((key, event) => {
+    queue.push({ key, event, at: Date.now() })
+    if (!deltas.has(event.type)) flush()
+    else timer ??= setTimeout(flush, BATCH_MS)
+  })
+  const offExit = pi.onExit((key, info) => {
+    flush()
+    applyExit(key, info)
+  })
   return () => {
+    flush()
     offEvent()
     offExit()
   }

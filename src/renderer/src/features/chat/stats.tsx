@@ -1,14 +1,18 @@
-import type { SessionState } from '../../store'
+import type { SessionKey } from '../../../../shared/ipc'
+import { usePiStore } from '../../store'
 import styles from './stats.module.css'
 
 const R = 7
 const C = 2 * Math.PI * R
 
 /** Tokens per second of the latest answer and a context-use ring; each hidden while unknown. */
-export function Stats({ session }: { session: SessionState }): React.JSX.Element | null {
-  const tps = session.tokensPerSecond
-  const used = session.usage ? session.usage.input + session.usage.output : 0
-  const max = session.usage?.contextWindow
+export function Stats({ sessionKey }: { sessionKey: SessionKey }): React.JSX.Element | null {
+  const tps = usePiStore((st) => st.sessions[sessionKey]?.tokensPerSecond)
+  const used = usePiStore((st) => {
+    const u = st.sessions[sessionKey]?.usage
+    return u ? u.input + u.output : 0
+  })
+  const max = usePiStore((st) => st.sessions[sessionKey]?.usage?.contextWindow)
   const showRing = max !== undefined && max > 0 && used > 0
   if (tps === undefined && !showRing) return null
   const pct = showRing ? Math.min(100, Math.round((used / max) * 100)) : 0
