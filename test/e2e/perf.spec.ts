@@ -1,12 +1,11 @@
 import { _electron as electron, expect, test } from '@playwright/test'
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join, resolve } from 'node:path'
+import { dirname, join, resolve } from 'node:path'
 
 // Renderer cost of one streamed reply: a long markdown reply with code (fake Pi's perf scenario) into a resumed
 // conversation of 120 finished messages. Prints the renderer's script, layout, style and
 // task time over the reply, from CDP Performance.getMetrics. Run with OPM_PERF=1.
-test.skip(process.env.OPM_PERF !== '1', 'set OPM_PERF=1 to measure')
 
 const created: string[] = []
 const temp = (): string => {
@@ -38,7 +37,18 @@ function fixture(sessions: string, folder: string, pairs: number): void {
   writeFileSync(join(sessions, 'resume', '2026-12-19T00-00-00-000Z_perf.jsonl'), entries.map((e) => JSON.stringify(e)).join('\n') + '\n')
 }
 
+test('the startup chunks hold no shiki code (it loads by dynamic import the first time code is shown)', () => {
+  const html = readFileSync(resolve('out/renderer/index.html'), 'utf8')
+  const scripts = [...html.matchAll(/(?:src|href)="\.\/(assets\/[^"]+\.js)"/g)].map((m) => m[1])
+  expect(scripts.length).toBeGreaterThan(0)
+  for (const file of scripts) {
+    const code = readFileSync(join(dirname(resolve('out/renderer/index.html')), file), 'utf8')
+    for (const marker of ['ShikiError', 'createHighlighterCore', 'codeToTokensBase']) expect(code.includes(marker), `${file} has ${marker}`).toBe(false)
+  }
+})
+
 test('renderer cost of streaming a long reply', async () => {
+  test.skip(process.env.OPM_PERF !== '1', 'set OPM_PERF=1 to measure')
   test.setTimeout(180_000)
   const sessions = temp()
   const folder = temp()

@@ -441,7 +441,14 @@ export const usePiStore = create<PiStore>()((set, get) => {
         for (const { key, event, at } of batch) {
           const s = sessions[key]
           if (!s) continue
-          const next = reduce(s, event, at)
+          // One malformed event must not lose the rest of the batch (or the exit that flushed it): it shows in the
+          // session's error and the others still apply.
+          let next: SessionState
+          try {
+            next = reduce(s, event, at)
+          } catch (e) {
+            next = { ...s, error: `Couldn't apply Pi's ${event.type} event: ${errorMessage(e)}` }
+          }
           if (next === s) continue
           if (sessions === st.sessions) sessions = { ...sessions } // one copy per batch
           sessions[key] = next

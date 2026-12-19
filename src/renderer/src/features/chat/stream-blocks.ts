@@ -2,7 +2,7 @@
 // growing, parsed again on each delta. So a delta costs the size of the last block, not of the whole reply. When the
 // reply ends, Markdown renders one full parse instead, which also fixes what a split can't know while streaming
 // (a reference link defined further down).
-// ponytail: one long block (a big code fence, a loose list) is still parsed again whole on each delta.
+// One long block (a big code fence, a loose list) is never split; markdown.tsx throttles how often it is parsed.
 
 export interface Blocks {
   /** The text these blocks were split from. */
@@ -18,7 +18,11 @@ export interface Blocks {
   prevBlank: boolean
 }
 
-const FENCE = /^ {0,3}(`{3,}|~{3,})/
+// A fence may sit after list markers or quote markers ("- ```js"); a backtick fence's info has no backtick, so
+// "```npm i```" on one line is inline code, not a fence.
+const CONTAINER = String.raw`^\s*(?:(?:[*+-]|\d{1,9}[.)])\s+|>\s?)*`
+const OPEN = [new RegExp(CONTAINER + '(`{3,})[^`]*$'), new RegExp(CONTAINER + '(~{3,})')]
+const CLOSE = /^\s*(?:>\s?)*(`{3,}|~{3,})\s*$/
 const LIST = /^([*+-]|\d{1,9}[.)])(\s|$)/
 // HTML blocks (CommonMark types 1-5) that run on across blank lines until their end marker.
 const HTML_OPEN: [RegExp, RegExp][] = [
@@ -49,7 +53,7 @@ export function splitBlocks(text: string, prev?: Blocks): Blocks {
   for (let nl = text.indexOf('\n', b.pos); nl !== -1; nl = text.indexOf('\n', b.pos)) {
     const line = text.slice(b.pos, nl)
     if (b.fence) {
-      const m = /^ {0,3}(`{3,}|~{3,})\s*$/.exec(line)
+      const m = CLOSE.exec(line)
       if (m && m[1][0] === b.fence.ch && m[1].length >= b.fence.len) b.fence = undefined
       b.prevBlank = false
     } else {
@@ -61,7 +65,7 @@ export function splitBlocks(text: string, prev?: Blocks): Blocks {
         b.done.push(text.slice(b.start, b.pos))
         b.start = b.pos
       }
-      const f = FENCE.exec(line)
+      const f = OPEN.map((r) => r.exec(line)).find(Boolean)
       if (f) b.fence = { ch: f[1][0], len: f[1].length }
       b.prevBlank = blank
     }

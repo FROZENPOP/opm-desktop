@@ -119,6 +119,26 @@ it('an exit mid-queue applies the queued deltas first, then the exit', () => {
   expect(usePiStore.getState().sessions.a.status).toBe('exited')
 })
 
+it('a malformed event shows in the session error, and the rest of the batch and the flushing event still apply', () => {
+  emit('a', { type: 'agent_start' }) // running; nothing queued yet
+  delta('a', { type: 'text_start', contentIndex: 0 })
+  text('a', 'before')
+  emit('a', { type: 'message_update', usage } as PiEvent) // no assistantMessageEvent: reduce throws
+  text('a', ' after')
+  emit('a', { type: 'agent_settled' }) // flushes
+  const s = usePiStore.getState().sessions.a
+  expect(shown('a')).toEqual({ type: 'text', text: 'before after' })
+  expect(s.status).toBe('idle')
+  expect(s.error).toMatch(/^Couldn't apply Pi's message_update event: /)
+})
+
+it('a malformed event before an exit still lets the exit apply', () => {
+  emit('a', { type: 'agent_start' })
+  emit('a', { type: 'message_update', usage } as PiEvent)
+  exit('a', { code: 1, stderrTail: 'boom' })
+  expect(usePiStore.getState().sessions.a.status).toBe('exited')
+})
+
 it('disconnecting applies what is queued, and the timer adds nothing after', () => {
   delta('a', { type: 'text_start', contentIndex: 0 })
   text('a', 'last words')

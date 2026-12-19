@@ -147,6 +147,26 @@ describe('transcript', () => {
     expect(renders).not.toHaveBeenCalled()
   })
 
+  it('message_end keeps the reply text nodes, the selection and the focused Copy button', () => {
+    show({ messages: [user('q')], status: 'running' })
+    const text = 'First paragraph to select.\n\n```ts\nconst a = 1\n```\n\nLast words'
+    act(() => usePiStore.getState().applyEvent('k', { type: 'message_start', message: assistant([], { stopReason: 'pending' }) }))
+    const ev = (e: object): void => act(() => usePiStore.getState().applyEvent('k', { type: 'message_update', usage, assistantMessageEvent: e } as never))
+    ev({ type: 'text_start', contentIndex: 0 })
+    ev({ type: 'text_delta', contentIndex: 0, delta: text })
+    const log = screen.getByRole('log')
+    const p = within(log).getByText('First paragraph to select.')
+    const copy = within(log).getByRole('button', { name: 'Copy code' })
+    copy.focus() // first: jsdom (unlike a browser) collapses the selection when a button takes focus
+    const selection = window.getSelection()!
+    selection.selectAllChildren(p)
+    act(() => usePiStore.getState().applyEvent('k', { type: 'message_end', message: assistant([{ type: 'text', text: text + '.' }]) }))
+    expect(log).toHaveTextContent('Last words.')
+    expect(within(log).getByText('First paragraph to select.')).toBe(p)
+    expect(selection.toString()).toBe('First paragraph to select.')
+    expect(document.activeElement).toBe(copy)
+  })
+
   it('clip keeps at most N lines and M characters', () => {
     expect(clip('a\nb\nc', 2)).toEqual({ text: 'a\nb', more: '1 more line' })
     expect(clip('a\nb', 2)).toEqual({ text: 'a\nb', more: '' })

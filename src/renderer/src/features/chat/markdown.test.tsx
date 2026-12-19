@@ -23,6 +23,7 @@ const SAMPLES: Record<string, string> = {
   'unclosed fence': 'Start\n\n```py\nprint(1)\n\nprint(2)\n',
   'reference links': 'See [the docs][d] and [other].\n\nMore text.\n\n[d]: https://example.com/docs\n[other]: https://example.com/o\n',
   'HTML as text': 'A <b>bold</b> tag.\n\n<div>\n\nblock\n\n</div>\n\n<!-- a\n\ncomment -->\n\n<script>alert(1)</script>\n\nDone.\n',
+  'fences in lists and inline triple backticks': '- ```js\n  a\n\n  b\n  ```\n\n```npm i```\n\n```\nx\n\ny\n```\n\nEnd.\n',
   'headings and quotes': '# Title\n\nPara one\nstill one.\n\n> quote\n\n> another\n\nSetext\n===\n\n---\n\nLast.\n'
 }
 
@@ -56,8 +57,31 @@ describe('streaming markdown', () => {
     const text = 'Here:\n\n```ts\nconst a = 1\n```\n'
     const { container, rerender } = render(<Markdown text={text} streaming />)
     await waitFor(() => expect(container.querySelector('pre.shiki')).not.toBeNull())
-    rerender(<Markdown text={text} />) // the full parse remounts the block
+    rerender(<Markdown text={text} />)
     expect(container.querySelector('pre.shiki')).toHaveTextContent('const a = 1') // at once, never plain
+  })
+
+  it('when the reply ends, finished blocks keep their nodes, the selection in them and the focused Copy button', () => {
+    const text = 'First paragraph to select.\n\n```ts\nconst a = 1\n```\n\nLast words'
+    const { container, rerender } = render(<Markdown text={text} streaming />)
+    const p = container.querySelector('p')!
+    const copy = container.querySelector<HTMLButtonElement>('button[aria-label="Copy code"]')!
+    copy.focus() // first: jsdom (unlike a browser) collapses the selection when a button takes focus
+    const selection = window.getSelection()!
+    selection.selectAllChildren(p)
+    rerender(<Markdown text={text + '.'} />) // message_end
+    expect(container.querySelector('p')).toBe(p)
+    expect(selection.toString()).toBe('First paragraph to select.')
+    expect(document.activeElement).toBe(copy)
+    expect(container).toHaveTextContent('Last words.')
+  })
+
+  it('text a split could change (a link definition) ends as one full parse instead', () => {
+    const text = 'See [docs].\n\nMore.\n\n[docs]: https://example.com/docs\n'
+    const { container, rerender } = render(<Markdown text={text} streaming />)
+    expect(container.querySelector('a')).toBeNull() // the definition comes later
+    rerender(<Markdown text={text} />)
+    expect(container.querySelector('a')).toHaveAttribute('href', 'https://example.com/docs')
   })
 })
 
@@ -91,6 +115,13 @@ describe('splitBlocks', () => {
     one('<pre>\na\n\nb\n</pre>\n')
     expect(splitBlocks('para\n\nnext\n').done).toEqual(['para\n\n'])
     expect(splitBlocks('```\na\n```\n\nnext\n').done).toEqual(['```\na\n```\n\n'])
+  })
+
+  it('a fence opened on a list marker line, or a one-line ```code```, does not throw off later fences', () => {
+    const later = '```\nx\n\ny\n```\n'
+    expect(splitBlocks('- ```js\n  a\n  ```\n\nPara\n\n' + later).done).toEqual(['- ```js\n  a\n  ```\n\n', 'Para\n\n'])
+    expect(splitBlocks('> ```\n> a\n> ```\n\nPara\n\n' + later).done).toEqual(['> ```\n> a\n> ```\n\n', 'Para\n\n'])
+    expect(splitBlocks('```npm i```\n\nPara\n\n' + later).done).toEqual(['```npm i```\n\n', 'Para\n\n'])
   })
 
   it('starts over when the text is not an extension of the last one', () => {
