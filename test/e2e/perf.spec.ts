@@ -89,7 +89,8 @@ test('renderer cost of streaming a long reply', async () => {
       styleMs: ms('RecalcStyleDuration'),
       openMs
     }
-    console.info(`OPM_PERF ${JSON.stringify(result)}`)
+    process.stdout.write(`OPM_PERF ${JSON.stringify(result)}
+`)
   } finally {
     await app.close().catch(() => {})
   }
