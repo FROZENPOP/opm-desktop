@@ -6,8 +6,8 @@ import { Markdown } from './markdown'
 import { splitBlocks, type Blocks } from './stream-blocks'
 
 const hl = vi.hoisted(() => ({
-  code: vi.fn((): Promise<string> => new Promise(() => {})), // never resolves: blocks stay plain unless a test says
-  now: vi.fn((): string | undefined => undefined)
+  code: vi.fn((_code: string, _lang: string): Promise<string> => new Promise(() => {})), // never resolves: blocks stay plain unless a test says
+  now: vi.fn((_code: string, _lang: string): string | undefined => undefined)
 }))
 vi.mock('../../lib/highlight', () => ({ highlightCode: hl.code, highlightCodeNow: hl.now }))
 afterEach(() => {
