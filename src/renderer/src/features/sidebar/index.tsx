@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react'
 import { ChevronDown, ChevronRight, Search, SquarePen, X } from 'lucide-react'
 import { leftoverNote, type SessionKey, type SessionSummary } from '../../../../shared/ipc'
-import { errorMessage, usePiStore } from '../../store'
+import { errorMessage, usePiStore, type PiStore, type SessionState } from '../../store'
 import { SessionRow } from './session-row'
 import { groupByFolder, matchSessions, folderKey, rememberCollapsed, rememberedCollapsed, samePath } from './sessions'
 import styles from './sidebar.module.css'
@@ -12,8 +12,28 @@ const toggled = (set: Set<string>, k: string): Set<string> => {
   return next
 }
 
+/** What the sidebar shows of an open session. */
+type OpenSession = Pick<SessionState, 'key' | 'status' | 'sessionFile' | 'name' | 'cwd'>
+
+// A string that changes only when what the sidebar shows changes (a run starts or settles, a session opens, closes,
+// moves or is renamed), so a streaming reply never re-renders the list.
+const openSignature = (st: PiStore): string =>
+  JSON.stringify(Object.values(st.sessions).map((s) => [s.key, s.status, s.sessionFile, s.name, s.cwd]))
+
 export function Sidebar(): React.JSX.Element {
-  const sessions = usePiStore((s) => s.sessions)
+  const signature = usePiStore(openSignature)
+  const sessions = useMemo(
+    () =>
+      Object.fromEntries(
+        (JSON.parse(signature) as [SessionKey, SessionState['status'], string | null, string | null, string][]).map(
+          ([key, status, file, name, cwd]): [SessionKey, OpenSession] => [
+            key,
+            { key, status, sessionFile: file ?? undefined, name: name ?? undefined, cwd }
+          ]
+        )
+      ),
+    [signature]
+  )
   const activeKey = usePiStore((s) => s.activeKey)
   const [list, setList] = useState<SessionSummary[] | undefined>()
   const [unreadable, setUnreadable] = useState(0)
@@ -74,10 +94,6 @@ export function Sidebar(): React.JSX.Element {
     for (const s of Object.values(sessions)) if (s.sessionFile) m.set(samePath(s.sessionFile), s.key)
     return m
   }, [sessions])
-  const signature = Object.values(sessions)
-    .map((s) => `${s.key}:${s.status}:${s.sessionFile}:${s.name}`)
-    .join('|')
-
   useEffect(() => {
     void refresh()
   }, [refresh, signature])

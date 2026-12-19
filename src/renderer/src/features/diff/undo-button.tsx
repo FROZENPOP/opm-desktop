@@ -6,13 +6,16 @@ import styles from './diff-pane.module.css'
 
 /** "Undo last run": sends the `/opm-undo` prompt; the extension's confirm card does the rest. */
 export function UndoButton({ alone = false }: { alone?: boolean }): React.JSX.Element | null {
-  const session = usePiStore((s) => (s.activeKey ? s.sessions[s.activeKey] : undefined))
+  const key = usePiStore((s) => s.activeKey)
+  const can = usePiStore((s) => {
+    const session = s.activeKey ? s.sessions[s.activeKey] : undefined
+    return session ? canUndo(session) : false
+  })
   const [state, setState] = useState<{ key?: string; busy?: boolean; error?: string }>({})
-  if (!session || !canUndo(session)) return null
-  const mine = state.key === session.key
+  if (!key || !can) return null
+  const mine = state.key === key
 
   const undo = async (): Promise<void> => {
-    const key = session.key
     setState({ key, busy: true })
     try {
       const r = await window.pi.send(key, { type: 'prompt', message: '/opm-undo' })

@@ -1,5 +1,5 @@
 import { Circle, CircleCheck } from 'lucide-react'
-import { useEffect, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import type { SessionKey } from '../../../../shared/ipc'
 import { usePiStore, type SessionState, type ToolRun } from '../../store'
 import { elapsed, isBusy, runStart, toolStart } from './started'
@@ -130,13 +130,25 @@ function Tasks({ todos }: { todos: Todo[] }): React.JSX.Element {
   )
 }
 
-function Session({ s, approvals, now }: { s: SessionState; approvals: number; now: number }): React.JSX.Element {
+/** The todo list as a string, so a selector can compare it by value. */
+const todosText = (s: SessionState | undefined): string => JSON.stringify(s ? latestTodos(s) : [])
+
+// Each row selects only the fields it shows: a streaming reply's text changes none of them.
+function Session({ sessionKey, approvals, now }: { sessionKey: SessionKey; approvals: number; now: number }): React.JSX.Element | null {
   const setActive = usePiStore((st) => st.setActive)
-  const active = usePiStore((st) => st.activeKey === s.key)
+  const active = usePiStore((st) => st.activeKey === sessionKey)
+  const name = usePiStore((st) => (st.sessions[sessionKey] ? title(st.sessions[sessionKey]) : ''))
+  const status = usePiStore((st) => st.sessions[sessionKey]?.status)
+  const cwd = usePiStore((st) => st.sessions[sessionKey]?.cwd)
+  const tools = usePiStore((st) => st.sessions[sessionKey]?.tools)
+  const queue = usePiStore((st) => st.sessions[sessionKey]?.queue)
+  const todosJson = usePiStore((st) => todosText(st.sessions[sessionKey]))
+  const todos = useMemo(() => JSON.parse(todosJson) as Todo[], [todosJson])
+  if (!status || !tools || !queue) return null
+  const s = { key: sessionKey, status, cwd }
   const start = runStart(s.key)
-  const running = Object.values(s.tools).filter((t) => t.state === 'running')
-  const todos = latestTodos(s)
-  const queued = [...s.queue.steering.map((m) => ['Steer', m]), ...s.queue.followUp.map((m) => ['Follow-up', m])]
+  const running = Object.values(tools).filter((t) => t.state === 'running')
+  const queued = [...queue.steering.map((m) => ['Steer', m]), ...queue.followUp.map((m) => ['Follow-up', m])]
   return (
     <li className={styles.activity}>
       <button
@@ -145,7 +157,7 @@ function Session({ s, approvals, now }: { s: SessionState; approvals: number; no
         aria-current={active || undefined}
         onClick={() => setActive(s.key)}
       >
-        <span className={styles.sessionName}>{title(s)}</span>
+        <span className={styles.sessionName}>{name}</span>
         <span className={styles.muted}>
           {STATUS[s.status] ?? s.status}
           {isBusy(s.status) && start !== undefined && ` · ${elapsed(now - start)}`}
@@ -207,14 +219,16 @@ export function ActivityPanel({
 }: {
   pendingApprovals: Record<SessionKey, number>
 }): React.JSX.Element {
-  const sessions = usePiStore((st) => st.sessions)
-  const activeKey = usePiStore((st) => st.activeKey)
-  const live = Object.values(sessions).filter((s) => isBusy(s.status) || (pendingApprovals[s.key] ?? 0) > 0)
-  const shown = Object.values(sessions).filter(
-    (s) => live.includes(s) || (s.key === activeKey && latestTodos(s).length > 0)
-  )
+  // The keys shown, and whether any of them is live, as one string: it changes only when the list does.
+  const view = usePiStore((st) => {
+    const live = Object.values(st.sessions).filter((s) => isBusy(s.status) || (pendingApprovals[s.key] ?? 0) > 0)
+    const shown = Object.values(st.sessions).filter(
+      (s) => live.includes(s) || (s.key === st.activeKey && latestTodos(s).length > 0)
+    )
+    return JSON.stringify([live.length > 0, shown.map((s) => s.key)])
+  })
+  const [ticking, shown] = useMemo(() => JSON.parse(view) as [boolean, SessionKey[]], [view])
   const [now, setNow] = useState(Date.now)
-  const ticking = live.length > 0
   useEffect(() => {
     if (!ticking) return
     const t = setInterval(() => setNow(Date.now()), 1000)
@@ -224,8 +238,8 @@ export function ActivityPanel({
   if (!shown.length) return <p className={styles.empty}>Nothing running.</p>
   return (
     <ul className={styles.root} aria-label="Activity">
-      {shown.map((s) => (
-        <Session key={s.key} s={s} approvals={pendingApprovals[s.key] ?? 0} now={now} />
+      {shown.map((k) => (
+        <Session key={k} sessionKey={k} approvals={pendingApprovals[k] ?? 0} now={now} />
       ))}
     </ul>
   )
