@@ -3,6 +3,8 @@ productName: OPM Desktop
 publish: null
 # The installed Electron, so the build doesn't download one.
 electronDist: node_modules/electron/dist
+# The app is English only; the other 50-odd Chromium language packs are dead weight.
+electronLanguages: [en-US]
 directories:
   output: dist
   buildResources: build

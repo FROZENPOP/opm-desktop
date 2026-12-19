@@ -421,6 +421,33 @@ Until now only images the user attached were shown. Pi already hands the model i
 - **Replies:** a markdown image whose src is a local path (relative to the session folder, an absolute drive path, or a `file:///` URL) is shown, read through `readImage`; clicking it opens `ImageOverlay`. Any other src (`http(s):`, `data:`, other schemes, `file://host/…`) stays as before: its alt text, and no request is made. While the reply is still streaming, or while the read is pending or after it failed, the alt text (or the file name when alt is empty) is shown; a failure's reason goes in its `title`. A streaming reply never asks for a partial path, and a finished reply reads each path once per mount, not once per render.
 - **IPC:** `PiApi.readImage(key, path): Promise<{ data: string; mimeType: string } | { error: string }>`, channel `host:read-image`, base64 data with no `data:` prefix. Main `readImage(cwd, path)` in `src/main/files` shares `readFile`'s path checks (lexical inside-cwd check before anything is touched, then the real path, same `OUTSIDE` answer, links and junctions pointing out refused), takes a `file:` URL by `fileURLToPath` (a URL with a host is refused), needs a regular file of at most 10 MB, and decides the type from the first bytes (png, jpeg, gif, webp), never from the extension: anything else is "<path> isn't a PNG, JPEG, GIF or WebP image."
 
+## v8: lighter streaming, window basics, find (stream, window, find)
+
+Owner decision 2026-12-19: make the app lighter and fill everyday gaps. The model runs on the same CPU as the renderer, so renderer work during a reply slows the reply itself.
+
+### stream (frontend): `store/*`, `features/chat/*`, `features/sidebar/*`, `features/panels/*`, `features/diff/*`, `test/fake-pi/*`, `test/e2e/perf.spec.ts`
+
+Found on 7eb0deb: every delta is its own store update; each one re-renders every message, parses the whole growing reply's markdown again, and rebuilds the sidebar's list and the right pane's panels (mounted even while closed).
+- **Batching.** `connectPi` queues events per arrival order and applies them in one store update at most every 33 ms. Only `message_update` and `tool_execution_update` may wait; any other event, and every exit, flushes the queue first and is applied at once, so order never changes. Each event keeps its own arrival time for `reduce`. The timer is `setTimeout`, not `requestAnimationFrame`, which stops while the window is hidden in the tray. `applyEvent` itself stays synchronous; disconnecting flushes.
+- **Only what changed renders.** A delta re-renders the streaming message and the token counters, not finished messages, the header, the sidebar or a panel whose shown values are the same. Components select the fields they show, not the whole session or `sessions` map. Memoised components take narrow props, never the session object.
+- **Markdown while streaming.** The cost of a delta must not grow with the length of the reply. Once the reply ends, what is on screen equals one full parse of the text, and no code block flashes back to plain text.
+- **One highlighter.** Chat and diff share one lazily created shiki instance (`src/renderer/src/lib/highlight.ts`), loaded by dynamic import the first time code is shown, so it is not in the startup bundle.
+- **Measured.** `perf.spec.ts`, skipped unless `OPM_PERF=1`, streams a long reply with code into a long conversation and prints the renderer's script, layout and task time from CDP `Performance.getMetrics`. Goal: total task time at most 40% of 7eb0deb's.
+
+### window (builder): `src/main/index.ts`, `src/main/web-preferences*`, `src/main/ipc*`, `src/main/window/*`
+
+- **Remembered window.** Size, position, maximised state and zoom are kept in `<userData>/opm-window.json` and restored at launch; a position no current display shows falls back to the default, centred. A missing, broken or unwritable file never stops the app. Headless runs neither read nor write it.
+- **Zoom.** Ctrl+= / Ctrl++ / Ctrl+-, the numpad's + and -, Ctrl+wheel, and Ctrl+0 to reset; clamped to 70%-200%.
+- **Right-click menu.** Text fields: Cut, Copy, Paste, Select all, each enabled only when it applies. Selected text elsewhere: Copy. A web link: Copy link. Nothing to offer: no menu. A renderer element that handles its own right-click (a session row) keeps it.
+- **Crash recovery.** When the page's process dies, its Pis close as today, then the page reloads, so the window is never left blank; sessions are in the sidebar. A third crash within a minute stops reloading and shows a native dialog with Try again and Quit (headless: no dialog). Quitting never triggers a reload.
+- **No network from the spellchecker.** If Electron's spellchecker would download a dictionary, it is turned off.
+
+### find (frontend, after stream merges): `features/chat/*`, `features/find/*`, `app/*`
+
+- **Ctrl+F** opens a small find bar at the top right of the conversation. It searches the text shown in the transcript (collapsed rows are not searched), ignoring case, and marks matches with the CSS Custom Highlight API, so the transcript's DOM is never edited. It shows "3 of 12" or "No matches"; Enter and Shift+Enter move and wrap, scrolling the match into view and stopping auto-follow; Escape closes it, returns focus to the composer and never stops a run. Matches update while a reply streams, at most four times a second.
+- **Copy reply.** Each finished assistant message with text has a copy button, visible on hover or keyboard focus, that copies its markdown through `copyText`, with "Copied" feedback like code blocks.
+- `/help` lists Ctrl+F and the zoom keys.
+
 ## Versions
 
 Owner decision 2026-12-10: releases stay below 1.0, titled "OPM Desktop 0.x.y (beta)" (every release is on the 0.9 line: on 2026-12-10 the first four, 0.1.0, 0.2.0, 0.2.1 and 0.3.0, were renumbered 0.9.0 to 0.9.3; the first three installers still report their old numbers), until the app has had user feedback and has no known functional bugs. Only the owner decides when it becomes 1.0. Releases are never marked as GitHub pre-releases, because that would break the `releases/latest/download/OPM-Desktop-Setup.exe` link.
