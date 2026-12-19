@@ -1,6 +1,7 @@
 import { memo } from 'react'
 import type { SessionKey } from '../../../../shared/ipc'
 import { thinkingKey, type SessionState, type UiMessage } from '../../store'
+import { CopyReply } from './copy-reply'
 import { Markdown } from './markdown'
 import { ThinkingRow } from './thinking-row'
 import { ToolRow, type ToolRowState } from './tool-row'
@@ -24,6 +25,8 @@ function View({ message, sessionKey, running, tools, thinkingTimes, results, isL
   if (message.role === 'user') return <UserBubble content={message.content} />
   if (message.role !== 'assistant') return null
   const streaming = isLast && message.stopReason === 'pending'
+  // Copy reply: the text blocks' markdown, no thinking or tool calls.
+  const reply = streaming ? '' : message.content.flatMap((b) => (b.type === 'text' && b.text ? [b.text] : [])).join('\n\n')
   return (
     <div className={styles.assistant}>
       {message.content.map((b, i) => {
@@ -61,6 +64,7 @@ function View({ message, sessionKey, running, tools, thinkingTimes, results, isL
           />
         )
       })}
+      {reply && <CopyReply text={reply} />}
     </div>
   )
 }

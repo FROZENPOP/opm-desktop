@@ -1,7 +1,9 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { ArrowDown } from 'lucide-react'
 import type { SessionKey } from '../../../../shared/ipc'
 import { usePiStore, type SessionState } from '../../store'
+import { FindBar } from '../find/find-bar'
+import { onFindRequest } from '../find/find-request'
 import { compactionLine } from './builtins'
 import { MessageView, type ToolResultMessage } from './message-view'
 import styles from './transcript.module.css'
@@ -57,6 +59,21 @@ export function Transcript({ sessionKey }: { sessionKey: SessionKey }): React.JS
     setAtBottom(bottom)
   }
 
+  // Find (Ctrl+F): 0 while closed (nothing mounted, nothing observed); each Ctrl+F bumps it to refocus the field.
+  const [find, setFind] = useState(0)
+  useEffect(() => onFindRequest(() => setFind((n) => n + 1)), [])
+  // Switching session closes it.
+  const [findKey, setFindKey] = useState(sessionKey)
+  if (findKey !== sessionKey) {
+    setFindKey(sessionKey)
+    setFind(0)
+  }
+  const leave = useCallback((): void => {
+    follow.current = false
+    setAtBottom(false)
+  }, [])
+  const closeFind = useCallback(() => setFind(0), [])
+
   const jump = (): void => {
     follow.current = true
     setAtBottom(true)
@@ -74,6 +91,7 @@ export function Transcript({ sessionKey }: { sessionKey: SessionKey }): React.JS
 
   return (
     <div className={styles.wrap}>
+      {find > 0 && <FindBar root={content} scroller={scroller} focusRequest={find} onLeave={leave} onClose={closeFind} />}
       <div ref={scroller} className={styles.scroller} onScroll={onScroll}>
         <div ref={content} className={styles.column} role="log" aria-live="polite" aria-label="Conversation">
           {messages.map((m, i) => (

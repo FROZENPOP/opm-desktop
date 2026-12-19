@@ -1,5 +1,6 @@
 import { usePiStore } from '../store'
 import { SHORTCUTS } from '../features/chat/hotkeys'
+import { requestFind } from '../features/find/find-request'
 
 /** The Ctrl keys this handler answers: exactly the ones /help lists (features/chat/hotkeys.ts). */
 const CTRL_KEYS = new Set(SHORTCUTS.flatMap((s) => (s.ctrl ? [s.ctrl] : [])))
@@ -14,7 +15,7 @@ export function newSession(): void {
 }
 
 /** App-wide shortcuts: Ctrl+B toggles the sidebar, Ctrl+J the right pane, Ctrl+N starts a new session, Ctrl+, opens
- * Settings, Ctrl+K focuses the session search. */
+ * Settings, Ctrl+K focuses the session search, Ctrl+F finds in the conversation on screen. */
 export function handleShellKey(
   e: KeyboardEvent,
   toggleSidebar: () => void,
@@ -32,5 +33,6 @@ export function handleShellKey(
   else if (key === 'j') togglePane()
   else if (key === ',') openSettings()
   else if (key === 'k') focusSearch()
+  else if (key === 'f') requestFind()
   else newSession()
 }
