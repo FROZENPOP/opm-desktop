@@ -12,6 +12,8 @@ export const DEFAULT_SIZE = { width: 1280, height: 820 }
 export const MIN_SIZE = { width: 360, height: 480 }
 /** How much of the window's top strip (where the title bar is) a display must show for the saved position to count. */
 const GRAB = { height: 32, width: 100 }
+/** Windows' invisible resize borders (7 px a side) make a snapped window slightly larger than its work area. */
+const BORDERS = 16
 
 const isNum = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v)
 
@@ -39,9 +41,10 @@ const overlap = (a: Rectangle, b: Rectangle): { width: number; height: number } 
 })
 
 /**
- * Where the window opens. A saved position some display's work area still shows (enough of its top strip to grab)
- * is kept, shrunk and moved to fit inside that work area; otherwise the saved size, shrunk to the primary display,
- * with no position, so Electron centres it. No saved state: the default size, centred.
+ * Where the window opens. A window still reachable (some work area shows enough of its top strip to grab) keeps its
+ * saved bounds exactly, also across two displays or snapped past an edge; only one larger than the display it
+ * overlaps most shrinks, and moves inside that display. An unreachable one keeps its size, shrunk to the primary
+ * display, with no position, so Electron centres it. No saved state: the default size, centred.
  */
 export function chooseBounds(
   saved: Rectangle | undefined,
@@ -54,16 +57,24 @@ export function chooseBounds(
   })
   if (!saved) return fit(DEFAULT_SIZE, primary)
   const strip = { ...saved, height: Math.min(GRAB.height, saved.height) }
-  const area = workAreas.find((a) => {
+  const reachable = workAreas.some((a) => {
     const o = overlap(strip, a)
     return o.height > 0 && o.width >= Math.min(GRAB.width, saved.width)
   })
-  if (!area) return fit(saved, primary)
-  const size = fit(saved, area)
+  if (!reachable) return fit(saved, primary)
+  const area = (r: Rectangle): number => {
+    const o = overlap(saved, r)
+    return o.width * o.height
+  }
+  const most = workAreas.reduce((a, b) => (area(b) > area(a) ? b : a))
+  if (saved.width <= most.width + BORDERS && saved.height <= most.height + BORDERS)
+    return { ...saved, width: Math.max(MIN_SIZE.width, saved.width), height: Math.max(MIN_SIZE.height, saved.height) }
+  const size = fit(saved, most)
+  const a = most
   return {
     ...size,
-    x: Math.min(Math.max(saved.x, area.x), area.x + area.width - size.width),
-    y: Math.min(Math.max(saved.y, area.y), area.y + area.height - size.height)
+    x: Math.min(Math.max(saved.x, a.x), a.x + a.width - size.width),
+    y: Math.min(Math.max(saved.y, a.y), a.y + a.height - size.height)
   }
 }
 
@@ -117,7 +128,16 @@ export function createWindowStateStore(deps: WindowStateDeps): WindowStateStore 
   }
 }
 
-/** The state to save: the normal bounds even while maximised, so restoring a maximised window un-maximises to them. */
-export function stateOf(win: { getNormalBounds(): Rectangle; isMaximized(): boolean }, zoom: number): WindowState {
+/**
+ * The state to save: the normal bounds even while maximised, so restoring a maximised window un-maximises to them.
+ * While minimised, isMaximized() is false and the bounds are off-screen, so the last state seen before (`last`) is
+ * kept, with the current zoom.
+ */
+export function stateOf(
+  win: { getNormalBounds(): Rectangle; isMaximized(): boolean; isMinimized(): boolean },
+  zoom: number,
+  last?: WindowState | null
+): WindowState {
+  if (win.isMinimized() && last) return { ...last, zoom }
   return { bounds: win.getNormalBounds(), maximized: win.isMaximized(), zoom }
 }

@@ -75,6 +75,21 @@ test('size, position and zoom survive a relaunch; a broken file falls back to th
   expect(await zoom(app)).toBe(1)
 })
 
+// Chromium drops the page's zoom entry at 100%, and Electron then re-applies the launch zoomFactor on a reload.
+test('a remembered zoom reset to 100% stays 100% after a reload', async () => {
+  const file = join(temp(), 'opm-window.json')
+  writeFileSync(file, JSON.stringify({ bounds: { x: 0, y: 0, width: 900, height: 640 }, maximized: false, zoom: 1.5 }))
+  const { app, win } = await launch({ OPM_WINDOW_FILE: file })
+  expect(await zoom(app)).toBeCloseTo(1.5)
+  await key(app, '0')
+  await expect.poll(() => zoom(app)).toBe(1)
+  await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].webContents.reload())
+  await expect(win.getByRole('heading', { name: 'What should we work on?' })).toBeVisible()
+  await win.waitForTimeout(500)
+  expect(await zoom(app)).toBe(1)
+  await expect.poll(() => JSON.parse(readFileSync(file, 'utf8')).zoom).toBe(1)
+})
+
 test('headless without its own file neither reads nor writes opm-window.json', async () => {
   const profile = temp()
   writeFileSync(join(profile, 'opm-window.json'), JSON.stringify({ bounds: { x: 5, y: 5, width: 700, height: 500 }, maximized: false, zoom: 2 }))

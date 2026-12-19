@@ -34,12 +34,15 @@ export function zoomKey(input: Pick<Input, 'type' | 'key' | 'code' | 'control' |
 export interface ZoomContents {
   on(event: 'before-input-event', listener: (e: Event, input: Input) => void): unknown
   on(event: 'zoom-changed', listener: (e: Event, direction: 'in' | 'out') => void): unknown
+  on(event: 'did-navigate', listener: () => void): unknown
   setZoomFactor(factor: number): void
 }
 
 /**
  * Zoom by the zoom keys (which never reach the page; every other key does) and by Ctrl+wheel (one zoom-changed
- * event, one step). `onChange` gets each new factor, for saving.
+ * event, one step). `onChange` gets each new factor, for saving. Every committed navigation (a reload, a reload after
+ * a crash) gets the current zoom again: Chromium forgets a 100% zoom, and Electron then re-applies the launch
+ * zoomFactor.
  */
 export function handleZoom(contents: ZoomContents, initial: number, onChange: (zoom: number) => void): void {
   let zoom = initial
@@ -55,4 +58,5 @@ export function handleZoom(contents: ZoomContents, initial: number, onChange: (z
     set(action)
   })
   contents.on('zoom-changed', (_e, direction) => set(direction))
+  contents.on('did-navigate', () => contents.setZoomFactor(zoom))
 }

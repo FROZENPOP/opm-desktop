@@ -57,7 +57,12 @@ async function createWindow(theme: Theme): Promise<void> {
   let zoom = saved?.zoom ?? 1
   const w = new BrowserWindow(windowOptions(process.env, theme.background(), bounds, zoom))
   win = w
-  const save = (): void => windowState?.schedule(() => stateOf(w, zoom))
+  // The last state seen while not minimised; a minimised window saves this instead of its own.
+  let last = saved
+  const save = (): void => {
+    last = stateOf(w, zoom, last)
+    windowState?.schedule(() => (last = stateOf(w, zoom, last)))
+  }
   // A maximised window is maximised before it is first shown (maximize() shows it), so the small one never flashes.
   if (!isHeadless())
     w.once('ready-to-show', () => {

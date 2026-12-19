@@ -51,7 +51,7 @@ describe('nextZoom', () => {
 })
 
 describe('handleZoom', () => {
-  const setup = (initial = 1): { wc: EventEmitter; factor: () => number; saved: number[] } => {
+  const setup = (initial = 1): { wc: EventEmitter & { setZoomFactor: (z: number) => void }; factor: () => number; saved: number[] } => {
     const wc = Object.assign(new EventEmitter(), { setZoomFactor: vi.fn() })
     const saved: number[] = []
     handleZoom(wc as unknown as ZoomContents, initial, (z) => saved.push(z))
@@ -65,6 +65,14 @@ describe('handleZoom', () => {
     wc.emit('zoom-changed', {}, 'out')
     expect(factor()).toBe(0.9)
     expect(saved).toEqual([1.1, 1, 0.9])
+  })
+  it('a committed navigation (reload) gets the current zoom again, also after a reset to 100%', () => {
+    const { wc, factor, saved } = setup(1.5)
+    wc.emit('before-input-event', { preventDefault: () => {} }, key('0', 'Digit0'))
+    wc.setZoomFactor(1.5) // what Electron does on the reload
+    wc.emit('did-navigate')
+    expect(factor()).toBe(1)
+    expect(saved).toEqual([1])
   })
   it('starts from the remembered zoom', () => {
     const { wc, factor } = setup(1.5)

@@ -58,9 +58,21 @@ describe('chooseBounds', () => {
     expect(chooseBounds({ x: 100, y: -500, width: 900, height: 600 }, [primary], primary)).toEqual({ width: 900, height: 600 })
     expect(chooseBounds({ x: 1880, y: 100, width: 900, height: 600 }, [primary], primary)).toEqual({ width: 900, height: 600 })
   })
-  it('a window larger than its display shrinks to fit and moves inside it', () => {
+  it('a reachable window keeps its saved bounds exactly: hanging off an edge, across two displays, snapped (x -7)', () => {
+    for (const b of [
+      { x: 1500, y: 600, width: 900, height: 600 },
+      { x: 1500, y: 100, width: 900, height: 600 },
+      { x: -7, y: 0, width: 974, height: 1047 },
+      { x: -7, y: -7, width: 1934, height: 1054 }
+    ])
+      expect(chooseBounds(b, [primary, second], primary)).toEqual(b)
+  })
+  it('a reachable window larger than a display shrinks to the display it overlaps most, and moves inside it', () => {
     expect(chooseBounds({ x: 1940, y: 10, width: 3000, height: 2000 }, [primary, second], primary)).toEqual(second)
-    expect(chooseBounds({ x: 1500, y: 600, width: 900, height: 600 }, [primary], primary)).toEqual({ x: 1020, y: 440, width: 900, height: 600 })
+    // Mostly on the primary (1920 wide), only its strip end on the second: the primary wins.
+    expect(chooseBounds({ x: -100, y: 50, width: 2100, height: 900 }, [primary, second], primary)).toEqual({ x: 0, y: 50, width: 1920, height: 900 })
+    // Mostly on the second.
+    expect(chooseBounds({ x: 1800, y: 50, width: 1400, height: 900 }, [primary, second], primary)).toEqual({ x: 1920, y: 50, width: 1280, height: 900 })
   })
   it('never below the minimum size', () => {
     expect(chooseBounds({ x: 10, y: 10, width: 50, height: 50 }, [primary], primary)).toEqual({ x: 10, y: 10, width: 360, height: 480 })
@@ -69,8 +81,15 @@ describe('chooseBounds', () => {
 
 describe('stateOf', () => {
   it('maximised: saves the normal bounds, so restoring it un-maximises to them', () => {
-    const win = { getNormalBounds: () => good.bounds, isMaximized: () => true }
+    const win = { getNormalBounds: () => good.bounds, isMaximized: () => true, isMinimized: () => false }
     expect(stateOf(win, 1.1)).toEqual({ bounds: good.bounds, maximized: true, zoom: 1.1 })
+  })
+  it('minimised: keeps the last maximised state and bounds (isMaximized is false, bounds off-screen), with the current zoom', () => {
+    const last = stateOf({ getNormalBounds: () => good.bounds, isMaximized: () => true, isMinimized: () => false }, 1)
+    const minimised = { getNormalBounds: () => ({ x: -32000, y: -32000, width: 160, height: 28 }), isMaximized: () => false, isMinimized: () => true }
+    expect(stateOf(minimised, 1.25, last)).toEqual({ bounds: good.bounds, maximized: true, zoom: 1.25 })
+    // Nothing seen before: the window's own values.
+    expect(stateOf(minimised, 1, null).maximized).toBe(false)
   })
 })
 

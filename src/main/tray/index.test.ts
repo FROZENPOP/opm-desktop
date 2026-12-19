@@ -15,16 +15,30 @@ const h = vi.hoisted(() => {
     exit: vi.fn(),
     quit: vi.fn(),
     closeAll: vi.fn(async () => {}),
-    createFromPath: vi.fn((p: string) => ({ image: p }))
+    createFromPath: vi.fn((p: string) => ({ image: p })),
+    /** What closeAllWhenRendererResets got to run after a crash's Pis closed. */
+    afterGone: undefined as (() => void) | undefined,
+    showMessageBox: vi.fn(async () => ({ response: 0 })),
+    /** opm-window.json's text, or null for a missing file. */
+    windowFile: null as string | null,
+    writeFileSync: vi.fn()
   }
   class FakeWindow {
     handlers = new Map<string, Handler>()
     minimized = false
+    maximized = false
     hide = vi.fn()
     show = vi.fn()
     focus = vi.fn()
     restore = vi.fn()
-    webContents = { on: vi.fn(), setWindowOpenHandler: vi.fn(), getURL: () => '' }
+    webContents = {
+      on: vi.fn(),
+      setWindowOpenHandler: vi.fn(),
+      getURL: () => '',
+      reload: vi.fn(),
+      isDestroyed: () => false,
+      setZoomFactor: vi.fn()
+    }
     constructor() {
       state.windows.push(this)
     }
@@ -35,7 +49,7 @@ const h = vi.hoisted(() => {
       this.handlers.set(event, fn)
     }
     getNormalBounds = (): { x: number; y: number; width: number; height: number } => ({ x: 0, y: 0, width: 1280, height: 820 })
-    isMaximized = (): boolean => false
+    isMaximized = (): boolean => this.maximized
     maximize = vi.fn()
     isDestroyed = (): boolean => false
     isMinimized = (): boolean => this.minimized
@@ -96,16 +110,24 @@ vi.mock('electron', () => ({
     getPrimaryDisplay: () => ({ workArea: { x: 0, y: 0, width: 1920, height: 1040 } })
   },
   clipboard: { writeText: vi.fn() },
-  dialog: { showMessageBox: vi.fn() },
+  dialog: { showMessageBox: s.showMessageBox },
   shell: { openExternal: vi.fn() }
 }))
 vi.mock('../ipc', () => ({
   closeAll: s.closeAll,
-  closeAllWhenRendererResets: vi.fn(),
+  closeAllWhenRendererResets: (_contents: unknown, afterGone: () => void) => (s.afterGone = afterGone),
   openCount: () => s.openCount,
   registerIpc: vi.fn()
 }))
 vi.mock('../theme/theme', () => ({ createTheme: () => ({ load: async () => {}, background: () => '#1f1e1d' }) }))
+vi.mock('node:fs/promises', async (actual) => ({
+  ...(await actual<typeof import('node:fs/promises')>()),
+  readFile: async () => {
+    if (s.windowFile === null) throw Object.assign(new Error('missing'), { code: 'ENOENT' })
+    return s.windowFile
+  }
+}))
+vi.mock('node:fs', async (actual) => ({ ...(await actual<typeof import('node:fs')>()), writeFileSync: s.writeFileSync }))
 vi.mock('../pi/pi-process', () => ({ extensionsDir: () => 'ext', setExtensionsDir: vi.fn() }))
 
 async function boot(headless: boolean, locked = true): Promise<void> {
@@ -114,7 +136,9 @@ async function boot(headless: boolean, locked = true): Promise<void> {
   s.trays.length = 0
   s.locked = locked
   s.openCount = 0
-  for (const f of [s.requestSingleInstanceLock, s.exit, s.quit, s.closeAll, s.createFromPath]) f.mockClear()
+  for (const f of [s.requestSingleInstanceLock, s.exit, s.quit, s.closeAll, s.createFromPath, s.showMessageBox, s.writeFileSync])
+    f.mockClear()
+  s.afterGone = undefined
   if (headless) process.env.OPM_HEADLESS = '1'
   else delete process.env.OPM_HEADLESS
   vi.resetModules()
@@ -126,6 +150,7 @@ const flush = (): Promise<void> => new Promise((r) => setImmediate(r))
 
 const saved = process.env.OPM_HEADLESS
 afterEach(() => {
+  s.windowFile = null
   if (saved === undefined) delete process.env.OPM_HEADLESS
   else process.env.OPM_HEADLESS = saved
 })
@@ -221,5 +246,101 @@ describe('one instance', () => {
     expect(s.requestSingleInstanceLock).not.toHaveBeenCalled()
     expect(s.exit).not.toHaveBeenCalled()
     expect(s.windows).toHaveLength(1)
+  })
+})
+
+describe('the window: crash recovery and remembered state (index.ts wiring)', () => {
+  const quit = (): void => void s.appHandlers.get('before-quit')!({ preventDefault: vi.fn() })
+  const written = (): { bounds: unknown; maximized: boolean; zoom: number } =>
+    JSON.parse(s.writeFileSync.mock.lastCall![1] as string)
+
+  it('a crashed page reloads once its Pis have closed; not once quitting has begun', async () => {
+    await boot(false)
+    const { reload } = s.windows[0].webContents
+    s.afterGone!()
+    expect(reload).toHaveBeenCalledTimes(1)
+    quit()
+    s.afterGone!()
+    expect(reload).toHaveBeenCalledTimes(1)
+  })
+
+  it('the third crash within a minute shows the dialog instead; Try again reloads', async () => {
+    await boot(false)
+    const { reload } = s.windows[0].webContents
+    for (let i = 0; i < 3; i++) s.afterGone!()
+    expect(reload).toHaveBeenCalledTimes(2)
+    expect(s.showMessageBox).toHaveBeenCalledOnce()
+    expect(s.showMessageBox.mock.calls[0]).toEqual([s.windows[0], expect.objectContaining({ buttons: ['Try again', 'Quit'] })])
+    await flush()
+    expect(reload).toHaveBeenCalledTimes(3)
+    expect(s.quit).not.toHaveBeenCalled()
+  })
+
+  it("the dialog's Quit quits without reloading", async () => {
+    s.showMessageBox.mockResolvedValueOnce({ response: 1 })
+    await boot(false)
+    for (let i = 0; i < 3; i++) s.afterGone!()
+    await flush()
+    expect(s.quit).toHaveBeenCalledOnce()
+    expect(s.windows[0].webContents.reload).toHaveBeenCalledTimes(2)
+  })
+
+  it('Try again after quitting has begun does not reload', async () => {
+    let answer!: (r: { response: number }) => void
+    s.showMessageBox.mockReturnValueOnce(new Promise((r) => (answer = r)))
+    await boot(false)
+    for (let i = 0; i < 3; i++) s.afterGone!()
+    quit()
+    answer({ response: 0 })
+    await flush()
+    expect(s.windows[0].webContents.reload).toHaveBeenCalledTimes(2)
+  })
+
+  it('headless: the third crash shows no dialog', async () => {
+    await boot(true)
+    for (let i = 0; i < 3; i++) s.afterGone!()
+    expect(s.showMessageBox).not.toHaveBeenCalled()
+  })
+
+  it('a file saying maximised maximises the window before it is first shown', async () => {
+    s.windowFile = JSON.stringify({ bounds: { x: 10, y: 10, width: 900, height: 600 }, maximized: true, zoom: 1 })
+    await boot(false)
+    const win = s.windows[0]
+    expect(win.show).not.toHaveBeenCalled()
+    win.handlers.get('ready-to-show')!()
+    expect(win.maximize).toHaveBeenCalledOnce()
+    expect(win.maximize.mock.invocationCallOrder[0]).toBeLessThan(win.show.mock.invocationCallOrder[0])
+  })
+
+  it('a file saying not maximised just shows it', async () => {
+    s.windowFile = JSON.stringify({ bounds: { x: 10, y: 10, width: 900, height: 600 }, maximized: false, zoom: 1 })
+    await boot(false)
+    s.windows[0].handlers.get('ready-to-show')!()
+    expect(s.windows[0].maximize).not.toHaveBeenCalled()
+    expect(s.windows[0].show).toHaveBeenCalledOnce()
+  })
+
+  it('a change is written when the window hides, to <userData>/opm-window.json', async () => {
+    await boot(false)
+    const win = s.windows[0]
+    win.handlers.get('resize')!()
+    expect(s.writeFileSync).not.toHaveBeenCalled()
+    win.handlers.get('hide')!()
+    expect(s.writeFileSync).toHaveBeenCalledOnce()
+    expect(s.writeFileSync.mock.calls[0][0]).toBe(join('C:\\profile', 'opm-window.json'))
+    expect(written()).toEqual({ bounds: { x: 0, y: 0, width: 1280, height: 820 }, maximized: false, zoom: 1 })
+  })
+
+  it('a change is written on quit; maximised then minimised still saves maximised', async () => {
+    await boot(false)
+    const win = s.windows[0]
+    win.maximized = true
+    win.handlers.get('maximize')!()
+    win.maximized = false // what Electron reports while minimised
+    win.minimized = true
+    win.handlers.get('move')!()
+    quit()
+    expect(s.writeFileSync).toHaveBeenCalledOnce()
+    expect(written().maximized).toBe(true)
   })
 })
