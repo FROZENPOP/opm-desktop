@@ -161,19 +161,20 @@ it('Enter and Shift+Enter move and wrap, and stop auto-follow', () => {
   expect(count()).toBe('3 of 3')
 })
 
-it('Escape anywhere in the bar closes it, clears the marks, focuses the composer and is default-prevented', () => {
+it('Escape anywhere in the bar closes it, clears the marks, focuses the composer and never reaches the window', () => {
   set(usePiStore.getState().sessions.k.messages, 'running')
   mount()
   for (const target of [() => field(), () => screen.getByRole('button', { name: 'Next match' })]) {
     ctrlF()
     type('needle')
     expect(registry.size).toBe(2)
-    let prevented = false
-    const onWindow = (e: KeyboardEvent): void => void (prevented = e.defaultPrevented)
+    const onWindow = vi.fn()
     window.addEventListener('keydown', onWindow)
-    act(() => void fireEvent.keyDown(target(), { key: 'Escape' }))
+    const e = new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true })
+    act(() => void target().dispatchEvent(e))
     window.removeEventListener('keydown', onWindow)
-    expect(prevented).toBe(true) // so the composer's Esc doesn't stop the run
+    expect(onWindow).not.toHaveBeenCalled() // the composer's Esc never sees it, so the run goes on
+    expect(e.defaultPrevented).toBe(true)
     expect(screen.queryByRole('search')).toBeNull()
     expect(registry.size).toBe(0)
     expect(screen.getByRole('textbox', { name: 'Message' })).toHaveFocus()
@@ -219,4 +220,156 @@ it('while text streams in, searches again at most four times a second, keeping t
   set([...base, assistant([{ type: 'text', text: text + ' more needle' }], { stopReason: 'pending', timestamp: 2 })], 'running')
   await act(async () => void vi.advanceTimersByTime(2000))
   expect(findRanges).not.toHaveBeenCalled()
+})
+
+const enter = (): void => void act(() => void fireEvent.keyDown(field(), { key: 'Enter' }))
+const pause = (ms: number): Promise<void> => act(async () => void (await new Promise((r) => setTimeout(r, ms))))
+const reply = (text: string, stopReason: AssistantMessage['stopReason'] = 'pending'): AssistantMessage =>
+  assistant([{ type: 'text', text }], { stopReason, timestamp: 2 })
+const Q: UiMessage = { role: 'user', content: 'q', timestamp: 1 }
+
+it('the current match stays the same one when its text node is rewritten by a delta', async () => {
+  set([Q, reply('needle one needle two needle three')], 'running')
+  mount()
+  ctrlF()
+  type('needle')
+  enter()
+  enter()
+  expect(count()).toBe('3 of 3')
+  set([Q, reply('needle one needle two needle three and more')], 'running')
+  await pause(REFRESH_MS + 100)
+  expect(count()).toBe('3 of 3')
+  set([Q, reply('needle one needle two needle three and more needle')], 'running')
+  await pause(REFRESH_MS + 100)
+  expect(count()).toBe('3 of 4')
+})
+
+it('the current match stays the same one when a streaming code block is highlighted again', async () => {
+  const code = '```js\nconst needle = 1\nfoo(needle)\nbar(needle)\n'
+  set([Q, reply(code)], 'running')
+  mount()
+  await vi.waitFor(() => expect(document.querySelector('.shiki')).not.toBeNull(), { timeout: 8000 })
+  ctrlF()
+  type('needle')
+  enter()
+  enter()
+  expect(count()).toBe('3 of 3')
+  const before = document.querySelector('.shiki')
+  set([Q, reply(code + 'baz()\n')], 'running')
+  const seen = [count()]
+  for (let i = 0; i < 20; i++) {
+    await pause(50)
+    if (seen.at(-1) !== count()) seen.push(count())
+  }
+  expect(document.querySelector('.shiki')).not.toBe(before) // the highlighter swapped the HTML
+  expect(seen).toEqual(['3 of 3'])
+}, 15000)
+
+it('the current match stays the same one when the reply settles to a full parse', async () => {
+  const text = 'needle one needle two [x][r] needle three\n\npara needle\n\n[r]: http://a.b'
+  set([Q, reply(text)], 'running')
+  mount()
+  ctrlF()
+  type('needle')
+  enter()
+  enter()
+  enter()
+  expect(count()).toBe('4 of 4')
+  set([Q, reply(text, 'stop')])
+  await pause(REFRESH_MS + 100)
+  expect(screen.getByRole('link', { name: 'x' })).toBeInTheDocument() // settled: the reference resolved
+  expect(count()).toBe('4 of 4')
+})
+
+it('stops at 1,000 matches ("1,000+"), adds ranges one by one, and reads little layout to find the first in view', () => {
+  vi.stubGlobal(
+    'Highlight',
+    class extends FakeHighlight {
+      constructor(...ranges: Range[]) {
+        if (ranges.length > 100) throw new RangeError('Maximum call stack size exceeded')
+        super(...ranges)
+      }
+    }
+  )
+  set([Q, assistant([{ type: 'text', text: 'needle '.repeat(1500) }])])
+  mount()
+  let reads = 0
+  Range.prototype.getBoundingClientRect = () => {
+    reads++
+    return new DOMRect(0, -100, 10, 10) // every match above the view
+  }
+  ctrlF()
+  type('needle')
+  expect(count()).toBe('1 of 1,000+')
+  expect(registry.get('find-match')!.size).toBe(1000)
+  expect(reads).toBeLessThanOrEqual(20)
+  act(() => set([Q, assistant([{ type: 'text', text: 'needle '.repeat(1000) }])]))
+  type('needl')
+  expect(count()).toBe('1 of 1,000')
+})
+
+it('code-block language labels and button labels do not match', () => {
+  set([Q, assistant([{ type: 'text', text: '```\nabc\n```' }])])
+  mount()
+  ctrlF()
+  type('text')
+  expect(count()).toBe('No matches')
+})
+
+it('an Escape during IME composition never reaches the window and leaves the bar open', () => {
+  set(usePiStore.getState().sessions.k.messages, 'running')
+  mount()
+  ctrlF()
+  const onWindow = vi.fn()
+  window.addEventListener('keydown', onWindow)
+  act(() => void fireEvent.keyDown(field(), { key: 'Escape', isComposing: true }))
+  window.removeEventListener('keydown', onWindow)
+  expect(onWindow).not.toHaveBeenCalled()
+  expect(screen.getByRole('search')).toBeInTheDocument()
+})
+
+it('does nothing when the conversation is hidden (the right pane covers it)', () => {
+  render(
+    <div style={{ visibility: 'hidden' }}>
+      <Transcript sessionKey="k" />
+    </div>
+  )
+  ctrlF()
+  expect(screen.queryByRole('search', { hidden: true })).toBeNull()
+})
+
+it('moving to a match near the bottom during a run keeps following off until the user goes back', async () => {
+  set([Q, reply('needle top')], 'running')
+  mount()
+  const s = screen.getByRole('log').parentElement as HTMLElement
+  let top = 0
+  let h = 2000
+  Object.defineProperties(s, {
+    clientHeight: { get: () => 500 },
+    scrollHeight: { get: () => h },
+    scrollTop: { get: () => top, set: (v: number) => void (top = Math.max(0, Math.min(v, h - 500))) }
+  })
+  s.getBoundingClientRect = () => new DOMRect(0, 0, 500, 500)
+  act(() => void fireEvent.scroll(s)) // the user is at the top: not following
+  Range.prototype.getBoundingClientRect = () => new DOMRect(0, 1900 - top, 50, 20) // the match is in the last screen
+  s.scrollBy = ((o: ScrollToOptions) => {
+    s.scrollTop = top + (o.top ?? 0)
+    fireEvent.scroll(s)
+  }) as typeof s.scrollBy
+  ctrlF()
+  type('needle')
+  top = 0 // the user scrolls back up, then moves to the match
+  act(() => void fireEvent.scroll(s))
+  enter()
+  expect(1900 - top).toBeLessThan(500) // shown, and the view reached the bottom
+  h = 4000
+  set([Q, reply('needle top plus lots more')], 'running')
+  await pause(50)
+  expect(1900 - top).toBeGreaterThanOrEqual(0) // still in view: following stayed off
+  expect(screen.getByRole('button', { name: /Jump to latest/ })).toBeInTheDocument()
+  // The user's own scroll to the bottom turns it back on.
+  act(() => void fireEvent.wheel(s))
+  s.scrollTop = h
+  act(() => void fireEvent.scroll(s))
+  expect(screen.queryByRole('button', { name: /Jump to latest/ })).toBeNull()
 })

@@ -25,6 +25,7 @@
 
 .count {
   flex: none;
+  margin-left: var(--space-1); /* clear of the field's focus ring, as the other controls are of each other */
   color: var(--text-muted);
   font-size: var(--text-ui);
   white-space: nowrap;

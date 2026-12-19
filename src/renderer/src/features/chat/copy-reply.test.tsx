@@ -65,3 +65,24 @@ it('says Copy failed when the clipboard refuses, and is reachable by keyboard', 
   await userEvent.keyboard('{Enter}')
   expect(within(button.parentElement!).getByRole('status')).toHaveTextContent('Copy failed')
 })
+
+it('a message whose text is only blank lines has no Copy reply; other text is copied unchanged', async () => {
+  usePiStore.setState({
+    sessions: {
+      k: {
+        ...emptySession('k', 'C:/work'),
+        messages: [
+          { role: 'user', content: 'q', timestamp: 1 },
+          assistant([{ type: 'text', text: '\n\n' }, { type: 'toolCall', id: 't', name: 'bash', arguments: { command: 'ls' } }], { stopReason: 'toolUse' }),
+          assistant([{ type: 'text', text: '\n  Indented answer.\n' }])
+        ]
+      }
+    },
+    activeKey: 'k'
+  })
+  render(<Transcript sessionKey="k" />)
+  const buttons = screen.getAllByRole('button', { name: 'Copy reply' })
+  expect(buttons).toHaveLength(1)
+  await userEvent.click(buttons[0])
+  expect(copyText).toHaveBeenCalledWith('\n  Indented answer.\n')
+})

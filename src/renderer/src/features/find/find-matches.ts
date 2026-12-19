@@ -3,8 +3,16 @@
 /** Elements that flow inside a line of text: a match may cross them ("foo **bar**" matches "foo bar"). */
 const INLINE = new Set(['A', 'ABBR', 'B', 'CODE', 'DEL', 'EM', 'I', 'INS', 'KBD', 'MARK', 'S', 'SMALL', 'SPAN', 'STRONG', 'SUB', 'SUP', 'U'])
 
-/** Text that isn't read as conversation: button labels (collapsed rows' heads, copy buttons), hidden copies. */
-const SKIP = 'button, [aria-hidden="true"], [hidden], style, script'
+/** Text that isn't read as conversation: button labels (collapsed rows' heads, copy buttons), hidden copies, labels. */
+const SKIP = 'button, [aria-hidden="true"], [hidden], [data-no-find], style, script'
+
+/** At most this many matches: more would cost too much per keystroke and overflow the Highlight constructor. */
+export const MAX_MATCHES = 1000
+
+/** Where a match is, independent of the DOM nodes holding it: [message (root child), occurrence in it]. */
+export type MatchPosition = [number, number]
+
+export type Matches = Range[] & { more: boolean }
 
 /** The block a text node belongs to: its nearest ancestor that isn't inline. */
 function blockOf(node: Node): Node | null {
@@ -13,65 +21,116 @@ function blockOf(node: Node): Node | null {
   return el
 }
 
+/** One character folded for matching: lower case, unless that changes its length (Turkish İ), then as written. */
+function fold(ch: string): string {
+  const lower = ch.toLowerCase()
+  return lower.length === ch.length ? lower : ch
+}
+const foldAll = (s: string): string => Array.from(s, fold).join('')
+
+const WS = /[ \t\n\r\f]/
+
 /**
  * Every match of `query` in the text under `root`, in document order, never overlapping and never spanning two
- * blocks. Matching is case-insensitive.
+ * blocks: up to `max`, with `more` set when there were others. Case is folded per character; whitespace collapses
+ * as the page shows it, except in pre and pre-wrap text.
  */
-export function findRanges(root: Element, query: string): Range[] {
-  const needle = query.toLowerCase()
-  if (!needle) return []
+export function findRanges(root: Element, query: string, max = MAX_MATCHES): Matches {
+  const needle = foldAll(query)
+  const ranges: Matches = Object.assign([] as Range[], { more: false })
+  if (!needle) return ranges
   const doc = root.ownerDocument
+  const view = doc.defaultView
   const walker = doc.createTreeWalker(root, NodeFilter.SHOW_TEXT, {
     acceptNode: (n) => (n.parentElement?.closest(SKIP) ? NodeFilter.FILTER_REJECT : NodeFilter.FILTER_ACCEPT)
   })
-  const ranges: Range[] = []
-  // One run of consecutive text nodes in the same block: their joined lowercase text and where each node starts.
+  // Whether an element's text keeps its whitespace; white-space is inherited, so per parent element, cached.
+  const keeps = new Map<Element, boolean>()
+  const keepsSpace = (el: Element): boolean => {
+    let k = keeps.get(el)
+    if (k === undefined) {
+      const ws = view?.getComputedStyle(el).whiteSpace ?? ''
+      k = !!el.closest('pre') || ws === 'pre' || ws === 'pre-wrap' || ws === 'break-spaces'
+      keeps.set(el, k)
+    }
+    return k
+  }
+
+  // One run of consecutive text nodes in the same block: its folded text, and for each character its node and offset.
   let block: Node | null | undefined
   let text = ''
-  let nodes: { node: Text; at: number }[] = []
-
-  const locate = (pos: number, end: boolean): [Text, number] => {
-    // The last node starting before pos (at pos for a start, so a match never begins at the end of a node).
-    let i = nodes.length - 1
-    while (i > 0 && (end ? nodes[i].at >= pos : nodes[i].at > pos)) i--
-    return [nodes[i].node, pos - nodes[i].at]
+  let nodes: Text[] = []
+  let offsets: number[] = []
+  let space = false // the last character is a collapsed run of whitespace
+  const push = (c: string, node: Text, offset: number): void => {
+    text += c
+    nodes.push(node)
+    offsets.push(offset)
   }
-  const flush = (): void => {
+  const flush = (): boolean => {
     for (let at = text.indexOf(needle); at !== -1; at = text.indexOf(needle, at + needle.length)) {
+      if (ranges.length === max) {
+        ranges.more = true
+        return true
+      }
+      const end = at + needle.length - 1
       const r = doc.createRange()
-      r.setStart(...locate(at, false))
-      r.setEnd(...locate(at + needle.length, true))
+      r.setStart(nodes[at], offsets[at])
+      r.setEnd(nodes[end], offsets[end] + 1)
       ranges.push(r)
     }
     text = ''
     nodes = []
+    offsets = []
+    space = false
+    return false
   }
 
   for (let n = walker.nextNode(); n; n = walker.nextNode()) {
     const node = n as Text
     const b = blockOf(node)
-    if (b !== block) flush()
+    if (b !== block && flush()) return ranges
     block = b
-    // ponytail: a node whose lowercase form changes length (Turkish İ) is matched as written, so offsets stay right.
-    const lower = node.data.toLowerCase()
-    nodes.push({ node, at: text.length })
-    text += lower.length === node.data.length ? lower : node.data
+    const collapse = !node.parentElement || !keepsSpace(node.parentElement)
+    const data = node.data
+    for (let i = 0; i < data.length; ) {
+      const ch = String.fromCodePoint(data.codePointAt(i)!)
+      if (collapse && WS.test(ch)) {
+        if (!space) push(' ', node, i)
+        space = true
+      } else {
+        const f = fold(ch)
+        for (let j = 0; j < f.length; j++) push(f[j], node, i + j)
+        space = false
+      }
+      i += ch.length
+    }
   }
   flush()
   return ranges
 }
 
-/** Which of `ranges` is the same match as `old` (same start and end), or else the first one after where it began. */
-export function sameMatch(ranges: Range[], old: Range | undefined): number {
-  if (!old || !ranges.length) return 0
-  try {
-    const same = ranges.findIndex(
-      (r) => r.compareBoundaryPoints(Range.START_TO_START, old) === 0 && r.compareBoundaryPoints(Range.END_TO_END, old) === 0
-    )
-    if (same !== -1) return same
-    const after = ranges.findIndex((r) => r.compareBoundaryPoints(Range.START_TO_START, old) >= 0)
-    return after === -1 ? ranges.length - 1 : after
-  } catch {
-    return 0 // the old match's text left the document
+/** Each match's message (the child of `root` holding it) and how many matches come before it in that message. */
+export function matchPositions(root: Element, ranges: Range[]): MatchPosition[] {
+  const index = new Map(Array.from(root.childNodes, (c, i) => [c, i]))
+  const out: MatchPosition[] = []
+  for (const r of ranges) {
+    let n: Node | null = r.startContainer
+    while (n && n.parentNode !== root) n = n.parentNode
+    const m = n ? (index.get(n as ChildNode) ?? -1) : -1
+    const prev = out.at(-1)
+    out.push([m, prev && prev[0] === m ? prev[1] + 1 : 0])
   }
+  return out
+}
+
+/** The match at `pos`, or else the last one before it, or the first. */
+export function nearest(positions: MatchPosition[], pos: MatchPosition | undefined): number {
+  if (!pos) return 0
+  let best = 0
+  for (const [i, [m, k]] of positions.entries()) {
+    if (m > pos[0] || (m === pos[0] && k > pos[1])) break
+    best = i
+  }
+  return best
 }

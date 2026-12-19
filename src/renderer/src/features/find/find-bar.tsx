@@ -1,25 +1,32 @@
 import { useEffect, useRef, useState, type RefObject } from 'react'
 import { ChevronDown, ChevronUp, X } from 'lucide-react'
-import { findRanges, sameMatch } from './find-matches'
+import { findRanges, matchPositions, nearest, type MatchPosition, type Matches } from './find-matches'
 import styles from './find-bar.module.css'
 
 /** While text changes under an open bar, search again at most this often (ms): four times a second. */
 export const REFRESH_MS = 250
 
 interface Found {
-  ranges: Range[]
+  ranges: Matches
+  positions: MatchPosition[]
   index: number
 }
-const NONE: Found = { ranges: [], index: 0 }
+const NONE: Found = { ranges: Object.assign([], { more: false }), positions: [], index: 0 }
 
 const highlights = (): HighlightRegistry | undefined => (typeof CSS !== 'undefined' ? CSS.highlights : undefined)
 
-/** The first match not above the top of the view, or the first match. */
+/** The first match not above the top of the view, or the first match: a binary search, as matches are in order. */
 function firstInView(ranges: Range[], scroller: HTMLElement | null): number {
-  if (!scroller) return 0
+  if (!scroller || !ranges.length) return 0
   const top = scroller.getBoundingClientRect().top
-  const i = ranges.findIndex((r) => r.getBoundingClientRect().bottom >= top)
-  return i === -1 ? 0 : i
+  let lo = 0
+  let hi = ranges.length
+  while (lo < hi) {
+    const mid = (lo + hi) >> 1
+    if (ranges[mid].getBoundingClientRect().bottom >= top) hi = mid
+    else lo = mid + 1
+  }
+  return lo === ranges.length ? 0 : lo
 }
 
 /**
@@ -44,10 +51,15 @@ export function FindBar({
   const input = useRef<HTMLInputElement>(null)
   const [query, setQuery] = useState('')
   const [found, setFound] = useState<Found>(NONE)
-  const current = useRef<Range | undefined>(undefined)
+  // The current match by where it is in the text, not by a Range: a delta or a new highlight rewrites the nodes.
+  const current = useRef<MatchPosition | undefined>(undefined)
   useEffect(() => {
-    current.current = found.ranges[found.index]
+    current.current = found.positions[found.index]
   }, [found])
+  const at = (ranges: Matches, index: (positions: MatchPosition[]) => number): Found => {
+    const positions = root.current ? matchPositions(root.current, ranges) : []
+    return { ranges, positions, index: index(positions) }
+  }
 
   useEffect(() => {
     input.current?.focus()
@@ -67,17 +79,17 @@ export function FindBar({
 
   const search = (q: string): void => {
     setQuery(q)
-    const ranges = root.current ? findRanges(root.current, q) : []
-    const index = firstInView(ranges, scroller.current)
-    setFound({ ranges, index })
-    reveal(ranges[index])
+    const ranges = root.current ? findRanges(root.current, q) : NONE.ranges
+    const next = at(ranges, () => firstInView(ranges, scroller.current))
+    setFound(next)
+    reveal(ranges[next.index])
   }
 
   const move = (step: 1 | -1): void => {
     const n = found.ranges.length
     if (!n) return
     const index = (found.index + step + n) % n
-    setFound({ ranges: found.ranges, index })
+    setFound({ ...found, index })
     onLeave()
     reveal(found.ranges[index])
   }
@@ -92,7 +104,8 @@ export function FindBar({
       timer = undefined
       last = Date.now()
       const ranges = findRanges(el, query)
-      setFound({ ranges, index: sameMatch(ranges, current.current) })
+      const positions = matchPositions(el, ranges)
+      setFound({ ranges, positions, index: nearest(positions, current.current) })
     }
     const mo = new MutationObserver(() => {
       timer ??= setTimeout(refresh, Math.max(0, last + REFRESH_MS - Date.now()))
@@ -107,7 +120,10 @@ export function FindBar({
   useEffect(() => {
     const reg = highlights()
     if (!reg || !found.ranges.length) return
-    reg.set('find-match', new Highlight(...found.ranges))
+    // One by one: spreading thousands of ranges into the constructor overflows the stack.
+    const all = new Highlight()
+    for (const r of found.ranges) all.add(r)
+    reg.set('find-match', all)
     const cur = new Highlight(found.ranges[found.index])
     cur.priority = 1
     reg.set('find-current', cur)
@@ -129,8 +145,11 @@ export function FindBar({
       role="search"
       aria-label="Find in conversation"
       onKeyDown={(e) => {
-        if (e.key !== 'Escape' || e.nativeEvent.isComposing) return
-        e.preventDefault() // chat stops a run on any un-prevented window Esc
+        if (e.key !== 'Escape') return
+        // Never to the window, where chat stops a run on Esc; mid-composition it only cancels the composition.
+        e.stopPropagation()
+        if (e.nativeEvent.isComposing) return
+        e.preventDefault()
         close()
       }}
     >
@@ -150,7 +169,7 @@ export function FindBar({
         }}
       />
       <span className={styles.count} role="status" aria-live="polite">
-        {query ? (n ? `${found.index + 1} of ${n}` : 'No matches') : ''}
+        {query ? (n ? `${found.index + 1} of ${n.toLocaleString('en-US')}${found.ranges.more ? '+' : ''}` : 'No matches') : ''}
       </span>
       <button type="button" className={styles.icon} aria-label="Previous match" disabled={!n} onClick={() => move(-1)}>
         <ChevronUp size={14} aria-hidden />

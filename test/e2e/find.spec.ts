@@ -63,7 +63,7 @@ const marks = (win: Page): Promise<{ all: string[]; current: string[] }> =>
   })
 
 // A reply long enough to scroll: "needle" near its top and bottom, and "foo **bar**" across markup.
-const REPLY = ['## Start', '', 'The first needle, with foo **bar**.', '', ...Array.from({ length: 40 }, (_, i) => `Filler paragraph ${i}.\n`), 'A needle at the end.'].join('\n')
+const REPLY = ['## Start', '', 'The first needle, with foo **bar**.', '', 'Keep two  spaces\nand a soft wrap.', '', ...Array.from({ length: 40 }, (_, i) => `Filler paragraph ${i}.\n`), 'A needle at the end.'].join('\n')
 
 test('Ctrl+F finds visible text, moves and wraps, stops following; Escape closes it; switching session closes it', async () => {
   const { win, errors } = await launch()
@@ -108,12 +108,17 @@ test('Ctrl+F finds visible text, moves and wraps, stops following; Escape closes
   await expect(count(win)).toHaveText('1 of 1')
   await field(win).fill('zzz')
   await expect(count(win)).toHaveText('No matches')
+  // Whitespace as shown: the reply collapses "two  spaces" and the soft wrap, the question (pre-wrap) keeps both.
+  await field(win).fill('two spaces and a soft')
+  await expect(count(win)).toHaveText('1 of 1')
+  await field(win).fill('two  spaces')
+  await expect(count(win)).toHaveText('1 of 1')
 
   // Ctrl+F again refocuses and selects the text.
   await win.getByRole('combobox', { name: 'Message' }).focus()
   await win.keyboard.press('Control+f')
   await expect(field(win)).toBeFocused()
-  expect(await field(win).evaluate((i: HTMLInputElement) => [i.selectionStart, i.selectionEnd])).toEqual([0, 3])
+  expect(await field(win).evaluate((i: HTMLInputElement) => [i.selectionStart, i.selectionEnd])).toEqual([0, 11])
 
   // 360 px: the bar fits.
   await win.setViewportSize({ width: 360, height: 700 })
@@ -129,6 +134,16 @@ test('Ctrl+F finds visible text, moves and wraps, stops following; Escape closes
   await expect(bar(win)).toHaveCount(0)
   expect(await win.evaluate(() => CSS.highlights.size)).toBe(0)
   await expect(win.getByRole('combobox', { name: 'Message' })).toBeFocused()
+
+  // A narrow window with the right pane over the conversation: Ctrl+F opens nothing nobody could see.
+  await win.setViewportSize({ width: 600, height: 700 })
+  await win.keyboard.press('Control+j')
+  await expect(log).toBeHidden()
+  await win.keyboard.press('Control+f')
+  await expect(bar(win)).toHaveCount(0)
+  await win.keyboard.press('Control+j')
+  await expect(log).toBeVisible()
+  await win.setViewportSize({ width: 1200, height: 900 })
 
   // A new session (the empty screen) closes it, and Ctrl+F there does nothing.
   await win.keyboard.press('Control+f')
