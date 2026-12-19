@@ -23,10 +23,14 @@ export function Transcript({ sessionKey }: { sessionKey: SessionKey }): React.JS
   const content = useRef<HTMLDivElement>(null)
   const follow = useRef(true)
   const [atBottom, setAtBottom] = useState(true)
+  // Where the last scroll left the view, to tell the user scrolling up from content growing below it.
+  const lastTop = useRef(0)
 
   const toBottom = (): void => {
     const el = scroller.current
-    if (el) el.scrollTop = el.scrollHeight
+    if (!el) return
+    el.scrollTop = el.scrollHeight
+    lastTop.current = el.scrollTop
   }
 
   // New state (messages, deltas, tool output): stay pinned if we were at the bottom.
@@ -45,6 +49,10 @@ export function Transcript({ sessionKey }: { sessionKey: SessionKey }): React.JS
     const el = scroller.current
     if (!el) return
     const bottom = el.scrollHeight - el.scrollTop - el.clientHeight < 32
+    // Content that grew after the last scroll to the bottom (a code block's highlight landing between two store
+    // updates) isn't the user leaving: while following, only moving up stops it.
+    if (follow.current && !bottom && el.scrollTop >= lastTop.current) return toBottom()
+    lastTop.current = el.scrollTop
     follow.current = bottom
     setAtBottom(bottom)
   }

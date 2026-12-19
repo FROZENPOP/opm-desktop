@@ -79,6 +79,8 @@ test('renderer cost of streaming a long reply', async () => {
     const wallMs = Date.now() - start
     const after = await metrics()
     await expect(log).toContainText("const value11 = compute(11, 'part 12')")
+    await win.waitForTimeout(500) // highlighting lands
+    await expect(win.getByRole('button', { name: 'Jump to latest' })).toHaveCount(0) // still following
 
     const ms = (name: string): number => Math.round((after[name] - before[name]) * 1000)
     const result = {
@@ -89,8 +91,22 @@ test('renderer cost of streaming a long reply', async () => {
       styleMs: ms('RecalcStyleDuration'),
       openMs
     }
-    process.stdout.write(`OPM_PERF ${JSON.stringify(result)}
-`)
+    process.stdout.write(`OPM_PERF ${JSON.stringify(result)}\n`)
+
+    // SHOTS=<dir>: light and dark screenshots of the finished reply.
+    const shots = process.env.SHOTS
+    for (const scheme of shots ? (['light', 'dark'] as const) : []) {
+      await win.emulateMedia({ colorScheme: scheme })
+      await win.waitForTimeout(500)
+      const png = await app.evaluate(async ({ BrowserWindow }) => {
+        const wc = BrowserWindow.getAllWindows()[0].webContents
+        wc.invalidate()
+        await new Promise((r) => setTimeout(r, 300))
+        await wc.capturePage() // the first capture of a hidden window can be a stale frame
+        return (await wc.capturePage()).toPNG().toString('base64')
+      })
+      writeFileSync(join(shots!, `stream-${scheme}.png`), Buffer.from(png, 'base64'))
+    }
   } finally {
     await app.close().catch(() => {})
   }

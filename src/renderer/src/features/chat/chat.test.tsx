@@ -181,6 +181,25 @@ describe('transcript', () => {
     expect(screen.queryByRole('button', { name: 'Jump to latest' })).toBeNull()
   })
 
+  it('content that grows below a following view (a highlight landing) keeps it following', () => {
+    show({ messages: [user('one')] })
+    const scroller = screen.getByRole('log').parentElement as HTMLElement
+    let top = 0
+    let height = 1000
+    Object.defineProperty(scroller, 'scrollHeight', { configurable: true, get: () => height })
+    Object.defineProperty(scroller, 'clientHeight', { configurable: true, get: () => 200 })
+    Object.defineProperty(scroller, 'scrollTop', { configurable: true, get: () => top, set: (v: number) => (top = Math.min(v, height - 200)) })
+    setSession({ messages: [user('one'), user('two')] })
+    expect(top).toBe(800)
+    height = 1040 // grew 40 px with no store update; the scroll event of the last scroll arrives after
+    fireEvent.scroll(scroller)
+    expect(top).toBe(840)
+    expect(screen.queryByRole('button', { name: 'Jump to latest' })).toBeNull()
+    top = 700 // the user scrolls up: following stops
+    fireEvent.scroll(scroller)
+    expect(screen.getByRole('button', { name: 'Jump to latest' })).toBeInTheDocument()
+  })
+
   it('9. clicking an edit or write row opens the diff; other rows do not', async () => {
     show({
       messages: [
