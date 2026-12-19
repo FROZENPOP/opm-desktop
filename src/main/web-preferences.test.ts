@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { allowPermission, isExternalUrl, isHeadless, webPreferences, windowOptions } from './web-preferences'
+import { allowPermission, isExternalUrl, isHeadless, NO_DICTIONARY_DOWNLOADS, webPreferences, windowOptions } from './web-preferences'
 
 describe('window security', () => {
   it('isolates the renderer', () => {
@@ -20,6 +20,16 @@ describe('window security', () => {
   })
   it("paints the window in the theme's --bg before the page loads", () => {
     expect(windowOptions({}, '#1f1e1d').backgroundColor).toBe('#1f1e1d')
+  })
+  it('remembered bounds and zoom go into the options; without x and y the window is centred', () => {
+    const o = windowOptions({}, undefined, { x: 10, y: 20, width: 900, height: 600 }, 1.25)
+    expect(o).toMatchObject({ x: 10, y: 20, width: 900, height: 600, webPreferences: { ...webPreferences, zoomFactor: 1.25 } })
+    expect(windowOptions({})).toMatchObject({ width: 1280, height: 820, webPreferences: { zoomFactor: 1 } })
+    expect(windowOptions({}).x).toBeUndefined()
+  })
+  it('the spellchecker stays on; dictionary downloads point at a loopback port nothing is fetched from', () => {
+    expect(webPreferences.spellcheck).not.toBe(false)
+    expect(new URL(NO_DICTIONARY_DOWNLOADS)).toMatchObject({ hostname: '127.0.0.1', port: '9' })
   })
 })
 
