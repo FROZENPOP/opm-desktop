@@ -1,11 +1,13 @@
 import { join } from 'node:path'
-import type { BrowserWindowConstructorOptions, WebPreferences } from 'electron'
+import type { BrowserWindowConstructorOptions, Rectangle, WebPreferences } from 'electron'
 
 export const webPreferences: WebPreferences = {
   preload: join(__dirname, '../preload/index.js'),
   contextIsolation: true,
   nodeIntegration: false,
-  sandbox: true
+  sandbox: true,
+  // Off: for a language Windows' own spellchecker lacks, Chromium downloads a Hunspell dictionary from its CDN.
+  spellcheck: false
 }
 
 /** Only http(s) links may leave the app, and only to the system browser. */
@@ -22,12 +24,22 @@ export function isHeadless(env: NodeJS.ProcessEnv = process.env): boolean {
   return env.OPM_HEADLESS === '1'
 }
 
-/** `backgroundColor`: the resolved theme's --bg, so the window never flashes the other theme. */
-export function windowOptions(env: NodeJS.ProcessEnv = process.env, backgroundColor?: string): BrowserWindowConstructorOptions {
+/**
+ * `backgroundColor`: the resolved theme's --bg, so the window never flashes the other theme. `bounds`: the remembered
+ * size and position (window/window-state.ts); without x and y Electron centres the window. `zoomFactor`: the
+ * remembered zoom.
+ */
+export function windowOptions(
+  env: NodeJS.ProcessEnv = process.env,
+  backgroundColor?: string,
+  bounds: Partial<Rectangle> = {},
+  zoomFactor = 1
+): BrowserWindowConstructorOptions {
   const headless = isHeadless(env)
   return {
     width: 1280,
     height: 820,
+    ...bounds,
     minWidth: 360, // below 700 px the shell switches to its narrow layout
     minHeight: 480,
     show: false, // revealed on ready-to-show unless headless
@@ -36,7 +48,7 @@ export function windowOptions(env: NodeJS.ProcessEnv = process.env, backgroundCo
     autoHideMenuBar: true,
     title: 'OPM Desktop',
     backgroundColor,
-    webPreferences
+    webPreferences: { ...webPreferences, zoomFactor }
   }
 }
 

@@ -1,12 +1,17 @@
+import { writeFileSync } from 'node:fs'
 import { readFile, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
-import { app, BrowserWindow, Menu, nativeImage, nativeTheme, session, shell, Tray } from 'electron'
+import { app, BrowserWindow, clipboard, dialog, Menu, nativeImage, nativeTheme, screen, session, shell, Tray } from 'electron'
 import { closeAll, closeAllWhenRendererResets, openCount, registerIpc } from './ipc'
 import { extensionsDir, setExtensionsDir } from './pi/pi-process'
 import { createTheme, type Theme } from './theme/theme'
 import { claimSingleInstance, closeAction, createAppTray, showWindow, trayIconPath } from './tray/tray'
 import { allowPermission, isExternalUrl, isHeadless, windowOptions } from './web-preferences'
+import { contextMenuTemplate } from './window/context-menu'
+import { createCrashPolicy } from './window/crash'
+import { chooseBounds, createWindowStateStore, stateOf, type WindowStateStore } from './window/window-state'
+import { nextZoom, zoomKey } from './window/zoom'
 
 let win: BrowserWindow | null = null
 // Kept here so the icon isn't garbage-collected out of the notification area.
@@ -20,21 +25,98 @@ const indexFile = join(__dirname, '../renderer/index.html')
 /** The page the window loads; the only page that may use the microphone. */
 const appPage = devUrl ?? pathToFileURL(indexFile).href
 
-function createWindow(theme: Theme): void {
-  win = new BrowserWindow(windowOptions(process.env, theme.background()))
-  if (!isHeadless()) win.on('ready-to-show', () => win?.show())
+/**
+ * <userData>/opm-window.json. Headless runs neither read nor write it, unless a test names its own file in
+ * OPM_WINDOW_FILE.
+ */
+function windowStateFile(): string | undefined {
+  if (isHeadless()) return process.env['OPM_WINDOW_FILE'] || undefined
+  return join(app.getPath('userData'), 'opm-window.json')
+}
+
+let windowState: WindowStateStore | undefined
+
+async function createWindow(theme: Theme): Promise<void> {
+  const file = windowStateFile()
+  windowState = file
+    ? createWindowStateStore({
+        file,
+        readFile: (p) => readFile(p, 'utf8'),
+        // Synchronous, so a write on quit finishes before the process exits.
+        writeFile: async (p, data) => writeFileSync(p, data, 'utf8')
+      })
+    : undefined
+  const saved = (await windowState?.load()) ?? null
+  const bounds = windowState
+    ? chooseBounds(
+        saved?.bounds,
+        screen.getAllDisplays().map((d) => d.workArea),
+        screen.getPrimaryDisplay().workArea
+      )
+    : {}
+  let zoom = saved?.zoom ?? 1
+  const w = new BrowserWindow(windowOptions(process.env, theme.background(), bounds, zoom))
+  win = w
+  const save = (): void => windowState?.schedule(() => stateOf(w, zoom))
+  // A maximised window is maximised before it is first shown (maximize() shows it), so the small one never flashes.
+  if (!isHeadless()) w.once('ready-to-show', () => (saved?.maximized ? w.maximize() : w.show()))
+  w.on('resize', save)
+  w.on('move', save)
+  w.on('maximize', save)
+  w.on('unmaximize', save)
+  w.on('hide', () => void windowState?.flush())
   // × and Alt+F4 hide the window to the tray (its Pis keep running); headless runs and a quit close it.
-  win.on('close', (e) => {
+  w.on('close', (e) => {
+    void windowState?.flush()
     if (closeAction(isHeadless(), quitting) !== 'hide') return
     e.preventDefault()
-    win?.hide()
+    w.hide()
   })
-  win.on('closed', () => {
+  w.on('closed', () => {
     win = null
   })
 
-  const contents = win.webContents
-  closeAllWhenRendererResets(contents)
+  const contents = w.webContents
+  const setZoom = (z: number): void => {
+    zoom = z
+    contents.setZoomFactor(z)
+    save()
+  }
+  // The zoom keys never reach the page; every other key does.
+  contents.on('before-input-event', (e, input) => {
+    const action = zoomKey(input)
+    if (!action) return
+    e.preventDefault()
+    setZoom(nextZoom(zoom, action))
+  })
+  contents.on('zoom-changed', (_e, direction) => setZoom(nextZoom(zoom, direction))) // Ctrl+wheel
+  contents.on('context-menu', (_e, params) => {
+    const template = contextMenuTemplate(params, (text) => clipboard.writeText(text))
+    // Headless: a native menu would open on the owner's screen.
+    if (template.length > 0 && !isHeadless()) Menu.buildFromTemplate(template).popup({ window: w })
+  })
+  // A crashed page's Pis close, then the page reloads; the third crash in a minute asks instead. Never while quitting.
+  const crashes = createCrashPolicy()
+  const reload = (): void => {
+    if (!quitting && !contents.isDestroyed()) contents.reload()
+  }
+  closeAllWhenRendererResets(contents, () => {
+    if (quitting || contents.isDestroyed()) return
+    if (crashes.onCrash() === 'reload') return reload()
+    if (isHeadless()) return
+    void dialog
+      .showMessageBox(w, {
+        type: 'error',
+        title: 'OPM Desktop',
+        message: 'OPM Desktop keeps stopping.',
+        detail: 'The window crashed three times in a minute. Your sessions are in the sidebar.',
+        buttons: ['Try again', 'Quit'],
+        defaultId: 0,
+        cancelId: 1,
+        noLink: true
+      })
+      .then(({ response }) => (response === 0 ? reload() : app.quit()))
+  })
   contents.setWindowOpenHandler(({ url }) => {
     if (isExternalUrl(url)) void shell.openExternal(url)
     return { action: 'deny' }
@@ -45,8 +127,8 @@ function createWindow(theme: Theme): void {
     if (isExternalUrl(url)) void shell.openExternal(url)
   })
 
-  if (devUrl) void win.loadURL(devUrl)
-  else void win.loadFile(indexFile)
+  if (devUrl) void w.loadURL(devUrl)
+  else void w.loadFile(indexFile)
 }
 
 let quitting = false
@@ -82,7 +164,7 @@ app.whenReady().then(async () => {
     undefined,
     theme
   )
-  createWindow(theme)
+  await createWindow(theme)
   if (!isHeadless())
     tray = createAppTray({
       createTray: (icon) => new Tray(nativeImage.createFromPath(icon)),
@@ -96,6 +178,7 @@ app.whenReady().then(async () => {
 app.on('before-quit', (e) => {
   if (quitting) return
   quitting = true
+  void windowState?.flush()
   if (openCount() === 0) return
   e.preventDefault()
   void closeAll().finally(() => app.quit())

@@ -315,11 +315,12 @@ export async function closeAll(): Promise<void> {
  * A renderer that crashes, reloads or navigates loses every session it had open, so their Pis are closed, exactly as
  * on quit. Only a navigation that committed counts (did-navigate: main frame, not same-document, reloads included);
  * one that will-navigate blocked, such as a file dropped outside the composer, leaves the sessions running.
- * The first committed navigation is the initial load.
+ * The first committed navigation is the initial load. `afterGone` runs once a crashed page's Pis have all closed
+ * (index.ts reloads the page there), so no Pi outlives its page.
  */
-export function closeAllWhenRendererResets(contents: WebContents): void {
+export function closeAllWhenRendererResets(contents: WebContents, afterGone?: () => void): void {
   let loads = 0
-  contents.on('render-process-gone', () => void closeAll())
+  contents.on('render-process-gone', () => void closeAll().finally(() => afterGone?.()))
   contents.on('did-navigate', () => {
     if (loads++ > 0) void closeAll()
   })

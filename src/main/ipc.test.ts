@@ -310,6 +310,20 @@ describe('renderer resets', () => {
     wc.emit('render-process-gone', {}, { reason: 'crashed' })
     for (const pi of pis) expect(pi.close).toHaveBeenCalledTimes(1)
   })
+
+  it('render-process-gone runs afterGone only once every Pi has closed', async () => {
+    const wc = contents()
+    const afterGone = vi.fn()
+    closeAllWhenRendererResets(wc as unknown as WebContents, afterGone)
+    const pis = await openTwo()
+    let finish!: () => void
+    pis[0].close.mockReturnValue(new Promise<void>((r) => (finish = r)))
+    wc.emit('render-process-gone', {}, { reason: 'crashed' })
+    await new Promise((r) => setTimeout(r, 10))
+    expect(afterGone).not.toHaveBeenCalled()
+    finish()
+    await vi.waitFor(() => expect(afterGone).toHaveBeenCalledOnce())
+  })
 })
 
 describe('done notifications', () => {
