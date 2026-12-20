@@ -191,7 +191,10 @@ export function ModelMenu({ sessionKey }: { sessionKey?: string }): React.JSX.El
     setError(undefined)
     const r = await setThinkingLevel(sessionKey, next)
     if (!r.ok) return setError(`Couldn't set thinking to ${effortLabel(next)}: ${r.error}`)
-    if (currentKey) rememberThinkingLevel(currentKey, next) // new sessions with this model start at it too
+    // Pi may clamp a level the model lacks without saying so: show and remember the level it reports.
+    await refreshState(sessionKey)
+    const s = usePiStore.getState().sessions[sessionKey]
+    if (s?.model && s.thinkingLevel) rememberThinkingLevel(keyOf(s.model), s.thinkingLevel) // new sessions start at it
   }
   const activate = (row: (typeof rows)[number]): void => {
     if (row === 'effort' || row === 'more') openFlyout(row)

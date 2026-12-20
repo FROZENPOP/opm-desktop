@@ -428,6 +428,31 @@ describe('model menu: effort (3)', () => {
     expect(localStorage.getItem('opm.thinkingLevels')).toBeNull() // a failed set isn't remembered
   })
 
+  it('a level Pi clamps shows and is remembered as the level Pi reports', async () => {
+    const user = userEvent.setup()
+    override = (cmd) => {
+      if (cmd.type !== 'set_thinking_level') return undefined
+      state.thinkingLevel = 'medium' // Pi clamped it, without an event
+      return { ok: true, data: undefined }
+    }
+    render(<Controls />)
+    await openIn('/a')
+    await user.click(await modelButton())
+    await user.click(screen.getByRole('menuitem', { name: /Thinking/ }))
+    await user.click(screen.getByRole('menuitemradio', { name: 'Low' }))
+    expect(await modelButton('Model: Qwen 3 32B · Medium')).toBeInTheDocument()
+    expect(JSON.parse(localStorage.getItem('opm.thinkingLevels') ?? '{}')).toEqual({ 'ollama/qwen3:32b': 'medium' })
+  })
+
+  it('a resumed session keeps the level in its file, even with one remembered', async () => {
+    localStorage.setItem('opm.thinkingLevels', JSON.stringify({ 'ollama/qwen3:32b': 'high' }))
+    render(<Controls />)
+    await act(() => usePiStore.getState().openSession({ cwd: '/r', sessionFile: '/r/s.jsonl' }))
+    expect(await modelButton('Model: Qwen 3 32B · Medium')).toBeInTheDocument()
+    await new Promise((r) => setTimeout(r, 50))
+    expect(sent('set_thinking_level')).toEqual([])
+  })
+
   it('remembers the level per model: switching back and a new session start at it', async () => {
     const user = userEvent.setup()
     const pick = async (level: string): Promise<void> => {
