@@ -327,7 +327,7 @@ The owner's global instructions for Pi, the way a CLAUDE.md works: one text Pi r
 - Which sections are open is remembered (localStorage), Changes open by default. Clicking an edit/write tool row opens the pane, opens Changes and scrolls it into view (replacing "switch to the Changes tab").
 - Files: `app/right-pane.*`, `app/pane-tabs.ts` (becomes `pane-sections.ts`), `app/app.tsx` where it opens the pane, `features/panels/*`, `features/diff/*` only where a body needs a summary value.
 
-### noeffort (frontend): no effort level in the app
+### noeffort (frontend): no effort level in the app (replaced in v9 by **thinking**)
 
 Measured with the owner's local models through Ollama: the effort level changes nothing (low, medium and high give the same thinking, and Off still thinks). The app drops it entirely.
 - The model chip reads just the model name, with a chevron. The model popover has no Effort row or flyout. The store has no `setThinkingLevel` and no thinking-level state, and the app never sends `set_thinking_level` or `get_available_thinking_levels`; Pi runs every model at its own default level. Any remembered effort in localStorage is ignored (and may be removed). Nothing else in the menu changes (favorites, recent, More models, search).
@@ -380,7 +380,7 @@ Pi's own built-in commands live in its terminal interface and don't exist in RPC
 | `/help`, `/hotkeys` | A dialog listing the app's commands (name and one line each, the same text the slash list shows) and its keyboard shortcuts (Enter, Shift+Enter, Alt+Enter, Esc, Ctrl+N, Ctrl+K, Ctrl+B, Ctrl+J, Ctrl+, and any others the app binds; collect them from the code, one list, so it can't drift). |
 | `/quit`, `/exit` | Quits the app, same as the tray's Quit (main's existing quit path, which closes every Pi). If any session is running, first a confirm: "Pi is still working in N sessions. Quit anyway?" |
 
-Left out on purpose: `/thinking` (removed), `/login`, `/logout`, `/trust`, `/scoped-models`, `/changelog`, `/import` (need Pi's terminal or don't fit the app), `/share` (uploads the session to the internet), `/bug`. Extension commands Pi itself lists (like `/llama`, `/mcp`) come through Pi's list unchanged.
+Left out on purpose: `/thinking` (the model menu's Thinking row does it), `/login`, `/logout`, `/trust`, `/scoped-models`, `/changelog`, `/import` (need Pi's terminal or don't fit the app), `/share` (uploads the session to the internet), `/bug`. Extension commands Pi itself lists (like `/llama`, `/mcp`) come through Pi's list unchanged.
 
 **After fork and clone**, the live Pi has switched to the new session file: the store refreshes that session's state and messages (`get_state`, `get_messages`) so the conversation, title and sidebar show the new session as active, and the sidebar lists the original file as a closed session. The name: Pi's, else the sidebar's usual title.
 
@@ -447,6 +447,15 @@ Found on 7eb0deb: every delta is its own store update; each one re-renders every
 - **Ctrl+F** opens a small find bar at the top right of the conversation. It searches the text shown in the transcript (collapsed rows are not searched), ignoring case, and marks matches with the CSS Custom Highlight API, so the transcript's DOM is never edited. It shows "3 of 12" or "No matches"; Enter and Shift+Enter move and wrap, scrolling the match into view and stopping auto-follow; Escape closes it, returns focus to the composer and never stops a run. Matches update while a reply streams, at most four times a second.
 - **Copy reply.** Each finished assistant message with text has a copy button, visible on hover or keyboard focus, that copies its markdown through `copyText`, with "Copied" feedback like code blocks.
 - `/help` lists Ctrl+F and the zoom keys.
+
+## v9: thinking levels again (thinking)
+
+### thinking (architect, direct): `features/controls/*`, `store/*`, `test/fake-pi/*`, `test/e2e/controls.spec.ts`
+
+Replaces **noeffort**. With llama.cpp the levels now work for the owner's models (Muse Glimmer and Qwen4 send `reasoning_effort` through the chat template), so the Effort row comes back, renamed **Thinking**:
+- The chip reads "<model> · <level>"; the popover has a "Thinking  <level> ›" row with a flyout of the levels Pi reports for the current model (`get_available_thinking_levels`), hidden when Pi reports one level or none. Which models get it is Pi's call: a model's `thinkingLevelMap` in `models.json` limits its levels, so a model whose levels change nothing can list just one.
+- The level picked is remembered per model in `localStorage` (`opm.thinkingLevels`, `provider/id` -> level). A new session, and a switch to a model, set that model's remembered level; a model with none keeps Pi's default (`defaultThinkingLevel` / `modelThinkingLevels` in Pi's settings). A resumed session keeps the level stored in its file. A failed set shows an error and isn't remembered.
+- The level can change while Pi is running (Pi reads it each turn); the model can't.
 
 ## Versions
 

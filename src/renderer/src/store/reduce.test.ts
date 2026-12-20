@@ -125,9 +125,13 @@ describe('reduce', () => {
     expect(s.queue).toEqual({ steering: ['a'], followUp: ['b', 'c'] })
   })
 
-  it('session_info_changed', () => {
-    const s = run([{ type: 'session_info_changed', name: 'work' }])
+  it('session_info_changed and thinking_level_changed', () => {
+    const s = run([
+      { type: 'session_info_changed', name: 'work' },
+      { type: 'thinking_level_changed', level: 'high' }
+    ])
     expect(s.name).toBe('work')
+    expect(s.thinkingLevel).toBe('high')
     expect(run([{ type: 'session_info_changed', name: undefined }], s).name).toBeUndefined()
   })
 

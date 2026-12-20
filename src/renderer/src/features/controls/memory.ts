@@ -68,6 +68,21 @@ export function toggleFavorite(model: string): string[] {
   return next
 }
 
+const THINKING = 'opm.thinkingLevels'
+
+/** The thinking level last picked for each model, keyed `provider/id`. */
+function thinkingLevels(): Record<string, string> {
+  const v = read(THINKING)
+  if (typeof v !== 'object' || v === null || Array.isArray(v)) return {}
+  return Object.fromEntries(Object.entries(v).filter((e): e is [string, string] => typeof e[1] === 'string'))
+}
+
+export const thinkingLevelFor = (model: string): string | undefined => thinkingLevels()[model]
+
+export function rememberThinkingLevel(model: string, level: string): void {
+  write(THINKING, { ...thinkingLevels(), [model]: level })
+}
+
 /** Last five models picked, `provider/id`, newest first. */
 export const recentModels = (): string[] => strings(RECENT_MODELS).slice(0, 5)
 

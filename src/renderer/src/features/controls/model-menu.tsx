@@ -3,8 +3,17 @@ import { useOpenRequests } from './open-request'
 import { Check, ChevronDown, ChevronRight, Cpu, Star } from 'lucide-react'
 import { usePiStore, type PiModel } from '../../store'
 import { useKeepInWindow } from './keep-in-window'
-import { describeModel, keyOf } from './model-info'
-import { favoriteModels, lastModel, recentModels, rememberModel, rememberRecentModel, toggleFavorite } from './memory'
+import { describeModel, effortLabel, keyOf } from './model-info'
+import {
+  favoriteModels,
+  lastModel,
+  recentModels,
+  rememberModel,
+  rememberRecentModel,
+  rememberThinkingLevel,
+  thinkingLevelFor,
+  toggleFavorite
+} from './memory'
 import menuStyles from './menu.module.css'
 import controlStyles from './controls.module.css'
 import styles from './model-menu.module.css'
@@ -18,17 +27,21 @@ usePiStore.subscribe((s, prev) => {
     if (!prev.sessions[key] && session.sessionFile === undefined) awaitingModel.add(key)
 })
 
-type Flyout = 'more' | undefined
+type Flyout = 'effort' | 'more' | undefined
 
 /**
- * One button "<model>" with a popover: favorite (or recent) models and a "More models" flyout with search. Mount with `key={sessionKey}` so a new session starts fresh.
+ * One button "<model> · <effort>" with a popover: favorite (or recent) models, a Thinking flyout and a
+ * "More models" flyout with search. Mount with `key={sessionKey}` so a new session starts fresh.
  */
 export function ModelMenu({ sessionKey }: { sessionKey?: string }): React.JSX.Element {
   const session = usePiStore((s) => (sessionKey ? s.sessions[sessionKey] : undefined))
   const listModels = usePiStore((s) => s.listModels)
+  const listThinkingLevels = usePiStore((s) => s.listThinkingLevels)
   const setModel = usePiStore((s) => s.setModel)
+  const setThinkingLevel = usePiStore((s) => s.setThinkingLevel)
   const refreshState = usePiStore((s) => s.refreshState)
   const [models, setModels] = useState<PiModel[]>([])
+  const [levels, setLevels] = useState<string[]>([])
   const [favorites, setFavorites] = useState(favoriteModels)
   const [error, setError] = useState<string>()
   const [open, setOpen] = useState(false)
@@ -60,13 +73,35 @@ export function ModelMenu({ sessionKey }: { sessionKey?: string }): React.JSX.El
       const last = lastModel()
       if (last && r.data.models.some((m) => keyOf(m) === keyOf(last))) {
         const s = await setModel(sessionKey, last.provider, last.id)
-        if (s.ok) await refreshState(sessionKey)
+        if (!s.ok) return
+      }
+      // Then the level last picked for that model (Pi's own default when none was).
+      const model = usePiStore.getState().sessions[sessionKey]?.model
+      const level = model && thinkingLevelFor(keyOf(model))
+      if (level) await setThinkingLevel(sessionKey, level)
+      await refreshState(sessionKey)
+    })
+    return () => {
+      live = false
+    }
+  }, [sessionKey, listModels, setModel, setThinkingLevel, refreshState])
+
+  // Levels belong to the current model: fetch them again whenever it changes.
+  useEffect(() => {
+    if (!sessionKey || !currentKey) return
+    let live = true
+    void listThinkingLevels(sessionKey).then((r) => {
+      if (!live) return
+      if (r.ok) setLevels(r.data.levels)
+      else {
+        setLevels([])
+        setError(`Couldn't list thinking levels: ${r.error}`)
       }
     })
     return () => {
       live = false
     }
-  }, [sessionKey, listModels, setModel, refreshState])
+  }, [sessionKey, currentKey, listThinkingLevels])
 
   const available = new Map(models.map((m) => [keyOf(m), m]))
   const pickAvailable = (keys: (string | undefined)[]): PiModel[] =>
@@ -81,13 +116,21 @@ export function ModelMenu({ sessionKey }: { sessionKey?: string }): React.JSX.El
   const q = query.trim().toLowerCase()
   const others = models.filter((m) => !topKeys.has(keyOf(m))).sort((a, b) => a.provider.localeCompare(b.provider))
   const shownOthers = q ? others.filter((m) => `${m.name} ${m.provider}`.toLowerCase().includes(q)) : others
-  const rows: ('more' | PiModel)[] = [...top, ...(others.length > 0 ? ['more' as const] : [])]
+  // Pi reports ["off"] for a model without reasoning support.
+  const hasEffort = levels.length > 1
+  const rows: ('effort' | 'more' | PiModel)[] = [
+    ...top,
+    ...(hasEffort ? ['effort' as const] : []),
+    ...(others.length > 0 ? ['more' as const] : [])
+  ]
 
   const currentModel = currentKey ? available.get(currentKey) : undefined
-  const label = currentModel?.name ?? current?.id ?? (session ? 'Model' : (lastModel()?.name ?? 'Model'))
+  const name = currentModel?.name ?? current?.id ?? (session ? 'Model' : (lastModel()?.name ?? 'Model'))
+  const level = session?.thinkingLevel
+  const label = hasEffort && level ? `${name} · ${effortLabel(level)}` : name
 
   const why = !session ? 'Choose a folder first' : session.status === 'exited' ? 'Pi has exited' : undefined
-  // While Pi works the model can't change.
+  // While Pi works the effort can still change (Pi reads it each turn); the model can't.
   const busy = session !== undefined && session.status !== 'idle'
   const busyNote = "Can't change the model while Pi is working"
   // A control that becomes disabled (Pi exited) closes its menu, so nothing in it can be picked; a run that starts
@@ -121,7 +164,7 @@ export function ModelMenu({ sessionKey }: { sessionKey?: string }): React.JSX.El
   const openFlyout = (f: Flyout): void => {
     if (f === 'more' && busy) return
     setQuery('')
-    setSubActive(0)
+    setSubActive(f === 'effort' ? Math.max(0, levels.indexOf(level ?? '')) : 0)
     setFlyout(f)
   }
 
@@ -134,10 +177,27 @@ export function ModelMenu({ sessionKey }: { sessionKey?: string }): React.JSX.El
     if (!r.ok) return setError(`Couldn't switch to ${m.name}: ${r.error}`)
     rememberModel({ provider: m.provider, id: m.id, name: m.name })
     rememberRecentModel(keyOf(m))
+    // The level last picked for this model; otherwise Pi's (it may change the level with the model).
+    const level = thinkingLevelFor(keyOf(m))
+    if (level) {
+      const t = await setThinkingLevel(sessionKey, level)
+      if (!t.ok) setError(`Couldn't set thinking to ${effortLabel(level)}: ${t.error}`)
+    }
     await refreshState(sessionKey)
   }
+  const pickLevel = async (next: string): Promise<void> => {
+    close()
+    if (!sessionKey) return
+    setError(undefined)
+    const r = await setThinkingLevel(sessionKey, next)
+    if (!r.ok) return setError(`Couldn't set thinking to ${effortLabel(next)}: ${r.error}`)
+    // Pi may clamp a level the model lacks without saying so: show and remember the level it reports.
+    await refreshState(sessionKey)
+    const s = usePiStore.getState().sessions[sessionKey]
+    if (s?.model && s.thinkingLevel) rememberThinkingLevel(keyOf(s.model), s.thinkingLevel) // new sessions start at it
+  }
   const activate = (row: (typeof rows)[number]): void => {
-    if (row === 'more') openFlyout(row)
+    if (row === 'effort' || row === 'more') openFlyout(row)
     else void pickModel(row)
   }
 
@@ -145,8 +205,11 @@ export function ModelMenu({ sessionKey }: { sessionKey?: string }): React.JSX.El
   useEffect(() => {
     if (!open) return
     if (flyout === 'more') search.current?.focus()
-    else (root.current?.querySelector<HTMLElement>(`[data-row="${active}"]`) ?? popover.current)?.focus()
-  }, [open, flyout, active])
+    else {
+      const sel = flyout === 'effort' ? `[data-sub="${subActive}"]` : `[data-row="${active}"]`
+      ;(root.current?.querySelector<HTMLElement>(sel) ?? popover.current)?.focus()
+    }
+  }, [open, flyout, active, subActive])
 
   useEffect(() => {
     if (flyout === 'more') document.getElementById(`${id}-o${subActive}`)?.scrollIntoView?.({ block: 'nearest' })
@@ -203,7 +266,12 @@ export function ModelMenu({ sessionKey }: { sessionKey?: string }): React.JSX.El
       )
     const moves = ['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(k)
     if (k === 'Escape') close()
-    else if (flyout === 'more') {
+    else if (flyout === 'effort') {
+      if (moves) setSubActive(step(subActive, levels.length))
+      else if ((k === 'Enter' || k === ' ') && levels[subActive]) void pickLevel(levels[subActive])
+      else if (k === 'ArrowLeft') setFlyout(undefined)
+      else return
+    } else if (flyout === 'more') {
       const atStart = target !== search.current || search.current.selectionStart === 0
       if (moves && (k === 'ArrowDown' || k === 'ArrowUp' || target !== search.current))
         setSubActive(step(subActive, shownOthers.length))
@@ -214,7 +282,7 @@ export function ModelMenu({ sessionKey }: { sessionKey?: string }): React.JSX.El
       const row = rows[active]
       if (moves) setActive(step(active, rows.length))
       else if ((k === 'Enter' || k === ' ') && row) activate(row)
-      else if (k === 'ArrowRight' && row === 'more') openFlyout(row)
+      else if (k === 'ArrowRight' && (row === 'effort' || row === 'more')) openFlyout(row)
       else return
     }
     e.preventDefault()
@@ -311,14 +379,16 @@ export function ModelMenu({ sessionKey }: { sessionKey?: string }): React.JSX.El
             <div className={styles.footer}>
               {rows.slice(top.length).map((row, j) => {
                 const i = top.length + j
+                const isEffort = row === 'effort'
                 return (
                   <div
                     key={String(row)}
                     role="menuitem"
-                    aria-label="More models"
+                    aria-label={isEffort ? `Thinking: ${level ? effortLabel(level) : 'default'}` : 'More models'}
+                    aria-haspopup={isEffort ? 'menu' : undefined}
                     aria-expanded={flyout === row}
-                    aria-disabled={busy || undefined}
-                    title={busy ? busyNote : undefined}
+                    aria-disabled={(!isEffort && busy) || undefined}
+                    title={!isEffort && busy ? busyNote : undefined}
                     tabIndex={i === active && !flyout ? 0 : -1}
                     data-row={i}
                     data-active={i === active || flyout === row}
@@ -327,15 +397,37 @@ export function ModelMenu({ sessionKey }: { sessionKey?: string }): React.JSX.El
                     onClick={() => {
                       setActive(i)
                       if (flyout === row) setFlyout(undefined)
-                      else openFlyout('more')
+                      else openFlyout(row === 'effort' ? 'effort' : 'more')
                     }}
                   >
-                    <span className={styles.name}>More models</span>
+                    <span className={styles.name}>{isEffort ? 'Thinking' : 'More models'}</span>
+                    {isEffort && level && <span className={styles.value}>{effortLabel(level)}</span>}
                     <ChevronRight size={14} aria-hidden className={styles.chevron} />
                   </div>
                 )
               })}
             </div>
+            {flyout === 'effort' && (
+              <div ref={side} role="menu" aria-label="Thinking" className={`${menuStyles.popover} ${styles.flyout}`}>
+                {levels.map((l, i) => (
+                  <div
+                    key={l}
+                    role="menuitemradio"
+                    aria-checked={l === level}
+                    tabIndex={-1}
+                    data-sub={i}
+                    data-active={i === subActive}
+                    className={styles.item}
+                    onMouseDown={(e) => e.preventDefault()}
+                    onMouseMove={() => setSubActive(i)}
+                    onClick={() => void pickLevel(l)}
+                  >
+                    <span className={styles.check}>{l === level && <Check size={14} aria-hidden />}</span>
+                    <span className={styles.name}>{effortLabel(l)}</span>
+                  </div>
+                ))}
+              </div>
+            )}
             {flyout === 'more' && (
               <div ref={side} className={`${menuStyles.popover} ${styles.flyout} ${styles.more}`}>
                 <input
