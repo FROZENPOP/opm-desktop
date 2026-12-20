@@ -261,6 +261,7 @@ const CRASH_STDERR = 'fatal: the fake Pi ran out of memory'
 // ---- State
 const state = {
   model: MODEL,
+  thinkingLevel: 'medium',
   sessionName: undefined,
   sessionFile: undefined,
   messages: [],
@@ -583,7 +584,7 @@ const handlers = {
     }
     respond(cmd, {
       model: state.model,
-      thinkingLevel: 'medium', // Pi reports one; the app ignores it
+      thinkingLevel: state.thinkingLevel,
       isStreaming: state.running,
       isCompacting: state.compacting,
       steeringMode: 'one-at-a-time',
@@ -607,6 +608,14 @@ const handlers = {
     if (!model) return fail(cmd, `Model not found: ${cmd.provider}/${cmd.modelId}`)
     state.model = model
     respond(cmd, state.model)
+  },
+  set_thinking_level(cmd) {
+    state.thinkingLevel = String(cmd.level)
+    respond(cmd)
+    out({ type: 'thinking_level_changed', level: state.thinkingLevel })
+  },
+  get_available_thinking_levels(cmd) {
+    respond(cmd, { levels: ['off', 'minimal', 'low', 'medium', 'high'] })
   },
   set_session_name(cmd) {
     state.sessionName = String(cmd.name)
