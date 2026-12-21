@@ -724,27 +724,31 @@ export async function webSearch(
   deps: WebDeps = defaultDeps
 ): Promise<string> {
   const count = Math.min(Math.max(Math.floor(max ?? MAX_RESULTS), 1), MAX_RESULTS)
-  return withDeadline('web search', signal, deps.timeoutMs, async (sig) => {
-    const failed: string[] = []
-    for (const engine of ENGINES) {
-      let results: SearchResult[]
-      try {
-        results = (await searchWith(engine, query, sig, deps)).slice(0, count)
-      } catch (err) {
-        if (sig.aborted) throw err
-        failed.push(err instanceof Error ? err.message : String(err))
-        continue
-      }
-      const body =
-        results.length === 0
-          ? `No results for "${query}".`
-          : results.map((r, i) => `${i + 1}. ${r.title}\n   ${r.url}${r.snippet ? `\n   ${r.snippet}` : ''}`).join('\n\n')
-      const note = failed.length > 0 ? `${failed.join(' ')} These results are from ${engine.name}.\n\n` : ''
-      return `${untrustedLine(engine.name)}\n\n${note}${body}`
+  const failed: string[] = []
+  for (const engine of ENGINES) {
+    let results: SearchResult[]
+    try {
+      // Each engine gets its share of the limit, so one that never answers still leaves time for the next.
+      results = await withDeadline(`web search (${engine.name}).`, signal, deps.timeoutMs / ENGINES.length, (sig) =>
+        searchWith(engine, query, sig, deps)
+      )
+    } catch (err) {
+      if (signal?.aborted) throw err
+      failed.push(err instanceof Error ? err.message : String(err))
+      continue
     }
-    const quoted = failed.some((m) => m.includes(UNTRUSTED_MARK))
-    throw new Error(quoted ? `${untrustedLine('the search engines')}\n\n${failed.join(' ')}` : failed.join(' '))
-  })
+    const body =
+      results.length === 0
+        ? `No results for "${query}".`
+        : results
+            .slice(0, count)
+            .map((r, i) => `${i + 1}. ${r.title}\n   ${r.url}${r.snippet ? `\n   ${r.snippet}` : ''}`)
+            .join('\n\n')
+    const note = failed.length > 0 ? `${failed.join(' ')} These results are from ${engine.name}.\n\n` : ''
+    return `${untrustedLine(engine.name)}\n\n${note}${body}`
+  }
+  const quoted = failed.some((m) => m.includes(UNTRUSTED_MARK))
+  throw new Error(quoted ? `${untrustedLine('the search engines')}\n\n${failed.join(' ')}` : failed.join(' '))
 }
 
 const text = (t: string): { content: { type: 'text'; text: string }[]; details: undefined } => ({

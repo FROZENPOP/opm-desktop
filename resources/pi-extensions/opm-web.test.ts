@@ -238,6 +238,18 @@ describe('web_search', () => {
     expect(asked).toBe(false)
   })
 
+  it('falls back to Bing when DuckDuckGo never answers, and stops when neither does', async () => {
+    routes.set('/ddg-silent/', () => {}) // never answers
+    serve('/bing-ok/', 'text/html; charset=utf-8', BING_RESULTS)
+    const deps = { ...local, timeoutMs: 1000, searchUrl: `${base}/ddg-silent/`, bingUrl: `${base}/bing-ok/` }
+    expect(await webSearch('x', 1, undefined, deps)).toContain(
+      'Timed out after 0.5 s: web search (DuckDuckGo). These results are from Bing.\n\n1. Fetch in Node.js'
+    )
+    await expect(webSearch('x', 1, undefined, { ...deps, bingUrl: `${base}/ddg-silent/` })).rejects.toThrow(
+      'Timed out after 0.5 s: web search (DuckDuckGo). Timed out after 0.5 s: web search (Bing).'
+    )
+  })
+
   it('a cancelled search does not fall back to Bing', async () => {
     let asked = false
     routes.set('/bing-cancel/', (_req, res) => {
