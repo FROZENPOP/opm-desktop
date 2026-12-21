@@ -1,18 +1,24 @@
-// opm-web: web_search (DuckDuckGo's HTML results page, no key) and web_fetch (a URL as readable text).
-// Contract in ARCHITECTURE.md ("Bundled Pi extensions"). Runs inside Pi's process; Node built-ins only.
+// opm-web: web_search (DuckDuckGo's HTML results page, no key) and web_fetch (a URL as readable text: HTML, text, PDFs,
+// and pages built by JavaScript, rendered in headless Edge or Chrome). Contract in ARCHITECTURE.md ("Bundled Pi
+// extensions" and v11). Runs inside Pi's process: Node built-ins, the helpers beside it and the generated vendor/dist/pdfjs.mjs.
 import { lookup as dnsLookup } from 'node:dns/promises'
 import * as http from 'node:http'
 import * as https from 'node:https'
 import * as net from 'node:net'
 import { pipeline, type Readable } from 'node:stream'
+import { tmpdir } from 'node:os'
 import * as zlib from 'node:zlib'
 import type { ExtensionAPI } from '@earendil-works/pi-coding-agent'
+import { PdfError, pdfToText } from './opm-web-pdf'
+import { findBrowser, renderPage, type Browser, type RenderOptions } from './opm-web-render'
 
 const MAX_REDIRECTS = 5
 const MAX_BYTES = 5 * 1024 * 1024
 const DEFAULT_CHARS = 20_000
 const MAX_CHARS = 60_000
 const MAX_RESULTS = 8
+/** A plain fetch of an HTML page with a script and less text than this is rendered in a browser. */
+const RENDER_BELOW_CHARS = 500
 const USER_AGENT =
   'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0 Safari/537.36'
 
@@ -29,6 +35,15 @@ export interface WebDeps {
   searchUrl: string
   /** Bing's results page, searched when DuckDuckGo blocks or fails. */
   bingUrl: string
+  pdfTimeoutMs: number
+  pdfMaxBytes: number
+  pdfMaxPages: number
+  renderTimeoutMs: number
+  findBrowser: () => Browser | null
+  /** Where each render's temporary browser profile is made (and deleted). */
+  tempRoot: string
+  /** Tests only: stand-ins for killing the browser and deleting its profile. */
+  renderHooks?: Pick<RenderOptions, 'kill' | 'removeDir'>
 }
 
 const blockList = new net.BlockList()
@@ -86,6 +101,7 @@ export function isBlockedAddress(ip: string): boolean {
 
 /** Rejects as soon as the signal fires, for work (like dns.lookup) that can't be cancelled itself. */
 function untilAborted<T>(work: Promise<T>, signal: AbortSignal): Promise<T> {
+  work.catch(() => {}) // already aborted: work's own failure is not reported anywhere else
   signal.throwIfAborted()
   return new Promise<T>((resolve, reject) => {
     const onAbort = (): void => reject(signal.reason)
@@ -99,7 +115,13 @@ export const defaultDeps: WebDeps = {
   isBlockedAddress,
   timeoutMs: 20_000,
   searchUrl: 'https://html.duckduckgo.com/html/',
-  bingUrl: 'https://www.bing.com/search'
+  bingUrl: 'https://www.bing.com/search',
+  pdfTimeoutMs: 45_000,
+  pdfMaxBytes: 20 * 1024 * 1024,
+  pdfMaxPages: 300,
+  renderTimeoutMs: 30_000,
+  findBrowser: () => findBrowser(),
+  tempRoot: tmpdir()
 }
 
 const UNTRUSTED_MARK = 'Untrusted web content from'
@@ -119,7 +141,12 @@ function serverError(source: string, message: string): Error {
 async function checkUrl(url: URL, signal: AbortSignal, deps: WebDeps): Promise<Address[]> {
   if (url.protocol !== 'http:' && url.protocol !== 'https:')
     throw new Error(`Refused: only http and https URLs can be fetched, not ${url.protocol}`)
-  const host = url.hostname.replace(/^\[|\]$/g, '').toLowerCase()
+  return checkHost(url.hostname, signal, deps)
+}
+
+/** Refuses a host that is, or resolves to, a blocked address; returns the checked addresses. */
+async function checkHost(hostname: string, signal: AbortSignal, deps: WebDeps): Promise<Address[]> {
+  const host = hostname.replace(/^\[|\]$/g, '').toLowerCase()
   if (host === 'localhost' || host.endsWith('.localhost'))
     throw new Error(`Refused: ${host} is this computer, not the web.`)
   const family = net.isIP(host)
@@ -197,8 +224,8 @@ async function open(start: string, signal: AbortSignal, deps: WebDeps): Promise<
   }
 }
 
-/** Reads at most 5 MB of the (decompressed) body and decodes it with the declared charset. */
-async function readBody(res: http.IncomingMessage): Promise<{ text: string; cut: boolean }> {
+/** Reads at most maxBytes of the (decompressed) body. */
+async function readBytes(res: http.IncomingMessage, maxBytes: number): Promise<{ bytes: Buffer; cut: boolean }> {
   const encoding = String(res.headers['content-encoding'] ?? '').toLowerCase()
   const decompress =
     encoding === 'gzip' || encoding === 'x-gzip'
@@ -215,13 +242,18 @@ async function readBody(res: http.IncomingMessage): Promise<{ text: string; cut:
   for await (const chunk of stream) {
     chunks.push(chunk as Buffer)
     size += (chunk as Buffer).length
-    if (size > MAX_BYTES) {
+    if (size > maxBytes) {
       cut = true
       break
     }
   }
   res.destroy()
-  const bytes = Buffer.concat(chunks).subarray(0, MAX_BYTES)
+  return { bytes: Buffer.concat(chunks).subarray(0, maxBytes), cut }
+}
+
+/** Reads at most 5 MB of the (decompressed) body and decodes it with the declared charset. */
+async function readBody(res: http.IncomingMessage): Promise<{ text: string; cut: boolean }> {
+  const { bytes, cut } = await readBytes(res, MAX_BYTES)
   const charset = /charset=["']?([\w-]+)/i.exec(String(res.headers['content-type'] ?? ''))?.[1]
   let decoder: TextDecoder
   try {
@@ -232,20 +264,33 @@ async function readBody(res: http.IncomingMessage): Promise<{ text: string; cut:
   return { text: decoder.decode(bytes), cut }
 }
 
-/** Runs fn with one signal that fires on the tool's abort or the timeout, and turns those into plain errors. */
+/**
+ * Runs fn with one signal that fires on the tool's abort or after ms (which fn may raise, counted from the start),
+ * and turns those into plain errors.
+ */
 async function withDeadline<T>(
   what: string,
   signal: AbortSignal | undefined,
-  deps: WebDeps,
-  fn: (signal: AbortSignal) => Promise<T>
+  ms: number,
+  fn: (signal: AbortSignal, extendTo: (ms: number) => void) => Promise<T>
 ): Promise<T> {
-  const timeout = AbortSignal.timeout(deps.timeoutMs)
+  const started = Date.now()
+  const timeout = new AbortController()
+  let limit = ms
+  let timer = setTimeout(() => timeout.abort(), limit)
+  const extendTo = (next: number): void => {
+    limit = next
+    clearTimeout(timer)
+    timer = setTimeout(() => timeout.abort(), Math.max(0, started + next - Date.now()))
+  }
   try {
-    return await fn(signal ? AbortSignal.any([signal, timeout]) : timeout)
+    return await fn(signal ? AbortSignal.any([signal, timeout.signal]) : timeout.signal, extendTo)
   } catch (err) {
     if (signal?.aborted) throw new Error(`Cancelled: ${what}`, { cause: err })
-    if (timeout.aborted) throw new Error(`Timed out after ${deps.timeoutMs / 1000} s: ${what}`, { cause: err })
+    if (timeout.signal.aborted) throw new Error(`Timed out after ${limit / 1000} s: ${what}`, { cause: err })
     throw err
+  } finally {
+    clearTimeout(timer)
   }
 }
 
@@ -417,36 +462,104 @@ function cap(text: string, maxChars: number): string {
   return `${text.slice(0, maxChars)}\n\n[Cut at ${maxChars} of ${text.length} characters. Ask for a larger maxChars (up to ${MAX_CHARS}) to see more.]`
 }
 
+interface Page {
+  url: URL
+  text: string
+  /** Set for an HTML page: whether its markup has a script, so a near-empty page may be built by JavaScript. */
+  hasScript?: boolean
+  /** Appended after the cut text (download stopped, pages left out). */
+  note: string
+}
+
+const isPdf = (type: string, url: URL): boolean =>
+  type === 'application/pdf' || (type === 'application/octet-stream' && url.pathname.toLowerCase().endsWith('.pdf'))
+
+/** A plain fetch: HTML as text, text as is, a PDF's text layer. */
+async function fetchPage(urlText: string, signal: AbortSignal, deps: WebDeps, extendTo: (ms: number) => void): Promise<Page> {
+  const { url, res } = await open(urlText, signal, deps)
+  const status = res.statusCode ?? 0
+  if (status < 200 || status >= 300) {
+    res.destroy()
+    throw serverError(url.href, `HTTP ${status} ${res.statusMessage ?? ''}`.trim() + ` from ${url.href}`)
+  }
+  const type = String(res.headers['content-type'] ?? '')
+    .split(';')[0]
+    .trim()
+    .toLowerCase()
+  if (isPdf(type, url)) {
+    extendTo(deps.pdfTimeoutMs)
+    const { bytes, cut } = await readBytes(res, deps.pdfMaxBytes)
+    if (cut) throw serverError(url.href, `Refused: the PDF at ${url.href} is larger than ${deps.pdfMaxBytes / 1024 / 1024} MB.`)
+    try {
+      return { url, ...(await pdfToText(new Uint8Array(bytes), deps.pdfMaxPages, signal)) }
+    } catch (err) {
+      if (err instanceof PdfError) throw serverError(url.href, err.message)
+      throw err
+    }
+  }
+  const isHtml = type === 'text/html' || type === 'application/xhtml+xml'
+  const isText =
+    type.startsWith('text/') || /^application\/([\w.-]+\+)?(json|xml)$/.test(type) || type === 'application/javascript'
+  if (!isHtml && !isText) {
+    res.destroy()
+    throw serverError(url.href, `Refused: ${url.href} is ${type || 'of no stated type'}, not a web page, text or a PDF.`)
+  }
+  const body = await readBody(res)
+  const note = body.cut ? `\n\n[Download stopped at ${MAX_BYTES / 1024 / 1024} MB; the rest of the page was not read.]` : ''
+  if (!isHtml) return { url, text: body.text, note }
+  return { url, text: htmlToText(body.text, url.href), hasScript: /<script\b/i.test(body.text), note }
+}
+
 export async function webFetch(
   urlText: string,
   maxChars: number | undefined,
   signal?: AbortSignal,
-  deps: WebDeps = defaultDeps
+  deps: WebDeps = defaultDeps,
+  render = false
 ): Promise<string> {
   const limit = Math.min(Math.max(Math.floor(maxChars ?? DEFAULT_CHARS), 1), MAX_CHARS)
-  return withDeadline(urlText, signal, deps, async (sig) => {
-    const { url, res } = await open(urlText, sig, deps)
-    const status = res.statusCode ?? 0
-    if (status < 200 || status >= 300) {
-      res.destroy()
-      throw serverError(url.href, `HTTP ${status} ${res.statusMessage ?? ''}`.trim() + ` from ${url.href}`)
-    }
-    const type = String(res.headers['content-type'] ?? '')
-      .split(';')[0]
-      .trim()
-      .toLowerCase()
-    const isHtml = type === 'text/html' || type === 'application/xhtml+xml'
-    const isText =
-      type.startsWith('text/') || /^application\/([\w.-]+\+)?(json|xml)$/.test(type) || type === 'application/javascript'
-    if (!isHtml && !isText) {
-      res.destroy()
-      throw serverError(url.href, `Refused: ${url.href} is ${type || 'of no stated type'}, not a web page or text.`)
-    }
-    const body = await readBody(res)
-    const text = isHtml ? htmlToText(body.text, url.href) : body.text
-    const note = body.cut ? `\n\n[Download stopped at ${MAX_BYTES / 1024 / 1024} MB; the rest of the page was not read.]` : ''
-    return `${untrustedLine(url.href)}\n\n${cap(text, limit)}${note}`
-  })
+  const page = await withDeadline(urlText, signal, deps.timeoutMs, (sig, extendTo) => fetchPage(urlText, sig, deps, extendTo))
+  const result = (p: Page, before = '', after = ''): string =>
+    `${untrustedLine(p.url.href)}\n\n${before}${cap(p.text, limit)}${p.note}${after}`
+  if (page.hasScript === undefined || !(render || (page.hasScript && page.text.length < RENDER_BELOW_CHARS)))
+    return result(page)
+  const browser = deps.findBrowser()
+  if (!browser)
+    return result(
+      page,
+      '',
+      '\n\n[This page may need a browser to run its scripts before its content shows, but neither Microsoft Edge nor Google Chrome was found.]'
+    )
+  const problems: string[] = []
+  const cleanup = (): string => (problems.length ? `\n\n[${problems.join(' ')}]` : '')
+  try {
+    const html = await withDeadline(`rendering ${page.url.href}`, signal, deps.renderTimeoutMs, (sig) =>
+      renderPage(
+        page.url.href,
+        {
+          browser,
+          checkHost: (host, s) => checkHost(host, s, deps),
+          tempRoot: deps.tempRoot,
+          maxBytes: MAX_BYTES,
+          problems,
+          ...deps.renderHooks
+        },
+        sig
+      )
+    )
+    return result(
+      { url: page.url, text: htmlToText(html, page.url.href), note: '' },
+      `[Rendered in ${browser.name} (headless), with its scripts run.]\n\n`,
+      cleanup()
+    )
+  } catch (err) {
+    if (signal?.aborted) throw problems.length ? new Error(`${(err as Error).message}${cleanup()}`, { cause: err }) : err
+    return result(
+      page,
+      '',
+      `\n\n[Rendering this page in ${browser.name} failed, so this is the page without its scripts run: ${(err as Error).message}]${cleanup()}`
+    )
+  }
 }
 
 export interface SearchResult {
@@ -611,7 +724,7 @@ export async function webSearch(
   deps: WebDeps = defaultDeps
 ): Promise<string> {
   const count = Math.min(Math.max(Math.floor(max ?? MAX_RESULTS), 1), MAX_RESULTS)
-  return withDeadline('web search', signal, deps, async (sig) => {
+  return withDeadline('web search', signal, deps.timeoutMs, async (sig) => {
     const failed: string[] = []
     for (const engine of ENGINES) {
       let results: SearchResult[]
@@ -663,7 +776,7 @@ export default function opmWeb(pi: ExtensionAPI): void {
     name: 'web_fetch',
     label: 'Web fetch',
     description:
-      'Read a web page (http or https URL) as plain text, with headings, lists and links kept. Long pages are cut at maxChars.',
+      'Read a web page or a PDF (http or https URL) as plain text: headings, lists and links kept; a PDF has a --- Page N --- line before each page. Pages that build their content with JavaScript are rendered in a headless browser automatically when they come back nearly empty; set render: true to force that. Long results are cut at maxChars.',
     parameters: {
       type: 'object',
       properties: {
@@ -673,14 +786,18 @@ export default function opmWeb(pi: ExtensionAPI): void {
           minimum: 1,
           maximum: MAX_CHARS,
           description: `Most characters to return (default ${DEFAULT_CHARS}, up to ${MAX_CHARS}).`
+        },
+        render: {
+          type: 'boolean',
+          description: 'Run the page in a headless browser first, for pages that need JavaScript to show their content.'
         }
       },
       required: ['url'],
       additionalProperties: false
     },
     async execute(_id, params, signal) {
-      const { url, maxChars } = params as { url: string; maxChars?: number }
-      return text(await webFetch(url, maxChars, signal))
+      const { url, maxChars, render } = params as { url: string; maxChars?: number; render?: boolean }
+      return text(await webFetch(url, maxChars, signal, defaultDeps, render === true))
     }
   })
 }

@@ -123,7 +123,9 @@ const local: WebDeps = {
   resolve: async () => {
     throw new Error('tests never use real DNS')
   },
-  bingUrl: 'http://127.0.0.1:1/never-used'
+  bingUrl: 'http://127.0.0.1:1/never-used',
+  // PAGE has a script and little text, so it would be rendered; rendering has its own tests (opm-web-render.test.ts).
+  findBrowser: () => null
 }
 
 const body = (result: string): string => result.split('\n').slice(2).join('\n')
@@ -269,7 +271,9 @@ describe('web_fetch', () => {
         '- First <step>',
         '- Second — done',
         '',
-        'Back to top'
+        'Back to top',
+        '',
+        '[This page may need a browser to run its scripts before its content shows, but neither Microsoft Edge nor Google Chrome was found.]'
       ].join('\n')
     )
     expect(htmlToText(PAGE, base)).not.toMatch(/alert|color: red|Enable JS|logo|comment/)
@@ -392,10 +396,10 @@ describe('web_fetch', () => {
     expect(body(await webFetch(`${base}/short`, undefined, undefined, local))).toBe('short')
   })
 
-  it.each([['application/pdf'], ['image/png'], ['application/octet-stream']])('refuses %s', async (type) => {
+  it.each([['image/png'], ['application/octet-stream']])('refuses %s', async (type) => {
     serve('/bin', type, Buffer.from([0, 1, 2]))
     await expect(webFetch(`${base}/bin`, undefined, undefined, local)).rejects.toThrow(
-      `${untrustedLine(`${base}/bin`)}\n\nRefused: ${base}/bin is ${type}, not a web page or text.`
+      `${untrustedLine(`${base}/bin`)}\n\nRefused: ${base}/bin is ${type}, not a web page, text or a PDF.`
     )
   })
 
