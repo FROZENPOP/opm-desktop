@@ -18,7 +18,9 @@ const STATUS_LINE: Partial<Record<SessionState['status'], string>> = {
 function busyAndQuiet(messages: UiMessage[], tools: SessionState['tools']): boolean {
   if (Object.values(tools).some((t) => t.state === 'running')) return false // its row shows it
   const last = messages[messages.length - 1]
-  if (last?.role !== 'assistant' || last.stopReason !== 'pending') return true
+  if (last?.role !== 'assistant') return true
+  // A finished reply that called no tools: the run is ending, so no flash of the line before Pi settles.
+  if (last.stopReason !== 'pending') return last.stopReason === 'toolUse'
   const b = last.content[last.content.length - 1]
   return b === undefined || (b.type === 'text' && b.text === '')
 }

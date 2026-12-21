@@ -139,6 +139,9 @@ describe('transcript', () => {
         tools: { c1: { toolCallId: 'c1', toolName: 'bash', args: call.arguments, state: 'done' } }
       })
       expect(screen.getByTestId('working')).toHaveTextContent(/^Working…$/)
+      // The final reply ended but Pi hasn't settled yet: no flash of the line.
+      setSession({ messages: [user('hi'), assistant([{ type: 'text', text: 'All done.' }])] })
+      expect(screen.queryByTestId('working')).not.toBeInTheDocument()
       setSession({ status: 'idle' })
       expect(screen.queryByTestId('working')).not.toBeInTheDocument()
     } finally {
