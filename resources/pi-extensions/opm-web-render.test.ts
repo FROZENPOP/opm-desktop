@@ -126,13 +126,16 @@ fetch('${secretBase}/fetch').then((r) => r.text()).then(
     routes.set('/never.js', () => {})
     serve('/stuck', `<html><body><p>Stuck page</p><script src="/never.js"></script></body></html>`)
     const controller = new AbortController()
-    const run = webFetch(`${base}/stuck`, undefined, controller.signal, { ...local, renderTimeoutMs: 6_000 }, true)
-    await expect.poll(() => browserProcessesUsing(tempRoot), { timeout: 15_000, interval: 500 }).toBeGreaterThan(0)
+    const renderTimeoutMs = how === 'timeout' ? 6_000 : 45_000
+    const run = webFetch(`${base}/stuck`, undefined, controller.signal, { ...local, renderTimeoutMs }, true)
+    // The browser is up once it writes in its profile. PowerShell can take 15 s to start on GitHub, longer than the 6 s limit.
+    await expect.poll(() => readdirSync(tempRoot, { recursive: true }).length, { timeout: 15_000 }).toBeGreaterThan(1)
     if (how === 'timeout') {
       const out = await run
       expect(out).toContain('Stuck page')
       expect(out).toContain(`[Rendering this page in ${browser?.name} failed, so this is the page without its scripts run: Timed out after 6 s: rendering ${base}/stuck]`)
     } else {
+      expect(browserProcessesUsing(tempRoot)).toBeGreaterThan(0) // so the 0 below means something
       controller.abort()
       await expect(run).rejects.toThrow(`Cancelled: rendering ${base}/stuck`)
     }
