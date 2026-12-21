@@ -49,6 +49,8 @@ const h = vi.hoisted(() => {
       this.handlers.set(event, fn)
     }
     getNormalBounds = (): { x: number; y: number; width: number; height: number } => ({ x: 0, y: 0, width: 1280, height: 820 })
+    getBounds = this.getNormalBounds
+    setBounds = vi.fn()
     isMaximized = (): boolean => this.maximized
     maximize = vi.fn()
     isDestroyed = (): boolean => false
