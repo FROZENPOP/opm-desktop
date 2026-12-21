@@ -13,9 +13,9 @@ const temp = (): string => {
 }
 
 // Own Electron profile, empty Pi sessions dir and the fake Pi: nothing of the owner's is read or written.
-async function launch(env: Record<string, string> = {}, profile = temp()): Promise<{ app: ElectronApplication; win: Page }> {
+async function launch(env: Record<string, string> = {}, profile = temp(), args: string[] = []): Promise<{ app: ElectronApplication; win: Page }> {
   const app = await electron.launch({
-    args: [resolve('out/main/index.js'), `--user-data-dir=${profile}`],
+    args: [resolve('out/main/index.js'), `--user-data-dir=${profile}`, ...args],
     env: { ...process.env, OPM_PI_BIN: `node "${resolve('test/fake-pi/fake-pi.mjs')}"`, PI_CODING_AGENT_SESSION_DIR: temp(), ...env }
   })
   apps.push(app)
@@ -30,6 +30,10 @@ test.afterEach(async () => {
 
 type Rect = { x: number; y: number; width: number; height: number }
 const bounds = (app: ElectronApplication): Promise<Rect> => app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].getBounds())
+/** Within 1 px: at 125% or 175% display scaling some window sizes have no exact physical size. */
+const near = (got: Partial<Rect>, want: Partial<Rect>): void => {
+  for (const k of Object.keys(want) as (keyof Rect)[]) expect(Math.abs(got[k]! - want[k]!), `${k}: ${got[k]} vs ${want[k]}`).toBeLessThanOrEqual(1)
+}
 const zoom = (app: ElectronApplication): Promise<number> => app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].webContents.getZoomFactor())
 /** A key press through Electron's input path (Playwright's keyboard skips before-input-event). */
 const key = (app: ElectronApplication, keyCode: string, modifiers: string[] = ['control']): Promise<void> =>
@@ -56,14 +60,16 @@ test('size, position and zoom survive a relaunch; a broken file falls back to th
   let { app } = await launch({ OPM_WINDOW_FILE: file })
   expect(existsSync(file)).toBe(false)
   const area = await app.evaluate(({ screen }) => screen.getPrimaryDisplay().workArea)
-  const want = { x: area.x + 40, y: area.y + 30, width: 900, height: 640 }
-  await app.evaluate(({ BrowserWindow }, b) => BrowserWindow.getAllWindows()[0].setBounds(b), want)
+  await app.evaluate(({ BrowserWindow }, b) => BrowserWindow.getAllWindows()[0].setBounds(b), { x: area.x + 40, y: area.y + 30, width: 900, height: 640 })
+  // At 125% or 175% scaling a window set to 900 x 640 can report 1-2 px more; what it reports is what is saved.
+  const want = await bounds(app)
+  near(want, { x: area.x + 40, y: area.y + 30, width: 900, height: 640 })
   await key(app, '=')
   await expect.poll(() => (existsSync(file) ? JSON.parse(readFileSync(file, 'utf8')) : null)).toEqual({ bounds: want, maximized: false, zoom: 1.1 })
   await app.close()
 
   ;({ app } = await launch({ OPM_WINDOW_FILE: file }))
-  expect(await bounds(app)).toEqual(want)
+  near(await bounds(app), want)
   expect(await zoom(app)).toBeCloseTo(1.1)
   await app.close()
 
@@ -71,8 +77,20 @@ test('size, position and zoom survive a relaunch; a broken file falls back to th
   writeFileSync(file, '{"bounds": [')
   ;({ app } = await launch({ OPM_WINDOW_FILE: file }))
   const b = await bounds(app)
-  expect([b.width, b.height]).toEqual([Math.min(1280, area.width), Math.min(820, area.height)])
+  near(b, { width: Math.min(1280, area.width), height: Math.min(820, area.height) })
   expect(await zoom(app)).toBe(1)
+})
+
+// Windows at 125% rounded a new window's size up, so before settleSize the remembered size grew ~5 px a launch.
+test('at 125% display scaling the remembered size stays put across relaunches', async () => {
+  const file = join(temp(), 'opm-window.json')
+  writeFileSync(file, JSON.stringify({ bounds: { x: 40, y: 30, width: 900, height: 640 }, maximized: false, zoom: 1 }))
+  for (let i = 0; i < 3; i++) {
+    const { app } = await launch({ OPM_WINDOW_FILE: file }, temp(), ['--force-device-scale-factor=1.25'])
+    near(await bounds(app), { width: 900, height: 640 })
+    await app.close()
+  }
+  near(JSON.parse(readFileSync(file, 'utf8')).bounds, { width: 900, height: 640 })
 })
 
 // Chromium drops the page's zoom entry at 100%, and Electron then re-applies the launch zoomFactor on a reload.
@@ -94,7 +112,7 @@ test('headless without its own file neither reads nor writes opm-window.json', a
   const profile = temp()
   writeFileSync(join(profile, 'opm-window.json'), JSON.stringify({ bounds: { x: 5, y: 5, width: 700, height: 500 }, maximized: false, zoom: 2 }))
   const { app } = await launch({ OPM_WINDOW_FILE: '' }, profile)
-  expect((await bounds(app)).width).toBe(1280)
+  near(await bounds(app), { width: 1280 })
   expect(await zoom(app)).toBe(1)
   await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].setBounds({ width: 800, height: 600 }))
   await key(app, '-')
