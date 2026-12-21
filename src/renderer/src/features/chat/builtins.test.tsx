@@ -198,7 +198,7 @@ describe('/compact', () => {
     show({ messages: [user('first question')], status: 'running' })
     for (const name of ['compact', 'fork', 'clone', 'reload']) {
       await run(`/${name}`)
-      expect(screen.getByRole('status')).toHaveTextContent(`Wait for the run to finish to run /${name}`)
+      expect(screen.getByText(`Wait for the run to finish to run /${name}`)).toHaveAttribute('role', 'status')
       expect(box()).toHaveValue(`/${name}`)
     }
     expect(actions.compact).not.toHaveBeenCalled()

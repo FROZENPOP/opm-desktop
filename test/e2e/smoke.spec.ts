@@ -127,6 +127,52 @@ test('prompt streams markdown and tool output, steer while running, then stop', 
   }
 })
 
+test('a slow model: Working… counts seconds while nothing streams, then its thought shows live', async () => {
+  const folder = temp()
+  const app = await launch({ FAKE_PI_DELTA_MS: '20' })
+  try {
+    await app.evaluate(({ dialog }, dir) => {
+      dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [dir] })
+    }, folder)
+    const win = await app.firstWindow()
+    const errors: string[] = []
+    win.on('pageerror', (e) => errors.push(e.message))
+    win.on('console', (m) => (m.type() === 'error' || m.type() === 'warning') && errors.push(m.text()))
+    await win.setViewportSize({ width: 1100, height: 800 })
+    // SHOTS=<dir> saves screenshots, dark and light.
+    const shoot = async (name: string): Promise<void> => {
+      if (!process.env.SHOTS) return
+      for (const scheme of ['dark', 'light'] as const) {
+        await win.emulateMedia({ colorScheme: scheme })
+        await win.screenshot({ path: join(process.env.SHOTS, `${name}-${scheme}.png`) })
+      }
+    }
+    await win.getByRole('button', { name: 'Choose folder' }).click()
+    const box = win.getByRole('combobox', { name: 'Message' })
+    await box.fill('ponder: take your time')
+    await box.press('Enter')
+
+    // About 3 s with nothing streamed: the Working line, counting.
+    const working = win.getByTestId('working')
+    await expect(working).toHaveText(/^Working…/)
+    await expect(working).toHaveText(/Working… [12]s/)
+    await shoot('working')
+
+    // Then the thought streams: the line goes, and its latest lines show under Thinking….
+    const live = win.getByTestId('thinking-live')
+    await expect(live).toContainText(/Thinking step \d+/)
+    await expect(working).toHaveCount(0)
+    await shoot('thinking-live')
+    await expect(win.getByRole('log')).toContainText('Done pondering.')
+    await expect(live).toHaveCount(0)
+    await expect(win.getByRole('button', { name: /Thought for/ })).toBeVisible()
+    await expect(working).toHaveCount(0)
+    expect(errors).toEqual([])
+  } finally {
+    await app.close()
+  }
+})
+
 test('attach an image and a text file, send, and the fake Pi reports the image', async () => {
   const folder = temp()
   const files = temp()

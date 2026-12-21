@@ -171,6 +171,14 @@ const SCENARIOS = {
     },
     { text: 'All done: the folder has a README and a src directory.' }
   ],
+  // A model that reads the prompt for a while, then thinks for many lines (the Working line, the live thought).
+  ponder: [
+    {
+      wait: 150,
+      thinking: Array.from({ length: 120 }, (_, i) => `Thinking step ${i + 1}: checking the next part of the plan.`).join('\n'),
+      text: 'Done pondering.'
+    }
+  ],
   slow: [{ thinking: 'Taking my time.', text: Array.from({ length: 1000 }, (_, i) => `word${i}`).join(' ') }],
   md: [
     {
@@ -356,8 +364,11 @@ async function streamAssistant(turn) {
       const i = message.content.length
       message.content.push({ type: 'thinking', thinking: turn.thinking })
       update({ type: 'thinking_start', contentIndex: i })
-      update({ type: 'thinking_delta', contentIndex: i, delta: turn.thinking })
-      await tick()
+      // One delta per line (a one-line thought is one delta), a tick apart, like a model thinking out loud.
+      for (const line of turn.thinking.split(/(?<=\n)/)) {
+        update({ type: 'thinking_delta', contentIndex: i, delta: line })
+        await tick()
+      }
       update({ type: 'thinking_end', contentIndex: i, content: turn.thinking })
     }
     if (turn.text) {
@@ -476,6 +487,8 @@ async function run(prompt, images) {
     while (turns.length) {
       let turn = turns.shift()
       out({ type: 'turn_start' })
+      // `wait`: ticks with nothing streamed, like a model reading a long prompt.
+      for (let n = 0; n < (turn.wait ?? 0); n++) await tick()
       if (turn.ui) {
         const answer = await extensionUi(turn.ui)
         if (answer) turn = { ...turn, text: turn.reply(answer) }

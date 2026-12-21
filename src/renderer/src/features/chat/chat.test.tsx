@@ -94,6 +94,61 @@ describe('transcript', () => {
     expect(screen.getByRole('button', { name: /Thinking…/ })).toBeInTheDocument()
   })
 
+  it('a streaming thought shows its latest text while collapsed, not when expanded or finished', async () => {
+    const long = Array.from({ length: 200 }, (_, i) => `step ${i}`).join('\n')
+    show({ messages: [assistant([{ type: 'thinking', thinking: long }], { stopReason: 'pending' })], status: 'running' })
+    const live = screen.getByTestId('thinking-live')
+    expect(live).toHaveTextContent('step 199')
+    expect(live).not.toHaveTextContent('step 0 ') // only the tail is rendered
+    expect(live).toHaveAttribute('aria-hidden')
+    await userEvent.click(screen.getByRole('button', { name: /Thinking…/ }))
+    expect(screen.queryByTestId('thinking-live')).not.toBeInTheDocument()
+    await userEvent.click(screen.getByRole('button', { name: /Thinking…/ }))
+    setSession({ messages: [assistant([{ type: 'thinking', thinking: long }, { type: 'text', text: 'Done' }])], status: 'idle' })
+    expect(screen.queryByTestId('thinking-live')).not.toBeInTheDocument()
+  })
+
+  it('Working… shows while Pi is busy and nothing is streaming, and counts seconds', () => {
+    vi.useFakeTimers()
+    try {
+      show({ messages: [user('hi')], status: 'running' })
+      expect(screen.getByTestId('working')).toHaveTextContent(/^Working…$/)
+      act(() => vi.advanceTimersByTime(3000))
+      expect(screen.getByTestId('working')).toHaveTextContent('Working… 3s')
+      // The reply started but has no text yet: still working.
+      setSession({ messages: [user('hi'), assistant([{ type: 'text', text: '' }], { stopReason: 'pending' })] })
+      expect(screen.getByTestId('working')).toBeInTheDocument()
+      // Text, a thought or a tool call streaming is visible progress.
+      setSession({ messages: [user('hi'), assistant([{ type: 'text', text: 'Hel' }], { stopReason: 'pending' })] })
+      expect(screen.queryByTestId('working')).not.toBeInTheDocument()
+      setSession({ messages: [user('hi'), assistant([{ type: 'thinking', thinking: '' }], { stopReason: 'pending' })] })
+      expect(screen.queryByTestId('working')).not.toBeInTheDocument()
+      // A running tool shows on its own row; once it finishes Pi is quiet again, and the count restarts.
+      const call = { type: 'toolCall' as const, id: 'c1', name: 'bash', arguments: { command: 'ls' } }
+      setSession({
+        messages: [user('hi'), assistant([call], { stopReason: 'toolUse' })],
+        tools: { c1: { toolCallId: 'c1', toolName: 'bash', args: call.arguments, state: 'running' } }
+      })
+      expect(screen.queryByTestId('working')).not.toBeInTheDocument()
+      setSession({
+        messages: [
+          user('hi'),
+          assistant([call], { stopReason: 'toolUse' }),
+          { role: 'toolResult', toolCallId: 'c1', toolName: 'bash', content: [{ type: 'text', text: 'a' }], isError: false, timestamp: 2 }
+        ],
+        tools: { c1: { toolCallId: 'c1', toolName: 'bash', args: call.arguments, state: 'done' } }
+      })
+      expect(screen.getByTestId('working')).toHaveTextContent(/^Working…$/)
+      // The final reply ended but Pi hasn't settled yet: no flash of the line.
+      setSession({ messages: [user('hi'), assistant([{ type: 'text', text: 'All done.' }])] })
+      expect(screen.queryByTestId('working')).not.toBeInTheDocument()
+      setSession({ status: 'idle' })
+      expect(screen.queryByTestId('working')).not.toBeInTheDocument()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
   it('3. a tool row shows name, summary, status and live output, then the error state', async () => {
     const call = { type: 'toolCall' as const, id: 'c1', name: 'bash', arguments: { command: 'npm test' } }
     show({

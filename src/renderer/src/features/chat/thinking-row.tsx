@@ -2,7 +2,10 @@ import { useState } from 'react'
 import { Brain, ChevronRight } from 'lucide-react'
 import styles from './tool-row.module.css'
 
-/** A collapsed "Thought for Ns" row ("Thinking…" while it streams) that expands to the thinking text. */
+/**
+ * A collapsed "Thought for Ns" row that expands to the thinking text. While it streams it reads "Thinking…" and,
+ * collapsed, shows the latest lines live, so a slow model visibly makes progress.
+ */
 export function ThinkingRow({
   text,
   streaming,
@@ -22,6 +25,13 @@ export function ThinkingRow({
         <span className={streaming ? styles.pulse : undefined}>{label}</span>
       </button>
       {open && <div className={styles.thinking}>{text || 'No thinking text.'}</div>}
+      {streaming && !open && text.trim() && (
+        // The tail only: the whole text re-renders on every delta. Hidden from screen readers (the log would read
+        // every delta); expanding the row gives the full text.
+        <div className={styles.thinkingLive} data-testid="thinking-live" aria-hidden>
+          <div>{text.slice(-600).trimEnd()}</div>
+        </div>
+      )}
     </div>
   )
 }

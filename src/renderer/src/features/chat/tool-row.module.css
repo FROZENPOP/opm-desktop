@@ -98,6 +98,24 @@
   line-height: var(--leading-body);
 }
 
+/* The last three lines of a streaming thought; older lines fade out at the top. */
+.thinkingLive {
+  display: flex;
+  flex-direction: column;
+  justify-content: flex-end;
+  max-height: calc(3 * 1.5em);
+  margin: 0 0 var(--space-2) var(--space-6);
+  padding-left: var(--space-3);
+  border-left: 2px solid var(--border);
+  overflow: hidden;
+  color: var(--text-muted);
+  font-size: 13px;
+  line-height: 1.5;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  mask-image: linear-gradient(to bottom, transparent, #000 1.5em);
+}
+
 .pulse {
   animation: pulse 1.2s ease-in-out infinite;
 }
