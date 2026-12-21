@@ -10,7 +10,7 @@ import { tmpdir } from 'node:os'
 import * as zlib from 'node:zlib'
 import type { ExtensionAPI } from '@earendil-works/pi-coding-agent'
 import { PdfError, pdfToText } from './opm-web-pdf'
-import { findBrowser, renderPage, type Browser } from './opm-web-render'
+import { findBrowser, renderPage, type Browser, type RenderOptions } from './opm-web-render'
 
 const MAX_REDIRECTS = 5
 const MAX_BYTES = 5 * 1024 * 1024
@@ -42,6 +42,8 @@ export interface WebDeps {
   findBrowser: () => Browser | null
   /** Where each render's temporary browser profile is made (and deleted). */
   tempRoot: string
+  /** Tests only: stand-ins for killing the browser and deleting its profile. */
+  renderHooks?: Pick<RenderOptions, 'kill' | 'removeDir'>
 }
 
 const blockList = new net.BlockList()
@@ -487,7 +489,7 @@ async function fetchPage(urlText: string, signal: AbortSignal, deps: WebDeps, ex
   if (isPdf(type, url)) {
     extendTo(deps.pdfTimeoutMs)
     const { bytes, cut } = await readBytes(res, deps.pdfMaxBytes)
-    if (cut) throw new Error(`Refused: the PDF at ${url.href} is larger than ${deps.pdfMaxBytes / 1024 / 1024} MB.`)
+    if (cut) throw serverError(url.href, `Refused: the PDF at ${url.href} is larger than ${deps.pdfMaxBytes / 1024 / 1024} MB.`)
     try {
       return { url, ...(await pdfToText(new Uint8Array(bytes), deps.pdfMaxPages, signal)) }
     } catch (err) {
@@ -528,18 +530,35 @@ export async function webFetch(
       '',
       '\n\n[This page may need a browser to run its scripts before its content shows, but neither Microsoft Edge nor Google Chrome was found.]'
     )
+  const problems: string[] = []
+  const cleanup = (): string => (problems.length ? `\n\n[${problems.join(' ')}]` : '')
   try {
     const html = await withDeadline(`rendering ${page.url.href}`, signal, deps.renderTimeoutMs, (sig) =>
       renderPage(
         page.url.href,
-        { browser, checkHost: (host, s) => checkHost(host, s, deps), tempRoot: deps.tempRoot, maxBytes: MAX_BYTES },
+        {
+          browser,
+          checkHost: (host, s) => checkHost(host, s, deps),
+          tempRoot: deps.tempRoot,
+          maxBytes: MAX_BYTES,
+          problems,
+          ...deps.renderHooks
+        },
         sig
       )
     )
-    return result({ url: page.url, text: htmlToText(html, page.url.href), note: '' }, `[Rendered in ${browser.name} (headless), with its scripts run.]\n\n`)
+    return result(
+      { url: page.url, text: htmlToText(html, page.url.href), note: '' },
+      `[Rendered in ${browser.name} (headless), with its scripts run.]\n\n`,
+      cleanup()
+    )
   } catch (err) {
-    if (signal?.aborted) throw err
-    return result(page, '', `\n\n[Rendering this page in ${browser.name} failed, so this is the page without its scripts run: ${(err as Error).message}]`)
+    if (signal?.aborted) throw problems.length ? new Error(`${(err as Error).message}${cleanup()}`, { cause: err }) : err
+    return result(
+      page,
+      '',
+      `\n\n[Rendering this page in ${browser.name} failed, so this is the page without its scripts run: ${(err as Error).message}]${cleanup()}`
+    )
   }
 }
 

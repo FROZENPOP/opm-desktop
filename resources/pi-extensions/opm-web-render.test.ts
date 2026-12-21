@@ -2,13 +2,14 @@ import { execFileSync } from 'node:child_process'
 import { once } from 'node:events'
 import { mkdtempSync, readdirSync, rmSync } from 'node:fs'
 import * as http from 'node:http'
+import * as net from 'node:net'
 import type { AddressInfo } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest'
 import type { ExtensionAPI } from '@earendil-works/pi-coding-agent'
 import opmWeb, { defaultDeps, isBlockedAddress, untrustedLine, webFetch, type WebDeps } from './opm-web'
-import { findBrowser } from './opm-web-render'
+import { findBrowser, renderPage, startProxy } from './opm-web-render'
 
 const browser = findBrowser()
 const NO_BROWSER =
@@ -138,6 +139,33 @@ fetch('${secretBase}/fetch').then((r) => r.text()).then(
     expect(browserProcessesUsing(tempRoot)).toBe(0)
     expect(readdirSync(tempRoot)).toEqual([])
   })
+  it('a kill that fails is reported, and the tool still returns within a bounded time', { timeout: 60_000 }, async () => {
+    routes.set('/never2.js', () => {})
+    serve('/stuck2', `<html><body><p>Stuck page</p><script src="/never2.js"></script></body></html>`)
+    const pids: number[] = []
+    const started = Date.now()
+    try {
+      const out = await webFetch(
+        `${base}/stuck2`,
+        undefined,
+        undefined,
+        { ...local, renderTimeoutMs: 4_000, renderHooks: { kill: async (pid) => (pids.push(pid), 'taskkill failed with exit code 1') } },
+        true
+      )
+      expect(out).toContain(`Timed out after 4 s: rendering ${base}/stuck2]`)
+      expect(out).toContain(`${browser?.name} (process ${pids[0]}) could not be stopped (taskkill failed with exit code 1); it may still be running.`)
+      expect(Date.now() - started).toBeLessThan(25_000)
+    } finally {
+      for (const pid of pids) {
+        try {
+          execFileSync('taskkill', ['/pid', String(pid), '/T', '/F'], { windowsHide: true, stdio: 'ignore' })
+        } catch {
+          // it may have exited by now
+        }
+      }
+      await expect.poll(() => browserProcessesUsing(tempRoot), { timeout: 15_000, interval: 500 }).toBe(0)
+    }
+  })
 })
 
 describe('web_fetch render decisions (no browser needed)', () => {
@@ -164,6 +192,66 @@ describe('web_fetch render decisions (no browser needed)', () => {
     const out = await webFetch(`${base}/app`, undefined, undefined, { ...local, findBrowser: () => ({ name: 'Test Browser', path: missing }) }, true)
     expect(out.startsWith(`${untrustedLine(`${base}/app`)}\n\nPlain part\n\n[Rendering this page in Test Browser failed, so this is the page without its scripts run: Test Browser could not start:`)).toBe(true)
     expect(readdirSync(tempRoot)).toEqual([])
+  })
+
+  it('a profile that cannot be deleted is reported in the result', async () => {
+    serve('/app', SCRIPT_PAGE + '<p>Plain part</p>')
+    const out = await webFetch(
+      `${base}/app`,
+      undefined,
+      undefined,
+      {
+        ...local,
+        findBrowser: () => ({ name: 'Test Browser', path: join(tempRoot, 'no-such-browser.exe') }),
+        renderHooks: { removeDir: async () => Promise.reject(new Error('EBUSY: resource busy or locked')) }
+      },
+      true
+    )
+    expect(out).toMatch(/\]\n\n\[The temporary browser profile .*opm-render-\w+ could not be deleted: EBUSY: resource busy or locked\]$/)
+  })
+
+  it('a cancel while the profile and proxy are being made stops before any browser starts', async () => {
+    const controller = new AbortController()
+    const problems: string[] = []
+    const run = renderPage(
+      'http://example.com/',
+      {
+        browser: { name: 'Test Browser', path: join(tempRoot, 'no-such-browser.exe') },
+        checkHost: async () => [],
+        tempRoot,
+        maxBytes: 1000,
+        problems
+      },
+      controller.signal
+    )
+    controller.abort(new Error('cancelled by the test'))
+    await expect(run).rejects.toThrow('cancelled by the test')
+    expect(readdirSync(tempRoot)).toEqual([])
+    expect(problems).toEqual([])
+  })
+
+  it('closing the proxy while a CONNECT is still being checked never opens the upstream connection', async () => {
+    const upstream = net.createServer((s) => s.destroy())
+    let connections = 0
+    upstream.on('connection', () => connections++)
+    upstream.listen(0, '127.0.0.1')
+    await once(upstream, 'listening')
+    let approve: (addrs: { address: string; family: number }[]) => void = () => {}
+    let checking = false
+    const proxy = await startProxy(
+      () => ((checking = true), new Promise((resolve) => (approve = resolve))),
+      new AbortController().signal
+    )
+    const client = net.connect(proxy.port, '127.0.0.1')
+    client.on('error', () => {})
+    client.write(`CONNECT 127.0.0.1:${(upstream.address() as AddressInfo).port} HTTP/1.1\r\nHost: x\r\n\r\n`)
+    await expect.poll(() => checking).toBe(true)
+    proxy.close()
+    approve([{ address: '127.0.0.1', family: 4 }])
+    await new Promise((resolve) => setTimeout(resolve, 300))
+    expect(connections).toBe(0)
+    client.destroy()
+    upstream.close()
   })
 
   it('PDFs and text are never rendered', async () => {

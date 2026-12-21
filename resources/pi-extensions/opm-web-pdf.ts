@@ -34,6 +34,8 @@ function loadPdfJs(): Promise<PdfJs> {
 
 export class PdfError extends Error {}
 
+const damaged = 'This PDF is damaged or not a valid PDF, so it can’t be read.'
+
 /** The text of the first maxPages pages, each after a `--- Page N ---` line, and a note when pages were left out. */
 export async function pdfToText(
   data: Uint8Array,
@@ -66,14 +68,20 @@ export async function pdfToText(
       signal.throwIfAborted()
       const name = (err as Error).name
       if (name === 'PasswordException') throw new PdfError('This PDF is encrypted with a password, so it can’t be read.')
-      throw new PdfError('This PDF is damaged or not a valid PDF, so it can’t be read.')
+      throw new PdfError(damaged)
     }
     const pages: string[] = []
     let hasText = false
     const count = Math.min(doc.numPages, maxPages)
     for (let n = 1; n <= count; n++) {
       signal.throwIfAborted()
-      const { items } = await (await doc.getPage(n)).getTextContent()
+      let items: TextItem[]
+      try {
+        items = (await (await doc.getPage(n)).getTextContent()).items
+      } catch {
+        signal.throwIfAborted()
+        throw new PdfError(damaged)
+      }
       const text = items
         .map((i) => (i.str ?? '') + (i.hasEOL ? '\n' : ''))
         .join('')
