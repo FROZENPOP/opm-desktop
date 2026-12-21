@@ -1,16 +1,44 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { ArrowDown } from 'lucide-react'
 import type { SessionKey } from '../../../../shared/ipc'
-import { usePiStore, type SessionState } from '../../store'
+import { usePiStore, type SessionState, type UiMessage } from '../../store'
 import { FindBar } from '../find/find-bar'
 import { onFindRequest } from '../find/find-request'
 import { compactionLine } from './builtins'
 import { MessageView, type ToolResultMessage } from './message-view'
 import styles from './transcript.module.css'
+import toolStyles from './tool-row.module.css'
 
 const STATUS_LINE: Partial<Record<SessionState['status'], string>> = {
   compacting: 'Compacting the conversation…',
   retrying: 'Retrying…'
+}
+
+/** Pi is busy and nothing on screen is changing: the model reading the conversation, or between steps. */
+function busyAndQuiet(messages: UiMessage[], tools: SessionState['tools']): boolean {
+  if (Object.values(tools).some((t) => t.state === 'running')) return false // its row shows it
+  const last = messages[messages.length - 1]
+  if (last?.role !== 'assistant' || last.stopReason !== 'pending') return true
+  const b = last.content[last.content.length - 1]
+  return b === undefined || (b.type === 'text' && b.text === '')
+}
+
+/** "Working… 12s": the seconds since nothing new appeared. */
+function WorkingLine(): React.JSX.Element {
+  const [start] = useState(Date.now)
+  const [now, setNow] = useState(start)
+  useEffect(() => {
+    const t = setInterval(() => setNow(Date.now()), 1000)
+    return () => clearInterval(t)
+  }, [])
+  const s = Math.floor((now - start) / 1000)
+  return (
+    <div role="status" className={styles.statusLine} data-testid="working">
+      <span className={toolStyles.pulse}>Working…</span>
+      {/* The count would make screen readers announce every second. */}
+      {s > 0 && <span aria-hidden>{` ${s}s`}</span>}
+    </div>
+  )
 }
 
 /** The conversation log. Follows new content while scrolled to the bottom. */
@@ -133,6 +161,7 @@ export function Transcript({ sessionKey }: { sessionKey: SessionKey }): React.JS
               isLast={i === messages.length - 1}
             />
           ))}
+          {status === 'running' && busyAndQuiet(messages, tools) && <WorkingLine />}
           {compaction && !statusLine && (
             <div role="status" className={styles.statusLine} data-testid="compacted">
               {compactionLine(compaction)}

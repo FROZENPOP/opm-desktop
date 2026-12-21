@@ -457,6 +457,15 @@ Replaces **noeffort**. With llama.cpp the levels now work for the owner's models
 - The level picked is remembered per model in `localStorage` (`opm.thinkingLevels`, `provider/id` -> level). A new session, and a switch to a model, set that model's remembered level; a model with none keeps Pi's default (`defaultThinkingLevel` / `modelThinkingLevels` in Pi's settings). A resumed session keeps the level stored in its file. A failed set shows an error and isn't remembered.
 - The level can change while Pi is running (Pi reads it each turn); the model can't.
 
+## v10: see Pi working (working)
+
+### working (architect, direct): `features/chat/transcript.tsx`, `features/chat/thinking-row.tsx`, `features/chat/tool-row.module.css`, `test/fake-pi/*`, `test/e2e/smoke.spec.ts`
+
+A slow local model (Glimmer reads a long prompt for 30 s or more) left the conversation blank, and a thought showed only "Thinking…":
+- **Working line.** While the session is `running` and nothing on screen is changing, the transcript ends with a status line "Working… Ns". Nothing is changing when no tool row is running and the last message isn't a streaming reply with visible content (text that isn't empty, a thought, or a tool call). That covers the wait before the first token and the gap after a tool finishes. The seconds count from when the line appeared, so each quiet stretch starts again at 0. The count is `aria-hidden` so screen readers announce "Working…" once, not every second.
+- **Live thought.** A streaming thought, collapsed, shows its last three lines under "Thinking…", the oldest fading out. Only the last 600 characters are rendered, and the preview is `aria-hidden` (the log would read every delta). Expanding the row shows the whole text as before; a finished thought collapses to "Thought for Ns".
+- Test Pi: a turn may set `wait` (ticks with nothing streamed before it starts), and a thought streams one delta per line. Scenario `ponder` uses both.
+
 ## Versions
 
 Owner decision 2026-12-10: releases stay below 1.0, titled "OPM Desktop 0.x.y (beta)" (every release is on the 0.9 line: on 2026-12-10 the first four, 0.1.0, 0.2.0, 0.2.1 and 0.3.0, were renumbered 0.9.0 to 0.9.3; the first three installers still report their old numbers), until the app has had user feedback and has no known functional bugs. Only the owner decides when it becomes 1.0. Releases are never marked as GitHub pre-releases, because that would break the `releases/latest/download/OPM-Desktop-Setup.exe` link.
