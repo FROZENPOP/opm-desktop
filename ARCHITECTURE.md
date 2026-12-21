@@ -436,7 +436,7 @@ Found on 7eb0deb: every delta is its own store update; each one re-renders every
 
 ### window (builder): `src/main/index.ts`, `src/main/web-preferences*`, `src/main/ipc*`, `src/main/window/*`
 
-- **Remembered window.** Size, position, maximised state and zoom are kept in `<userData>/opm-window.json` and restored at launch; a position no current display shows falls back to the default, centred. A missing, broken or unwritable file never stops the app. Headless runs neither read nor write it.
+- **Remembered window.** Size, position, maximised state and zoom are kept in `<userData>/opm-window.json` and restored at launch; a position no current display shows falls back to the default, centred. A missing, broken or unwritable file never stops the app. Headless runs neither read nor write it. At 125% or 175% display scaling Windows rounds a new window's size, so `settleSize` (window/window-state.ts) sets it again right after creation; the size then stays within 1 px across relaunches instead of growing each launch.
 - **Zoom.** Ctrl+= / Ctrl++ / Ctrl+-, the numpad's + and -, Ctrl+wheel, and Ctrl+0 to reset; clamped to 70%-200%.
 - **Right-click menu.** Text fields: Cut, Copy, Paste, Select all, each enabled only when it applies. Selected text elsewhere: Copy. A web link: Copy link. Nothing to offer: no menu. A renderer element that handles its own right-click (a session row) keeps it.
 - **Crash recovery.** When the page's process dies, its Pis close as today, then the page reloads, so the window is never left blank; sessions are in the sidebar. A third crash within a minute stops reloading and shows a native dialog with Try again and Quit (headless: no dialog). Quitting never triggers a reload.

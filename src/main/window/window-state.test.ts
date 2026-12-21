@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { chooseBounds, createWindowStateStore, parseWindowState, stateOf, type WindowState } from './window-state'
+import { chooseBounds, createWindowStateStore, parseWindowState, settleSize, stateOf, type WindowState } from './window-state'
 
 const primary = { x: 0, y: 0, width: 1920, height: 1040 }
 const second = { x: 1920, y: 0, width: 1280, height: 984 }
@@ -148,5 +148,32 @@ describe('createWindowStateStore', () => {
       throw new Error('window destroyed')
     })
     await expect(store.flush()).resolves.toBeUndefined()
+  })
+})
+
+describe('settleSize', () => {
+  // A window that draws every size it is set to `extra` px larger, like Windows at 125% scaling.
+  type Fake = { b: WindowState['bounds']; sets: number; getBounds(): WindowState['bounds']; setBounds(t: { width?: number; height?: number }): void }
+  const fake = (extra: number): Fake => {
+    const w: Fake = {
+      b: { x: 0, y: 0, width: 0, height: 0 },
+      sets: 0,
+      getBounds: () => w.b,
+      setBounds: (t) => {
+        w.sets++
+        w.b = { ...w.b, width: t.width! + extra, height: t.height! + extra }
+      }
+    }
+    return w
+  }
+  it('corrects for the rounding so the window ends at the size asked for', () => {
+    const w = fake(2)
+    settleSize(w, 900, 640)
+    expect(w.b).toMatchObject({ width: 900, height: 640 })
+  })
+  it('sets once when the size comes out exact', () => {
+    const w = fake(0)
+    settleSize(w, 900, 640)
+    expect(w.sets).toBe(1)
   })
 })

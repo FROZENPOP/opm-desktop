@@ -10,7 +10,7 @@ import { claimSingleInstance, closeAction, createAppTray, showWindow, trayIconPa
 import { allowPermission, isExternalUrl, isHeadless, NO_DICTIONARY_DOWNLOADS, windowOptions } from './web-preferences'
 import { contextMenuTemplate } from './window/context-menu'
 import { createCrashPolicy } from './window/crash'
-import { chooseBounds, createWindowStateStore, stateOf, type WindowStateStore } from './window/window-state'
+import { chooseBounds, createWindowStateStore, DEFAULT_SIZE, settleSize, stateOf, type WindowStateStore } from './window/window-state'
 import { handleZoom } from './window/zoom'
 
 let win: BrowserWindow | null = null
@@ -55,7 +55,9 @@ async function createWindow(theme: Theme): Promise<void> {
       )
     : {}
   let zoom = saved?.zoom ?? 1
-  const w = new BrowserWindow(windowOptions(process.env, theme.background(), bounds, zoom))
+  const options = windowOptions(process.env, theme.background(), bounds, zoom)
+  const w = new BrowserWindow(options)
+  settleSize(w, options.width ?? DEFAULT_SIZE.width, options.height ?? DEFAULT_SIZE.height)
   win = w
   // The last state seen while not minimised; a minimised window saves this instead of its own.
   let last = saved

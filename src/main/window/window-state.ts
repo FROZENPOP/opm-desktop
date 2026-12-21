@@ -141,3 +141,22 @@ export function stateOf(
   if (win.isMinimized() && last) return { ...last, zoom }
   return { bounds: win.getNormalBounds(), maximized: win.isMaximized(), zoom }
 }
+
+/**
+ * Sets the window to `width` x `height`. At 125% or 175% display scaling Windows rounds a new window's size up by a
+ * few px, so the remembered size grew on every launch; setBounds rounds less, and each pass corrects by the error
+ * left. Some sizes have no exact physical size: those end 1 px off and stay there.
+ */
+export function settleSize(
+  win: { getBounds(): Rectangle; setBounds(b: Partial<Rectangle>): void },
+  width: number,
+  height: number
+): void {
+  let t = { width, height }
+  for (let i = 0; i < 3; i++) {
+    win.setBounds(t)
+    const r = win.getBounds()
+    if (r.width === width && r.height === height) return
+    t = { width: t.width + width - r.width, height: t.height + height - r.height }
+  }
+}
