@@ -8,6 +8,7 @@ import opmWeb, {
   defaultDeps,
   htmlToText,
   isBlockedAddress,
+  parseBing,
   parseDuckDuckGo,
   untrustedLine,
   webFetch,
@@ -77,6 +78,19 @@ const PAGE = `<!DOCTYPE html><html><head><title>Guide &amp; Notes</title>
 </body></html>`
 
 let server: http.Server
+// Bing's real layout (2026-12): li.b_algo, an h2 link through bing.com/ck/a with the target as base64url after "a1",
+// then a b_caption paragraph. Also: an ad, deep links (nested li) and a direct link.
+const bingLink = (target: string): string =>
+  `https://www.bing.com/ck/a?!&amp;&amp;p=abc&amp;ptn=3&amp;u=a1${Buffer.from(target).toString('base64url')}&amp;ntb=1`
+const BING_RESULTS = `<!DOCTYPE html><html><body><ol id="b_results">
+<li class="b_ad"><h2><a href="https://www.bing.com/aclk?ld=ad">Buy fetch now</a></h2><p>An ad.</p></li>
+<li class="b_algo" data-id iid=SERP.1><div class="b_tpcn"><a class="tilk" href="${bingLink('https://nodejs.org/x')}"><div>nodejs.org</div></a></div>
+<h2><a target="_blank" href="${bingLink('https://nodejs.org/learn/getting-started/fetch?a=1&b=2')}" h="ID=SERP,1"><strong>Fetch</strong> in Node.js &amp; Undici</a></h2>
+<div class="b_caption"><p class="b_lineclamp2">How the <strong>fetch</strong> API works.</p>
+<ul class="b_deep"><li><a href="${bingLink('https://nodejs.org/deep')}">Deep</a></li><li>Two</li></ul></div></li>
+<li class="b_algo"><h2><a href="https://www.npmjs.com/package/node-fetch">node-fetch - npm</a></h2></li>
+</ol></body></html>`
+
 let base: string
 const routes = new Map<string, (req: http.IncomingMessage, res: http.ServerResponse) => void>()
 const closed: string[] = []
@@ -108,7 +122,8 @@ const local: WebDeps = {
   isBlockedAddress: (ip) => ip !== '127.0.0.1' && isBlockedAddress(ip),
   resolve: async () => {
     throw new Error('tests never use real DNS')
-  }
+  },
+  bingUrl: 'http://127.0.0.1:1/never-used'
 }
 
 const body = (result: string): string => result.split('\n').slice(2).join('\n')
@@ -150,11 +165,71 @@ describe('web_search', () => {
     )
   })
 
-  it('treats a 202 or 429 from DuckDuckGo as rate limiting', async () => {
+  it('treats a 202 or 429 from DuckDuckGo as rate limiting, and says so when Bing fails too', async () => {
     serve('/limited/', 'text/html', DDG_RESULTS, 202)
-    await expect(webSearch('x', undefined, undefined, { ...local, searchUrl: `${base}/limited/` })).rejects.toThrow(
-      /rate-limiting or blocking.*HTTP 202/
+    serve('/bing-limited/', 'text/html', BING_RESULTS, 429)
+    await expect(
+      webSearch('x', undefined, undefined, { ...local, searchUrl: `${base}/limited/`, bingUrl: `${base}/bing-limited/` })
+    ).rejects.toThrow(/DuckDuckGo is rate-limiting or blocking.*HTTP 202.*Bing is rate-limiting or blocking.*HTTP 429/)
+  })
+
+  it('parses Bing: unwrapped titles, URLs and snippets; skips ads; nested lists stay inside their result', () => {
+    expect(parseBing(BING_RESULTS)).toEqual([
+      { title: 'Fetch in Node.js & Undici', url: 'https://nodejs.org/learn/getting-started/fetch?a=1&b=2', snippet: 'How the fetch API works.' },
+      { title: 'node-fetch - npm', url: 'https://www.npmjs.com/package/node-fetch', snippet: '' }
+    ])
+  })
+
+  it('says plainly when Bing shows a bot check, no results or an unknown layout', () => {
+    expect(() => parseBing('<html><div id="b_captcha">Solve the captcha</div></html>')).toThrow(/Bing is rate-limiting or blocking/)
+    expect(parseBing('<ol id="b_results"><li class="b_no"><h1>There are no results</h1></li></ol>')).toEqual([])
+    expect(() => parseBing('<html><body><div class="new-layout">x</div></body></html>')).toThrow(/not in the expected format/)
+  })
+
+  it('falls back to Bing when DuckDuckGo blocks or fails, and tells the model why', async () => {
+    let bingQuery = ''
+    routes.set('/bing/', (req, res) => {
+      bingQuery = new URL(req.url ?? '', base).searchParams.get('q') ?? ''
+      res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' }).end(BING_RESULTS)
+    })
+    serve('/limited/', 'text/html', DDG_RESULTS, 202)
+    const deps = { ...local, searchUrl: `${base}/limited/`, bingUrl: `${base}/bing/` }
+    const out = await webSearch('node fetch', 2, undefined, deps)
+    expect(bingQuery).toBe('node fetch')
+    expect(out).toBe(
+      `${untrustedLine('Bing')}\n\nDuckDuckGo is rate-limiting or blocking searches right now (HTTP 202). No results were read; try again later. These results are from Bing.\n\n` +
+        `1. Fetch in Node.js & Undici\n   https://nodejs.org/learn/getting-started/fetch?a=1&b=2\n   How the fetch API works.\n\n` +
+        `2. node-fetch - npm\n   https://www.npmjs.com/package/node-fetch`
     )
+    // A layout DuckDuckGo changed also falls back.
+    serve('/ddg-new/', 'text/html', '<html><div class="new-layout">x</div></html>')
+    expect(await webSearch('x', 1, undefined, { ...deps, searchUrl: `${base}/ddg-new/` })).toContain('not in the expected format, so no results could be read. These results are from Bing.')
+  })
+
+  it('does not ask Bing when DuckDuckGo answers, even with no results', async () => {
+    let asked = false
+    routes.set('/bing-unused/', (_req, res) => {
+      asked = true
+      res.writeHead(200, { 'content-type': 'text/html' }).end(BING_RESULTS)
+    })
+    serve('/ddg-empty/', 'text/html', '<div class="no-results">No results.</div>')
+    const out = await webSearch('zzz', undefined, undefined, { ...local, searchUrl: `${base}/ddg-empty/`, bingUrl: `${base}/bing-unused/` })
+    expect(out).toBe(`${untrustedLine('DuckDuckGo')}\n\nNo results for "zzz".`)
+    expect(asked).toBe(false)
+  })
+
+  it('a cancelled search does not fall back to Bing', async () => {
+    let asked = false
+    routes.set('/bing-cancel/', (_req, res) => {
+      asked = true
+      res.writeHead(200, { 'content-type': 'text/html' }).end(BING_RESULTS)
+    })
+    routes.set('/ddg-hang/', () => {}) // never answers
+    const ac = new AbortController()
+    const search = webSearch('x', undefined, ac.signal, { ...local, searchUrl: `${base}/ddg-hang/`, bingUrl: `${base}/bing-cancel/` })
+    setTimeout(() => ac.abort(), 50)
+    await expect(search).rejects.toThrow(/Cancelled: web search/)
+    expect(asked).toBe(false)
   })
 })
 
@@ -328,6 +403,7 @@ describe('web_fetch', () => {
       const started = performance.now()
       htmlToText(html, base)
       expect(() => parseDuckDuckGo(html)).toThrow()
+      expect(() => parseBing(html)).toThrow()
       expect(performance.now() - started).toBeLessThan(5_000)
     }
   )

@@ -27,6 +27,8 @@ export interface WebDeps {
   isBlockedAddress: (ip: string) => boolean
   timeoutMs: number
   searchUrl: string
+  /** Bing's results page, searched when DuckDuckGo blocks or fails. */
+  bingUrl: string
 }
 
 const blockList = new net.BlockList()
@@ -96,7 +98,8 @@ export const defaultDeps: WebDeps = {
   resolve: (host) => dnsLookup(host, { all: true, verbatim: true }),
   isBlockedAddress,
   timeoutMs: 20_000,
-  searchUrl: 'https://html.duckduckgo.com/html/'
+  searchUrl: 'https://html.duckduckgo.com/html/',
+  bingUrl: 'https://www.bing.com/search'
 }
 
 export function untrustedLine(source: string): string {
@@ -500,6 +503,103 @@ export function parseDuckDuckGo(html: string): SearchResult[] {
   throw new Error("DuckDuckGo's results page was not in the expected format, so no results could be read.")
 }
 
+/** Bing wraps result links as bing.com/ck/a?…&u=a1<target as base64url>; returns the target. */
+function unwrapBing(href: string): string {
+  try {
+    const u = new URL(decodeEntities(href), 'https://www.bing.com/')
+    const target = u.searchParams.get('u')
+    if (/(^|\.)bing\.com$/.test(u.hostname) && u.pathname === '/ck/a' && target?.startsWith('a1'))
+      return Buffer.from(target.slice(2), 'base64url').toString('utf8')
+    return u.href
+  } catch {
+    return ''
+  }
+}
+
+/** Parses Bing's HTML results page (each result an li.b_algo: an h2 link, then a snippet paragraph). */
+export function parseBing(html: string): SearchResult[] {
+  const results: SearchResult[] = []
+  let current: SearchResult | null = null
+  let liDepth = 0
+  let inH2 = false
+  // The element being read (the title link or the snippet paragraph), until its own closing tag.
+  let field: { title: boolean; name: string; depth: number; parts: string[] } | null = null
+  scanHtml(
+    html,
+    (text) => field?.parts.push(text),
+    (tag) => {
+      if (field) {
+        if (tag.name !== field.name) return
+        field.depth += tag.close ? -1 : 1
+        if (field.depth > 0) return
+        const text = collapse(decodeEntities(field.parts.join('')))
+        if (current) current[field.title ? 'title' : 'snippet'] = text
+        field = null
+        return
+      }
+      if (tag.name === 'li') {
+        if (!current && !tag.close && /\bb_algo\b/.test(attr(tag.attrs, 'class') ?? '')) {
+          current = { title: '', url: '', snippet: '' }
+          results.push(current)
+          liDepth = 1
+        } else if (current) {
+          liDepth += tag.close ? -1 : 1
+          if (liDepth === 0) current = null
+        }
+        return
+      }
+      if (!current) return
+      if (tag.name === 'h2') inH2 = !tag.close
+      else if (tag.close) return
+      else if (tag.name === 'a' && inH2 && !current.url) {
+        current.url = unwrapBing(attr(tag.attrs, 'href') ?? '')
+        field = { title: true, name: 'a', depth: 1, parts: [] }
+      } else if (tag.name === 'p' && current.title && !current.snippet) field = { title: false, name: 'p', depth: 1, parts: [] }
+    }
+  )
+  const real = results.filter((r) => {
+    try {
+      const u = new URL(r.url)
+      return r.title !== '' && (u.protocol === 'http:' || u.protocol === 'https:') && !/(^|\.)bing\.com$/.test(u.hostname)
+    } catch {
+      return false
+    }
+  })
+  if (real.length > 0) return real
+  if (/captcha|cf-challenge/i.test(html))
+    throw new Error('Bing is rate-limiting or blocking searches right now (it showed a bot check). No results were read; try again later.')
+  if (/\bb_no\b/.test(html)) return []
+  throw new Error("Bing's results page was not in the expected format, so no results could be read.")
+}
+
+interface Engine {
+  name: string
+  url: (deps: WebDeps) => string
+  parse: (html: string) => SearchResult[]
+}
+
+// In order: Bing only when DuckDuckGo blocks or fails (DuckDuckGo often answers HTTP 202 to unknown clients).
+const ENGINES: Engine[] = [
+  { name: 'DuckDuckGo', url: (d) => d.searchUrl, parse: parseDuckDuckGo },
+  { name: 'Bing', url: (d) => d.bingUrl, parse: parseBing }
+]
+
+async function searchWith(engine: Engine, query: string, signal: AbortSignal, deps: WebDeps): Promise<SearchResult[]> {
+  const url = new URL(engine.url(deps))
+  url.searchParams.set('q', query)
+  const { res } = await open(url.href, signal, deps)
+  const status = res.statusCode ?? 0
+  if (status === 202 || status === 403 || status === 429) {
+    res.destroy()
+    throw new Error(`${engine.name} is rate-limiting or blocking searches right now (HTTP ${status}). No results were read; try again later.`)
+  }
+  if (status < 200 || status >= 300) {
+    res.destroy()
+    throw new Error(`${engine.name} answered HTTP ${status}; no results were read.`)
+  }
+  return engine.parse((await readBody(res)).text)
+}
+
 export async function webSearch(
   query: string,
   max: number | undefined,
@@ -507,25 +607,25 @@ export async function webSearch(
   deps: WebDeps = defaultDeps
 ): Promise<string> {
   const count = Math.min(Math.max(Math.floor(max ?? MAX_RESULTS), 1), MAX_RESULTS)
-  const url = new URL(deps.searchUrl)
-  url.searchParams.set('q', query)
-  return withDeadline('DuckDuckGo search', signal, deps, async (sig) => {
-    const { res } = await open(url.href, sig, deps)
-    const status = res.statusCode ?? 0
-    if (status === 202 || status === 403 || status === 429) {
-      res.destroy()
-      throw new Error(`DuckDuckGo is rate-limiting or blocking searches right now (HTTP ${status}). No results were read; try again later.`)
+  return withDeadline('web search', signal, deps, async (sig) => {
+    const failed: string[] = []
+    for (const engine of ENGINES) {
+      let results: SearchResult[]
+      try {
+        results = (await searchWith(engine, query, sig, deps)).slice(0, count)
+      } catch (err) {
+        if (sig.aborted) throw err
+        failed.push(err instanceof Error ? err.message : String(err))
+        continue
+      }
+      const body =
+        results.length === 0
+          ? `No results for "${query}".`
+          : results.map((r, i) => `${i + 1}. ${r.title}\n   ${r.url}${r.snippet ? `\n   ${r.snippet}` : ''}`).join('\n\n')
+      const note = failed.length > 0 ? `${failed.join(' ')} These results are from ${engine.name}.\n\n` : ''
+      return `${untrustedLine(engine.name)}\n\n${note}${body}`
     }
-    if (status < 200 || status >= 300) {
-      res.destroy()
-      throw new Error(`DuckDuckGo answered HTTP ${status}; no results were read.`)
-    }
-    const results = parseDuckDuckGo((await readBody(res)).text).slice(0, count)
-    const body =
-      results.length === 0
-        ? `No results for "${query}".`
-        : results.map((r, i) => `${i + 1}. ${r.title}\n   ${r.url}${r.snippet ? `\n   ${r.snippet}` : ''}`).join('\n\n')
-    return `${untrustedLine('DuckDuckGo')}\n\n${body}`
+    throw new Error(failed.join(' '))
   })
 }
 
@@ -539,7 +639,7 @@ export default function opmWeb(pi: ExtensionAPI): void {
     name: 'web_search',
     label: 'Web search',
     description:
-      'Search the web (DuckDuckGo). Returns up to 8 results, each a title, URL and short snippet. Use web_fetch to read a result.',
+      'Search the web (DuckDuckGo, or Bing when DuckDuckGo blocks). Returns up to 8 results, each a title, URL and short snippet. Use web_fetch to read a result.',
     parameters: {
       type: 'object',
       properties: {
