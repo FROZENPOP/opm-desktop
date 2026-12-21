@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync, existsSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, utimesSync, writeFileSync, existsSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -61,7 +61,8 @@ function write(dir: string, name: string, lines: string[], mtimeSec: number): st
 }
 
 beforeEach(() => {
-  root = mkdtempSync(join(tmpdir(), 'opm-sessions-'))
+  // .native expands a short Windows name (GitHub's temp folder is under RUNNER~1), as the app does.
+  root = realpathSync.native(mkdtempSync(join(tmpdir(), 'opm-sessions-')))
 })
 afterEach(() => rmSync(root, { recursive: true, force: true }))
 
