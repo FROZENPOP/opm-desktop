@@ -13,7 +13,7 @@
     "lint": "eslint --max-warnings 0 .",
     "test": "vitest run",
     "test:e2e": "electron-vite build && playwright test",
-    "postinstall": "install-electron",
+    "postinstall": "install-electron && node scripts/build-pdfjs.mjs",
     "dist": "electron-vite build && electron-builder --win nsis --x64",
     "test:packaged": "playwright test -c playwright.packaged.config.ts"
   },
@@ -47,6 +47,7 @@
     "eslint-plugin-react-hooks": "^7.1.1",
     "eslint-plugin-react-refresh": "^0.5.7",
     "jsdom": "^31.0.1",
+    "pdfjs-dist": "^6.5.438",
     "typescript": "^5.9.3",
     "vite": "^8.3.4",
     "vitest": "^5.1.2"
