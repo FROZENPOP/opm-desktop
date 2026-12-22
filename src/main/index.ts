@@ -4,7 +4,7 @@ import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { app, BrowserWindow, clipboard, dialog, Menu, nativeImage, nativeTheme, screen, session, shell, Tray } from 'electron'
 import { closeAll, closeAllWhenRendererResets, openCount, registerIpc } from './ipc'
-import { applyLoginPath } from './env/login-path'
+import { applyLoginPath, loginShellRunning, stopLoginShell } from './env/login-path'
 import { appMenu } from './menu/menu'
 import { extensionsDir, setExtensionsDir } from './pi/pi-process'
 import { createTheme, type Theme } from './theme/theme'
@@ -180,6 +180,7 @@ app.whenReady().then(async () => {
     allowPermission(permission, details.requestingUrl ?? origin, [details.mediaType ?? 'unknown'], appPage)
   )
   await applyLoginPath(app) // before anything is spawned, which only the window's page asks for
+  if (quitting) return
   registerIpc(
     () => win,
     () => quitting,
@@ -202,18 +203,23 @@ app.on('activate', () => {
   if (!isHeadless()) reveal()
 })
 
+/** Ends every child process, then quits. Each has its own time limit, so this always finishes. */
+function shutDown(): void {
+  void Promise.all([closeAll(), stopLoginShell()]).finally(() => app.quit())
+}
+
+// Also for a second Cmd+Q while the first still waits: the app goes only once nothing it started is left.
 app.on('before-quit', (e) => {
-  if (quitting) return
   quitting = true
   void windowState?.flush()
-  if (openCount() === 0) return
+  if (openCount() === 0 && !loginShellRunning()) return
   e.preventDefault()
-  void closeAll().finally(() => app.quit())
+  shutDown()
 })
 
 app.on('window-all-closed', () => {
   quitting = true
-  void closeAll().finally(() => app.quit())
+  shutDown()
 })
 
 // Take the icon out of the notification area at once, not when Windows next notices the process is gone.

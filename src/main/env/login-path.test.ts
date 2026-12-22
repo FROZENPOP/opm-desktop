@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
 import { findOnPath } from '../pi/pi-process'
-import { askLoginShell, fallbackPath, applyLoginPath } from './login-path'
+import { applyLoginPath, askLoginShell, fallbackPath, loginShellRunning, stopLoginShell } from './login-path'
 
 const BARE = '/usr/bin:/bin:/usr/sbin:/sbin' // what launchd gives an app opened from Finder
 
@@ -88,6 +88,25 @@ describe.skipIf(process.platform === 'win32')('askLoginShell', () => {
     expect(Date.now() - t).toBeLessThan(2000)
     const [sh, child] = readFileSync(pids, 'utf8').trim().split(' ').map(Number)
     await vi.waitFor(() => expect([alive(sh), alive(child)]).toEqual([false, false]), { timeout: 5000 })
+  })
+
+  it('quitting kills a shell that hangs, and what it started, long before the limit', async () => {
+    const pids = join(dir, 'quit-pids')
+    const hang = shell('hang-quit', `sleep 60 & echo "$$ $!" > '${pids}'; wait`)
+    const answer = askLoginShell(hang, 60_000)
+    expect(loginShellRunning()).toBe(true)
+    await vi.waitFor(() => expect(readFileSync(pids, 'utf8')).toMatch(/\n$/), { timeout: 5000 })
+    await stopLoginShell()
+    expect(loginShellRunning()).toBe(false)
+    expect(await answer).toBeUndefined()
+    const [sh, child] = readFileSync(pids, 'utf8').trim().split(' ').map(Number)
+    await vi.waitFor(() => expect([alive(sh), alive(child)]).toEqual([false, false]), { timeout: 5000 })
+  }, 15_000)
+
+  it('is not running any more once the shell has exited', async () => {
+    await askLoginShell(shell('quick', 'eval "$2"'))
+    await vi.waitFor(() => expect(loginShellRunning()).toBe(false))
+    await stopLoginShell() // nothing to do
   })
 
   it('a shell that fails, prints no PATH or does not exist has no answer', async () => {

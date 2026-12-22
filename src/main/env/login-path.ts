@@ -1,4 +1,4 @@
-import { spawn } from 'node:child_process'
+import { spawn, type ChildProcess } from 'node:child_process'
 import { homedir, userInfo } from 'node:os'
 import { isAbsolute } from 'node:path'
 import { killTree } from '../pi/pi-process'
@@ -9,6 +9,19 @@ const KEEP = 256 * 1024
 /** Constant: no user or model text. printenv prints PATH the same way under every shell (fish keeps it as a list). */
 const COMMAND = 'echo __OPM_PATH_START__; /usr/bin/printenv PATH; echo __OPM_PATH_END__'
 const MARKED = /__OPM_PATH_START__\r?\n(.*\/.*?)\r?\n__OPM_PATH_END__/
+
+/** The login shell, from its start until it has exited. */
+let running: ChildProcess | undefined
+
+export const loginShellRunning = (): boolean => running !== undefined
+
+/** Kills a login shell still running, with everything it started: quitting must not leave a hung one behind. */
+export async function stopLoginShell(): Promise<void> {
+  const child = running
+  if (!child) return
+  await killTree(child)
+  if (running === child) running = undefined
+}
 
 /**
  * PATH as the user's login shell sets it, or undefined when the shell fails or hasn't printed it within `limitMs`.
@@ -24,8 +37,12 @@ export function askLoginShell(shell: string, limitMs = LIMIT_MS, env: NodeJS.Pro
       detached: true,
       stdio: ['ignore', 'pipe', 'ignore']
     })
+    running = child
+    child.on('exit', () => {
+      if (running === child) running = undefined
+    })
     const timer = setTimeout(() => {
-      killTree(child)
+      void killTree(child)
       resolve(undefined)
     }, limitMs)
     let out = ''
@@ -41,7 +58,10 @@ export function askLoginShell(shell: string, limitMs = LIMIT_MS, env: NodeJS.Pro
       resolve(undefined) // does nothing after a PATH was found
     }
     child.on('close', failed)
-    child.on('error', failed)
+    child.on('error', () => {
+      running = undefined
+      failed()
+    })
   })
 }
 

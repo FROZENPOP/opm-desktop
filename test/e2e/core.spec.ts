@@ -1,8 +1,9 @@
 // Main process: the application menu (none on Windows), quitting, and a renderer that reloads or crashes leaves no Pi running.
 import { _electron as electron, expect, test, type ElectronApplication } from '@playwright/test'
-import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
+import { pathToFileURL } from 'node:url'
 
 const created: string[] = []
 const apps: ElectronApplication[] = []
@@ -131,6 +132,40 @@ test('a navigation that will-navigate blocks leaves every Pi running', async () 
   )
   expect(page).toEqual({ folder: true, exited: false })
 })
+
+// The app has let go of the session, but its Pi ignores stdin ending and lives until the kill 5 s later.
+for (const how of ['closing its session', 'a renderer crash'] as const) {
+  test(`quitting right after ${how} still ends a Pi that ignores being asked`, async () => {
+    const dir = temp()
+    const pidFile = join(dir, 'pi.pid')
+    const stubborn = join(dir, 'stubborn.mjs')
+    const fake = pathToFileURL(resolve('test/fake-pi/fake-pi.mjs')).href
+    writeFileSync(
+      stubborn,
+      `if (!process.argv.includes('--version')) {\n  process.exit = () => {}\n  setInterval(() => {}, 1 << 30)\n}\nawait import(${JSON.stringify(fake)})\n`
+    )
+    const app = await launch({ FAKE_PI_PID_FILE: pidFile, OPM_PI_BIN: `node "${stubborn}"` })
+    const win = await app.firstWindow()
+    const key = await win.evaluate(async (cwd) => (await window.pi.open({ cwd })).key, dir)
+    const pid = Number(readFileSync(pidFile, 'utf8'))
+    expect(alive(pid)).toBe(true)
+    if (how === 'closing its session') await win.evaluate((k) => void window.pi.close(k), key)
+    else {
+      await app.evaluate(({ BrowserWindow }) => {
+        const wc = BrowserWindow.getAllWindows()[0].webContents
+        return new Promise<void>((done) => {
+          wc.once('render-process-gone', () => done())
+          wc.forcefullyCrashRenderer()
+        })
+      })
+    }
+    expect(alive(pid)).toBe(true)
+    const closed = app.waitForEvent('close', { timeout: 20_000 })
+    await app.evaluate(({ app }) => void setTimeout(() => app.quit(), 0))
+    await closed
+    await expect.poll(() => alive(pid), { timeout: 2000 }).toBe(false)
+  })
+}
 
 test('a reload closes every Pi', async () => {
   const { app, pid } = await openSession()

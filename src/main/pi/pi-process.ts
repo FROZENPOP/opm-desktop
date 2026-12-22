@@ -7,6 +7,8 @@ import type { ExitInfo, ExtensionUiResponse, PiEvent, RpcCommandInput, RpcResult
 
 const STDERR_TAIL = 4096
 const CLOSE_TIMEOUT_MS = 5000
+/** How long close() waits for a killed Pi to be gone, so a kill that fails can't hold up quitting for ever. */
+const KILL_WAIT_MS = 5000
 
 export const MAX_LINE = 128 * 1024 * 1024
 
@@ -97,7 +99,7 @@ export class PiProcess extends EventEmitter<PiProcessEvents> {
       (line) => this.appendStderr(`[bad stdout line] ${line}\n`),
       () => {
         this.fatal = `Pi sent a line over ${maxLine / 2 ** 20} MB`
-        killTree(child)
+        void killTree(child)
       },
       maxLine
     )
@@ -143,12 +145,18 @@ export class PiProcess extends EventEmitter<PiProcessEvents> {
     if (!this.exitInfo) this.write({ ...response, type: 'extension_ui_response' })
   }
 
-  /** End stdin, wait up to 5 s, then kill the process tree. */
+  /** End stdin, wait up to 5 s, then kill the process tree. Always resolves, at most 5 s after the kill. */
   async close(timeoutMs = CLOSE_TIMEOUT_MS): Promise<void> {
     if (this.exitInfo) return
     this.child.stdin?.end()
-    const timer = setTimeout(() => killTree(this.child), timeoutMs)
-    await this.exited
+    let timer: NodeJS.Timeout | undefined
+    const gaveUp = new Promise<void>((resolve) => {
+      timer = setTimeout(() => {
+        void killTree(this.child)
+        timer = setTimeout(resolve, KILL_WAIT_MS)
+      }, timeoutMs)
+    })
+    await Promise.race([this.exited, gaveUp])
     clearTimeout(timer)
   }
 
@@ -196,16 +204,20 @@ export function processTree(ps: string, root: number, parent: number): number[] 
 /** How long a killed child's output may stay open before it is closed from this side. */
 const DRAIN_MS = 1000
 
-/** Kills a child of this process and everything under it. */
-export function killTree(child: Pick<PiChild, 'pid' | 'kill' | 'stdout' | 'stderr'>): void {
+/** Kills a child of this process and everything under it. Resolves once the kills are sent. */
+export async function killTree(child: Pick<PiChild, 'pid' | 'kill' | 'stdout' | 'stderr'>): Promise<void> {
   const { pid } = child
   if (!pid) {
     child.kill('SIGKILL')
-  } else if (process.platform === 'win32') {
+    return
+  }
+  if (process.platform === 'win32') {
     spawn('taskkill', ['/pid', String(pid), '/T', '/F'], { stdio: 'ignore', windowsHide: true })
-  } else {
-    // Read before anything is killed: Pi's tools and helpers are in process groups of their own, and once a parent is
-    // gone its children belong to launchd.
+    return
+  }
+  // Read before anything is killed: Pi's tools and helpers are in process groups of their own, and once a parent is
+  // gone its children belong to launchd.
+  await new Promise<void>((resolve) => {
     execFile('/bin/ps', ['-axo', 'pid=,ppid='], { timeout: 2000, maxBuffer: 16 * 1024 * 1024 }, (err, out) => {
       const tree = err ? [pid] : processTree(out, pid, process.pid)
       for (const p of tree) {
@@ -221,8 +233,9 @@ export function killTree(child: Pick<PiChild, 'pid' | 'kill' | 'stdout' | 'stder
         child.stdout?.destroy()
         child.stderr?.destroy()
       }, DRAIN_MS)
+      resolve()
     })
-  }
+  })
 }
 
 export function findOnPath(name: string): string | undefined {

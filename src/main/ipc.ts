@@ -17,7 +17,7 @@ import { startPi, type PiProcess } from './pi/pi-process'
 import { createNotifier, type Notifier, type ShowNotification } from './pi/notifications'
 import { isHeadless } from './web-preferences'
 import { deleteSession, listSessions, moveSession, renameSession } from './sessions'
-import { readFile, readImage } from './files'
+import { isNetworkPath, readFile, readImage } from './files'
 import { transcribe, voiceStatus } from './voice'
 import { getEnvironment } from './env'
 import { getInstructions, readInstructionsFile, setInstructions } from './instructions'
@@ -33,21 +33,17 @@ const open = new Map<SessionKey, Open>()
 let activeNotifier: Notifier | undefined
 // Children spawned whose `open` hasn't resolved yet; tracked so quitting shuts them down too.
 const starting = new Set<PiProcess>()
+// Children told to close that haven't exited yet; tracked so quitting waits until they are gone.
+const closing = new Map<PiProcess, Promise<void>>()
+
+function closePi(pi: PiProcess): Promise<void> {
+  let done = closing.get(pi)
+  if (!done) closing.set(pi, (done = pi.close().finally(() => closing.delete(pi))))
+  return done
+}
 
 function isDir(p: unknown): p is string {
   return typeof p === 'string' && isAbsolute(p) && existsSync(p) && statSync(p).isDirectory()
-}
-
-/**
- * `\\host\…`, `//host/…`, `\\?\UNC\…`, `\\?\GLOBALROOT\…`, `\\wsl$\…`, `\\wsl.localhost\…`: any path starting with
- * two slashes, except the local device forms on a drive letter or volume (`\\?\C:\…`, `\\.\Volume{…}\…`). Every other
- * device form (UNC, GLOBALROOT, a device name) counts, so it is refused before anything touches it. macOS has no
- * device forms, so there every such path counts.
- */
-export function isNetworkPath(p: string, platform: NodeJS.Platform = process.platform): boolean {
-  const device = platform !== 'darwin' && /^[\\/]{2}[?.][\\/](.*)$/s.exec(p)
-  if (device) return !/^([a-z]:([\\/]|$)|volume\{[0-9a-f-]+\}([\\/]|$))/i.test(device[1])
-  return /^[\\/]{2}/.test(p)
 }
 
 /**
@@ -193,7 +189,7 @@ export function registerIpc(
     const s = open.get(key)
     open.delete(key)
     notifier.remove(key)
-    await s?.pi.close()
+    if (s) await closePi(s.pi)
   })
 
   ipcMain.handle(Channels.send, async (_e, key: SessionKey, command: RpcCommandInput): Promise<RpcResult<unknown>> => {
@@ -304,13 +300,14 @@ export function registerIpc(
   }
 }
 
-/** Close every Pi child (stdin EOF, then kill after 5 s). */
+/** Close every Pi child (stdin EOF, then kill after 5 s) and wait until all are gone, those already closing included. */
 export async function closeAll(): Promise<void> {
   const all = [...[...open.values()].map((s) => s.pi), ...starting]
   open.clear()
   activeNotifier?.clear() // the renderer that could focus these sessions is gone (quit or reset)
   starting.clear()
-  await Promise.all(all.map((pi) => pi.close()))
+  for (const pi of all) void closePi(pi)
+  await Promise.all(closing.values())
 }
 
 /**
@@ -328,6 +325,7 @@ export function closeAllWhenRendererResets(contents: WebContents, afterGone?: ()
   })
 }
 
+/** Pis that may still be running: open, starting or closing. */
 export function openCount(): number {
-  return open.size + starting.size
+  return open.size + starting.size + closing.size
 }

@@ -11,6 +11,8 @@ const h = vi.hoisted(() => {
     trays: [] as FakeTray[],
     locked: true,
     openCount: 0,
+    shellRunning: false,
+    stopLoginShell: vi.fn(async () => {}),
     requestSingleInstanceLock: vi.fn(() => state.locked),
     exit: vi.fn(),
     quit: vi.fn(),
@@ -129,6 +131,11 @@ vi.mock('../ipc', () => ({
   openCount: () => s.openCount,
   registerIpc: vi.fn()
 }))
+vi.mock('../env/login-path', () => ({
+  applyLoginPath: async () => {},
+  loginShellRunning: () => s.shellRunning,
+  stopLoginShell: s.stopLoginShell
+}))
 vi.mock('../theme/theme', () => ({ createTheme: () => ({ load: async () => {}, background: () => '#1f1e1d' }) }))
 vi.mock('node:fs/promises', async (actual) => ({
   ...(await actual<typeof import('node:fs/promises')>()),
@@ -148,7 +155,8 @@ async function boot(headless: boolean, locked = true, platform: NodeJS.Platform 
   s.trays.length = 0
   s.locked = locked
   s.openCount = 0
-  for (const f of [s.requestSingleInstanceLock, s.exit, s.quit, s.focus, s.setActivationPolicy, s.setApplicationMenu, s.closeAll, s.createFromPath, s.showMessageBox, s.writeFileSync])
+  s.shellRunning = false
+  for (const f of [s.requestSingleInstanceLock, s.exit, s.quit, s.focus, s.setActivationPolicy, s.setApplicationMenu, s.closeAll, s.stopLoginShell, s.createFromPath, s.showMessageBox, s.writeFileSync])
     f.mockClear()
   s.afterGone = undefined
   if (headless) process.env.OPM_HEADLESS = '1'
@@ -275,6 +283,20 @@ describe('on macOS', () => {
     expect(s.windows[0].close()).toBe(false)
   })
 
+  it('a login shell still running holds the quit until it has been killed', async () => {
+    await boot(false, true, 'darwin')
+    s.shellRunning = true
+    const preventDefault = vi.fn()
+    s.appHandlers.get('before-quit')!({ preventDefault })
+    expect(preventDefault).toHaveBeenCalledOnce()
+    expect(s.stopLoginShell).toHaveBeenCalledOnce()
+    await flush()
+    expect(s.quit).toHaveBeenCalledOnce()
+    s.shellRunning = false
+    s.appHandlers.get('before-quit')!({ preventDefault }) // from app.quit()
+    expect(preventDefault).toHaveBeenCalledOnce()
+  })
+
   it('sets the application menu; Windows sets none', async () => {
     await boot(false, true, 'darwin')
     expect(s.setApplicationMenu.mock.calls[0][0]).toMatchObject([{ label: 'OPM Desktop' }, {}, {}, {}])
@@ -290,6 +312,20 @@ describe('on macOS', () => {
     expect(s.focus).not.toHaveBeenCalled()
     await boot(false, true, 'darwin')
     expect(s.setActivationPolicy).not.toHaveBeenCalled()
+  })
+})
+
+describe('quitting twice', () => {
+  it('a second quit while Pis are still closing waits too', async () => {
+    await boot(false)
+    s.openCount = 1
+    const preventDefault = vi.fn()
+    s.appHandlers.get('before-quit')!({ preventDefault })
+    s.appHandlers.get('before-quit')!({ preventDefault })
+    expect(preventDefault).toHaveBeenCalledTimes(2)
+    s.openCount = 0
+    s.appHandlers.get('before-quit')!({ preventDefault })
+    expect(preventDefault).toHaveBeenCalledTimes(2)
   })
 })
 

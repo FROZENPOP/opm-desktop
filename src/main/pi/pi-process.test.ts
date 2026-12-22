@@ -7,6 +7,21 @@ import { tmpdir } from 'node:os'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { createJsonlParser, MAX_LINE, extensionsDir, piCommand, PiProcess, processTree, setExtensionsDir, spawnPi, startPi, type PiChild } from './pi-process'
 
+// Real processes throughout; with `fail` set, /bin/ps alone fails.
+const ps = vi.hoisted(() => ({ fail: false, calls: 0 }))
+vi.mock('node:child_process', async (importOriginal) => {
+  const real = await importOriginal<typeof import('node:child_process')>()
+  return {
+    ...real,
+    execFile: (file: string, args: string[], opts: object, cb: (err: Error | null, out: string) => void) => {
+      if (file === '/bin/ps') ps.calls++
+      if (file !== '/bin/ps' || !ps.fail) return real.execFile(file, args, opts, cb)
+      setImmediate(() => cb(new Error('ps failed'), ''))
+      return undefined
+    }
+  }
+})
+
 interface FakeChild {
   child: PiChild
   written: Record<string, unknown>[]
@@ -276,6 +291,24 @@ describe('close()', () => {
     expect(kill).toHaveBeenCalledWith('SIGKILL')
     expect(pi.exit).toEqual({ code: null, stderrTail: '' })
   })
+
+  it('gives up 5 s after a kill that did not work, so quitting always ends', async () => {
+    vi.useFakeTimers()
+    try {
+      const f = fakeChild()
+      const kill = vi.fn(() => false)
+      f.child.kill = kill
+      const done = vi.fn()
+      void new PiProcess(f.child).close().then(done)
+      await vi.advanceTimersByTimeAsync(9_900)
+      expect(kill).toHaveBeenCalledOnce()
+      expect(done).not.toHaveBeenCalled()
+      await vi.advanceTimersByTimeAsync(200)
+      expect(done).toHaveBeenCalledOnce()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
 })
 
 describe('processTree', () => {
@@ -330,6 +363,34 @@ writeFileSync(${JSON.stringify(pids)}, [process.ppid, process.pid, tool.pid].joi
     await pi.close(100)
     expect(pi.exit).toBeDefined()
     await vi.waitFor(() => expect([sh, node, tool].map(alive)).toEqual([false, false, false]), { timeout: 5000 })
+  }, 20_000)
+
+  it('close() still kills Pi itself when ps fails', async () => {
+    const dir = temp()
+    const pids = resolve(dir, 'pids')
+    const script = resolve(dir, 'stubborn.mjs')
+    writeFileSync(
+      script,
+      `import { writeFileSync } from 'node:fs'
+process.stdin.resume()
+setInterval(() => {}, 1 << 30)
+writeFileSync(${JSON.stringify(pids)}, process.pid + '\\n')
+`
+    )
+    vi.stubEnv('OPM_PI_BIN', `node "${script}"`)
+    const pi = spawnPi(dir)
+    const [node] = await read(pids)
+    ps.fail = true
+    ps.calls = 0
+    try {
+      await pi.close(100)
+      expect(ps.calls).toBe(1)
+      expect(pi.exit).toBeDefined()
+      await vi.waitFor(() => expect(alive(node)).toBe(false), { timeout: 5000 })
+    } finally {
+      ps.fail = false
+      if (alive(node)) process.kill(node, 'SIGKILL')
+    }
   }, 20_000)
 
   it('close() still ends when Pi exits but a program it left behind holds its output open', async () => {

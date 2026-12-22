@@ -1,6 +1,6 @@
 import { mkdtemp, mkdir, readFile as fsReadFile, rm, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
-import { join, parse } from 'node:path'
+import { join, parse, toNamespacedPath } from 'node:path'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { pathToFileURL } from 'node:url'
 import { MAX_BYTES, MAX_IMAGE_BYTES, OUTSIDE, readFile, readImage } from '.'
@@ -65,6 +65,14 @@ describe('readFile', () => {
     expect(await readFile(cwd, '\\\\opm-no-such-host.invalid\\share\\x.txt')).toEqual({ error: OUTSIDE })
     expect(await readFile(cwd, '//opm-no-such-host.invalid/share/x.txt')).toEqual({ error: OUTSIDE })
     expect(Date.now() - t).toBeLessThan(200) // refused lexically, no SMB lookup
+  })
+
+  // \\?\C:\… is a local device path, not a share.
+  it.skipIf(process.platform !== 'win32')('still reads \\\\?\\C:\\… paths inside a session folder', async () => {
+    const device = toNamespacedPath(cwd)
+    expect(device.startsWith('\\\\?\\')).toBe(true)
+    expect(await readFile(device, join(device, 'src', 'a.ts'))).toEqual({ text: 'const a = 1\n' })
+    expect(await readFile(device, join(toNamespacedPath(outside), 'key.txt'))).toEqual({ error: OUTSIDE })
   })
 
   // Two slashes before a path that is inside: macOS would collapse them and read the file.

@@ -6,6 +6,7 @@ import { basename, join } from 'node:path'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import type { WebContents } from 'electron'
 import { Channels, MAX_WAV_BYTES } from '../shared/ipc'
+import { isNetworkPath } from './files'
 
 const h = vi.hoisted(() => ({
   handlers: new Map<string, (...args: unknown[]) => unknown>(),
@@ -71,7 +72,7 @@ const startWith = (fn: (pi: ReturnType<typeof fakePi>) => Promise<void> | void):
     return pi
   }) as Start)
 
-const { registerIpc, htmlFileName, isExtensionUiResponse, isNetworkPath, refuseNetworkFolder, closeAll, closeAllWhenRendererResets } = await import('./ipc')
+const { registerIpc, htmlFileName, isExtensionUiResponse, refuseNetworkFolder, closeAll, closeAllWhenRendererResets } = await import('./ipc')
 const win = {
   isDestroyed: () => false,
   isFocused: () => h.focused,
