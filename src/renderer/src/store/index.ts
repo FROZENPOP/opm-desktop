@@ -10,6 +10,7 @@ import type {
   SessionKey
 } from '../../../shared/ipc'
 import { leftoverNote } from '../../../shared/ipc'
+import { TRASH } from '../platform'
 import { reduce, reduceExit } from './reduce'
 import { emptySession, type ImageContent, type ModelInput, type SessionState, type UiMessage } from './types'
 
@@ -247,7 +248,7 @@ export const usePiStore = create<PiStore>()((set, get) => {
     try {
       const r = await api().moveSession(s.sessionFile, cwd)
       to.sessionFile = r.file
-      if (r.leftover) problem = leftoverNote(r.leftover)
+      if (r.leftover) problem = leftoverNote(r.leftover, TRASH)
     } catch (e) {
       problem = `Couldn't move the session: ${errorMessage(e)}`
       to = { cwd: s.cwd, sessionFile: s.sessionFile } // reopen it where it was

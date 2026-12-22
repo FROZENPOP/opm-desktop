@@ -76,7 +76,7 @@ test('sections, summaries, opening from an edit row, Ctrl+J and ×, and the open
 
   // Ctrl+J opens it: no tab strip, four sections in order, Changes open by default.
   await expect(pane(win)).toBeHidden()
-  await win.keyboard.press('Control+j')
+  await win.keyboard.press('ControlOrMeta+j')
   await expect(pane(win)).toBeVisible()
   await expect(win.getByRole('tablist')).toHaveCount(0)
   await expect(pane(win).locator('h2 > button')).toHaveText([/^Changes/, /^Context/, /^Environment/, /^Activity/])
@@ -123,13 +123,13 @@ test('sections, summaries, opening from an edit row, Ctrl+J and ×, and the open
 
   // Ctrl+J closes it again; the open sections survive a restart.
   await header(win, 'Activity').click()
-  await win.keyboard.press('Control+j')
+  await win.keyboard.press('ControlOrMeta+j')
   await expect(pane(win)).toBeHidden()
   expect(errors).toEqual([])
   await app?.close()
   ;({ win, errors } = await launch(d))
   await expect(win.getByRole('button', { name: 'Show right pane' })).toBeVisible() // rendered: Ctrl+J is listened for
-  await win.keyboard.press('Control+j')
+  await win.keyboard.press('ControlOrMeta+j')
   await expect(pane(win)).toBeVisible()
   expect(await expanded(win)).toEqual(['true', 'true', 'true', 'false'])
   expect(errors).toEqual([])

@@ -1,6 +1,7 @@
 import { useEffect, useId, useRef, useState, type ReactNode } from 'react'
 import { flushSync } from 'react-dom'
 import { ArrowUp, Paperclip, Square, X } from 'lucide-react'
+import { keyLabel } from '../../platform'
 import { usePiStore, type SessionState } from '../../store'
 import { AttachmentChips } from './attachment-chips'
 import { CommandList } from './command-list'
@@ -411,7 +412,7 @@ export function Composer({
               !session
                 ? 'Choose a folder to start'
                 : busy
-                  ? 'Enter to steer, Alt+Enter to queue a follow-up'
+                  ? keyLabel('Enter to steer, Alt+Enter to queue a follow-up')
                   : 'Message Pi'
             }
             onChange={(e) => {

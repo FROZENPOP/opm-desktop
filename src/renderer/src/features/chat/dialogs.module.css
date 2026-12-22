@@ -4,6 +4,7 @@
   inset: 0;
   z-index: 100;
   display: grid;
+  grid-template-rows: minmax(0, 1fr); /* the window's height, so a long dialog scrolls instead of growing past it */
   place-items: center;
   padding: var(--space-4);
   background: rgb(0 0 0 / 0.35);

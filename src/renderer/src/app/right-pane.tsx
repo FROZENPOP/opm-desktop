@@ -6,6 +6,7 @@ import { useChangesSummary } from '../features/diff/summary'
 import { ActivityPanel, ContextPanel, EnvironmentPanel } from '../features/panels'
 import { useActivitySummary, useContextPercent, useEnvironmentSummary } from '../features/panels/summary'
 import { usePendingApprovals } from '../features/permissions/pending'
+import { keyLabel } from '../platform'
 import { FeatureBoundary } from './feature-boundary'
 import { PANE_SECTIONS, type OpenSections, type PaneSection } from './pane-sections'
 import styles from './right-pane.module.css'
@@ -69,7 +70,7 @@ export function RightPane({ open, sections, onToggle, onClose, reveal }: Props):
       }}
     >
       <div className={styles.top}>
-        <button type="button" className={styles.close} aria-label="Close pane" title="Close pane (Ctrl+J)" onClick={onClose}>
+        <button type="button" className={styles.close} aria-label="Close pane" title={keyLabel('Close pane (Ctrl+J)')} onClick={onClose}>
           <X size={14} aria-hidden />
         </button>
       </div>

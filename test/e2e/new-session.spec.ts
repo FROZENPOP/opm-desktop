@@ -164,7 +164,7 @@ test('at most one empty session: moving folders, Ctrl+N and opening a sidebar se
   // Ctrl+N on the empty session starts no second Pi; the caret goes to the composer.
   const inA = eager()[0]
   await win.locator('body').click({ position: { x: 700, y: 10 } })
-  await win.keyboard.press('Control+n')
+  await win.keyboard.press('ControlOrMeta+n')
   await expect(win.getByRole('combobox', { name: 'Message' })).toBeFocused()
   await win.getByRole('button', { name: 'New session' }).click()
   await win.waitForTimeout(300)
