@@ -220,6 +220,193 @@ test('/help scrolls to its last shortcut in a short window; /tree and the quit q
   expect(errors).toEqual([])
 })
 
+/** Room left around the focused element's ring on each side before something clips or covers it; negative is cut off. */
+const ringRoom = (win: Page): Promise<{ room: number; outline: string }> =>
+  win.evaluate(() => {
+    const el = document.activeElement as HTMLElement
+    const css = getComputedStyle(el)
+    const grow = parseFloat(css.outlineWidth) + parseFloat(css.outlineOffset)
+    const r = el.getBoundingClientRect()
+    const ring = { left: r.left - grow, top: r.top - grow, right: r.right + grow, bottom: r.bottom + grow }
+    let room = Math.min(ring.left, ring.top, innerWidth - ring.right, innerHeight - ring.bottom)
+    for (let p = el.parentElement; p; p = p.parentElement) {
+      if (getComputedStyle(p).overflowY === 'visible') continue
+      const c = p.getBoundingClientRect()
+      const [left, top] = [c.left + p.clientLeft, c.top + p.clientTop]
+      room = Math.min(room, ring.left - left, ring.top - top, left + p.clientWidth - ring.right, top + p.clientHeight - ring.bottom)
+    }
+    // The header stays over the content that scrolls under it.
+    const header = el.closest('[aria-modal]')?.querySelector('header')
+    if (header && !header.contains(el) && !el.contains(header)) room = Math.min(room, ring.top - header.getBoundingClientRect().bottom)
+    return { room, outline: `${css.outlineStyle} ${css.outlineWidth} ${css.outlineColor}` }
+  })
+const RING = { dark: 'solid 2px rgb(91, 155, 213)', light: 'solid 2px rgb(47, 111, 173)' } // --accent
+async function wholeRing(win: Page): Promise<void> {
+  await win.emulateMedia({ colorScheme: null }) // follow nativeTheme
+  const dark = await win.evaluate(() => matchMedia('(prefers-color-scheme: dark)').matches)
+  await expect.poll(async () => (await ringRoom(win)).room).toBeGreaterThanOrEqual(0)
+  expect((await ringRoom(win)).outline).toBe(RING[dark ? 'dark' : 'light'])
+}
+
+test('/help scrolls from the keyboard, from the dialog and from Close; Tab, Esc and the focus ring work', async () => {
+  const { app: a, win, errors } = await launch()
+  await start(win)
+  await win.setViewportSize({ width: 1100, height: 480 })
+  await command(win, '/help')
+  const help = win.getByRole('dialog', { name: 'Commands and shortcuts' })
+  const close = help.getByRole('button', { name: 'Close' })
+  const first = help.getByText('/rename', { exact: true })
+  const last = help.getByText('Reset zoom')
+  const y = async (): Promise<number> => (await first.boundingBox())!.y
+  const press = async (key: string, moves: 'up' | 'down'): Promise<void> => {
+    const before = await y()
+    await win.keyboard.press(key)
+    if (moves === 'down') await expect.poll(y).toBeLessThan(before)
+    else await expect.poll(y).toBeGreaterThan(before)
+  }
+  const top = await y()
+
+  await expect(help).toBeFocused() // labelled by its title
+  await wholeRing(win)
+  for (const from of ['the dialog', 'Close']) {
+    if (from === 'Close') {
+      await win.keyboard.press('Tab')
+      await expect(close).toBeFocused()
+      await wholeRing(win)
+    }
+    await expect(last).not.toBeInViewport()
+    await win.keyboard.press('End')
+    await expect(last).toBeInViewport({ ratio: 1 })
+    await expect(close).toBeInViewport({ ratio: 1 }) // the header stays put
+    if (from === 'the dialog') await shoot(a, win, 'help-keyboard-end')
+    await win.keyboard.press('Home')
+    await expect.poll(y).toBe(top)
+    await press('ArrowDown', 'down')
+    await press('ArrowUp', 'up')
+    await press('PageDown', 'down')
+    await press('PageUp', 'up')
+    await win.keyboard.press('Home')
+    await expect.poll(y).toBe(top)
+    if (from === 'the dialog') {
+      await press('Space', 'down') // on Close, Space presses it
+      await win.keyboard.press('Home')
+      await expect.poll(y).toBe(top)
+    }
+  }
+  await win.keyboard.press('Tab') // stays inside
+  await expect(close).toBeFocused()
+  await win.keyboard.press('Escape')
+  await expect(help).toHaveCount(0)
+  await expect(box(win)).toBeFocused()
+  expect(errors).toEqual([])
+})
+
+/** A saved session that branches at every level, 30 deep, with long messages; the current point is the deepest one. */
+function seedDeep(folder: string, sessions: string): void {
+  const dir = join(sessions, 'deep')
+  mkdirSync(dir, { recursive: true })
+  const at = new Date(Date.UTC(2026, 11, 9, 10)).toISOString()
+  const long = ' and then some more words'.repeat(12)
+  const user = (id: string, parentId: string | null, content: string): object => ({ type: 'message', id, parentId, timestamp: at, message: { role: 'user', content, timestamp: 1 } })
+  const entries: object[] = [{ type: 'session', version: 3, id: 'deep', timestamp: at, cwd: folder }, user('u0', null, 'Deep session')]
+  for (let i = 1; i <= 30; i++) {
+    entries.push(user(`x${i}`, `u${i - 1}`, `Dropped ${i} ${'unbroken'.repeat(40)}`))
+    entries.push(user(`u${i}`, `u${i - 1}`, `Level ${i}${long}`))
+  }
+  writeFileSync(join(dir, '2026-12-09T10-00-00-000Z_deep.jsonl'), entries.map((e) => JSON.stringify(e)).join('\n') + '\n')
+}
+
+test('/tree stays inside the window from 360 px, with long messages and deep branches; every row and Fork stay reachable', async () => {
+  const { app: a, win, errors, folder, sessions } = await launch()
+  seedDeep(folder, sessions)
+  await rows(win, /Deep session/).click()
+  await expect(win.getByRole('log').getByText(/^Level 30/)).toBeVisible()
+  await command(win, '/tree')
+  const tree = win.getByRole('dialog', { name: 'Session tree' })
+  await expect(tree.getByRole('listitem')).toHaveCount(61)
+  for (const width of [360, 390, 480, 481, 700, 1100]) {
+    await win.setViewportSize({ width, height: 600 })
+    const m = await tree.evaluate((d) => {
+      const edge = (e: Element): number => e.getBoundingClientRect().right
+      const b = d.getBoundingClientRect()
+      const items = [...d.querySelectorAll('li')]
+      return {
+        left: b.left,
+        right: b.right,
+        sideways: [d, ...d.querySelectorAll('*')].filter((e) => getComputedStyle(e).overflowX === 'auto' && e.scrollWidth > e.clientWidth).length,
+        furthest: Math.max(...[...d.querySelectorAll('button, li, li > *')].map(edge)),
+        narrowestText: Math.min(...items.map((li) => li.querySelector('span')!.getBoundingClientRect().width)),
+        cut: getComputedStyle(items[1].querySelector('span')!).textOverflow,
+        indents: [...new Set(items.map((li) => parseFloat(getComputedStyle(li).paddingLeft)))]
+      }
+    })
+    expect(m.left, `${width}`).toBeGreaterThanOrEqual(16)
+    expect(m.right, `${width}`).toBeLessThanOrEqual(width - 16)
+    expect(m.sideways, `${width}`).toBe(0)
+    expect(m.furthest, `${width}`).toBeLessThanOrEqual(m.right)
+    expect(m.narrowestText, `${width}`).toBeGreaterThanOrEqual(24)
+    expect(m.cut).toBe('ellipsis')
+    expect(m.indents, `${width}`).toHaveLength(31) // each level still further in than the one above
+    expect([...m.indents].sort((x, y) => x - y)).toEqual(m.indents)
+  }
+
+  // The keyboard, at the narrowest: Tab goes to Close, then each Fork in order, each one whole and in view, then round.
+  await win.setViewportSize({ width: 360, height: 480 })
+  await expect(tree).toBeFocused()
+  await win.keyboard.press('End') // rows off the branch have no button, so the tree itself scrolls too
+  await expect(tree.getByText(/^Level 30/)).toBeInViewport({ ratio: 1 })
+  await shoot(a, win, 'tree-360-deep')
+  await win.keyboard.press('Home')
+  await expect(tree.getByText('Deep session')).toBeInViewport({ ratio: 1 })
+  await win.keyboard.press('Tab')
+  await expect(tree.getByRole('button', { name: 'Close' })).toBeFocused()
+  const forks = tree.getByRole('button', { name: 'Fork from here' })
+  await expect(forks).toHaveCount(31)
+  for (let i = 0; i < 31; i++) {
+    await win.keyboard.press('Tab')
+    await expect(forks.nth(i)).toBeFocused()
+    await wholeRing(win)
+  }
+  for (let i = 29; i >= 0; i--) {
+    await win.keyboard.press('Shift+Tab')
+    await expect(forks.nth(i)).toBeFocused()
+    await wholeRing(win)
+  }
+  for (let i = 0; i < 31; i++) await win.keyboard.press('Tab')
+  await expect(tree.getByRole('button', { name: 'Close' })).toBeFocused()
+  await win.keyboard.press('Shift+Tab')
+  await win.keyboard.press('Enter')
+  await expect(tree).toHaveCount(0)
+  await expect(box(win)).toHaveValue(/^Level 30/)
+  expect(errors).toEqual([])
+})
+
+test('the quit question shows the whole focus ring on Cancel and Quit, light and dark, desktop and phone', async () => {
+  const { app: a, win, errors } = await launch({ FAKE_PI_DELTA_MS: '100' })
+  await start(win)
+  await command(win, 'busy: build it')
+  await expect(win.getByRole('button', { name: 'Stop' })).toBeVisible()
+  await command(win, '/quit')
+  const quit = win.getByRole('alertdialog', { name: 'Quit OPM Desktop?' })
+  for (const [name, width] of [['desktop', 1100], ['phone', 360]] as const) {
+    await win.setViewportSize({ width, height: 600 })
+    for (const scheme of ['light', 'dark'] as const) {
+      await a.evaluate(({ nativeTheme }, t) => void (nativeTheme.themeSource = t), scheme)
+      await expect(quit.getByRole('button', { name: 'Cancel' })).toBeFocused()
+      await win.waitForFunction((dark) => matchMedia('(prefers-color-scheme: dark)').matches === dark, scheme === 'dark')
+      await wholeRing(win)
+      await win.keyboard.press('Tab')
+      await expect(quit.getByRole('button', { name: 'Quit' })).toBeFocused()
+      await wholeRing(win)
+      await win.keyboard.press('Tab')
+    }
+    await shoot(a, win, `quit-cancel-${name}`)
+  }
+  await quit.getByRole('button', { name: 'Cancel' }).press('Enter')
+  await expect(quit).toHaveCount(0)
+  expect(errors).toEqual([])
+})
+
 test('rename: header title matches the sidebar; /rename, /name, a header click and a row double-click all rename', async () => {
   const { win, errors, folder, sessions } = await launch()
   seed(folder, sessions)
