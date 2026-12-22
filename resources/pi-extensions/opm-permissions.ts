@@ -237,26 +237,27 @@ function linksToNetwork(p: string): boolean {
 /** The names rg and fd look at in a folder, following a link: they check whether `.jj` leads somewhere, and read the others. */
 const IGNORE_FILES = ['.git', '.jj', '.gitignore', '.ignore', '.rgignore', '.fdignore']
 
+/** What Windows opens for a path written in a file: `\??\` is another `\\?\`, and a name loses the dots and spaces at its end. */
+const openedPath = (p: string): string => p.replace(/^[\\/]\?\?[\\/]/, '\\\\?\\').replace(/([^\\/. ])[. ]+(?=[\\/]|$)/g, '$1')
+
 /**
  * The first line of a local text file that `pattern` matches, resolved against each of `bases` (a relative value
- * could be resolved against any of them); undefined when there is none.
+ * could be resolved against any of them); empty when there is none.
  */
-function pointer(file: string, pattern: RegExp, bases: string[]): string[] | undefined {
+function pointer(file: string, pattern: RegExp, bases: string[]): string[] {
   let text: string
   try {
     text = readText(file)
   } catch (e) {
     rethrowNetwork(e)
-    return undefined
+    return []
   }
   const m = pattern.exec(text)
-  if (isMac) {
-    // rg and fd take the rest of the first line as it is, and a macOS name may end in a space: both readings count.
-    const raw = text.split('\n', 1)[0].replace(/\r$/, '')
-    const values = [m?.[1], raw, raw.replace(/^gitdir: /, '')].filter((v): v is string => !!v)
-    return values.flatMap((v) => bases.map((base) => from(base, v)))
-  }
-  return m ? [...new Set(bases.map((base) => resolve(base, m[1])))] : undefined
+  // rg and fd take the rest of the first line as it is, and a macOS name may end in a space: both readings count.
+  const raw = text.split('\n', 1)[0].replace(/\r$/, '')
+  const values = [m?.[1], raw.replace(/^gitdir: /, ''), ...(isMac ? [raw] : [])].filter((v): v is string => !!v)
+  if (isMac) return values.flatMap((v) => bases.map((base) => from(base, v)))
+  return [...new Set([...values, ...values.map(openedPath)].flatMap((v) => bases.map((base) => resolve(base, v))))]
 }
 
 /** True when `gitdir/info` or `gitdir/info/exclude` (a local git folder rg and fd read) is a link to a network path. */
@@ -276,7 +277,7 @@ function gitFileToNetwork(dir: string, bases: string[]): boolean {
     if (isNetwork(file)) return 'network'
     const real = realish(file)
     if (real === undefined) return 'network'
-    const targets = statOf(real)?.isFile() ? (pointer(real, pattern, against) ?? []) : []
+    const targets = statOf(real)?.isFile() ? pointer(real, pattern, against) : []
     if (targets.some(isNetwork)) return 'network'
     // macOS takes a `..` after a link from the link's target, Windows from the path as written.
     return isMac ? [...new Set(targets.map((t) => realish(t) ?? t))] : targets
