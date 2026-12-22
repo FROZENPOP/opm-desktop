@@ -5,6 +5,9 @@ import { homedir } from 'node:os'
 import { basename, dirname, isAbsolute, join, parse, relative, resolve, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import type { ExtensionAPI, ExtensionContext, ToolCallEvent, ToolCallEventResult, ToolResultEvent } from '@earendil-works/pi-coding-agent'
+import { foldMac, forgetMounts, from, hasNetworkMount, networkMounts, realMac, startsWithTwoSlashes, walkMac } from './opm-mac-paths'
+
+const isMac = process.platform === 'darwin'
 
 export const LEVELS = ['read-only', 'ask', 'auto-edit', 'full'] as const
 export type Level = (typeof LEVELS)[number]
@@ -32,11 +35,16 @@ export function resolveToolPath(input: string, cwd: string): string {
   if (p === '~') p = homedir()
   else if (p.startsWith('~/') || (process.platform === 'win32' && p.startsWith('~\\'))) p = join(homedir(), p.slice(2))
   else if (/^file:\/\//.test(p)) p = fileURLToPath(p)
+  // resolve() would turn `//host/share` into `/host/share` here, and `\\host` into a file name. Kept, it is a network path.
+  if (isMac && startsWithTwoSlashes(p)) return p
   return isAbsolute(p) ? resolve(p) : resolve(cwd, p)
 }
 
-/** `\\host\…`, `//host/…`, `\\?\UNC\…` and every other device path except a local drive's (`\\?\C:\…`, `\\.\C:\…`). */
-export const isNetworkPath = (p: string): boolean => /^[\\/]{2}(?![?.][\\/][a-z]:)/i.test(p)
+/**
+ * `\\host\…`, `//host/…`, `\\?\UNC\…` and every other device path except a local drive's (`\\?\C:\…`, `\\.\C:\…`).
+ * macOS has no device paths: there it is anything that starts with two slashes or backslashes.
+ */
+export const isNetworkPath = (p: string): boolean => isMac ? startsWithTwoSlashes(p) : /^[\\/]{2}(?![?.][\\/][a-z]:)/i.test(p)
 
 function readlinkOrUndefined(p: string): string | undefined {
   try {
@@ -70,9 +78,10 @@ function lstatOrMissing(p: string): Stats | 'missing' | 'unreadable' {
  * True when `path` (already absolute) is a network path, literally or through a link or junction on the way.
  * Links are followed with lstat/readlink one segment at a time, so a link to a share is caught before anything
  * opens the share (opening one sends DNS and SMB traffic and the Windows sign-in hash). A mapped drive is
- * caught by its real path, which touches only a share the user mapped.
+ * caught by its real path, which touches only a share the user mapped. macOS: opm-mac-paths.ts.
  */
 export function isNetwork(path: string): boolean {
+  if (isMac) return walkMac(path)?.network ?? true
   let p = path.replace(/^[\\/]{2}[?.][\\/](?=[a-z]:)/i, '')
   for (let hops = 0; hops < 40; hops++) {
     if (isNetworkPath(p)) return true
@@ -105,6 +114,7 @@ export function isNetwork(path: string): boolean {
  * worst case (outside cwd, protected, network), so the call asks.
  */
 function realish(p: string, hops = 0): string | undefined {
+  if (isMac) return realMac(p)
   if (hops > 40) return undefined
   try {
     return realpathSync.native(p)
@@ -121,9 +131,12 @@ function realish(p: string, hops = 0): string | undefined {
   }
 }
 
-/** The name Windows opens for `segment`, lower-cased: `.git.`, `.git ` and `.git::$INDEX_ALLOCATION` all open `.git`. */
+/** Names and paths compared without letter case, as Windows and (by default) macOS volumes do. */
+const fold = (s: string): string => (process.platform === 'win32' ? s.toLowerCase() : isMac ? foldMac(s) : s)
+
+/** The name the system opens for `segment`, lower-cased: on Windows `.git.`, `.git ` and `.git::$INDEX_ALLOCATION` all open `.git`. */
 const openedName = (segment: string): string =>
-  (process.platform === 'win32' ? segment.split(':')[0].replace(/[. ]+$/, '') : segment).toLowerCase()
+  isMac ? foldMac(segment) : (process.platform === 'win32' ? segment.split(':')[0].replace(/[. ]+$/, '') : segment).toLowerCase()
 
 /** A `.git` or `.pi` segment in any case. */
 function isProtectedName(segment: string): boolean {
@@ -170,8 +183,12 @@ function readVariants(p: string): string[] {
   return [...new Set([p, p.replace(/ (AM|PM)\./gi, ' $1.'), nfd, curly(p), curly(nfd)])]
 }
 
-/** True when `dir` has a direct entry that links to a network path: Pi's `ls` stats every entry. readdir + lstat/readlink only. */
+/**
+ * True when `dir` has a direct entry that links to a network path, or (macOS) is a mounted share: Pi's `ls` stats
+ * every entry. readdir + lstat/readlink only.
+ */
 function listsNetworkLink(dir: string): boolean {
+  if (isMac && hasNetworkMount(realish(dir) ?? dir, 'directly')) return true
   let entries: Dirent[]
   try {
     entries = readdirSync(dir, { withFileTypes: true })
@@ -210,10 +227,14 @@ function pointer(file: string, pattern: RegExp, bases: string[]): string[] | und
     return undefined
   }
   const m = pattern.exec(text)
+  if (isMac) {
+    // rg and fd take the rest of the first line as it is, and a macOS name may end in a space: both readings count.
+    const raw = text.split('\n', 1)[0].replace(/\r$/, '')
+    const values = [m?.[1], raw, raw.replace(/^gitdir: /, '')].filter((v): v is string => !!v)
+    return values.flatMap((v) => bases.map((base) => from(base, v)))
+  }
   return m ? [...new Set(bases.map((base) => resolve(base, m[1])))] : undefined
 }
-
-const fold = (s: string): string => (process.platform === 'win32' ? s.toLowerCase() : s)
 
 /** True when `gitdir/info` or `gitdir/info/exclude` (a local git folder rg and fd read) is a link to a network path. */
 const infoLinksToNetwork = (gitdir: string): boolean =>
@@ -226,6 +247,7 @@ const infoLinksToNetwork = (gitdir: string): boolean =>
  * directory, the search folder; fd against Pi's cwd), and any network result asks: extra asks are fine, misses aren't.
  */
 function gitFileToNetwork(dir: string, bases: string[]): boolean {
+  if (isMac) return macGitFileToNetwork(dir, bases)
   const gitFile = join(dir, '.git')
   const st = lstatOrMissing(gitFile)
   if (typeof st === 'string' || !st.isFile()) return false
@@ -234,6 +256,31 @@ function gitFileToNetwork(dir: string, bases: string[]): boolean {
   return gitdirs.some((gitdir) => {
     const common = pointer(join(gitdir, 'commondir'), /^[ \t]*(\S.*?)[ \t]*\r?$/m, [gitdir, ...bases]) ?? []
     return common.some(isNetwork) || [gitdir, ...common].some(infoLinksToNetwork)
+  })
+}
+
+/**
+ * gitFileToNetwork on macOS, where anyone can make links: `.git` may be a link to the file, and the gitdir, its
+ * commondir file and the folder that names may each be reached through links. Each is known to be local before it is read.
+ */
+function macGitFileToNetwork(dir: string, bases: string[]): boolean {
+  const isFile = (p: string): boolean => {
+    const st = lstatOrMissing(p)
+    return typeof st !== 'string' && st.isFile()
+  }
+  /** The folders a local pointer file names, as real paths; 'network' when the file or one of them is on a share. */
+  const follow = (file: string, pattern: RegExp, against: string[]): string[] | 'network' => {
+    const real = realish(file)
+    if (real === undefined || isNetwork(file)) return 'network'
+    const targets = isFile(real) ? (pointer(real, pattern, against) ?? []) : []
+    if (targets.some(isNetwork)) return 'network'
+    return [...new Set(targets.map((t) => realish(t) ?? t))]
+  }
+  const gitdirs = follow(join(dir, '.git'), /^gitdir:[ \t]*(\S.*?)[ \t]*\r?$/m, [dir, ...bases])
+  if (gitdirs === 'network') return true
+  return gitdirs.some((gitdir) => {
+    const common = follow(join(gitdir, 'commondir'), /^[ \t]*(\S.*?)[ \t]*\r?$/m, [gitdir, ...bases])
+    return common === 'network' || [gitdir, ...common].some(infoLinksToNetwork)
   })
 }
 
@@ -261,6 +308,28 @@ function plainIgnored(text: string): { here: string[]; below: string[] } {
   return found
 }
 
+/** macOS: an ignore file that is a link. rg and fd read what it links to, which may hold a `!` line, so it counts as one. */
+const isLinkedIgnoreFile = (e: Dirent): boolean => e.isSymbolicLink() && PRUNE_FILES.includes(fold(e.name))
+
+/**
+ * macOS: whether rg and fd take `top` to be inside a repository because of a parent folder. 'yes' only for a `.git`
+ * in exactly that case that isn't a link: they don't count another case, or a link that leads nowhere. 'no' only
+ * when nothing like it is at or above `top` or any of `bases`: Pi's find looks from the path as given, not the real one.
+ */
+function macRepoAbove(top: string, bases: string[]): 'yes' | 'no' | 'unsure' {
+  const gitIn = (dir: string): 'yes' | 'no' | 'unsure' => {
+    try {
+      const found = readdirSync(dir, { withFileTypes: true }).filter((e) => fold(e.name) === '.git')
+      return found.length === 0 ? 'no' : found.some((e) => e.name === '.git' && !e.isSymbolicLink()) ? 'yes' : 'unsure'
+    } catch {
+      return 'unsure'
+    }
+  }
+  const upFrom = (dir: string): string[] => (dirname(dir) === dir ? [dir] : [dir, ...upFrom(dirname(dir))])
+  if (upFrom(top).slice(1).some((d) => gitIn(d) === 'yes')) return 'yes'
+  return [top, ...bases].every((b) => !isNetwork(b) && upFrom(b).every((d) => gitIn(d) === 'no')) ? 'no' : 'unsure'
+}
+
 /** True when the folder holds one of the four ignore files with a `!` line. readdir, then reads only files that exist. */
 function negates(dir: string): boolean {
   let entries: Dirent[]
@@ -269,6 +338,7 @@ function negates(dir: string): boolean {
   } catch {
     return false
   }
+  if (isMac && entries.some(isLinkedIgnoreFile)) return true
   return entries.some((e) => {
     if (!e.isFile() || !PRUNE_FILES.includes(fold(e.name))) return false
     try {
@@ -291,6 +361,8 @@ function parentNegates(top: string): boolean {
  * never following a link or junction (rg and fd don't either). The per-folder checks are the ones above.
  */
 export function scanTree(top: string, bases: string[], tool: 'grep' | 'find' = 'grep', prune = true): TreeScan {
+  // A share mounted inside the tree is a plain folder to rg and fd: they walk into it.
+  if (isMac && hasNetworkMount(top, 'below')) return 'network'
   const start = Date.now()
   let count = 0
   // Whether a `.git` sits above the search folder: rg honors .gitignore only inside a repository. Looked up once, when needed.
@@ -303,6 +375,14 @@ export function scanTree(top: string, bases: string[], tool: 'grep' | 'find' = '
       }
     }
     return repoAbove
+  }
+  let above: 'yes' | 'no' | 'unsure' | undefined
+  /** Whether this tool honors a .gitignore in a folder; `repo`: a .git was seen there or above it in this tree. */
+  const honorsGitignore = (repo: boolean): boolean => {
+    if (!isMac) return tool === 'find' || repo || inRepoAbove()
+    if (repo) return true
+    above ??= macRepoAbove(top, bases)
+    return above === 'yes' || (tool === 'find' && above === 'no')
   }
   // Each folder carries the plain names ignored at any depth below it, from .gitignore and from .ignore files (null:
   // prune nothing in this subtree, since a `!` line may walk back in), and whether a .git was seen at or above it.
@@ -321,10 +401,14 @@ export function scanTree(top: string, bases: string[], tool: 'grep' | 'find' = '
     count += entries.length
     if (count > SCAN_BUDGET.entries || Date.now() - start > SCAN_BUDGET.ms) return 'too-large'
     const hasGit = entries.some((e) => fold(e.name) === '.git')
-    const repo = item.repo || hasGit
+    // macOS: rg and fd honor these names in lower case only, and a .git that is a link only when it leads somewhere,
+    // so nothing else prunes; a `!`, a link to a share or a .git file under any case still counts.
+    const asRead = (e: Dirent): boolean => !isMac || (e.name === fold(e.name) && !e.isSymbolicLink())
+    const repo = item.repo || entries.some((e) => fold(e.name) === '.git' && asRead(e))
     const here: string[] = []
     // A nested repo cuts off the parent's .gitignore (not its .ignore).
     let below: Below = item.below === null ? null : { git: hasGit ? [] : [...item.below.git], ign: [...item.below.ign] }
+    if (isMac && entries.some(isLinkedIgnoreFile)) below = null
     const ignoreFiles = below === null ? [] : entries.filter((e) => e.isFile() && PRUNE_FILES.includes(fold(e.name)))
     for (const e of ignoreFiles) {
       let text: string
@@ -339,8 +423,9 @@ export function scanTree(top: string, bases: string[], tool: 'grep' | 'find' = '
         here.length = 0
         break
       }
+      if (!asRead(e)) continue
       const name = fold(e.name)
-      if (name !== '.ignore' && !(name === '.gitignore' && (tool === 'find' || repo || inRepoAbove()))) continue
+      if (name !== '.ignore' && !(name === '.gitignore' && honorsGitignore(repo))) continue
       const ignored = plainIgnored(text)
       here.push(...ignored.here)
       below?.[name === '.ignore' ? 'ign' : 'git'].push(...ignored.below)
@@ -355,6 +440,7 @@ export function scanTree(top: string, bases: string[], tool: 'grep' | 'find' = '
         if (!pruned) stack.push({ dir: full, below, repo })
       } else if (e.isSymbolicLink()) {
         if (IGNORE_FILES.includes(name) && isNetwork(full)) return 'network'
+        if (isMac && name === '.git' && (infoLinksToNetwork(full) || gitFileToNetwork(dir, bases))) return 'network'
       } else if (name === '.git' && e.isFile() && gitFileToNetwork(dir, bases)) return 'network'
     }
   }
@@ -367,7 +453,15 @@ export function scanTree(top: string, bases: string[], tool: 'grep' | 'find' = '
  * when the search is outside cwd).
  */
 function ignoreFileLinksToNetwork(path: string, cwd: string): boolean {
-  const top = fold(resolve(cwd))
+  if (!isMac) return parentsLinkToNetwork(path, cwd, [fold(resolve(cwd))])
+  // rg and fd read the parents of the search folder's real path. Letter case is exact here: on a volume that tells
+  // `Work` from `work`, stopping at the wrong one would skip the parents above it.
+  const top = resolve(cwd)
+  const tops = [top, realish(top) ?? top]
+  return [...new Set([path, realish(path) ?? path])].some((p) => parentsLinkToNetwork(p, cwd, tops))
+}
+
+function parentsLinkToNetwork(path: string, cwd: string, tops: string[]): boolean {
   // isNetwork(path) is false here, so stat can't reach a share. Deeper folders: scanTree.
   let dir = statSync(path, { throwIfNoEntry: false })?.isDirectory() === false ? dirname(path) : path
   // Every working directory rg or fd could resolve a relative gitdir or commondir against.
@@ -376,7 +470,7 @@ function ignoreFileLinksToNetwork(path: string, cwd: string): boolean {
     const candidates = [...IGNORE_FILES, join('.git', 'info'), join('.git', 'info', 'exclude')].map((n) => join(dir, n))
     if (candidates.some(linksToNetwork) || gitFileToNetwork(dir, bases)) return true
     const parent = dirname(dir)
-    if (fold(dir) === top || parent === dir) return false
+    if (tops.includes(isMac ? dir : fold(dir)) || parent === dir) return false
     dir = parent
   }
 }
@@ -387,7 +481,8 @@ export function isInside(cwd: string, path: string): boolean {
   const realCwd = realish(resolve(cwd))
   const real = realish(path)
   if (realCwd === undefined || real === undefined) return false
-  const rel = relative(fold(realCwd), fold(real))
+  // On macOS both are in the letter case the volume stores, so `Work` and `work` stay apart where the volume keeps both.
+  const rel = isMac ? relative(realCwd, real) : relative(fold(realCwd), fold(real))
   return rel === '' || (rel !== '..' && !rel.startsWith(`..${sep}`) && !isAbsolute(rel))
 }
 
@@ -421,10 +516,15 @@ export default function opmPermissions(pi: ExtensionAPI): void {
   // Tree scans by search folder; dropped when any tool but read, grep, find, ls runs (it could change the tree), or after 5 minutes.
   const scans = new Map<string, { at: number; result: TreeScan }>()
   const scan = (tool: 'grep' | 'find', path: string, cwd: string, prune: boolean): TreeScan => {
-    const key = `${tool}\0${prune}\0${fold(resolve(cwd))}\0${fold(path)}`
+    // macOS: the real folder, in the letter case the volume stores (rg and fd read that one's parents), and the shares
+    // mounted at the time.
+    const top = isMac ? (realish(path) ?? path) : path
+    const key = isMac
+      ? [tool, prune, resolve(cwd), fold(path) === fold(top) ? '' : path, top, networkMounts()].join('\0')
+      : `${tool}\0${prune}\0${fold(resolve(cwd))}\0${fold(path)}`
     const hit = scans.get(key)
     if (hit && Date.now() - hit.at < 5 * 60_000) return hit.result
-    const result = scanTree(path, [path, resolve(cwd)], tool, prune)
+    const result = scanTree(top, isMac ? [top, path, resolve(cwd)] : [top, resolve(cwd)], tool, prune)
     scans.set(key, { at: Date.now(), result })
     return result
   }
@@ -433,9 +533,13 @@ export default function opmPermissions(pi: ExtensionAPI): void {
   const dropScans = (tool: string, input: Record<string, unknown>, cwd: string): void => {
     if (READ_PATH_TOOLS.has(tool)) return
     if (EDIT_TOOLS.has(tool) && typeof input.path === 'string') {
-      if (!IGNORE_FILES.includes(openedName(basename(resolveToolPath(input.path, cwd))))) return
+      const path = resolveToolPath(input.path, cwd)
+      const names = [path, isMac ? (realish(path) ?? '.git') : path].map((p) => openedName(basename(p)))
+      // macOS: rg and fd also follow a gitdir's commondir file, and the write may go through a link.
+      if (!names.some((n) => IGNORE_FILES.includes(n) || (isMac && n === 'commondir'))) return
     }
     scans.clear()
+    forgetMounts()
   }
   pi.on('tool_result', (event: ToolResultEvent, ctx: ExtensionContext): undefined => {
     dropScans(event.toolName, event.input, ctx.cwd)

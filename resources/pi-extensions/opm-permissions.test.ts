@@ -1,5 +1,5 @@
 import * as fs from 'node:fs'
-import { mkdirSync, mkdtempSync, readdirSync, rmdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readdirSync, rmdirSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { basename, join, parse } from 'node:path'
 import { afterAll, afterEach, describe, expect, it, vi, type Mock } from 'vitest'
@@ -21,7 +21,12 @@ vi.mock('node:fs', async (importOriginal) => {
   }
 })
 
-const root = mkdtempSync(join(tmpdir(), 'opm-perm-'))
+/** Removes a link itself: rmdir on Windows, where rm -r can't remove a junction to a share; unlink elsewhere. */
+const removeLink = (p: string): void => (process.platform === 'win32' ? rmdirSync(p) : unlinkSync(p))
+
+// macOS: /var is a link to /private/var, and the scan runs on real paths.
+const made = mkdtempSync(join(tmpdir(), 'opm-perm-'))
+const root = process.platform === 'darwin' ? fs.realpathSync.native(made) : made
 const cwd = join(root, 'project')
 const outside = join(root, 'outside')
 mkdirSync(join(cwd, 'sub'), { recursive: true })
@@ -198,8 +203,8 @@ describe('.pi paths count as outside cwd', () => {
         expect(await outcome('auto-edit', tool, { path: 'planted/foo/settings.json', content: '' })).toBe('run')
       }
     } finally {
-      rmdirSync(join(dir, '.pi'))
-      rmdirSync(join(dir, '.GIT'))
+      removeLink(join(dir, '.pi'))
+      removeLink(join(dir, '.GIT'))
     }
   })
 
@@ -386,9 +391,8 @@ describe('network paths are treated like the web tools', () => {
   writeFileSync(join(cwd, 'only-links', 'plain.txt'), '')
   const listed = tryLink(join(cwd, 'only-links', 'share'), 'junction')
   afterAll(() => {
-    // rmdir removes a link itself; rm -r can't remove a junction to a share.
     const made = [...links, ...(curly ? ['quotes/foo’'] : []), ...(listed ? ['only-links/share'] : [])]
-    for (const p of made) rmdirSync(join(cwd, p))
+    for (const p of made) removeLink(join(cwd, p))
   })
   it.skipIf(links.length === 0)('a junction or link inside cwd that points to a share is treated the same (skipped when this machine cannot create one)', async () => {
     for (const name of links) {
@@ -428,10 +432,10 @@ describe('network paths are treated like the web tools', () => {
   const deepLink = tryLink(join(cwd, 'ign2', 'a', 'b', '.gitignore'), 'dir')
   const excludeLink = tryLink(join(cwd, 'gi', '.git', 'info', 'exclude'), 'junction')
   afterAll(() => {
-    if (gitLink) rmdirSync(join(repo, '.git'))
-    if (ignoreLink) rmdirSync(join(cwd, 'ign', '.ignore'))
-    if (deepLink) rmdirSync(join(cwd, 'ign2', 'a', 'b', '.gitignore'))
-    if (excludeLink) rmdirSync(join(cwd, 'gi', '.git', 'info', 'exclude'))
+    if (gitLink) removeLink(join(repo, '.git'))
+    if (ignoreLink) removeLink(join(cwd, 'ign', '.ignore'))
+    if (deepLink) removeLink(join(cwd, 'ign2', 'a', 'b', '.gitignore'))
+    if (excludeLink) removeLink(join(cwd, 'gi', '.git', 'info', 'exclude'))
   })
   it.skipIf(!gitLink)('grep and find ask when cwd’s .git is a junction to a share, from any folder below it', async () => {
     for (const tool of ['grep', 'find']) {
@@ -515,8 +519,8 @@ describe('network paths are treated like the web tools', () => {
   const nestedInfo = tree('nested-info', { 'vendor/lib/.git': 'gitdir: ../wt\n', 'vendor/wt/HEAD': '' })
   const infoLink = tryLink(join(nestedInfo, 'vendor', 'wt', 'info'), 'junction')
   afterAll(() => {
-    for (const dir of nestedLinks) rmdirSync(join(dir, 'a', 'b', '.ignore'))
-    if (infoLink) rmdirSync(join(nestedInfo, 'vendor', 'wt', 'info'))
+    for (const dir of nestedLinks) removeLink(join(dir, 'a', 'b', '.ignore'))
+    if (infoLink) removeLink(join(nestedInfo, 'vendor', 'wt', 'info'))
   })
   it.skipIf(!infoLink)("grep and find ask when a nested .git file's local gitdir has info linked to a share", async () => {
     expect(await outcome('read-only', 'grep', { path: 'vendor/lib', pattern: 'x' }, nestedInfo)).toBe('ask')

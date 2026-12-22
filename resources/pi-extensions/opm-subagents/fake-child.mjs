@@ -27,7 +27,10 @@ if (mode === 'fail') {
   process.exit(3)
 } else if (mode === 'hang') {
   const grandchild = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore' })
-  log({ event: 'hang', pid: process.pid, grandchild: grandchild.pid })
+  // In a process group of its own, as Pi starts its tools on macOS: killing the child's group would miss it.
+  // It holds this child's stdout, so the parent's 'close' waits for it.
+  const group = process.platform === 'win32' ? undefined : spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: ['ignore', 'inherit', 'ignore'], detached: true })
+  log({ event: 'hang', pid: process.pid, grandchild: grandchild.pid, group: group?.pid })
   setInterval(() => {}, 1000)
 } else if (mode === 'split') {
   // One JSON line written in two chunks that split the euro sign's three bytes.
