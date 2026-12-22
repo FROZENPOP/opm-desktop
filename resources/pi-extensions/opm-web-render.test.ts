@@ -8,6 +8,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest'
 import type { ExtensionAPI } from '@earendil-works/pi-coding-agent'
+import { killMacTree, processTree } from './opm-kill-tree'
 import opmWeb, { defaultDeps, isBlockedAddress, untrustedLine, webFetch, type WebDeps } from './opm-web'
 import { findBrowser, renderPage, startProxy } from './opm-web-render'
 
@@ -15,7 +16,9 @@ const browser = findBrowser()
 const NO_BROWSER =
   '[This page may need a browser to run its scripts before its content shows, but neither Microsoft Edge nor Google Chrome was found.]'
 
-// The page server is on 127.0.0.1 (allowed); the "private" server is on 127.0.0.2, which the check refuses.
+// The page server is on 127.0.0.1 (allowed); the "private" server is on another loopback address, which the check
+// refuses: 127.0.0.2, or ::1 on macOS, whose loopback has no other IPv4 address.
+const SECRET_HOST = process.platform === 'darwin' ? '::1' : '127.0.0.2'
 let pages: http.Server
 let secret: http.Server
 let base: string
@@ -26,7 +29,7 @@ const routes = new Map<string, (req: http.IncomingMessage, res: http.ServerRespo
 async function listen(server: http.Server, host: string): Promise<string> {
   server.listen(0, host)
   await once(server, 'listening')
-  return `http://${host}:${(server.address() as AddressInfo).port}`
+  return `http://${host.includes(':') ? `[${host}]` : host}:${(server.address() as AddressInfo).port}`
 }
 
 beforeAll(async () => {
@@ -40,7 +43,7 @@ beforeAll(async () => {
     res.writeHead(200, { 'content-type': 'text/plain', 'access-control-allow-origin': '*' }).end('TOP-SECRET-VALUE')
   })
   base = await listen(pages, '127.0.0.1')
-  secretBase = await listen(secret, '127.0.0.2')
+  secretBase = await listen(secret, SECRET_HOST)
 })
 
 afterAll(() => {
@@ -76,6 +79,10 @@ const LONG_TEXT = `<p>${'Plain readable words. '.repeat(40)}</p>`
 
 /** Browser processes whose command line names this folder (the temporary profile lives in it). */
 function browserProcessesUsing(folder: string): number {
+  if (process.platform === 'darwin') {
+    const out = execFileSync('/bin/ps', ['-axww', '-o', 'command='], { encoding: 'utf8', maxBuffer: 16 * 1024 * 1024 })
+    return out.split('\n').filter((l) => l.includes(folder)).length
+  }
   const out = execFileSync(
     'powershell',
     [
@@ -86,6 +93,23 @@ function browserProcessesUsing(folder: string): number {
     { encoding: 'utf8', windowsHide: true }
   )
   return Number(out.trim())
+}
+
+/** macOS: the pids of the browser this process started, and everything below it, whatever their command lines say. */
+function browserTree(): number[] {
+  const main = execFileSync('/bin/ps', ['-axww', '-o', 'pid=,ppid=,command='], { encoding: 'utf8', maxBuffer: 16 * 1024 * 1024 })
+    .split('\n')
+    .map((l) => /^\s*(\d+)\s+(\d+)\s+(.*)$/.exec(l))
+    .find((m) => m && Number(m[2]) === process.pid && m[3].includes(tempRoot))
+  return main ? processTree(execFileSync('/bin/ps', ['-axo', 'pid=,ppid='], { encoding: 'utf8' }), Number(main[1])) : []
+}
+const alive = (pid: number): boolean => {
+  try {
+    process.kill(pid, 0)
+    return true
+  } catch {
+    return false
+  }
 }
 
 describe.skipIf(!browser)('web_fetch render (real headless browser)', () => {
@@ -136,8 +160,11 @@ fetch('${secretBase}/fetch').then((r) => r.text()).then(
       expect(out).toContain(`[Rendering this page in ${browser?.name} failed, so this is the page without its scripts run: Timed out after 6 s: rendering ${base}/stuck]`)
     } else {
       expect(browserProcessesUsing(tempRoot)).toBeGreaterThan(0) // so the 0 below means something
+      const tree = process.platform === 'darwin' ? browserTree() : []
+      if (process.platform === 'darwin') expect(tree.length).toBeGreaterThan(1) // the browser and its helpers
       controller.abort()
       await expect(run).rejects.toThrow(`Cancelled: rendering ${base}/stuck`)
+      expect(tree.filter(alive)).toEqual([])
     }
     expect(browserProcessesUsing(tempRoot)).toBe(0)
     expect(readdirSync(tempRoot)).toEqual([])
@@ -161,13 +188,31 @@ fetch('${secretBase}/fetch').then((r) => r.text()).then(
     } finally {
       for (const pid of pids) {
         try {
-          execFileSync('taskkill', ['/pid', String(pid), '/T', '/F'], { windowsHide: true, stdio: 'ignore' })
+          if (process.platform === 'darwin') expect(await killMacTree(pid)).toBe('')
+          else execFileSync('taskkill', ['/pid', String(pid), '/T', '/F'], { windowsHide: true, stdio: 'ignore' })
         } catch {
           // it may have exited by now
         }
       }
       await expect.poll(() => browserProcessesUsing(tempRoot), { timeout: 15_000, interval: 500 }).toBe(0)
     }
+  })
+})
+
+describe('findBrowser', () => {
+  const EDGE = 'Microsoft Edge.app/Contents/MacOS/Microsoft Edge'
+  const CHROME = 'Google Chrome.app/Contents/MacOS/Google Chrome'
+  const find = (...installed: string[]): string | undefined => findBrowser({ HOME: '/Users/me' }, 'darwin', (p) => installed.includes(p))?.path
+  it('macOS: Edge, then Chrome, each in /Applications, then ~/Applications', () => {
+    const all = [`/Applications/${EDGE}`, `/Users/me/Applications/${EDGE}`, `/Applications/${CHROME}`, `/Users/me/Applications/${CHROME}`]
+    for (let i = 0; i < all.length; i++) expect(find(...all.slice(i))).toBe(all[i])
+    expect(find()).toBeUndefined()
+    expect(findBrowser({ HOME: '/Users/me' }, 'darwin', () => true)?.name).toBe('Microsoft Edge')
+  })
+  it('Windows: Edge, then Chrome, at the install paths', () => {
+    const env = { ProgramFiles: 'P', LOCALAPPDATA: 'L' }
+    expect(findBrowser(env, 'win32', (p) => p.endsWith('chrome.exe'))?.name).toBe('Google Chrome')
+    expect(findBrowser(env, 'win32', () => true)?.path).toMatch(/^P.*msedge\.exe$/)
   })
 })
 

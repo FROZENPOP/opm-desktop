@@ -105,9 +105,11 @@ describe('tool output cap', () => {
     )
   })
 
-  it('without a full-output file, bash says to pipe through head, tail or findstr', async () => {
+  it('without a full-output file, bash says to pipe through head, tail or findstr (grep on macOS)', async () => {
     const out = textOf(await toolResult('bash', 'z'.repeat(12_000)))
-    expect(out.split('\n')[0]).toMatch(/run the command again piped through head, tail or findstr\.\]$/)
+    const advice = process.platform === 'darwin' ? /piped through head, tail or grep\.\]$/ : /piped through head, tail or findstr\.\]$/
+    expect(out.split('\n')[0]).toMatch(/run the command again piped through /)
+    expect(out.split('\n')[0]).toMatch(advice)
     expect(out.split('\n')[1]).toBe('z'.repeat(OUTPUT_CAP))
   })
 
