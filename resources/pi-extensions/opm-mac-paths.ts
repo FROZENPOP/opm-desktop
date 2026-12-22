@@ -7,11 +7,24 @@ import { posix } from 'node:path'
 /** Characters HFS+ ignores in names: `.g\u200cit` opens `.git` on such a volume (git refuses the same list). */
 const IGNORED = /[\u200c-\u200f\u202a-\u202e\u206a-\u206f\ufeff]/g
 
+/** Georgian capitals, whose small letters differ between HFS+ (U+10D0) and newer Unicode (U+2D00): all become U+10D0. */
+const oldGeorgian = (c: string): string => String.fromCharCode(c.charCodeAt(0) - (c < '\u2d00' ? 0x10a0 : 0x2d00) + 0x10d0)
+
 /**
- * A name or path the way macOS compares it: any letter case, any Unicode normal form. Upper case first, because the
- * volume folds fully: `id_r\u017fa` (long s) opens `id_rsa` and `pip\ufb01le.lock` (one-letter fi) opens `pipfile.lock`.
+ * A name or path in the one form shared by every spelling a macOS volume opens as the same name: any letter case, any
+ * Unicode normal form, and full case folding (`id_r\u017fa` opens `id_rsa`, `pip\ufb01le.lock` `pipfile.lock`, and
+ * both \u00df and \u1e9e `ss`). Lower case first, since \u1e9e has no upper case; then upper, which spells out \u00df and the
+ * ligatures. Covers APFS, HFS+, exFAT and FAT; it may join names a volume keeps apart, which only asks more.
  */
-export const foldMac = (s: string): string => s.replace(IGNORED, '').normalize('NFD').toUpperCase().toLowerCase().normalize('NFD')
+export const foldMac = (s: string): string =>
+  s
+    .normalize('NFD')
+    .toLowerCase()
+    .toUpperCase()
+    .toLowerCase()
+    .replace(IGNORED, '')
+    .replaceAll('\u03c2', '\u03c3')
+    .replace(/[\u10a0-\u10c5\u2d00-\u2d25]/g, oldGeorgian)
 
 /** Two slashes or backslashes as typed: a share's name in the form other systems use. */
 export const startsWithTwoSlashes = (p: string): boolean => /^[\\/]{2}/.test(p)
@@ -22,39 +35,41 @@ export interface Mount {
   network: boolean
 }
 
-const NETWORK_TYPES = new Set(['smbfs', 'nfs', 'afpfs', 'webdav', 'ftp'])
+/** FUSE is here because sshfs and the like are often mounted with `-o local`, which sets the local flag. */
+const NETWORK_TYPE = /^(smbfs|nfs|afpfs|webdav|ftp|.*fuse.*)$/i
+
+const DATA = '/system/volumes/data'
 
 /**
  * The folded path, without the `/System/Volumes/Data` in front: `/Volumes/x` and `/System/Volumes/Data/Volumes/x` are
  * the same folder (firmlinks), and neither realpath nor the mount table says so.
  */
-const pathKey = (p: string): string => foldMac(p).replace(/^\/system\/volumes\/data(?=\/|$)/, '') || '/'
+const pathKey = (p: string): string => foldMac(p).replace(/^(\/system\/volumes\/data(?=\/|$))+/, '') || '/'
 
 /** True when `key` is `top` or below it. */
 const holds = (top: string, key: string): boolean => top === '/' || key === top || key.startsWith(`${top}/`)
 
 /**
- * The mounts in /sbin/mount's output, `<source> on <mount point> (<type>, <flags>)`. When a line can't be read for
- * certain, or there is no line for `/`, only the network mounts are kept and all of /Volumes counts as network.
+ * The mounts in /sbin/mount's output, `<source> on <mount point> (<type>, <flags>)`. Undefined when a line can't be
+ * read for certain or there is no line for `/`: then nobody knows what is a share, and every path counts as one.
  */
-export function parseMounts(text: string): Mount[] {
+export function parseMounts(text: string): Mount[] | undefined {
   const mounts: Mount[] = []
-  let certain = true
   for (const line of text.split('\n').filter(Boolean)) {
     const m = /^(.*) \(([^()]*)\)$/.exec(line)
-    const flags = m ? m[2].split(', ') : []
-    const network = NETWORK_TYPES.has(flags[0]) || !flags.slice(1).includes('local')
-    // Both names may hold " on /" themselves; then every reading of a network mount counts, and none of a local one.
-    const points = m ? [...m[1].matchAll(/ on (?=\/)/g)].map((at) => m[1].slice(at.index + at[0].length)) : []
-    if (points.length !== 1) certain = false
-    if (points.length === 1 || network) mounts.push(...points.map((p) => ({ key: pathKey(p), network })))
+    if (!m || line.includes('\ufffd')) return undefined
+    const flags = m[2].split(', ')
+    const network = NETWORK_TYPE.test(flags[0]) || !flags.slice(1).includes('local')
+    // Both names may hold " on /" themselves; then there is no telling where the mount point starts.
+    const points = m[1].split(/ on (?=\/)/)
+    if (points.length !== 2) return undefined
+    mounts.push({ key: pathKey(points[1]), network })
   }
-  if (certain && mounts.some((m) => m.key === '/')) return mounts
-  return [...mounts.filter((m) => m.network), { key: '/volumes', network: true }]
+  return mounts.some((m) => m.key === '/') ? mounts : undefined
 }
 
 const MAX_AGE_MS = 5_000
-let cached: { at: number; mounts: Mount[] } | undefined
+let cached: { at: number; mounts: Mount[] | undefined } | undefined
 
 /** Where the mount table comes from. /sbin/mount lists what the kernel knows; it never asks a server. Mutable for tests only. */
 export const MOUNT_TABLE = {
@@ -64,14 +79,15 @@ export const MOUNT_TABLE = {
 /** Reads the table again on the next question: a tool may have mounted something. */
 export const forgetMounts = (): void => void (cached = undefined)
 
-function mounts(): Mount[] {
+/** The mount table, at most 5 s old; undefined when it can't be read. */
+function mounts(): Mount[] | undefined {
   const age = cached ? Date.now() - cached.at : -1
   if (cached && age >= 0 && age < MAX_AGE_MS) return cached.mounts
   let text = ''
   try {
     text = MOUNT_TABLE.read()
   } catch {
-    // No table: parseMounts('') makes all of /Volumes count as network.
+    // parseMounts('') is undefined
   }
   cached = { at: Date.now(), mounts: parseMounts(text) }
   return cached.mounts
@@ -87,23 +103,29 @@ const ALWAYS = ['/net', '/network', '/.vol', '/.nofollow', '/.resolve']
 /** True when `path` (absolute, links not followed) is on a network volume. Compares text only. */
 export function onNetworkVolume(path: string): boolean {
   const key = pathKey(path)
-  if (ALWAYS.some((top) => holds(top, key))) return true
+  const table = mounts()
+  if (!table || ALWAYS.some((top) => holds(top, key))) return true
   let best: Mount | undefined
-  for (const m of mounts()) {
+  for (const m of table) {
     if (!holds(m.key, key)) continue
     if (!best || m.key.length > best.key.length || (m.key.length === best.key.length && m.network)) best = m
   }
   return best?.network ?? false
 }
 
-/** True when a network volume is mounted below `dir` (a real path), or directly in it. */
+/**
+ * True when a network volume is mounted below `dir` (a real path), or directly in it. Every mount is below
+ * /System/Volumes/Data too, so a walk from /System reaches them all.
+ */
 export function hasNetworkMount(dir: string, where: 'below' | 'directly'): boolean {
   const key = pathKey(dir)
-  return mounts().some((m) => m.network && (where === 'below' ? holds(key, m.key) : posix.dirname(m.key) === key))
+  const table = mounts()
+  if (!table) return true
+  return table.some((m) => m.network && (where === 'below' ? holds(key, m.key) || holds(key, DATA + m.key) : posix.dirname(m.key) === key))
 }
 
 /** The network mounts as one string, for cache keys: a scan made before a share was mounted says nothing after. */
-export const networkMounts = (): string => mounts().filter((m) => m.network).map((m) => m.key).sort().join('\0')
+export const networkMounts = (): string => (mounts() ?? []).filter((m) => m.network).map((m) => m.key).sort().join('\0')
 
 /** `value` seen from the folder `base`, with its `..` and leading slashes kept: only walkMac may collapse those. */
 export const from = (base: string, value: string): string => (/^[\\/]{2}|^\//.test(value) ? value : `${base}/${value}`)
@@ -132,6 +154,7 @@ export function walkMac(path: string): { network: boolean; path: string } | unde
       try {
         if (lstatSync(next).isSymbolicLink()) {
           const target = readlinkSync(next)
+          if (target.includes('\ufffd')) return undefined // not text: the kernel follows other bytes than these
           if (++links > 40) return undefined
           if (startsWithTwoSlashes(target)) return { network: true, path: [target, ...todo].join('/') }
           if (target.startsWith('/')) cur = '/'
@@ -146,6 +169,19 @@ export function walkMac(path: string): { network: boolean; path: string } | unde
     cur = next
   }
   return { network: onNetworkVolume(cur), path: cur }
+}
+
+/** Thrown instead of touching a path that is, or may be, on a network volume. The gate answers it by asking. */
+export class NetworkPathError extends Error {}
+
+/**
+ * What to give the file system for `path`: the same place without links, known to be local. Throws NetworkPathError
+ * when it isn't. `real`: the caller knows no part of the path is a link (a tree walked from a real folder).
+ */
+export function localPath(path: string, real = false): string {
+  const walked = real ? { network: onNetworkVolume(path), path } : walkMac(path)
+  if (!walked || walked.network) throw new NetworkPathError(path)
+  return walked.path
 }
 
 /**

@@ -19,6 +19,13 @@ const listProcesses = (): Promise<string> =>
     execFile('/bin/ps', ['-axo', 'pid=,ppid='], { timeout: 5_000, maxBuffer: 16 * 1024 * 1024 }, (err, out) => (err ? reject(err) : resolve(out)))
   )
 
+/** Why `pid` is not one this may signal: 0 and negatives name whole process groups, 1 is launchd, and the rest is this process. */
+function refusal(pid: number): string | undefined {
+  if (!Number.isInteger(pid) || pid <= 1) return `refused: ${pid} is not the id of one ordinary process`
+  if (pid === process.pid || pid === process.ppid) return `refused: process ${pid} is OPM Desktop's own`
+  return undefined
+}
+
 /** Sends a signal. Gives why it failed, or undefined when it worked or the process is already gone. */
 function send(pid: number, signal: NodeJS.Signals): string | undefined {
   try {
@@ -35,11 +42,15 @@ function send(pid: number, signal: NodeJS.Signals): string | undefined {
  * stopped first and the list read again, until it holds nothing new, so none can start a child in between.
  */
 export async function killMacTree(pid: number): Promise<string> {
+  const refused = refusal(pid)
+  if (refused) return refused
   const stopped = new Set<number>()
   const problems: string[] = []
   try {
     for (let round = 0; round < 10; round++) {
-      const found = processTree(await listProcesses(), pid).filter((p) => !stopped.has(p))
+      const tree = processTree(await listProcesses(), pid)
+      if (round === 0 && tree.includes(process.pid)) return `refused: process ${pid} is a parent of this one`
+      const found = tree.filter((p) => !stopped.has(p) && refusal(p) === undefined)
       if (found.length === 0) break
       for (const p of found) {
         stopped.add(p)

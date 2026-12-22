@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi, type Mock } from 'vitest'
 import type { ExtensionAPI, ToolCallEvent, ToolCallEventResult } from '@earendil-works/pi-coding-agent'
-import { MOUNT_TABLE, foldMac, forgetMounts, parseMounts } from './opm-mac-paths'
+import { MOUNT_TABLE, NetworkPathError, foldMac, forgetMounts, hasNetworkMount, localPath, parseMounts } from './opm-mac-paths'
 import opmPermissions, { DENY, isInside } from './opm-permissions'
 
 const SPIED = ['readdirSync', 'statSync', 'lstatSync', 'readlinkSync', 'openSync', 'readFileSync', 'realpathSync'] as const
@@ -37,45 +37,62 @@ devfs on /dev (devfs, local, nobrowse)
 /dev/disk3s5 on /System/Volumes/Data (apfs, local, journaled, nobrowse, protect, root data)
 map auto_home on /System/Volumes/Data/home (autofs, automounted, nobrowse)
 //me@nas.invalid/My%20Share on /Volumes/My Share (smbfs, nodev, nosuid, mounted by me)
+//me@nas.invalid/b on /Volumes/Business (smbfs, nodev, nosuid, mounted by me)
 macfuse@macfuse0 on /Volumes/ssh (macfuse, nodev, nosuid, synchronous, mounted by me)
 /dev/disk9s1 on /Volumes/Disk Image (hfs, local, nodev, nosuid, read-only, noowners, quarantine, mounted by me)
 //me@nas.invalid/x on ${mounted} (smbfs, nodev, nosuid, mounted by me)
 `
 const realRead = MOUNT_TABLE.read
-const useTable = (read: () => string): void => {
+const setTable = (read: () => string): void => {
   MOUNT_TABLE.read = read
   forgetMounts()
 }
 
 describe('the mount table', () => {
-  const of = (text: string): Record<string, boolean> => Object.fromEntries(parseMounts(text).map((m) => [m.key, m.network]))
+  const of = (text: string): Record<string, boolean> | undefined => {
+    const mounts = parseMounts(text)
+    return mounts && Object.fromEntries(mounts.map((m) => [m.key, m.network]))
+  }
   it('tells network from local mounts, by type or by a missing local flag, and reads mount points with spaces', () => {
     expect(of(TABLE)).toEqual({
       '/': false,
       '/dev': false,
       '/home': true,
       '/volumes/my share': true,
+      '/volumes/business': true,
       '/volumes/ssh': true,
       '/volumes/disk image': false,
       [foldMac(mounted)]: true
     })
-    for (const type of ['smbfs', 'nfs', 'afpfs', 'webdav', 'ftp']) {
-      expect(of(`/dev/d on / (apfs, local)\nx on /Volumes/a (${type}, local, nodev)`)['/volumes/a']).toBe(true)
+    for (const type of ['smbfs', 'nfs', 'afpfs', 'webdav', 'ftp', 'macfuse', 'osxfuse']) {
+      expect(of(`/dev/d on / (apfs, local)\nx on /Volumes/a (${type}, local, nodev)`)?.['/volumes/a']).toBe(true)
     }
   })
-  it('all of /Volumes counts as network when the table is empty, has no /, or has a line that cannot be read for certain', () => {
+  it('counts as unreadable when it is empty, has no /, or has a line that cannot be read for certain', () => {
     const ok = '/dev/d on / (apfs, local)\n/dev/e on /Volumes/USB (apfs, local)\n'
     expect(of(ok)).toEqual({ '/': false, '/volumes/usb': false })
-    expect(of('')).toEqual({ '/volumes': true })
-    expect(of('/dev/e on /Volumes/USB (apfs, local)')).toEqual({ '/volumes': true })
+    expect(of('')).toBeUndefined()
+    expect(of('/dev/e on /Volumes/USB (apfs, local)')).toBeUndefined()
     // A volume name with a line break splits its line, and could make up a local mount.
-    expect(of(`${ok}/dev/f on /Volumes/a\nb on /Volumes/share (apfs, local)`)).toEqual({ '/volumes': true })
-    // " on /" twice: a local mount isn't believed, a network one counts both ways.
-    expect(of(`${ok}//h/a on /b on /mnt (apfs, local)`)).toEqual({ '/volumes': true })
-    expect(of(`${ok}//h/a on /b on /mnt (smbfs)`)).toEqual({ '/b on /mnt': true, '/mnt': true, '/volumes': true })
+    expect(of(`${ok}/dev/f on /Volumes/a\nb on /Volumes/share (apfs, local)`)).toBeUndefined()
+    expect(of(`${ok}//h/a on /b on /mnt (apfs, local)`)).toBeUndefined() // where does the mount point start?
+    expect(of(`${ok}//h/a on /Volumes/\ufffd (smbfs)`)).toBeUndefined() // not text
   })
   it.skipIf(!isMac)('reads this Mac’s real table: / is there and local', () => {
-    expect(of(realRead())['/']).toBe(false)
+    expect(of(realRead())?.['/']).toBe(false)
+  })
+  it('a mount is below every folder that leads to it, /System/Volumes/Data included', () => {
+    const real = MOUNT_TABLE.read
+    setTable(() => '/dev/d on / (apfs, local)\n//h/s on /Volumes/s (smbfs)\n')
+    try {
+      const below = ['/', '/Volumes', '/Volumes/s', '/System', '/SYSTEM/Volumes', '/System/Volumes/Data', '/System/Volumes/Data/Volumes']
+      expect(below.map((d) => hasNetworkMount(d, 'below'))).toEqual(below.map(() => true))
+      const beside = ['/System/Library', '/System/Volumes/VM', '/Users', '/Volumes/s2']
+      expect(beside.map((d) => hasNetworkMount(d, 'below'))).toEqual(beside.map(() => false))
+      expect(['/Volumes', '/System/Volumes/Data/Volumes', '/'].map((d) => hasNetworkMount(d, 'directly'))).toEqual([true, true, false])
+    } finally {
+      setTable(real)
+    }
   })
 })
 
@@ -86,6 +103,37 @@ describe('letter case and look-alike characters', () => {
     expect(foldMac('Pip\ufb01le.lock')).toBe('pipfile.lock')
     expect(foldMac('yarn.loc\u212a')).toBe('yarn.lock')
     expect(foldMac('\u00c9')).toBe(foldMac('e\u0301'))
+    expect(['Busine\u1e9e', 'BUSINE\u00df', 'Bu\u017finess'].map(foldMac)).toEqual(['business', 'business', 'business'])
+    expect(foldMac('\u10a0')).toBe(foldMac('\u10d0')) // HFS+ joins these, APFS only \u10a0 and \u2d00
+    expect(foldMac('\u2d00')).toBe(foldMac('\u10a0'))
+    expect(foldMac('q\u0345\u200c\u0323')).toBe(foldMac('q\u0399\u200c\u0323'))
+  })
+  it.skipIf(!isMac)('every character this volume opens under another name folds to that name', { timeout: 60_000 }, () => {
+    // Made for each character with a case, a decomposition or a mark: a name that exists already is one the volume
+    // takes for the same, and its content says which. The first ones are what whole characters fold out to.
+    const dir = join(root, 'fold')
+    mkdirSync(dir)
+    const misses: string[] = []
+    let same = 0
+    const make = (c: string): void => {
+      const file = join(dir, `x${c}y`)
+      try {
+        writeFileSync(file, c, { flag: 'wx' })
+      } catch (e) {
+        if ((e as NodeJS.ErrnoException).code !== 'EEXIST') return // a character the volume doesn't take
+        const first = fs.readFileSync(file, 'utf8')
+        same++
+        if (foldMac(first) !== foldMac(c)) misses.push(`${c.codePointAt(0)?.toString(16)} opens ${first}`)
+      }
+    }
+    for (const c of ['', 'ss', 'ff', 'fi', 'fl', 'ffi', 'ffl', 'st', 'i']) make(c)
+    for (let n = 0x21; n < 0x20000; n++) {
+      const c = String.fromCodePoint(n)
+      if (c === '/' || c === 'i' || /[\p{Cs}\p{Co}\p{Cn}]/u.test(c)) continue
+      if (c.normalize('NFKD') !== c || c.toLowerCase() !== c || c.toUpperCase() !== c || /[\p{M}\p{Default_Ignorable_Code_Point}]/u.test(c)) make(c)
+    }
+    expect(misses).toEqual([])
+    expect(same).toBeGreaterThan(1_000) // a volume that tells cases apart would prove nothing
   })
 })
 
@@ -126,17 +174,17 @@ describe.skipIf(!isMac)('the permission gate on macOS', () => {
     mkdirSync(join(mounted, 'dir'), { recursive: true })
     writeFileSync(join(mounted, 'dir', 'commondir'), '')
   })
-  beforeEach(() => useTable(() => TABLE))
+  beforeEach(() => setTable(() => TABLE))
   afterEach(() => {
     vi.useRealTimers()
-    useTable(realRead)
+    setTable(realRead)
   })
 
   const spies = (): Mock[] => [...SPIED.map((k) => fs[k] as unknown as Mock), fs.realpathSync.native as unknown as Mock]
   const follows = new Set<unknown>(['readdirSync', 'statSync', 'openSync', 'readFileSync', 'realpathSync'].map((k) => fs[k as 'statSync']))
   /** The paths the gate gave to fs that are on a "share", spelled out or through one of `links` (paths of links to one). */
   function touched(links: string[]): string[] {
-    const shares = ['/net', '/network', '/home', '/volumes/my share', '/volumes/ssh', '/.vol', '/.nofollow', '/.resolve', foldMac(mounted)]
+    const shares = ['/net', '/network', '/home', '/volumes/my share', '/volumes/business', '/volumes/ssh', '/.vol', '/.nofollow', '/.resolve', foldMac(mounted)]
     const found: string[] = []
     for (const spy of spies()) {
       const opens = follows.has(spy) || spy === (fs.realpathSync.native as unknown as Mock)
@@ -188,7 +236,9 @@ describe.skipIf(!isMac)('the permission gate on macOS', () => {
     ['/Network', '/Network/Servers/host.invalid'],
     ['a mounted share', '/Volumes/My Share/dir'],
     ['a mount without the local flag', '/Volumes/ssh'],
-    ['a share mounted elsewhere', join(mounted, 'dir')]
+    ['a share mounted elsewhere', join(mounted, 'dir')],
+    ['a share spelled with \u1e9e', '/Volumes/Busine\u1e9e'],
+    ['a share through /System/Volumes/Data', '/System/Volumes/Data/Volumes/My Share']
   ]
 
   describe.each(SHARES)('%s', (_name, share) => {
@@ -289,10 +339,11 @@ describe.skipIf(!isMac)('the permission gate on macOS', () => {
   })
 
   it('local folders and volumes run, a disk image under /Volumes, links to them and look-alike names included', async () => {
-    const cwd = tree({ l: { to: '/Volumes/Disk Image/x' }, tmp: { to: '/tmp' }, 'sub/a': '' })
-    for (const path of ['/Volumes/Disk Image', '/Volumes/Disk Image/x', '/Volumes/My Share 2/x', '/network-notes', '/nets/x', 'l', 'l/x', 'tmp', 'sub', `${root}//t0`, '']) {
+    const cwd = tree({ l: { to: '/Volumes/Disk Image/x' }, tmp: { to: '/tmp' }, near: { to: join(root, 't0') }, 'sub/a': '' })
+    for (const path of ['/Volumes/Disk Image', '/Volumes/Disk Image/x', '/Volumes/My Share 2/x', '/network-notes', '/nets/x', 'l', 'l/x', 'near', 'sub', `${root}//t0`, '']) {
       await runs(ALL, { path }, cwd)
     }
+    await runs(['read'], { path: 'tmp/x' }, cwd)
     await runs(SEARCH, { path: '.' }, tree({ '.git/HEAD': '', '.git/modules/x/HEAD': '', 'x/.git': 'gitdir: ../.git/modules/x\n', '.ignore': { to: 'x/i' }, 'x/i': '' }))
   })
 
@@ -307,17 +358,98 @@ describe.skipIf(!isMac)('the permission gate on macOS', () => {
     await asks([...SEARCH, 'ls'], { path: 'l' }, link)
   })
 
+  // Shares mounted on folders that rg and fd open on their own. The folder is local and has content, so a touch shows.
+  describe.each(['.', 'vendor/lib', 'src'])('a share mounted on git’s folders, search in %s', (path) => {
+    const at = path === 'src' ? '' : `${path}/`
+    it.each([
+      ['.git', '.git'],
+      ['.git/info', '.git'],
+      ['.git/info/exclude', '.git'],
+      ['gd', 'file'],
+      ['gd/info', 'file'],
+      ['gd/info/exclude', 'file'],
+      ['common', 'file'],
+      ['common/info', 'file']
+    ])('%s (.git is a %s)', async (point, git) => {
+      const next = join(root, `t${folders}`, at)
+      const cwd = tree({
+        'src/a.ts': '', 'vendor/lib/a.ts': '',
+        ...(git === '.git' ? { [`${at}.git/info/exclude`]: 'x\n' } : { [`${at}.git`]: `gitdir: ${join(next, 'gd')}\n`, [`${at}gd/info/exclude`]: 'x\n', [`${at}gd/commondir`]: '../common\n', [`${at}common/info/exclude`]: 'x\n' })
+      })
+      const share = join(cwd, at, point)
+      setTable(() => `${TABLE}//h/s on ${share} (smbfs, nodev)\n`)
+      await asks(SEARCH, { path }, cwd, [join(at, point)])
+    })
+  })
+
+  it('a walk that would reach a share through /System/Volumes/Data asks before it reads a folder', async () => {
+    for (const path of ['/System', '/System/Volumes', '/system/volumes/data', '/']) {
+      await asks(SEARCH, { path }, tree({}))
+      expect((fs.readdirSync as unknown as Mock).mock.calls.filter(([p]) => /^\/system\/volumes/i.test(String(p)))).toEqual([])
+    }
+  })
+  it('a share mounted in the middle of a check is not touched, and asks', async () => {
+    const actual = await vi.importActual<typeof import('node:fs')>('node:fs')
+    const top = tree({ 'a/b/c': '', 'z/y': '' })
+    /** Mounts `share` the moment the gate makes the call `spy` for `at`. */
+    const midway = async (spy: Mock, real: unknown, at: string, share: string, tool: string, path: string): Promise<string> => {
+      let mountedNow = false
+      setTable(() => (mountedNow ? `${TABLE}//h/s on ${share} (smbfs)\n` : TABLE))
+      spy.mockImplementation((p: string, ...rest: unknown[]) => {
+        const result: unknown = (real as (...a: unknown[]) => unknown)(p, ...rest)
+        if (p === at && !mountedNow) {
+          mountedNow = true
+          forgetMounts()
+          for (const s of spies()) s.mockClear()
+        }
+        return result
+      })
+      try {
+        const got = await outcome('ask', tool, { path }, top)
+        expect(mountedNow).toBe(true)
+        expect(touched([share])).toEqual([])
+        return got
+      } finally {
+        spy.mockImplementation(real as () => unknown)
+      }
+    }
+    const readdir = fs.readdirSync as unknown as Mock
+    const realpath = fs.realpathSync.native as unknown as Mock
+    expect(await midway(readdir, actual.readdirSync, join(top, 'a'), join(top, 'a', 'b'), 'grep', '.')).toBe('ask')
+    expect(await midway(realpath, actual.realpathSync.native, join(top, 'a'), join(top, 'a'), 'ls', 'a')).toBe('ask')
+    expect(await midway(realpath, actual.realpathSync.native, join(top, 'a'), join(top, 'a'), 'find', 'a')).toBe('ask')
+  })
+  it('a link whose target is not text asks: the kernel follows its bytes, which a string can’t hold', async () => {
+    const cwd = tree({})
+    symlinkSync(Buffer.from('/Volumes/Disk Image/\xff', 'latin1'), join(cwd, 'l'))
+    await asks(ALL, { path: 'l' }, cwd)
+  })
+  it('localPath, the one way to the file system, gives a local path without links or throws', () => {
+    const cwd = tree({ 'a/b': '', l: { to: 'a' }, s: { to: '/net/h' }, loop: { to: 'loop' } })
+    expect(localPath(join(cwd, 'l', 'b'))).toBe(join(cwd, 'a', 'b'))
+    for (const path of [join(cwd, 's'), join(cwd, 's/x'), join(cwd, 'loop'), '//h/s', '/Volumes/My Share']) expect(() => localPath(path)).toThrow(NetworkPathError)
+    expect(() => localPath('/Volumes/My Share', true)).toThrow(NetworkPathError)
+  })
+  it('nothing in the gate calls node:fs around localPath', () => {
+    // The calls left are the three wrappers', and those of the Windows code after its `if (isMac) return`.
+    const source = fs.readFileSync(join(__dirname, 'opm-permissions.ts'), 'utf8').split('\n').filter((l) => /\b\w+Sync(\.native)?\(/.test(l))
+    expect(source.filter((l) => !l.includes('localPath(')).map((l) => l.trim())).toEqual([
+      'return readlinkSync(p)', 'return lstatSync(p)', 'readlinkSync(p)', 'return realpathSync.native(p)'
+    ])
+  })
+
   describe('when the mount table can’t be read', () => {
-    it.each(['throws', 'is empty'])('everything under /Volumes asks, and nothing else does: it %s', async (how) => {
+    it.each(['throws', 'is empty'])('every path asks, for edits too, and nothing is touched: it %s', async (how) => {
       const cwd = tree({ l: { to: '/Volumes/Disk Image' }, 'sub/a': '' })
-      useTable(() => {
+      setTable(() => {
         if (how === 'throws') throw new Error('ETIMEDOUT')
         return ''
       })
-      await asks(ALL, { path: '/Volumes/Disk Image' }, cwd)
-      await asks(ALL, { path: 'l/x' }, cwd, ['l'])
-      await asks(ALL, { path: '/net/x' }, cwd)
-      await runs(ALL, { path: 'sub' }, cwd)
+      for (const path of ['/Volumes/Disk Image', 'l/x', '/net/x', 'sub', 'sub/a', '', '/']) {
+        await asks(ALL, { path }, cwd)
+        for (const spy of spies()) expect(spy.mock.calls.filter(([p]) => String(p).startsWith('/'))).toEqual([])
+      }
+      expect(await outcome('auto-edit', 'write', { path: 'sub/a' }, cwd)).toBe('ask')
     })
   })
 
@@ -325,7 +457,7 @@ describe.skipIf(!isMac)('the permission gate on macOS', () => {
     vi.useFakeTimers({ toFake: ['Date'] })
     const read = vi.fn(() => TABLE)
     const g = await gate('ask', tree({}), async () => 'Allow once')
-    useTable(read)
+    setTable(read)
     await g.call('read', { path: 'a' })
     vi.setSystemTime(Date.now() + 4_999)
     await g.call('read', { path: 'a' })
@@ -374,7 +506,7 @@ describe.skipIf(!isMac)('the permission gate on macOS', () => {
 
   describe('the tree scan', () => {
     const bad = 'gitdir: /net/host.invalid/wt\n'
-    it('one scan serves a folder typed in another case, and .GITIGNORE drops it', async () => {
+    it('one scan serves a folder typed in another case', async () => {
       const cwd = tree({ 'Sub/in/a': '' })
       const g = await gate('auto-edit', cwd)
       const scans = (): number => (fs.readdirSync as unknown as Mock).mock.calls.filter(([p]) => String(p) === join(cwd, 'Sub', 'in')).length
@@ -382,30 +514,23 @@ describe.skipIf(!isMac)('the permission gate on macOS', () => {
       await g.call('grep', { pattern: 'x', path: 'Sub' })
       await g.call('grep', { pattern: 'x', path: 'SUB' })
       expect(scans()).toBe(1)
-      await g.call('write', { path: 'Sub/.GITIGNORE' })
-      await g.call('grep', { pattern: 'x', path: 'sub' })
-      expect(scans()).toBe(2)
     })
-    it('a write to a gitdir’s commondir, or to an ignore file through a link, drops the scan', async () => {
-      const cwd = tree({ 'gd/HEAD': '', 'v/.git': `gitdir: ${join(root, `t${folders}`, 'gd')}\n`, 'v/a': '', 'sub/.ignore': '', notes: { to: 'sub/.ignore' } })
+    it.each([
+      ['a linked .git file', { '.git': { to: '../ptr' } }, 'ptr', 'gitdir: /net/host.invalid/wt\n'],
+      ['a linked commondir', { '.git': 'gitdir: ../wt\n', '../wt/commondir': { to: '../cd.txt' }, '../wt/HEAD': '' }, 'cd.txt', '/net/host.invalid/c\n'],
+      ['a commondir that was missing', { '.git': 'gitdir: ../wt\n', '../wt/HEAD': '' }, 'wt/commondir', '/net/host.invalid/c\n'],
+      ['a gitdir that was missing', { '.git': 'gitdir: ../wt\n' }, 'wt/commondir', '/net/host.invalid/c\n'],
+      ['a linked ignore file', { '.gitignore': 'vendor\n', '.ignore': 'x\n', 'vendor/.git': 'gitdir: /net/h/wt\n', '../notes': { to: 'sub/.ignore' } }, 'notes', '!vendor\n']
+    ])('a write to what the scan followed drops it: %s', async (_name, files, path, text) => {
+      const cwd = tree({ 'sub/a.ts': '', '.git/HEAD': '', ...Object.fromEntries(Object.entries(files).map(([n, what]) => [join('sub', n), what as string | { to: string }])) })
       const g = await gate('auto-edit', cwd)
-      await g.call('grep', { pattern: 'x' })
+      for (const tool of SEARCH) expect(await g.call(tool, { pattern: 'x', path: '.' })).toBeUndefined()
+      expect(await g.call('write', { path })).toBeUndefined()
+      mkdirSync(dirname(join(cwd, path)), { recursive: true })
+      writeFileSync(join(cwd, path), text)
       expect(g.select).not.toHaveBeenCalled()
-      expect(await g.call('write', { path: 'gd/commondir' })).toBeUndefined()
-      writeFileSync(join(cwd, 'gd', 'commondir'), '/net/host.invalid/c\n')
-      await g.call('grep', { pattern: 'x' })
-      expect(g.select).toHaveBeenCalledTimes(1)
-      const other = tree({ 'sub/.ignore': '', notes: { to: 'sub/.ignore' } })
-      const g2 = await gate('auto-edit', other)
-      const scans = (): number => (fs.readdirSync as unknown as Mock).mock.calls.filter(([p]) => String(p) === join(other, 'sub')).length
-      for (const spy of spies()) spy.mockClear()
-      for (const path of ['plain.ts', 'notes']) {
-        await g2.call('grep', { pattern: 'x' })
-        await g2.call('write', { path })
-      }
-      expect(scans()).toBe(1)
-      await g2.call('grep', { pattern: 'x' })
-      expect(scans()).toBe(2)
+      for (const tool of SEARCH) await g.call(tool, { pattern: 'x', path: '.' })
+      expect(g.select).toHaveBeenCalledTimes(2)
     })
     it('a ! line counts under any letter case', async () => {
       await asks(SEARCH, { path: '.' }, tree({ '.git/HEAD': '', '.gitignore': 'vendor\n', 'a/.IGNORE': '!vendor\n', 'a/vendor/.git': bad }))
@@ -420,6 +545,10 @@ describe.skipIf(!isMac)('the permission gate on macOS', () => {
       await asks(SEARCH, { path: 'a' }, tree({ '.git': { to: 'nowhere' }, 'a/.gitignore': 'vendor\n', 'a/vendor/.git': bad }))
       await asks(SEARCH, { path: '.' }, tree({ '.git/HEAD': '', '.gitignore': 'vendor\n', neg: '!vendor\n', '.ignore': { to: 'neg' }, 'vendor/.git': bad }))
       await asks(SEARCH, { path: 'a' }, tree({ '.git/HEAD': '', neg: '!vendor\n', '.ignore': { to: 'neg' }, 'a/.gitignore': 'vendor\n', 'a/vendor/.git': bad }))
+    })
+    it('the parents of the session’s folder count too: ripgrep reads them up to the root', async () => {
+      await asks(SEARCH, { path: '.' }, join(tree({ '.git': bad, 'cwd/a.ts': '' }), 'cwd'))
+      await runs(SEARCH, { path: '.' }, join(tree({ '.git/HEAD': '', 'cwd/a.ts': '' }), 'cwd'))
     })
     it('a search folder that is a link: the parents of the real folder count', async () => {
       const other = tree({ '.git': bad, 'src/a.ts': '' })

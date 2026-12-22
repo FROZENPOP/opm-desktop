@@ -615,11 +615,13 @@ describe('tree scan', () => {
     await ext.call('grep', { pattern: 'x' })
     await ext.call('read', { path: 'd0/f0.ts' })
     await ext.call('ls', {})
-    // An ordinary edit or write keeps it, on the call and when it finishes.
-    await ext.call('edit', { path: 'd0/f0.ts', oldText: 'a', newText: 'b' })
-    ext.finish('edit', { path: 'd0/f0.ts' })
-    await ext.call('write', { path: 'd0/new.ts', content: '' })
-    ext.finish('write', { path: 'd0/new.ts' })
+    // An ordinary edit or write keeps it, on the call and when it finishes. (On macOS each one drops it: opm-mac-paths.test.ts.)
+    if (process.platform !== 'darwin') {
+      await ext.call('edit', { path: 'd0/f0.ts', oldText: 'a', newText: 'b' })
+      ext.finish('edit', { path: 'd0/f0.ts' })
+      await ext.call('write', { path: 'd0/new.ts', content: '' })
+      ext.finish('write', { path: 'd0/new.ts' })
+    }
     await ext.call('grep', { pattern: 'x' })
     expect(scans()).toBe(1)
     await ext.call('find', { pattern: 'x' }) // find prunes differently, so it has its own entry

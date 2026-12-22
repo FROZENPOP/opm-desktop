@@ -50,6 +50,15 @@ describe.skipIf(process.platform !== 'darwin')('killMacTree', () => {
     await expect.poll(() => alive(pids[0])).toBe(false)
     for (const pid of pids.slice(1)) process.kill(pid, 'SIGKILL')
   })
+  it('refuses 0, 1, negative ids, its own process and its parents, says so, and signals nothing', async () => {
+    const kill = vi.spyOn(process, 'kill').mockImplementation(() => true)
+    for (const pid of [0, 1, -1, -process.pid, 1.5, NaN]) expect(await killMacTree(pid)).toBe(`refused: ${pid} is not the id of one ordinary process`)
+    for (const pid of [process.pid, process.ppid]) expect(await killMacTree(pid)).toBe(`refused: process ${pid} is OPM Desktop's own`)
+    // A process further up: its tree holds this one.
+    vi.mocked(childProcess.execFile).mockImplementationOnce(((_f: string, _a: string[], _o: object, done: (e: null, out: string) => void) => done(null, `4242 1\n4243 4242\n${process.pid} 4243\n`)) as never)
+    expect(await killMacTree(4242)).toBe('refused: process 4242 is a parent of this one')
+    expect(kill).not.toHaveBeenCalled()
+  })
   it('is quiet about a process that is already gone', async () => {
     const child = spawn('/usr/bin/true')
     await once(child, 'exit')
