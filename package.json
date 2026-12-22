@@ -1,6 +1,6 @@
 {
   "name": "opm-desktop",
-  "version": "0.9.5",
+  "version": "0.9.6",
   "license": "MIT",
   "private": true,
   "description": "A desktop app for the Pi coding agent",
@@ -14,7 +14,9 @@
     "test": "vitest run",
     "test:e2e": "electron-vite build && playwright test",
     "postinstall": "install-electron && node scripts/build-pdfjs.mjs",
-    "dist": "electron-vite build && electron-builder --win nsis --x64",
+    "dist": "electron-vite build && electron-builder",
+    "dist:win": "electron-vite build && electron-builder --win",
+    "dist:mac": "electron-vite build && electron-builder --mac",
     "test:packaged": "playwright test -c playwright.packaged.config.ts"
   },
   "dependencies": {

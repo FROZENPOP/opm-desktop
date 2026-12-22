@@ -20,12 +20,15 @@ extraResources:
       - '**/*'
       - '!**/*.test.ts'
       - '!**/fake-child.mjs'
-  # The tray icon (src/main/tray reads resources/icon.ico when packaged).
-  - from: build/icon.ico
-    to: icon.ico
 win:
   icon: build/icon.ico
-  target: nsis
+  target:
+    target: nsis
+    arch: x64
+  # The tray icon (src/main/tray reads resources/icon.ico when packaged).
+  extraResources:
+    - from: build/icon.ico
+      to: icon.ico
 nsis:
   oneClick: true
   perMachine: false
@@ -37,3 +40,37 @@ nsis:
   packElevateHelper: false
   differentialPackage: false
   artifactName: OPM-Desktop-Setup.${ext}
+mac:
+  icon: build/icon.icns
+  category: public.app-category.developer-tools
+  target:
+    target: dmg
+    arch: arm64
+  # The menu bar icon (src/main/tray); macOS finds the @2x file beside the other one.
+  extraResources:
+    - from: build/trayTemplate.png
+      to: trayTemplate.png
+    - from: build/trayTemplate@2x.png
+      to: trayTemplate@2x.png
+    # Electron's and Chromium's licenses must go with the app; on macOS electron-builder leaves them out of the .app.
+    - from: node_modules/electron/dist/LICENSE
+      to: LICENSE.electron.txt
+    - from: node_modules/electron/dist/LICENSES.chromium.html
+      to: LICENSES.chromium.html
+  # There is no Apple certificate: sign ad hoc, because Apple Silicon refuses an app whose signature is broken.
+  # The hardened runtime and notarization both need a real certificate.
+  identity: '-'
+  hardenedRuntime: false
+  notarize: false
+  extendInfo:
+    NSMicrophoneUsageDescription: OPM Desktop uses the microphone for voice input, which is transcribed on this Mac.
+    # Electron's own list, for things the app never uses; null leaves them out.
+    NSAudioCaptureUsageDescription: null
+    NSBluetoothAlwaysUsageDescription: null
+    NSBluetoothPeripheralUsageDescription: null
+    NSCameraUsageDescription: null
+dmg:
+  title: OPM Desktop
+  # No blockmap, there is no auto-update.
+  writeUpdateInfo: false
+  artifactName: OPM-Desktop-mac-${arch}.${ext}
