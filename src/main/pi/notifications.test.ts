@@ -18,7 +18,7 @@ describe('done notifications while the window is hidden in the tray', () => {
         focusSession(key)
       }
     })
-    notifier.add('k1', 'C:\\work\\parser')
+    notifier.add('k1', process.platform === 'win32' ? 'C:\\work\\parser' : '/work/parser')
     notifier.event('k1', { type: 'agent_settled' })
     expect(shown.map((n) => n.body)).toEqual(['parser: finished'])
 

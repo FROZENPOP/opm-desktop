@@ -2,10 +2,25 @@ import { spawn } from 'node:child_process'
 import { EventEmitter } from 'node:events'
 import { PassThrough } from 'node:stream'
 import { join, resolve } from 'node:path'
-import { existsSync, mkdtempSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { createJsonlParser, MAX_LINE, extensionsDir, piCommand, PiProcess, setExtensionsDir, spawnPi, startPi, type PiChild } from './pi-process'
+import { createJsonlParser, MAX_LINE, extensionsDir, piCommand, PiProcess, processTree, setExtensionsDir, spawnPi, startPi, type PiChild } from './pi-process'
+
+// Real processes throughout; with `fail` set, /bin/ps alone fails.
+const ps = vi.hoisted(() => ({ fail: false, calls: 0 }))
+vi.mock('node:child_process', async (importOriginal) => {
+  const real = await importOriginal<typeof import('node:child_process')>()
+  return {
+    ...real,
+    execFile: (file: string, args: string[], opts: object, cb: (err: Error | null, out: string) => void) => {
+      if (file === '/bin/ps') ps.calls++
+      if (file !== '/bin/ps' || !ps.fail) return real.execFile(file, args, opts, cb)
+      setImmediate(() => cb(new Error('ps failed'), ''))
+      return undefined
+    }
+  }
+})
 
 interface FakeChild {
   child: PiChild
@@ -276,6 +291,131 @@ describe('close()', () => {
     expect(kill).toHaveBeenCalledWith('SIGKILL')
     expect(pi.exit).toEqual({ code: null, stderrTail: '' })
   })
+
+  it('gives up 5 s after a kill that did not work, so quitting always ends', async () => {
+    vi.useFakeTimers()
+    try {
+      const f = fakeChild()
+      const kill = vi.fn(() => false)
+      f.child.kill = kill
+      const done = vi.fn()
+      void new PiProcess(f.child).close().then(done)
+      await vi.advanceTimersByTimeAsync(9_900)
+      expect(kill).toHaveBeenCalledOnce()
+      expect(done).not.toHaveBeenCalled()
+      await vi.advanceTimersByTimeAsync(200)
+      expect(done).toHaveBeenCalledOnce()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+})
+
+describe('processTree', () => {
+  // 10 is ours; 20 the shell, 30 Pi, 40 and 50 its tools; 60 someone else's.
+  const ps = '    1     0\n   10     1\n   50    40\n   20    10\n   30    20\n   40    30\n   41    30\n   60     1\n'
+  it('lists a child and every descendant, parents first', () => {
+    expect(processTree(ps, 20, 10)).toEqual([20, 30, 40, 41, 50])
+  })
+  it('is empty when the pid is gone or is not our child any more', () => {
+    expect(processTree(ps, 99, 10)).toEqual([])
+    expect(processTree(ps, 60, 10)).toEqual([])
+    expect(processTree('', 20, 10)).toEqual([])
+  })
+})
+
+describe.skipIf(process.platform === 'win32')('killing real processes on macOS', () => {
+  afterEach(() => vi.unstubAllEnvs())
+  const alive = (pid: number): boolean => {
+    try {
+      process.kill(pid, 0)
+      return true
+    } catch {
+      return false
+    }
+  }
+  const temp = (): string => mkdtempSync(resolve(tmpdir(), 'opm-kill-'))
+  const read = async (file: string): Promise<number[]> => {
+    await vi.waitFor(() => expect(readFileSync(file, 'utf8')).toMatch(/\n$/), { timeout: 10_000 })
+    return readFileSync(file, 'utf8').trim().split(' ').map(Number)
+  }
+
+  it('close() kills the shell, a Pi that ignores stdin ending, and its grandchild in its own process group', async () => {
+    const dir = temp()
+    const pids = resolve(dir, 'pids')
+    const script = resolve(dir, 'stubborn.mjs')
+    writeFileSync(
+      script,
+      `import { spawn } from 'node:child_process'
+import { writeFileSync } from 'node:fs'
+process.stdin.resume()
+setInterval(() => {}, 1 << 30)
+const tool = spawn('/bin/sleep', ['300'], { detached: true, stdio: 'ignore' })
+writeFileSync(${JSON.stringify(pids)}, [process.ppid, process.pid, tool.pid].join(' ') + '\\n')
+`
+    )
+    // Two commands, so sh stays as Pi's parent instead of becoming it.
+    vi.stubEnv('OPM_PI_BIN', `true; node "${script}"`)
+    const pi = spawnPi(dir)
+    const [sh, node, tool] = await read(pids)
+    expect(sh).not.toBe(process.pid)
+    expect([sh, node, tool].map(alive)).toEqual([true, true, true])
+    await pi.close(100)
+    expect(pi.exit).toBeDefined()
+    await vi.waitFor(() => expect([sh, node, tool].map(alive)).toEqual([false, false, false]), { timeout: 5000 })
+  }, 20_000)
+
+  it('close() still kills Pi itself when ps fails', async () => {
+    const dir = temp()
+    const pids = resolve(dir, 'pids')
+    const script = resolve(dir, 'stubborn.mjs')
+    writeFileSync(
+      script,
+      `import { writeFileSync } from 'node:fs'
+process.stdin.resume()
+setInterval(() => {}, 1 << 30)
+writeFileSync(${JSON.stringify(pids)}, process.pid + '\\n')
+`
+    )
+    vi.stubEnv('OPM_PI_BIN', `node "${script}"`)
+    const pi = spawnPi(dir)
+    const [node] = await read(pids)
+    ps.fail = true
+    ps.calls = 0
+    try {
+      await pi.close(100)
+      expect(ps.calls).toBe(1)
+      expect(pi.exit).toBeDefined()
+      await vi.waitFor(() => expect(alive(node)).toBe(false), { timeout: 5000 })
+    } finally {
+      ps.fail = false
+      if (alive(node)) process.kill(node, 'SIGKILL')
+    }
+  }, 20_000)
+
+  it('close() still ends when Pi exits but a program it left behind holds its output open', async () => {
+    const dir = temp()
+    const pids = resolve(dir, 'pids')
+    const script = resolve(dir, 'leaves.mjs')
+    writeFileSync(
+      script,
+      `import { spawn } from 'node:child_process'
+import { writeFileSync } from 'node:fs'
+const left = spawn('/bin/sleep', ['300'], { detached: true, stdio: ['ignore', 'inherit', 'inherit'] })
+left.unref()
+writeFileSync(${JSON.stringify(pids)}, left.pid + '\\n')
+`
+    )
+    vi.stubEnv('OPM_PI_BIN', `node "${script}"`)
+    const pi = spawnPi(dir)
+    const [left] = await read(pids)
+    try {
+      await pi.close(300)
+      expect(pi.exit?.code).toBe(0)
+    } finally {
+      process.kill(left, 'SIGKILL')
+    }
+  }, 20_000)
 })
 
 describe('lifecycle against the fake Pi', () => {

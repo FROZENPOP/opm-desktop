@@ -1,6 +1,6 @@
 import { join } from 'node:path'
 import { describe, expect, it, vi } from 'vitest'
-import { claimSingleInstance, closeAction, createAppTray, showWindow, trayIconPath } from './tray'
+import { claimSingleInstance, closeAction, createAppTray, hideWindow, showWindow, trayIconPath } from './tray'
 
 const fakeWindow = (minimized = false, destroyed = false): Parameters<typeof showWindow>[0] & Record<string, unknown> => ({
   isDestroyed: () => destroyed,
@@ -39,10 +39,54 @@ describe('showWindow', () => {
   })
 })
 
+describe('hideWindow', () => {
+  const fake = (fullScreen: boolean): { win: Parameters<typeof hideWindow>[0] & { left?: () => void; destroyed: boolean }; calls: string[] } => {
+    const calls: string[] = []
+    const win = {
+      left: undefined as (() => void) | undefined,
+      destroyed: false,
+      isDestroyed: () => win.destroyed,
+      isFullScreen: () => fullScreen,
+      setFullScreen: (on: boolean) => void calls.push(`fullScreen ${on}`),
+      once: (_: 'leave-full-screen', fn: () => void) => (win.left = fn),
+      hide: () => void calls.push('hide')
+    }
+    return { win, calls }
+  }
+
+  it('on macOS leaves full screen, and hides only once it has', () => {
+    const { win, calls } = fake(true)
+    hideWindow(win, 'darwin')
+    expect(calls).toEqual(['fullScreen false'])
+    win.left!()
+    expect(calls).toEqual(['fullScreen false', 'hide'])
+  })
+  it('leaves alone a window destroyed on the way (a quit)', () => {
+    const { win, calls } = fake(true)
+    hideWindow(win, 'darwin')
+    win.destroyed = true
+    win.left!()
+    expect(calls).toEqual(['fullScreen false'])
+  })
+  it('otherwise hides at once', () => {
+    for (const [full, platform] of [[false, 'darwin'], [false, 'win32'], [true, 'win32']] as const) {
+      const { win, calls } = fake(full)
+      hideWindow(win, platform)
+      expect(calls).toEqual(['hide'])
+    }
+  })
+})
+
 describe('trayIconPath', () => {
   it('reads resources/icon.ico when packaged and build/icon.ico from the app path in dev', () => {
-    expect(trayIconPath(true, 'C:\\app\\resources', 'C:\\app\\resources\\app.asar')).toBe(join('C:\\app\\resources', 'icon.ico'))
-    expect(trayIconPath(false, 'C:\\electron\\resources', 'C:\\repo')).toBe(join('C:\\repo', 'build', 'icon.ico'))
+    expect(trayIconPath(true, 'C:\\app\\resources', 'C:\\app\\resources\\app.asar', 'win32')).toBe(join('C:\\app\\resources', 'icon.ico'))
+    expect(trayIconPath(false, 'C:\\electron\\resources', 'C:\\repo', 'win32')).toBe(join('C:\\repo', 'build', 'icon.ico'))
+  })
+  it('on macOS reads trayTemplate.png from the same places', () => {
+    expect(trayIconPath(true, '/A.app/Contents/Resources', '/A.app/Contents/Resources/app.asar', 'darwin')).toBe(
+      join('/A.app/Contents/Resources', 'trayTemplate.png')
+    )
+    expect(trayIconPath(false, '/electron', '/repo', 'darwin')).toBe(join('/repo', 'build', 'trayTemplate.png'))
   })
 })
 
@@ -54,7 +98,8 @@ describe('createAppTray', () => {
       buildMenu: vi.fn((t: unknown) => ({ built: t })),
       iconPath: 'icon.ico',
       open: vi.fn(),
-      quit: vi.fn()
+      quit: vi.fn(),
+      platform: 'win32' as const
     }
     createAppTray(host)
     expect(host.createTray).toHaveBeenCalledWith('icon.ico')
@@ -67,6 +112,12 @@ describe('createAppTray', () => {
     expect(host.open).toHaveBeenCalledTimes(1)
     template[2].click!()
     expect(host.quit).toHaveBeenCalledTimes(1)
+  })
+  it('on macOS a click only opens the menu', () => {
+    const tray = { setToolTip: vi.fn(), setContextMenu: vi.fn(), on: vi.fn() }
+    createAppTray({ createTray: () => tray, buildMenu: (t) => t, iconPath: 'x', open: vi.fn(), quit: vi.fn(), platform: 'darwin' })
+    expect(tray.setContextMenu).toHaveBeenCalledOnce()
+    expect(tray.on).not.toHaveBeenCalled()
   })
 })
 

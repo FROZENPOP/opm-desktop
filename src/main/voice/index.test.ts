@@ -1,5 +1,5 @@
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
-import { existsSync, rmSync } from 'node:fs'
+import { existsSync, mkdirSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -49,6 +49,12 @@ vi.mock('node:fs/promises', async (importOriginal) => {
   }
 })
 
+// os.homedir ignores a HOME changed inside a vitest worker.
+vi.mock('node:os', async (importOriginal) => {
+  const real = await importOriginal<typeof import('node:os')>()
+  return { ...real, homedir: () => process.env.HOME || real.homedir() }
+})
+
 const { voiceStatus, transcribe } = await import('.')
 
 let dir: string
@@ -89,11 +95,54 @@ describe('voiceStatus', () => {
     const s = await voiceStatus()
     expect(!s.ready && s.reason).toContain(join(dir, 'missing.bin'))
   })
-  it('defaults to %LOCALAPPDATA%\\opm-desktop\\whisper', async () => {
+  it.skipIf(process.platform === 'darwin')('defaults to %LOCALAPPDATA%\\opm-desktop\\whisper', async () => {
     delete process.env.OPM_WHISPER_BIN
     process.env.LOCALAPPDATA = join(dir, 'appdata')
     const s = await voiceStatus()
     expect(!s.ready && s.reason).toContain(join(dir, 'appdata', 'opm-desktop', 'whisper', 'whisper-cli.exe'))
+  })
+
+  describe.skipIf(process.platform !== 'darwin')('on macOS', () => {
+    let home: string
+    let own: string
+    let brew: string
+    beforeEach(async () => {
+      home = await mkdtemp(join(dir, 'home-'))
+      own = join(home, 'Library', 'Application Support', 'opm-desktop', 'whisper')
+      brew = join(home, 'brew')
+      delete process.env.OPM_WHISPER_BIN
+      delete process.env.OPM_WHISPER_MODEL
+      process.env.HOME = home
+      process.env.PATH = brew
+      mkdirSync(join(own, 'models'), { recursive: true })
+      mkdirSync(brew)
+    })
+    /** The binary transcribe runs, given that everything it needs exists. */
+    const used = async (): Promise<string | undefined> => {
+      writeFileSync(join(own, 'models', 'ggml-base.en.bin'), 'model')
+      await transcribe(wav)
+      return calls.at(-1)?.file
+    }
+
+    it('a missing binary: the message names the Mac path and Homebrew', async () => {
+      const s = await voiceStatus()
+      expect(!s.ready && s.reason).toBe(
+        `whisper.cpp is not installed: run \`brew install whisper-cpp\`, or put whisper-cli at ${join(own, 'whisper-cli')}`
+      )
+    })
+    it('a missing model: the message names its Mac path, also with the binary from Homebrew', async () => {
+      writeFileSync(join(brew, 'whisper-cli'), '')
+      const s = await voiceStatus()
+      expect(!s.ready && s.reason).toContain(join(own, 'models', 'ggml-base.en.bin'))
+    })
+    it('uses the env override, then its own folder, then PATH', async () => {
+      writeFileSync(join(brew, 'whisper-cli'), '')
+      expect(await used()).toBe(join(brew, 'whisper-cli'))
+      writeFileSync(join(own, 'whisper-cli'), '')
+      expect(await used()).toBe(join(own, 'whisper-cli'))
+      process.env.OPM_WHISPER_BIN = FAKE
+      expect(await used()).toBe(FAKE)
+    })
   })
 })
 

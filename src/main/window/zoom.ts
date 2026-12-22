@@ -20,11 +20,16 @@ export function nextZoom(current: number, action: ZoomAction): number {
 }
 
 /**
- * The zoom a key press asks for, or null for every other key: Ctrl with = or + (main row or numpad) zooms in,
- * - (main row or numpad) zooms out, 0 resets. Alt (AltGr on Windows) or the Windows key means it isn't a zoom key.
+ * The zoom a key press asks for, or null for every other key: Ctrl (Cmd on macOS) with = or + (main row or numpad)
+ * zooms in, - (main row or numpad) zooms out, 0 resets. Alt (AltGr on Windows), or the Windows key (Ctrl on macOS),
+ * means it isn't a zoom key.
  */
-export function zoomKey(input: Pick<Input, 'type' | 'key' | 'code' | 'control' | 'alt' | 'meta'>): ZoomAction | null {
-  if (input.type !== 'keyDown' || !input.control || input.alt || input.meta) return null
+export function zoomKey(
+  input: Pick<Input, 'type' | 'key' | 'code' | 'control' | 'alt' | 'meta'>,
+  platform: NodeJS.Platform = process.platform
+): ZoomAction | null {
+  const [mod, other] = platform === 'darwin' ? [input.meta, input.control] : [input.control, input.meta]
+  if (input.type !== 'keyDown' || !mod || input.alt || other) return null
   if (input.key === '=' || input.key === '+' || input.code === 'NumpadAdd') return 'in'
   if (input.key === '-' || input.code === 'NumpadSubtract') return 'out'
   if (input.key === '0') return 'reset'
@@ -40,11 +45,16 @@ export interface ZoomContents {
 
 /**
  * Zoom by the zoom keys (which never reach the page; every other key does) and by Ctrl+wheel (one zoom-changed
- * event, one step). `onChange` gets each new factor, for saving. Every committed navigation (a reload, a reload after
+ * event, one step; not on macOS, which zooms the whole screen with it). `onChange` gets each new factor, for saving. Every committed navigation (a reload, a reload after
  * a crash) gets the current zoom again: Chromium forgets a 100% zoom, and Electron then re-applies the launch
  * zoomFactor.
  */
-export function handleZoom(contents: ZoomContents, initial: number, onChange: (zoom: number) => void): void {
+export function handleZoom(
+  contents: ZoomContents,
+  initial: number,
+  onChange: (zoom: number) => void,
+  platform: NodeJS.Platform = process.platform
+): void {
   let zoom = initial
   const set = (action: ZoomAction): void => {
     zoom = nextZoom(zoom, action)
@@ -52,11 +62,11 @@ export function handleZoom(contents: ZoomContents, initial: number, onChange: (z
     onChange(zoom)
   }
   contents.on('before-input-event', (e, input) => {
-    const action = zoomKey(input)
+    const action = zoomKey(input, platform)
     if (!action) return
     e.preventDefault()
     set(action)
   })
-  contents.on('zoom-changed', (_e, direction) => set(direction))
+  if (platform !== 'darwin') contents.on('zoom-changed', (_e, direction) => set(direction))
   contents.on('did-navigate', () => contents.setZoomFactor(zoom))
 }
