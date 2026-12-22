@@ -1,10 +1,10 @@
 import * as fs from 'node:fs'
-import { mkdirSync, mkdtempSync, readdirSync, rmdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readdirSync, rmdirSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { basename, join, parse } from 'node:path'
 import { afterAll, afterEach, describe, expect, it, vi, type Mock } from 'vitest'
 import type { ExtensionAPI, ToolCallEvent, ToolCallEventResult } from '@earendil-works/pi-coding-agent'
-import opmPermissions, { ALLOW_ONCE, DENY, SCAN_BUDGET, TOO_LARGE, allowForSession, isInside, resolveToolPath, scanTree } from './opm-permissions'
+import opmPermissions, { ALLOW_ONCE, DENY, SCAN_BUDGET, TOO_LARGE, allowForSession, isInside, resolveToolPath, scanTree, UNFINISHED } from './opm-permissions'
 
 // Spies around the real fs calls, so the tree scan can be shown to use readdir only.
 vi.mock('node:fs', async (importOriginal) => {
@@ -21,7 +21,12 @@ vi.mock('node:fs', async (importOriginal) => {
   }
 })
 
-const root = mkdtempSync(join(tmpdir(), 'opm-perm-'))
+/** Removes a link itself: rmdir on Windows, where rm -r can't remove a junction to a share; unlink elsewhere. */
+const removeLink = (p: string): void => (process.platform === 'win32' ? rmdirSync(p) : unlinkSync(p))
+
+// macOS: /var is a link to /private/var, and the scan runs on real paths.
+const made = mkdtempSync(join(tmpdir(), 'opm-perm-'))
+const root = process.platform === 'darwin' ? fs.realpathSync.native(made) : made
 const cwd = join(root, 'project')
 const outside = join(root, 'outside')
 mkdirSync(join(cwd, 'sub'), { recursive: true })
@@ -43,6 +48,9 @@ type CommandHandler = (args: string, ctx: unknown) => Promise<void>
 type Select = (title: string, options: string[]) => Promise<string | undefined>
 interface Ext {
   call(toolName: string, input?: Record<string, unknown>): Promise<ToolCallEventResult | undefined>
+  /** Pi's start event and approval hook alone: the call isn't finished until `emit` says so. `call` is a step of one call, which ends. */
+  approve(id: string, toolName: string, input?: Record<string, unknown>): Promise<ToolCallEventResult | undefined>
+  emit(event: { type: string; toolCallId?: string; toolName?: string; input?: Record<string, unknown> }): void
   finish(toolName: string, input?: Record<string, unknown>): void
   setLevel(args: string): Promise<void>
   commands: Map<string, CommandHandler>
@@ -51,28 +59,33 @@ interface Ext {
 }
 
 function load(select: Select = async () => DENY, hasUI = true, dir = cwd): Ext {
-  let toolCall: Handler | undefined
+  const handlers = new Map<string, Handler>()
   const commands = new Map<string, CommandHandler>()
-  let toolResult: ((event: unknown, ctx: unknown) => unknown) | undefined
   const transcript = { sendMessage: vi.fn(), sendUserMessage: vi.fn(), appendEntry: vi.fn() }
   const pi = {
     ...transcript,
-    on: (name: string, h: Handler) => {
-      if (name === 'tool_call') toolCall = h
-      if (name === 'tool_result') toolResult = h as (event: unknown, ctx: unknown) => unknown
-    },
+    on: (name: string, h: Handler) => void handlers.set(name, h),
     registerCommand: (name: string, o: { handler: CommandHandler }) => void commands.set(name, o.handler)
   }
   opmPermissions(pi as unknown as ExtensionAPI)
   const ui = { select: vi.fn(select), notify: vi.fn<(message: string, type?: string) => void>() }
   const ctx = { cwd: dir, ui, hasUI }
-  const call = (toolName: string, input: Record<string, unknown> = {}): Promise<ToolCallEventResult | undefined> =>
-    toolCall!({ type: 'tool_call', toolCallId: 't', toolName, input } as ToolCallEvent, ctx)
+  const emit: Ext['emit'] = (event) => void handlers.get(event.type)!(event as ToolCallEvent, ctx)
+  const approve: Ext['approve'] = (toolCallId, toolName, input = {}) => {
+    emit({ type: 'tool_execution_start', toolCallId, toolName })
+    return handlers.get('tool_call')!({ type: 'tool_call', toolCallId, toolName, input } as ToolCallEvent, ctx)
+  }
+  const call: Ext['call'] = async (toolName, input) => {
+    const result = await approve('t', toolName, input)
+    emit({ type: 'tool_execution_end', toolCallId: 't', toolName })
+    emit({ type: 'turn_end' })
+    return result
+  }
   const setLevel = (args: string): Promise<void> => commands.get('opm-permissions')!(args, ctx)
   const finish = (toolName: string, input: Record<string, unknown> = {}): void => {
-    toolResult!({ type: 'tool_result', toolCallId: 't', toolName, input, content: [], isError: false }, ctx)
+    emit({ type: 'tool_result', toolCallId: 't', toolName, input })
   }
-  return { call, finish, setLevel, commands, ui, transcript }
+  return { call, approve, emit, finish, setLevel, commands, ui, transcript }
 }
 
 /** run / ask / block, observed from the outside: ask shows a select (answered Deny here). */
@@ -198,8 +211,8 @@ describe('.pi paths count as outside cwd', () => {
         expect(await outcome('auto-edit', tool, { path: 'planted/foo/settings.json', content: '' })).toBe('run')
       }
     } finally {
-      rmdirSync(join(dir, '.pi'))
-      rmdirSync(join(dir, '.GIT'))
+      removeLink(join(dir, '.pi'))
+      removeLink(join(dir, '.GIT'))
     }
   })
 
@@ -386,9 +399,8 @@ describe('network paths are treated like the web tools', () => {
   writeFileSync(join(cwd, 'only-links', 'plain.txt'), '')
   const listed = tryLink(join(cwd, 'only-links', 'share'), 'junction')
   afterAll(() => {
-    // rmdir removes a link itself; rm -r can't remove a junction to a share.
     const made = [...links, ...(curly ? ['quotes/foo’'] : []), ...(listed ? ['only-links/share'] : [])]
-    for (const p of made) rmdirSync(join(cwd, p))
+    for (const p of made) removeLink(join(cwd, p))
   })
   it.skipIf(links.length === 0)('a junction or link inside cwd that points to a share is treated the same (skipped when this machine cannot create one)', async () => {
     for (const name of links) {
@@ -428,10 +440,10 @@ describe('network paths are treated like the web tools', () => {
   const deepLink = tryLink(join(cwd, 'ign2', 'a', 'b', '.gitignore'), 'dir')
   const excludeLink = tryLink(join(cwd, 'gi', '.git', 'info', 'exclude'), 'junction')
   afterAll(() => {
-    if (gitLink) rmdirSync(join(repo, '.git'))
-    if (ignoreLink) rmdirSync(join(cwd, 'ign', '.ignore'))
-    if (deepLink) rmdirSync(join(cwd, 'ign2', 'a', 'b', '.gitignore'))
-    if (excludeLink) rmdirSync(join(cwd, 'gi', '.git', 'info', 'exclude'))
+    if (gitLink) removeLink(join(repo, '.git'))
+    if (ignoreLink) removeLink(join(cwd, 'ign', '.ignore'))
+    if (deepLink) removeLink(join(cwd, 'ign2', 'a', 'b', '.gitignore'))
+    if (excludeLink) removeLink(join(cwd, 'gi', '.git', 'info', 'exclude'))
   })
   it.skipIf(!gitLink)('grep and find ask when cwd’s .git is a junction to a share, from any folder below it', async () => {
     for (const tool of ['grep', 'find']) {
@@ -515,8 +527,8 @@ describe('network paths are treated like the web tools', () => {
   const nestedInfo = tree('nested-info', { 'vendor/lib/.git': 'gitdir: ../wt\n', 'vendor/wt/HEAD': '' })
   const infoLink = tryLink(join(nestedInfo, 'vendor', 'wt', 'info'), 'junction')
   afterAll(() => {
-    for (const dir of nestedLinks) rmdirSync(join(dir, 'a', 'b', '.ignore'))
-    if (infoLink) rmdirSync(join(nestedInfo, 'vendor', 'wt', 'info'))
+    for (const dir of nestedLinks) removeLink(join(dir, 'a', 'b', '.ignore'))
+    if (infoLink) removeLink(join(nestedInfo, 'vendor', 'wt', 'info'))
   })
   it.skipIf(!infoLink)("grep and find ask when a nested .git file's local gitdir has info linked to a share", async () => {
     expect(await outcome('read-only', 'grep', { path: 'vendor/lib', pattern: 'x' }, nestedInfo)).toBe('ask')
@@ -611,11 +623,13 @@ describe('tree scan', () => {
     await ext.call('grep', { pattern: 'x' })
     await ext.call('read', { path: 'd0/f0.ts' })
     await ext.call('ls', {})
-    // An ordinary edit or write keeps it, on the call and when it finishes.
-    await ext.call('edit', { path: 'd0/f0.ts', oldText: 'a', newText: 'b' })
-    ext.finish('edit', { path: 'd0/f0.ts' })
-    await ext.call('write', { path: 'd0/new.ts', content: '' })
-    ext.finish('write', { path: 'd0/new.ts' })
+    // An ordinary edit or write keeps it, on the call and when it finishes. (On macOS each one drops it: opm-mac-paths.test.ts.)
+    if (process.platform !== 'darwin') {
+      await ext.call('edit', { path: 'd0/f0.ts', oldText: 'a', newText: 'b' })
+      ext.finish('edit', { path: 'd0/f0.ts' })
+      await ext.call('write', { path: 'd0/new.ts', content: '' })
+      ext.finish('write', { path: 'd0/new.ts' })
+    }
     await ext.call('grep', { pattern: 'x' })
     expect(scans()).toBe(1)
     await ext.call('find', { pattern: 'x' }) // find prunes differently, so it has its own entry
@@ -654,6 +668,168 @@ describe('tree scan', () => {
     await ext.call('grep', { pattern: 'x' })
     expect(ext.ui.select).toHaveBeenCalledTimes(2)
     expect(ext.ui.select.mock.calls[1][0]).toMatch(/^Allow grep/)
+  })
+
+  // Pi's order (agent-loop.js, executeToolCallsParallel): the approval hook of every call in the step, then all calls.
+  describe('a search and an edit in the same step', () => {
+    type Call = [tool: string, input: Record<string, unknown>]
+    const GREP: Call = ['grep', { pattern: 'x', path: '.' }]
+    const FIND: Call = ['find', { pattern: 'x' }]
+    const WRITE: Call = ['write', { path: 'ptr', content: '' }]
+    const EDIT: Call = ['edit', { path: 'd0/f0.ts' }]
+    const end = (ext: Ext, id: string, [toolName, input]: Call): void => {
+      ext.emit({ type: 'tool_result', toolCallId: id, toolName, input })
+      ext.emit({ type: 'tool_execution_end', toolCallId: id, toolName })
+    }
+    /** A call Pi ends before its approval hook: an unknown tool, or arguments that aren't valid. */
+    const NOPE: Call = ['nope', {}]
+    /** Runs a step, its calls with their own ids or all with `id`; the titles it asked with. */
+    const step = async (ext: Ext, calls: Call[], id?: string): Promise<string[]> => {
+      ext.ui.select.mockClear()
+      const approved: [string, Call][] = []
+      for (const [i, call] of calls.entries()) {
+        const toolCallId = id ?? `c${i}`
+        if (call === NOPE) ext.emit({ type: 'tool_execution_start', toolCallId, toolName: call[0] })
+        else if (!(await ext.approve(toolCallId, ...call))?.block) {
+          approved.push([toolCallId, call])
+          continue
+        }
+        ext.emit({ type: 'tool_execution_end', toolCallId, toolName: call[0] })
+      }
+      for (const [toolCallId, call] of approved) end(ext, toolCallId, call)
+      ext.emit({ type: 'turn_end' })
+      return ext.ui.select.mock.calls.map(([title]) => title)
+    }
+    const start = async (name: string, select?: Select, level = 'auto-edit'): Promise<Ext> => {
+      const ext = load(select, true, tree(`step-${name}`, 1, 1))
+      await ext.setLevel(level)
+      return ext
+    }
+
+    it('the second one asks and says why, both ways round; the next step runs unasked', async () => {
+      const ext = await start('order', async () => ALLOW_ONCE)
+      for (const search of [GREP, FIND]) {
+        for (const edit of [WRITE, EDIT]) {
+          expect(await step(ext, [edit, search])).toEqual([expect.stringMatching(new RegExp(`^Allow ${search[0]}: .*\\(${UNFINISHED.search}\\)$`))])
+          expect(await step(ext, [search])).toEqual([])
+          expect(await step(ext, [search, edit])).toEqual([expect.stringMatching(new RegExp(`^Allow ${edit[0]}: .*\\(${UNFINISHED.edit}\\)$`))])
+          expect(await step(ext, [edit])).toEqual([])
+        }
+      }
+    })
+    it('two searches, two edits, and either beside a read or ls run unasked', async () => {
+      const ext = await start('same')
+      const read: Call = ['read', { path: 'd0/f0.ts' }]
+      for (const calls of [[GREP, FIND, GREP], [WRITE, EDIT, WRITE], [WRITE, read, ['ls', {}] as Call], [read, GREP]]) expect(await step(ext, calls)).toEqual([])
+    })
+    it('"Allow for session" doesn’t cover it, for a search or an edit', async () => {
+      const ext = await start('session', async (_t, options) => options[1], 'ask')
+      expect(await step(ext, [WRITE])).toHaveLength(1)
+      expect(await step(ext, [WRITE])).toEqual([])
+      for (let i = 0; i < 2; i++) {
+        expect(await step(ext, [WRITE, GREP])).toHaveLength(1)
+        expect(await step(ext, [GREP, WRITE])).toHaveLength(1)
+      }
+    })
+    it('blocked and declined calls never count', async () => {
+      const ext = await start('denied', undefined, 'ask')
+      expect(await step(ext, [WRITE, GREP])).toEqual([expect.stringMatching(/^Allow write/)])
+      await ext.setLevel('read-only')
+      expect(await step(ext, [WRITE, GREP])).toEqual([])
+      await ext.setLevel('auto-edit')
+      // grep is declined for the write before it, so a second write doesn't wait for it.
+      expect(await step(ext, [WRITE, GREP, WRITE])).toEqual([expect.stringMatching(/^Allow grep/)])
+    })
+    it('a call counts until its own result, not until another one’s', async () => {
+      const ext = await start('own')
+      await ext.approve('w1', ...WRITE)
+      await ext.approve('w2', ...EDIT)
+      end(ext, 'w1', WRITE)
+      expect(await ext.approve('g', ...GREP)).toMatchObject({ block: true })
+      ext.emit({ type: 'tool_result', toolCallId: 'w2', toolName: 'edit', input: EDIT[1] }) // all a nested call sends
+      expect(await ext.approve('g', ...GREP)).toBeUndefined()
+    })
+    it('an aborted call, which has no result, and a lost one, at the end of the run, are cleared', async () => {
+      for (const [n, event] of [{ type: 'tool_execution_end', toolCallId: 'a', toolName: 'x' }, { type: 'agent_end' }].entries()) {
+        for (const [first, second] of [[WRITE, GREP], [GREP, WRITE]]) {
+          const ext = await start(`lost-${n}-${first[0]}`)
+          expect(await ext.approve('a', ...first)).toBeUndefined()
+          ext.emit(event)
+          expect(await step(ext, [second])).toEqual([])
+        }
+      }
+    })
+    describe.each([['no id', ''], ['one id', 'same']])('calls with %s in a step', (label, id) => {
+      const name = label.replace(' ', '-')
+      it('the end of another call doesn’t end the first one', async () => {
+        const ext = await start(`${name}-end`, async () => ALLOW_ONCE)
+        for (const [first, second] of [[WRITE, GREP], [GREP, WRITE]]) {
+          expect(await step(ext, [first, NOPE, second], id)).toHaveLength(1)
+          expect(await step(ext, [second], id)).toEqual([]) // the next step
+        }
+      })
+      it('an approval doesn’t replace the first one’s', async () => {
+        const ext = await start(`${name}-replace`, async () => ALLOW_ONCE)
+        expect(await step(ext, [WRITE, GREP, GREP], id)).toHaveLength(2)
+        expect(await step(ext, [GREP], id)).toEqual([])
+        expect(await step(ext, [GREP, EDIT, EDIT], id)).toHaveLength(2)
+        expect(await step(ext, [EDIT], id)).toEqual([])
+      })
+      it('two edits or two searches run unasked', async () => {
+        const ext = await start(`${name}-kind`)
+        for (const calls of [[WRITE, EDIT], [GREP, FIND], [WRITE, NOPE, WRITE]]) expect(await step(ext, calls, id)).toEqual([])
+      })
+      it('the end of the run clears them without a turn_end', async () => {
+        const ext = await start(`${name}-run`)
+        for (const call of [WRITE, EDIT]) expect(await ext.approve(id, ...call)).toBeUndefined()
+        ext.emit({ type: 'agent_end' })
+        expect(await step(ext, [GREP], id)).toEqual([])
+      })
+    })
+    // One call at a time, as Pi runs a step that holds a sequential tool: the write has ended before the grep is approved.
+    it('a write without an id counts until turn_end, even alone; one whose id an earlier step used counts until its end', async () => {
+      const ext = await start('one-by-one', async () => ALLOW_ONCE)
+      for (const [id, asked] of [['', 1], ['same', 0]] as const) {
+        expect(await step(ext, [WRITE, EDIT], id)).toEqual([])
+        expect(await ext.approve(id, ...WRITE)).toBeUndefined()
+        end(ext, id, WRITE)
+        expect(await ext.approve('g', ...GREP)).toBeUndefined()
+        expect(ext.ui.select).toHaveBeenCalledTimes(asked)
+        end(ext, 'g', GREP)
+        ext.emit({ type: 'turn_end' })
+      }
+    })
+    it('turn_end leaves a call with its own id that is still running, and a new call with that id doesn’t end it', async () => {
+      const ext = await start('outlives')
+      expect(await ext.approve('w', ...WRITE)).toBeUndefined()
+      ext.emit({ type: 'turn_end' })
+      for (const type of ['tool_execution_start', 'tool_execution_end']) ext.emit({ type, toolCallId: 'w', toolName: 'nope' })
+      expect(await ext.approve('g', ...GREP)).toMatchObject({ block: true })
+    })
+    it('nothing asks at full, but a write approved there counts once the level is lower', async () => {
+      const ext = await start('full', undefined, 'full')
+      expect(await step(ext, [WRITE, GREP, EDIT])).toEqual([])
+      await ext.approve('w', ...WRITE)
+      await ext.setLevel('ask')
+      expect(await ext.approve('g', ...GREP)).toMatchObject({ block: true })
+    })
+    it('a search approved while the question about a write is open: the write asks again, with the reason', async () => {
+      const answers: ((choice: string) => void)[] = []
+      const ext = await start('open', () => new Promise((done) => answers.push(done)), 'ask')
+      const write = ext.approve('w', ...WRITE)
+      expect(await ext.approve('g', ...GREP)).toBeUndefined()
+      answers[0](ALLOW_ONCE)
+      await vi.waitFor(() => expect(ext.ui.select).toHaveBeenCalledTimes(2))
+      expect(ext.ui.select.mock.calls[1][0]).toContain(UNFINISHED.edit)
+      answers[1](DENY)
+      expect(await write).toMatchObject({ block: true })
+    })
+    it('without a way to ask it is blocked, with the reason', async () => {
+      const ext = load(undefined, false, tree('step-no-ui', 1, 1))
+      await ext.setLevel('auto-edit')
+      expect(await ext.approve('w', ...WRITE)).toBeUndefined()
+      expect(await ext.approve('g', ...GREP)).toMatchObject({ block: true, reason: expect.stringContaining(UNFINISHED.search) })
+    })
   })
 
   describe('pruning folders rg and fd will not walk', () => {
@@ -748,6 +924,32 @@ describe('tree scan', () => {
       for (const tool of ['grep', 'find']) expect(await outcome('read-only', tool, { path: '.', pattern: 'x' }, dir)).toBe('ask')
       const kept = vendored('nested-repo-ignore', { '.ignore': 'vendor\n', 'sub/.git/HEAD': '', 'sub/vendor/lib/.git': unc })
       for (const tool of ['grep', 'find']) expect(await outcome('read-only', tool, { path: '.', pattern: 'x' }, kept)).toBe('run')
+    })
+    it('so does .jj, a folder or a file: rg and fd take it for a repo root; a parent .ignore still prunes', async () => {
+      for (const [n, jj] of ['.jj/repo', '.jj'].entries()) {
+        const dir = vendored(`nested-jj-${n}`, { '.gitignore': 'vendor\n', [`a/${jj}`]: '', 'a/vendor/.git': unc })
+        for (const tool of ['grep', 'find']) expect(await outcome('read-only', tool, { path: '.', pattern: 'x' }, dir)).toBe('ask')
+        const kept = vendored(`nested-jj-ignore-${n}`, { '.ignore': 'vendor\n', [`a/${jj}`]: '', 'a/vendor/.git': unc })
+        for (const tool of ['grep', 'find']) expect(await outcome('read-only', tool, { path: '.', pattern: 'x' }, kept)).toBe('run')
+      }
+      // The .gitignore beside a .jj still applies.
+      const own = vendored('own-jj', { '.jj/repo': '', '.gitignore': 'vendor\n', 'vendor/.git': unc })
+      for (const tool of ['grep', 'find']) expect(await outcome('read-only', tool, { path: '.', pattern: 'x' }, own)).toBe('run')
+    })
+    it('.jj alone doesn’t make grep honor .gitignore: ripgrep before 15 doesn’t know it', async () => {
+      const dir = make('jj-only', 'node_modules\n', false)
+      mkdirSync(join(dir, '.jj'))
+      expect(await outcome('read-only', 'grep', { path: '.', pattern: 'x' }, dir)).toBe('ask')
+    })
+    // Each seen with ripgrep 16, or read in the source of fd 10.5.2's `ignore` crate (the second).
+    it.each([
+      ['its last line ends in \\r without \\n', Buffer.from('vendor\r')],
+      ['a line before it isn’t UTF-8', Buffer.from('\xff\nvendor\n', 'latin1')],
+      ['its patterns are too big to compile', Buffer.from(`vendor\n${'*'.repeat(100_000)}x\n`)]
+    ])('a .gitignore rg or fd doesn’t apply prunes nothing: %s', async (label, text) => {
+      const dir = vendored(`unread-${label.length}`, { 'vendor/lib/.git': unc })
+      writeFileSync(join(dir, '.gitignore'), text)
+      for (const tool of ['grep', 'find']) expect(await outcome('read-only', tool, { path: '.', pattern: 'x' }, dir)).toBe('ask')
     })
     it('a ! line in a parent ignore file (cwd/.ignore !vendor) stops pruning in a search of src', async () => {
       const dir = vendored('neg-parent', { '.ignore': '!vendor\n', 'src/.gitignore': 'vendor\n', 'src/vendor/lib/.git': unc })

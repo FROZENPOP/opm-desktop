@@ -6,7 +6,9 @@ import { existsSync } from 'node:fs'
 import { mkdtemp, rm } from 'node:fs/promises'
 import * as http from 'node:http'
 import * as net from 'node:net'
-import { join } from 'node:path'
+import { homedir } from 'node:os'
+import { join, posix } from 'node:path'
+import { killMacTree } from './opm-kill-tree'
 import type { Address } from './opm-web'
 
 export interface Browser {
@@ -18,15 +20,22 @@ export interface Browser {
 export type CheckHost = (host: string, signal: AbortSignal) => Promise<Address[]>
 
 /** Edge first, then Chrome, at the standard per-machine and per-user install paths. */
-export function findBrowser(env: NodeJS.ProcessEnv = process.env): Browser | null {
-  const roots = [env['ProgramFiles(x86)'], env.ProgramFiles, env.LOCALAPPDATA].filter((r): r is string => !!r)
-  for (const [name, rel] of [
+export function findBrowser(
+  env: NodeJS.ProcessEnv = process.env,
+  platform: NodeJS.Platform = process.platform,
+  exists: (path: string) => boolean = existsSync
+): Browser | null {
+  const mac = platform === 'darwin'
+  const roots = (
+    mac ? ['/Applications', posix.join(env.HOME || homedir(), 'Applications')] : [env['ProgramFiles(x86)'], env.ProgramFiles, env.LOCALAPPDATA]
+  ).filter((r): r is string => !!r)
+  for (const [name, win] of [
     ['Microsoft Edge', 'Microsoft\\Edge\\Application\\msedge.exe'],
     ['Google Chrome', 'Google\\Chrome\\Application\\chrome.exe']
   ]) {
     for (const root of roots) {
-      const path = join(root, rel)
-      if (existsSync(path)) return { name, path }
+      const path = mac ? posix.join(root, `${name}.app/Contents/MacOS/${name}`) : join(root, win)
+      if (exists(path)) return { name, path }
     }
   }
   return null
@@ -128,6 +137,7 @@ export async function startProxy(checkHost: CheckHost, signal: AbortSignal): Pro
 
 /** Kills a process and every child it started. Resolves to why that failed, or '' when it worked. */
 function killTree(pid: number): Promise<string> {
+  if (process.platform === 'darwin') return killMacTree(pid)
   return new Promise((resolve) => {
     if (process.platform !== 'win32') {
       try {
@@ -202,6 +212,8 @@ export async function renderPage(url: string, opts: RenderOptions, signal: Abort
         '--disable-gpu',
         '--disable-crash-reporter',
         '--mute-audio',
+        // The browser would otherwise keep its cookie key in the owner's login keychain, and macOS may ask about it.
+        ...(process.platform === 'darwin' ? ['--use-mock-keychain'] : []),
         // Lets timers and fetches the page starts settle before the DOM is dumped.
         '--virtual-time-budget=5000',
         url

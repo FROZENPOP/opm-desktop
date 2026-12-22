@@ -17,7 +17,7 @@ const NARROW: Record<string, string> = {
 
 /** Shell tools keep the end of their output; this is how to see another part of it. */
 const PIPE: Record<string, string> = {
-  bash: 'head, tail or findstr',
+  bash: process.platform === 'darwin' ? 'head, tail or grep' : 'head, tail or findstr',
   powershell: 'Select-Object -First, Select-Object -Last or Select-String'
 }
 

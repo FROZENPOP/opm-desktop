@@ -3,7 +3,7 @@
 // details.moveTo; OPM Desktop moves the session once the run has settled. Contract in ARCHITECTURE.md.
 import { statSync } from 'node:fs'
 import type { ExtensionAPI, ExtensionContext } from '@earendil-works/pi-coding-agent'
-import { isNetwork, resolveToolPath } from './opm-permissions'
+import { isNetwork, isNetworkPath, resolveToolPath } from './opm-permissions'
 
 export const DESCRIPTION =
   "Move this whole session (the conversation and every later tool call) to another folder, when the user asks you " +
@@ -15,20 +15,26 @@ const reply = (text: string, moveTo?: string): Result => ({ content: [{ type: 't
 
 export async function moveSession(input: string, ctx: Pick<ExtensionContext, 'cwd' | 'hasUI' | 'ui'>): Promise<Result> {
   const to = resolveToolPath(input, ctx.cwd)
+  const mac = process.platform === 'darwin'
+  if (mac && isNetworkPath(to)) return reply(`Not moved: ${to} is a network path. A shared folder has to be mounted first; use its path under /Volumes.`)
   // Checked before anything touches it, links and junctions included: a stat of a share would send it the user's
-  // Windows sign-in.
-  if (isNetwork(to)) return reply(`Not moved: ${to} is a network or WSL folder, which OPM Desktop can't run Pi in.`)
-  let dir = false
-  try {
-    dir = statSync(to).isDirectory()
-  } catch {
-    // missing: reported below
+  // Windows sign-in. On macOS Pi can run on a mounted share, so there the user is asked before the share is touched.
+  const share = isNetwork(to)
+  if (share && !mac) return reply(`Not moved: ${to} is a network or WSL folder, which OPM Desktop can't run Pi in.`)
+  const isFolder = (): boolean => {
+    try {
+      return statSync(to).isDirectory()
+    } catch {
+      return false // missing: reported below
+    }
   }
-  if (!dir) return reply(`Not moved: ${to} is not an existing folder.`)
+  const notFolder = `Not moved: ${to} is not an existing folder.`
+  if (!share && !isFolder()) return reply(notFolder)
   if (to.toLowerCase() === ctx.cwd.toLowerCase()) return reply(`Not moved: this session already runs in ${to}.`)
   if (!ctx.hasUI) return reply('Not moved: there is no way to ask the user here.')
   const ok = await ctx.ui.confirm('Move this session?', `From ${ctx.cwd}\nTo ${to}\n\nThe conversation continues there once this turn ends.`)
   if (!ok) return reply('Not moved: the user declined. Keep working in the current folder.')
+  if (share && !isFolder()) return reply(notFolder)
   return reply(`The session moves to ${to} when this turn ends. End your turn now; the next message runs there.`, to)
 }
 

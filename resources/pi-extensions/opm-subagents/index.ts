@@ -35,6 +35,7 @@ import * as fs from 'node:fs'
 import * as path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import type { ExtensionAPI, JsonAgentSessionEvent } from '@earendil-works/pi-coding-agent'
+import { killMacTree } from '../opm-kill-tree'
 
 type Message = Extract<JsonAgentSessionEvent, { type: 'message_end' }>['message']
 
@@ -181,10 +182,20 @@ function piCliScript(): string {
 
 /**
  * Kills the child and its tree. A failed taskkill is reported through `onFail`, then the child itself is killed.
- * Resolves once taskkill has finished, so the report lands before the result is returned.
+ * Resolves once taskkill has finished, so the report lands before the result is returned. macOS: opm-kill-tree.ts.
  */
 function killTree(proc: ChildProcess, onFail: (message: string) => void): Promise<void> {
   if (proc.pid === undefined) return Promise.resolve()
+  if (process.platform === 'darwin') {
+    if (proc.exitCode !== null || proc.signalCode !== null) return Promise.resolve() // its pid may be someone else's by now
+    return killMacTree(proc.pid).then((why) => {
+      if (!why) return
+      onFail(`Could not stop the subagent's process tree (pid ${proc.pid}): ${why}. Its helpers may still be running.`)
+      // A helper left alive may hold these open, and the run would wait for it.
+      proc.stdout?.destroy()
+      proc.stderr?.destroy()
+    })
+  }
   if (process.platform !== 'win32') {
     proc.kill('SIGTERM')
     setTimeout(() => proc.exitCode === null && proc.signalCode === null && proc.kill('SIGKILL'), KILL_GRACE_MS).unref()

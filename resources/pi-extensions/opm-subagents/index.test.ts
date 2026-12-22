@@ -17,7 +17,7 @@ const logFile = path.join(tmp, 'log.jsonl')
 const savedArgv1 = process.argv[1]
 
 type Result = { content: { type: string; text?: string }[]; isError?: boolean; details: { results: { status: string }[] } }
-type Entry = { event: string; pid: number; argv?: string[]; at?: number; grandchild?: number }
+type Entry = { event: string; pid: number; argv?: string[]; at?: number; grandchild?: number; group?: number }
 
 let tool: ToolDefinition
 const ctx = { cwd: tmp, model: { provider: 'ollama', id: 'qwen3:8b' }, thinkingLevel: 'low' }
@@ -37,6 +37,8 @@ const alive = (pid: number): boolean => {
     return false
   }
 }
+/** Every process of a hanging child: itself, its child, and (not on Windows) one in a process group of its own. */
+const pids = (e: Entry): number[] => [e.pid, e.grandchild, e.group].filter((p): p is number => p !== undefined)
 async function until(check: () => boolean, ms = 5000): Promise<void> {
   const end = Date.now() + ms
   while (!check()) {
@@ -143,7 +145,8 @@ describe('opm-subagents', () => {
     const r = await pending
     expect(r.isError).toBe(true)
     expect(r.details.results[0].status).toBe('aborted')
-    await until(() => !alive(hang.pid) && !alive(hang.grandchild ?? 0))
+    expect(pids(hang)).toHaveLength(process.platform === 'win32' ? 2 : 3)
+    await until(() => !pids(hang).some(alive))
   })
 
   it('a child that exits non-zero returns its stderr tail as the tool error', async () => {
@@ -239,6 +242,30 @@ describe('opm-subagents', () => {
     }
   })
 
+  it.skipIf(process.platform !== 'darwin')('reports a helper that could not be killed, still kills the rest, and returns', async () => {
+    process.env.FAKE_CHILD = 'hang'
+    const controller = new AbortController()
+    const pending = run({ agent: 'scout', task: 'forever' }, controller.signal)
+    await until(() => readLog().some((e) => e.event === 'hang'))
+    const hang = readLog().find((e) => e.event === 'hang') as Entry
+    const real = process.kill.bind(process)
+    const kill = vi.spyOn(process, 'kill').mockImplementation((pid, signal) => {
+      if (pid === hang.group && signal === 'SIGKILL') throw Object.assign(new Error('kill EPERM'), { code: 'EPERM' })
+      return real(pid, signal)
+    })
+    try {
+      controller.abort()
+      const r = await pending
+      expect(r.isError).toBe(true)
+      expect(text(r)).toContain(`Could not stop the subagent's process tree (pid ${hang.pid}): process ${hang.group}: kill EPERM. Its helpers may still be running.`)
+      await until(() => !alive(hang.pid) && !alive(hang.grandchild ?? 0))
+      expect(alive(hang.group ?? 0)).toBe(true)
+    } finally {
+      kill.mockRestore()
+      process.kill(hang.group ?? 0, 'SIGKILL')
+    }
+  })
+
   it('truncates output over the cap with a notice', async () => {
     process.env.FAKE_CHILD = 'big'
     const r = await run({ agent: 'scout', task: 'big' })
@@ -304,7 +331,7 @@ describe('opm-subagents', () => {
       const r = await pending
       expect(r.isError).toBe(true)
       expect(results(r).map((x) => x.status)).toEqual(['aborted', 'aborted', 'aborted'])
-      await until(() => hangs.every((h) => !alive(h.pid) && !alive(h.grandchild ?? 0)))
+      await until(() => !hangs.flatMap(pids).some(alive))
     })
 
     it('refuses 5 tasks, an unknown agent or an over-long task before any child starts', async () => {
