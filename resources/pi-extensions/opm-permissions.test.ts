@@ -1,7 +1,7 @@
 import * as fs from 'node:fs'
 import { mkdirSync, mkdtempSync, readdirSync, rmdirSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { basename, join, parse } from 'node:path'
+import { basename, join, parse, sep } from 'node:path'
 import { afterAll, afterEach, describe, expect, it, vi, type Mock } from 'vitest'
 import type { ExtensionAPI, ToolCallEvent, ToolCallEventResult } from '@earendil-works/pi-coding-agent'
 import opmPermissions, { ALLOW_ONCE, DENY, SCAN_BUDGET, TOO_LARGE, allowForSession, isInside, resolveToolPath, scanTree, UNFINISHED } from './opm-permissions'
@@ -15,6 +15,7 @@ vi.mock('node:fs', async (importOriginal) => {
     readdirSync: spy(real.readdirSync),
     statSync: spy(real.statSync),
     lstatSync: spy(real.lstatSync),
+    readlinkSync: spy(real.readlinkSync),
     openSync: spy(real.openSync),
     readFileSync: spy(real.readFileSync),
     realpathSync: Object.assign(spy(real.realpathSync), { native: spy(real.realpathSync.native) })
@@ -24,9 +25,8 @@ vi.mock('node:fs', async (importOriginal) => {
 /** Removes a link itself: rmdir on Windows, where rm -r can't remove a junction to a share; unlink elsewhere. */
 const removeLink = (p: string): void => (process.platform === 'win32' ? rmdirSync(p) : unlinkSync(p))
 
-// macOS: /var is a link to /private/var, and the scan runs on real paths.
-const made = mkdtempSync(join(tmpdir(), 'opm-perm-'))
-const root = process.platform === 'darwin' ? fs.realpathSync.native(made) : made
+// The scan runs on real paths: macOS's /var is a link to /private/var, and Windows's %TEMP% can be a short name (RUNNER~1).
+const root = fs.realpathSync.native(mkdtempSync(join(tmpdir(), 'opm-perm-')))
 const cwd = join(root, 'project')
 const outside = join(root, 'outside')
 mkdirSync(join(cwd, 'sub'), { recursive: true })
@@ -580,6 +580,199 @@ describe('network paths are treated like the web tools', () => {
   })
 })
 
+// Every way to a share here is a link or a pointer file that rg, fd or Pi's tools follow. The gate asks first, and
+// itself never gives node:fs a path on the share or one that leads through a link to it.
+describe('a share is not touched before the question', () => {
+  type Files = Record<string, string | { to: string; type?: 'junction' | 'file' }>
+  const share = String.raw`\\host.invalid\share`
+  const SEARCH = ['grep', 'find']
+  const made: string[] = []
+  let folders = 0
+  /** A fresh folder with these files; a value { to } makes a link: a junction, or with `type: 'file'` a file symlink. */
+  function tree(files: Files): string {
+    const dir = join(root, `share-${folders++}`)
+    mkdirSync(dir)
+    for (const [name, what] of Object.entries(files)) {
+      const full = join(dir, name)
+      mkdirSync(join(full, '..'), { recursive: true })
+      if (typeof what === 'string') writeFileSync(full, what)
+      else {
+        symlinkSync(what.to, full, what.type ?? 'junction')
+        if ((what.type ?? 'junction') === 'junction') made.push(full)
+      }
+    }
+    return dir
+  }
+  afterAll(() => made.forEach(removeLink))
+  // File symlinks need Developer Mode or admin rights on Windows (GitHub's runners have them).
+  const fileLinks = ((): boolean => {
+    try {
+      symlinkSync('nowhere', join(root, 'file-link-probe'), 'file')
+      return true
+    } catch {
+      return false
+    }
+  })()
+
+  const follows: Mock[] = [fs.readdirSync, fs.statSync, fs.openSync, fs.readFileSync, fs.realpathSync, fs.realpathSync.native].map((f) => f as unknown as Mock)
+  const looks: Mock[] = [fs.lstatSync, fs.readlinkSync].map((f) => f as unknown as Mock)
+  const plainPath = (p: string): string => p.replace(/^\\\\\?\\(?=[a-z]:)/i, '').toLowerCase()
+  /** What the gate gave to node:fs that is on the share, spelled out or through one of `links`. lstat and readlink may look at a link itself. */
+  const touched = (links: string[]): string[] =>
+    [...follows, ...looks].flatMap((spy) =>
+      spy.mock.calls.map(([p]) => String(p)).filter((given) => {
+        const p = plainPath(given)
+        return /^[\\/]{2}/.test(p) || links.map(plainPath).some((l) => (p === l && follows.includes(spy)) || p.startsWith(l + sep))
+      })
+    )
+  /** run, ask or block; fails when the gate touched the share. `links`: the links to it, seen from `dir`. */
+  async function untouched(level: string, tool: string, input: Record<string, unknown>, dir: string, links: string[] = []): Promise<string> {
+    const ext = load(undefined, true, dir)
+    await ext.setLevel(level)
+    for (const spy of [...follows, ...looks]) spy.mockClear()
+    const r = await ext.call(tool, { pattern: 'x', ...input })
+    expect(touched(links.map((l) => join(dir, l)))).toEqual([])
+    return ext.ui.select.mock.calls.length > 0 ? 'ask' : r?.block ? 'block' : 'run'
+  }
+  /** grep and find ask at every level below full, and touch nothing. */
+  async function asks(input: Record<string, unknown>, dir: string, links: string[] = []): Promise<void> {
+    for (const tool of SEARCH) {
+      for (const level of ['read-only', 'ask', 'auto-edit']) expect(`${tool} ${level}: ${await untouched(level, tool, input, dir, links)}`).toBe(`${tool} ${level}: ask`)
+    }
+  }
+  async function runs(input: Record<string, unknown>, dir: string): Promise<void> {
+    for (const tool of SEARCH) expect(`${tool}: ${await untouched('read-only', tool, input, dir)}`).toBe(`${tool}: run`)
+  }
+
+  it.each([
+    ['typed', `${share}\\x`],
+    ['typed with slashes', '//host.invalid/share/x'],
+    ['a protected file on it', `${share}\\.env`],
+    ['the link itself', 'l'],
+    ['a file through the link', 'l/x'],
+    ['a new folder through the link', 'l/new/x'],
+    ['a protected file through the link', 'l/.env']
+  ])('edit and write: %s', async (_name, path) => {
+    const dir = tree({ l: { to: share } })
+    for (const tool of ['edit', 'write']) {
+      expect(await untouched('ask', tool, { path }, dir, ['l'])).toBe('ask')
+      expect(await untouched('auto-edit', tool, { path }, dir, ['l'])).toBe('ask')
+      expect(await untouched('read-only', tool, { path }, dir, ['l'])).toBe('block')
+    }
+  })
+  it('the title still names a protected file on a share, and a session allow never covers the share', async () => {
+    const ext = load(async (_t, options) => options[1], true, tree({ l: { to: share } }))
+    for (const path of ['//host.invalid/share/.env', 'l/.env', 'l/x', 'l/x']) await ext.call('write', { path, content: '' })
+    const titles = ext.ui.select.mock.calls.map(([title]) => title)
+    expect(titles).toHaveLength(4)
+    for (const title of titles.slice(0, 2)) expect(title).toContain('(protected file: .env)')
+  })
+
+  describe('a search reads the parents of its folder', () => {
+    it('a folder below a link to a share', async () => {
+      await asks({ path: 'l/a' }, tree({ l: { to: share } }), ['l'])
+      await asks({}, join(tree({ l: { to: share } }), 'l', 'a'), ['..'])
+    })
+    it('up to the root, above the session’s folder too', async () => {
+      for (const name of ['.git', '.gitignore', '.ignore', '.rgignore', '.fdignore']) {
+        await asks({}, join(tree({ 'cwd/a.ts': '', [name]: { to: share } }), 'cwd'), [`../${name}`])
+      }
+      await asks({}, join(tree({ 'cwd/a.ts': '', '.git': 'gitdir: //host.invalid/share/wt\n' }), 'cwd'))
+      await runs({}, join(tree({ 'cwd/a.ts': '', '.git/HEAD': '' }), 'cwd'))
+    })
+    it('of the real folder, when the search starts at a link', async () => {
+      const other = tree({ 'src/a.ts': '', '.ignore': { to: share } })
+      await asks({ path: 'l' }, tree({ l: { to: join(other, 'src') } }), [join('..', basename(other), '.ignore')])
+      const plainOther = tree({ 'src/a.ts': '' })
+      await runs({ path: 'l' }, tree({ l: { to: join(plainOther, 'src') } }))
+    })
+    it('of the real folder: a relative gitdir there, seen from the folder as typed', async () => {
+      const other = tree({ 'src/a.ts': '', '.git': 'gitdir: ../gd\n' })
+      await asks({ path: 'l' }, tree({ l: { to: join(other, 'src') }, 'gd/commondir': `${share}\\c\n` }))
+    })
+    it('of the real folder: a ! line there stops pruning', async () => {
+      const files = { 'src/.ignore': 'vendor\n', 'src/vendor/.git': 'gitdir: //host.invalid/share/wt\n' }
+      await asks({ path: 'l' }, tree({ l: { to: join(tree({ ...files, '.ignore': '!vendor\n' }), 'src') } }))
+      await runs({ path: 'l' }, tree({ l: { to: join(tree(files), 'src') } }))
+    })
+  })
+
+  it.each([
+    ['a commondir that was missing', { 'sub/.git': 'gitdir: ../wt\n', 'wt/HEAD': '' }, 'wt/commondir', `${share}\\c\n`],
+    ['a commondir', { 'sub/.git': 'gitdir: ../wt\n', 'wt/commondir': '../c\n' }, 'wt/commondir', `${share}\\c\n`],
+    ...(fileLinks
+      ? ([
+          ['a linked .git file', { 'sub/a.ts': '', ptr: 'x', 'sub/.git': { to: join('..', 'ptr'), type: 'file' } }, 'ptr', 'gitdir: //host.invalid/share/wt\n'],
+          ['a linked commondir', { 'sub/.git': 'gitdir: ../wt\n', cd: '', 'wt/commondir': { to: join('..', 'cd'), type: 'file' } }, 'cd', `${share}\\c\n`]
+        ] as [string, Files, string, string][])
+      : [])
+  ] as [string, Files, string, string][])('a write to what the scan followed drops it: %s', async (_name, files, path, text) => {
+    const dir = tree(files)
+    const ext = load(undefined, true, dir)
+    await ext.setLevel('auto-edit')
+    for (const tool of SEARCH) expect(await ext.call(tool, { pattern: 'x' })).toBeUndefined()
+    expect(await ext.call('write', { path, content: text })).toBeUndefined()
+    writeFileSync(join(dir, path), text)
+    ext.finish('write', { path })
+    expect(ext.ui.select).not.toHaveBeenCalled()
+    for (const tool of SEARCH) await ext.call(tool, { pattern: 'x' })
+    expect(ext.ui.select).toHaveBeenCalledTimes(2)
+  })
+
+  // What rg and fd open on their own, in the search folder, below it and above it.
+  describe.each([
+    ['in the search folder', '', '.'],
+    ['nested', 'vendor/lib/', '.'],
+    ['in a parent', '', 'src']
+  ])('%s', (_place, at, path) => {
+    const plant = (files: Files): string =>
+      tree({ 'src/a.ts': '', ...Object.fromEntries(Object.entries(files).map(([name, what]) => [at + name, what])) })
+    /** The absolute path `name` will have in the next plant(). */
+    const next = (name: string): string => join(root, `share-${folders}`, at, name)
+
+    it('.git, .jj or an ignore file that is a link', async () => {
+      for (const name of ['.git', '.jj', '.gitignore', '.ignore', '.rgignore', '.fdignore', '.GitIgnore']) {
+        await asks({ path }, plant({ [name]: { to: share } }), [at + name])
+      }
+      await runs({ path }, plant({ '.jj/repo': '' }))
+    })
+    it('a .git that is a link to a local folder whose info is a link', async () => {
+      const dir = plant({ 'g/info': { to: share }, '.git': { to: next('g') } })
+      await asks({ path }, dir, [`${at}g/info`, `${at}.git/info`])
+      await runs({ path }, plant({ 'g/info/exclude': '', '.git': { to: next('g') } }))
+    })
+    it('a commondir that is a link', async () => {
+      const gitdir = next('gd')
+      await asks({ path }, plant({ '.git': `gitdir: ${gitdir}\n`, 'gd/commondir': { to: share } }), [`${at}gd/commondir`])
+    })
+    it.skipIf(!fileLinks)('a .git that is a link to a local file (skipped when file symlinks cannot be made)', async () => {
+      await asks({ path }, plant({ file: 'gitdir: //host.invalid/share/wt\n', '.git': { to: 'file', type: 'file' } }))
+      const gitdir = next('gd')
+      await runs({ path }, plant({ file: `gitdir: ${gitdir}\n`, 'gd/HEAD': '', '.git': { to: 'file', type: 'file' } }))
+    })
+  })
+
+  describe('a folder rg or fd may still walk is scanned', () => {
+    const bad = 'gitdir: //host.invalid/share/wt\n'
+    it.each([
+      ['.GITIGNORE', '.', { '.git/HEAD': '', '.GITIGNORE': 'vendor\n' }],
+      ['.IGNORE', '.', { '.IGNORE': 'vendor\n' }],
+      ['.GIT beside the .gitignore', '.', { '.GIT/HEAD': '', '.gitignore': 'vendor\n' }],
+      ['.GIT above the search folder', 'a', { '.GIT/HEAD': '', 'a/.gitignore': 'vendor\n' }],
+      ['a .git link that leads nowhere', '.', { '.git': { to: join(root, 'nowhere') }, '.gitignore': 'vendor\n' }],
+      ['a .git link that leads nowhere above the search folder', 'a', { '.git': { to: join(root, 'nowhere') }, 'a/.gitignore': 'vendor\n' }],
+      ...(fileLinks
+        ? ([
+            ['a linked ignore file with a ! line', '.', { '.git/HEAD': '', '.gitignore': 'vendor\n', neg: '!vendor\n', '.ignore': { to: 'neg', type: 'file' } }],
+            ['one above the search folder', 'a', { '.git/HEAD': '', neg: '!vendor\n', '.ignore': { to: 'neg', type: 'file' }, 'a/.gitignore': 'vendor\n' }]
+          ] as [string, string, Files][])
+        : [])
+    ] as [string, string, Files][])('%s', async (_name, path, files) => {
+      await asks({ path }, tree({ ...files, [join(path, 'vendor', '.git')]: bad }))
+    })
+  })
+})
+
 describe('tree scan', () => {
   const m = <K extends keyof typeof fs>(k: K): Mock => fs[k] as unknown as Mock
   const tree = (name: string, folders: number, filesPer: number): string => {
@@ -612,7 +805,7 @@ describe('tree scan', () => {
     expect(readdirsOf(big)).toBe(0)
   })
 
-  it('a second grep in the same folder uses the cache; bash, a .git/ignore-file write and 5 minutes drop it', async () => {
+  it('a second grep in the same folder uses the cache; bash, any edit or write, and 5 minutes drop it', async () => {
     const dir = tree('scan-cache', 2, 2)
     vi.useFakeTimers({ toFake: ['Date'] })
     const ext = load(async () => ALLOW_ONCE, true, dir)
@@ -623,34 +816,27 @@ describe('tree scan', () => {
     await ext.call('grep', { pattern: 'x' })
     await ext.call('read', { path: 'd0/f0.ts' })
     await ext.call('ls', {})
-    // An ordinary edit or write keeps it, on the call and when it finishes. (On macOS each one drops it: opm-mac-paths.test.ts.)
-    if (process.platform !== 'darwin') {
-      await ext.call('edit', { path: 'd0/f0.ts', oldText: 'a', newText: 'b' })
-      ext.finish('edit', { path: 'd0/f0.ts' })
-      await ext.call('write', { path: 'd0/new.ts', content: '' })
-      ext.finish('write', { path: 'd0/new.ts' })
-    }
     await ext.call('grep', { pattern: 'x' })
     expect(scans()).toBe(1)
     await ext.call('find', { pattern: 'x' }) // find prunes differently, so it has its own entry
     expect(scans()).toBe(2)
-    for (const path of ['.gitignore', 'd0/.ignore', 'd1/.GIT', 'd0/.rgignore', 'd0/.fdignore']) {
+    for (const path of ['.gitignore', 'd0/.ignore', 'd1/.GIT', 'd0/.rgignore', 'd0/.fdignore', 'd0/f0.ts']) {
       await ext.call('write', { path, content: '' })
       await ext.call('grep', { pattern: 'x' })
     }
-    expect(scans()).toBe(7)
-    await ext.finish('edit', { path: 'd0/.gitignore' })
-    await ext.call('grep', { pattern: 'x' })
     expect(scans()).toBe(8)
+    ext.finish('edit', { path: 'd0/f0.ts' })
+    await ext.call('grep', { pattern: 'x' })
+    expect(scans()).toBe(9)
     await ext.call('bash', { command: 'echo' })
     await ext.call('grep', { pattern: 'x' })
-    expect(scans()).toBe(9)
+    expect(scans()).toBe(10)
     vi.setSystemTime(Date.now() + 5 * 60_000 - 1)
     await ext.call('grep', { pattern: 'x' })
-    expect(scans()).toBe(9)
+    expect(scans()).toBe(10)
     vi.setSystemTime(Date.now() + 2)
     await ext.call('grep', { pattern: 'x' })
-    expect(scans()).toBe(10)
+    expect(scans()).toBe(11)
   })
 
   it('a batch: grep scans before a bash in the same batch runs; the bash finishing drops the cache', async () => {
