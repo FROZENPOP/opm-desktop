@@ -686,7 +686,8 @@ describe('a share is not touched before the question', () => {
       const plainOther = tree({ 'src/a.ts': '' })
       await runs({ path: 'l' }, tree({ l: { to: join(plainOther, 'src') } }))
     })
-    it('of the real folder: a relative gitdir there, seen from the folder as typed', async () => {
+    // Windows takes the .. from the path as typed; macOS from the link's target, where there is no gd.
+    it.runIf(process.platform === 'win32')('of the real folder: a relative gitdir there, seen from the folder as typed', async () => {
       const other = tree({ 'src/a.ts': '', '.git': 'gitdir: ../gd\n' })
       await asks({ path: 'l' }, tree({ l: { to: join(other, 'src') }, 'gd/commondir': `${share}\\c\n` }))
     })
@@ -744,6 +745,17 @@ describe('a share is not touched before the question', () => {
     it('a commondir that is a link', async () => {
       const gitdir = next('gd')
       await asks({ path }, plant({ '.git': `gitdir: ${gitdir}\n`, 'gd/commondir': { to: share } }), [`${at}gd/commondir`])
+    })
+    it.runIf(process.platform === 'win32')('a gitdir or commondir in any spelling Windows opens as the share', async () => {
+      const nt = String.raw`\??\UNC\host.invalid\share\c`
+      await asks({ path }, plant({ '.git': `gitdir: ${nt}\n` }))
+      await asks({ path }, plant({ '.git': `gitdir: ${next('gd')}\n`, 'gd/commondir': `${nt}\n` }))
+      for (const spelling of ['l.', 'l ', 'l.\\x', 'l .\\x']) {
+        await asks({ path }, plant({ '.git': `gitdir: ${next(spelling)}\n`, l: { to: share } }), [`${at}l`])
+      }
+    })
+    it('a .git file that names no folder runs', async () => {
+      for (const text of ['', '\n', 'garbage', 'not * a <git> "file"\n', 'gitdir: \n', 'gitdir: ..\n', 'gitdir: ./x.\n']) await runs({ path }, plant({ '.git': text }))
     })
     it.skipIf(!fileLinks)('a .git that is a link to a local file (skipped when file symlinks cannot be made)', async () => {
       await asks({ path }, plant({ file: 'gitdir: //host.invalid/share/wt\n', '.git': { to: 'file', type: 'file' } }))
