@@ -249,26 +249,59 @@ async function wholeRing(win: Page): Promise<void> {
 }
 
 /**
- * Presses keys that should scroll `dialog`. When `moved` fails, the error says what the page saw of that key. It never
- * presses again: a key the app loses has to fail the test.
+ * Presses keys that should scroll `dialog`, each once the scroll before it has ended: Chromium drops a key that comes
+ * after a smooth scroll has reached its end but before its scrollend. When `moved` fails, the error says what the page
+ * saw of that key. It never presses again: a key lost while nothing scrolls has to fail the test. `moved` gets what `y`
+ * gave just before the key.
  */
-async function scrollKeys(win: Page, dialog: Locator): Promise<(key: string, moved: () => Promise<void>) => Promise<void>> {
+async function scrollKeys(
+  win: Page,
+  dialog: Locator,
+  y: () => Promise<number>
+): Promise<(key: string, moved: (before: number) => Promise<void>) => Promise<void>> {
   // The first key waits until the dialog keeps its place and size over two animation frames, so it has been painted.
   await (await dialog.elementHandle())!.waitForElementState('stable', { timeout: 10_000 })
   const seen = await dialog.evaluateHandle((d) => {
     const log: { event: Event; text: string }[] = []
+    const last: Record<string, number> = {} // when the dialog's latest scroll and scrollend came
     const name = (t: unknown): string => (t === d ? 'the dialog' : t instanceof Element ? `<${t.tagName.toLowerCase()} ${t.getAttribute('aria-label') ?? t.className}>` : 'the document')
     const add = (event: Event, text: string): number => log.push({ event, text: `${Math.round(event.timeStamp)} ms ${event.type} ${text} on ${name(event.target)}` })
     addEventListener('keydown', (e) => add(e, e.key), true)
-    for (const type of ['scroll', 'scrollend']) addEventListener(type, (e) => add(e, `at ${Math.round((e.target as Element).scrollTop)}`), true)
+    for (const type of ['scroll', 'scrollend'])
+      addEventListener(
+        type,
+        (e) => {
+          add(e, `at ${Math.round((e.target as Element).scrollTop)}`)
+          if (e.target === d) last[type] = e.timeStamp
+        },
+        true
+      )
+    const before = (type: string, at: number): string => (last[type] === undefined ? `no ${type} yet` : `last ${type} ${Math.round(at - last[type])} ms before`)
+    let earlier = ''
     return {
-      clear: () => void log.splice(0),
+      /** Waits until the dialog has kept its place for 5 frames with no scroll still waiting for its scrollend. */
+      settled: async () => {
+        const start = performance.now()
+        const ended = (): boolean => last.scroll === undefined || (last.scrollend ?? -1) >= last.scroll
+        let top = d.scrollTop
+        for (let still = 0; still < 5; ) {
+          const frame = await Promise.race([new Promise((r) => requestAnimationFrame(() => r(true))), new Promise((r) => setTimeout(r, 5000, false))])
+          still = d.scrollTop === top && ended() ? still + 1 : 0
+          top = d.scrollTop
+          const now = performance.now()
+          if (!frame || now - start > 5000)
+            throw new Error(`The dialog's scroll did not settle in 5 s: scrollTop ${top}, ${before('scroll', now)}, ${before('scrollend', now)}, new frames: ${frame ? 'yes' : 'none'}`)
+        }
+        log.length = 0
+        earlier = `${before('scroll', performance.now())}, ${before('scrollend', performance.now())}`
+      },
       report: async () => {
         const frame = await Promise.race([new Promise((r) => requestAnimationFrame(() => r('yes'))), new Promise((r) => setTimeout(r, 1000, 'none in 1 s'))])
         const keys = log.filter((l) => l.event.type === 'keydown')
         const scrolls = log.filter((l) => l.event.type !== 'keydown')
         return [
           `keydown: ${keys.map((l) => l.text + (l.event.defaultPrevented ? ' (default prevented)' : '')).join('; ') || 'none reached the page'}`,
+          `before the key: ${earlier}`,
           `scroll events: ${scrolls.length ? `${scrolls.length}, first ${scrolls[0].text}, last ${scrolls[scrolls.length - 1].text}` : 'none'}`,
           `now: scrollTop ${d.scrollTop}, scrollHeight ${d.scrollHeight}, clientHeight ${d.clientHeight}, overflow-y ${getComputedStyle(d).overflowY}`,
           `active element: ${name(document.activeElement)}, document.hasFocus() ${document.hasFocus()}, page ${document.visibilityState}, new frames: ${frame}`
@@ -277,10 +310,11 @@ async function scrollKeys(win: Page, dialog: Locator): Promise<(key: string, mov
     }
   })
   return async (key, moved) => {
-    await seen.evaluate((s) => s.clear())
+    await seen.evaluate((s) => s.settled())
+    const before = await y()
     await win.keyboard.press(key)
     try {
-      await moved()
+      await moved(before)
     } catch (cause) {
       throw new Error(`${key} did not scroll the dialog as expected.\n${await seen.evaluate((s) => s.report())}`, { cause })
     }
@@ -297,14 +331,12 @@ test('/help scrolls from the keyboard, from the dialog and from Close; Tab, Esc 
   const first = help.getByText('/rename', { exact: true })
   const last = help.getByText('Reset zoom')
   const y = async (): Promise<number> => (await first.boundingBox())!.y
-  const press = async (key: string, moves: 'up' | 'down'): Promise<void> => {
-    const before = await y()
-    await scrollKey(key, () => (moves === 'down' ? expect.poll(y).toBeLessThan(before) : expect.poll(y).toBeGreaterThan(before)))
-  }
+  const press = (key: string, moves: 'up' | 'down'): Promise<void> =>
+    scrollKey(key, (before) => (moves === 'down' ? expect.poll(y).toBeLessThan(before) : expect.poll(y).toBeGreaterThan(before)))
 
   await expect(help).toBeFocused() // labelled by its title
   await wholeRing(win)
-  const scrollKey = await scrollKeys(win, help)
+  const scrollKey = await scrollKeys(win, help, y)
   const top = await y()
   const home = (): Promise<void> => scrollKey('Home', () => expect.poll(y).toBe(top))
   for (const from of ['the dialog', 'Close']) {
