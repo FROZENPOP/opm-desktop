@@ -60,6 +60,12 @@ export function resolveToolPath(input: string, cwd: string): string {
  */
 export const isNetworkPath = (p: string): boolean => isMac ? startsWithTwoSlashes(p) : /^[\\/]{2}(?![?.][\\/][a-z]:)/i.test(p)
 
+/**
+ * Windows: a name in `p` (absolute) that ends in a dot or a space. Some calls drop those (rg, fd and realpath open
+ * `link` for `link.`) and others don't (lstat looks for `link.`), so what the path leads to can't be told.
+ */
+const isAmbiguous = (p: string): boolean => process.platform === 'win32' && /[. ](?:[\\/]|$)/.test(p)
+
 function readlinkOrUndefined(p: string): string | undefined {
   try {
     return readlinkSync(p)
@@ -92,13 +98,14 @@ function lstatOrMissing(p: string): Stats | 'missing' | 'unreadable' {
  * True when `path` (already absolute) is a network path, literally or through a link or junction on the way.
  * Links are followed with lstat/readlink one segment at a time, so a link to a share is caught before anything
  * opens the share (opening one sends DNS and SMB traffic and the Windows sign-in hash). A mapped drive is
- * caught by its real path, which touches only a share the user mapped. macOS: opm-mac-paths.ts.
+ * caught by its real path, which touches only a share the user mapped. An ambiguous path (isAmbiguous)
+ * counts as a network path. macOS: opm-mac-paths.ts.
  */
 export function isNetwork(path: string): boolean {
   if (isMac) return walkMac(path)?.network ?? true
   let p = path.replace(/^[\\/]{2}[?.][\\/](?=[a-z]:)/i, '')
   for (let hops = 0; hops < 40; hops++) {
-    if (isNetworkPath(p)) return true
+    if (isNetworkPath(p) || isAmbiguous(p)) return true
     const { root } = parse(p)
     const parts = p.slice(root.length).split(/[\\/]/).filter(Boolean)
     let cur = root
@@ -237,9 +244,6 @@ function linksToNetwork(p: string): boolean {
 /** The names rg and fd look at in a folder, following a link: they check whether `.jj` leads somewhere, and read the others. */
 const IGNORE_FILES = ['.git', '.jj', '.gitignore', '.ignore', '.rgignore', '.fdignore']
 
-/** What Windows opens for a path written in a file: `\??\` is another `\\?\`, and a name loses the dots and spaces at its end. */
-const openedPath = (p: string): string => p.replace(/^[\\/]\?\?[\\/]/, '\\\\?\\').replace(/([^\\/. ])[. ]+(?=[\\/]|$)/g, '$1')
-
 /**
  * The first line of a local text file that `pattern` matches, resolved against each of `bases` (a relative value
  * could be resolved against any of them); empty when there is none.
@@ -257,7 +261,8 @@ function pointer(file: string, pattern: RegExp, bases: string[]): string[] {
   const raw = text.split('\n', 1)[0].replace(/\r$/, '')
   const values = [m?.[1], raw.replace(/^gitdir: /, ''), ...(isMac ? [raw] : [])].filter((v): v is string => !!v)
   if (isMac) return values.flatMap((v) => bases.map((base) => from(base, v)))
-  return [...new Set([...values, ...values.map(openedPath)].flatMap((v) => bases.map((base) => resolve(base, v))))]
+  // `\??\` is another way to write `\\?\`, which resolve() doesn't know.
+  return [...new Set(values.map((v) => v.replace(/^[\\/]\?\?[\\/]/, '\\\\?\\')).flatMap((v) => bases.map((base) => resolve(base, v))))]
 }
 
 /** True when `gitdir/info` or `gitdir/info/exclude` (a local git folder rg and fd read) is a link to a network path. */

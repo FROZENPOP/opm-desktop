@@ -616,7 +616,8 @@ describe('a share is not touched before the question', () => {
 
   const follows: Mock[] = [fs.readdirSync, fs.statSync, fs.openSync, fs.readFileSync, fs.realpathSync, fs.realpathSync.native].map((f) => f as unknown as Mock)
   const looks: Mock[] = [fs.lstatSync, fs.readlinkSync].map((f) => f as unknown as Mock)
-  const plainPath = (p: string): string => p.replace(/^\\\\\?\\(?=[a-z]:)/i, '').toLowerCase()
+  /** Without `\\?\` and, as Windows opens it, without dots and spaces at the end of a name. */
+  const plainPath = (p: string): string => p.replace(/^\\\\\?\\(?=[a-z]:)/i, '').replace(/([^\\/. ])[. ]+(?=[\\/]|$)/g, '$1').toLowerCase()
   /** What the gate gave to node:fs that is on the share, spelled out or through one of `links`. lstat and readlink may look at a link itself. */
   const touched = (links: string[]): string[] =>
     [...follows, ...looks].flatMap((spy) =>
@@ -659,6 +660,13 @@ describe('a share is not touched before the question', () => {
       expect(await untouched('auto-edit', tool, { path }, dir, ['l'])).toBe('ask')
       expect(await untouched('read-only', tool, { path }, dir, ['l'])).toBe('block')
     }
+  })
+  it.runIf(process.platform === 'win32')('a name that ends in a dot or a space, which Windows can open as the link', async () => {
+    const dir = tree({ l: { to: share }, 'sub/a.b.ts': '' })
+    for (const path of ['l.', 'l ', 'l.\\x', 'l .\\x', 'l. ./x']) {
+      for (const tool of ['edit', 'write', 'read', 'ls', ...SEARCH]) expect(`${tool} ${path}: ${await untouched('auto-edit', tool, { path }, dir, ['l'])}`).toBe(`${tool} ${path}: ask`)
+    }
+    for (const path of ['sub', './sub/', 'sub/../sub/a.b.ts']) expect(await untouched('auto-edit', 'read', { path }, dir, ['l'])).toBe('run')
   })
   it('the title still names a protected file on a share, and a session allow never covers the share', async () => {
     const ext = load(async (_t, options) => options[1], true, tree({ l: { to: share } }))
@@ -755,7 +763,7 @@ describe('a share is not touched before the question', () => {
       }
     })
     it('a .git file that names no folder runs', async () => {
-      for (const text of ['', '\n', 'garbage', 'not * a <git> "file"\n', 'gitdir: \n', 'gitdir: ..\n', 'gitdir: ./x.\n']) await runs({ path }, plant({ '.git': text }))
+      for (const text of ['', '\n', 'garbage', 'not * a <git> "file"\n', 'gitdir: \n', 'gitdir: ..\n', 'gitdir: ./x\n']) await runs({ path }, plant({ '.git': text }))
     })
     it.skipIf(!fileLinks)('a .git that is a link to a local file (skipped when file symlinks cannot be made)', async () => {
       await asks({ path }, plant({ file: 'gitdir: //host.invalid/share/wt\n', '.git': { to: 'file', type: 'file' } }))
