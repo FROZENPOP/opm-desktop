@@ -688,7 +688,21 @@ describe("the composer's app commands", () => {
   it('every Ctrl shortcut the shell answers is in the /help list, and every listed one is answered', () => {
     render(<App />)
     const answered = [...'abcdefghijklmnopqrstuvwxyz,./;'].filter((key) => !press(key)) // defaultPrevented
-    expect(answered.sort()).toEqual(SHORTCUTS.flatMap((s) => (s.ctrl ? [s.ctrl] : [])).sort())
+    expect(answered.sort()).toEqual(SHORTCUTS.flatMap((s) => (s.mod ? [s.mod] : [])).sort())
+  })
+
+  it('on Windows the Windows key is no shortcut, alone or with Ctrl; Ctrl keeps its tooltips', () => {
+    render(<App />)
+    for (const { mod } of SHORTCUTS) {
+      if (!mod) continue
+      expect(press(mod, { ctrlKey: false, metaKey: true })).toBe(true)
+      expect(press(mod, { metaKey: true })).toBe(true)
+      expect(press(mod, { shiftKey: true })).toBe(true)
+      expect(press(mod, { altKey: true })).toBe(true)
+      expect(press(mod, { keyCode: 229 })).toBe(true)
+    }
+    const titles = [...document.querySelectorAll('[title]')].map((e) => e.getAttribute('title'))
+    expect(titles).toEqual(expect.arrayContaining(['Sessions (Ctrl+B)', 'Right pane (Ctrl+J)', 'Settings (Ctrl+,)', 'Close pane (Ctrl+J)']))
   })
 
   it('/session shows the right pane with Context and Environment expanded, and remembers them', () => {

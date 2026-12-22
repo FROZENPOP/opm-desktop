@@ -1,5 +1,5 @@
 import { _electron as electron, expect, test, type ElectronApplication } from '@playwright/test'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 
@@ -38,7 +38,8 @@ test('prompt streams markdown and tool output, steer while running, then stop', 
   const folder = temp()
   const app = await launch({ FAKE_PI_DELTA_MS: '30' })
   try {
-    expect(await app.evaluate(({ app }) => app.getPath('userData'))).toBe(lastProfile)
+    // By real path: on macOS the temp folder is under /var, a link to /private/var.
+    expect(realpathSync(await app.evaluate(({ app }) => app.getPath('userData')))).toBe(realpathSync(lastProfile))
     // The native folder dialog can't be driven, so answer it from the main process.
     await app.evaluate(({ dialog }, dir) => {
       dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [dir] })
@@ -92,11 +93,11 @@ test('prompt streams markdown and tool output, steer while running, then stop', 
       await win.emulateMedia({ colorScheme: scheme })
       await win.screenshot({ path: `test-results/screens/conversation-${scheme}.png` })
     }
-    await win.keyboard.press('Control+b') // the shell's sidebar toggle, for the phone-width shot
+    await win.keyboard.press('ControlOrMeta+b') // the shell's sidebar toggle, for the phone-width shot
     await win.setViewportSize({ width: 390, height: 800 })
     await win.screenshot({ path: 'test-results/screens/conversation-phone.png' })
     await win.setViewportSize({ width: 1100, height: 800 })
-    await win.keyboard.press('Control+b')
+    await win.keyboard.press('ControlOrMeta+b')
     await jump.click()
     await expect(jump).toBeHidden()
     await expect(log.getByText('tests pass.')).toBeInViewport()
@@ -111,9 +112,9 @@ test('prompt streams markdown and tool output, steer while running, then stop', 
     await expect(chips).toContainText('Steerturn left')
     await win.screenshot({ path: 'test-results/screens/composer-running.png' })
     await win.setViewportSize({ width: 390, height: 800 })
-    await win.keyboard.press('Control+b')
+    await win.keyboard.press('ControlOrMeta+b')
     await win.screenshot({ path: 'test-results/screens/composer-running-phone.png' })
-    await win.keyboard.press('Control+b')
+    await win.keyboard.press('ControlOrMeta+b')
     await win.setViewportSize({ width: 1100, height: 800 })
     await stop.click()
     await expect(send).toBeVisible()
@@ -205,11 +206,11 @@ test('attach an image and a text file, send, and the fake Pi reports the image',
       await win.emulateMedia({ colorScheme: scheme })
       await win.screenshot({ path: `test-results/screens/attachments-${scheme}.png` })
     }
-    await win.keyboard.press('Control+b')
+    await win.keyboard.press('ControlOrMeta+b')
     await win.setViewportSize({ width: 390, height: 800 })
     await win.screenshot({ path: 'test-results/screens/attachments-phone.png' })
     await win.setViewportSize({ width: 1100, height: 800 })
-    await win.keyboard.press('Control+b')
+    await win.keyboard.press('ControlOrMeta+b')
     await win.emulateMedia({ colorScheme: 'dark' })
 
     await box.press('Enter')
@@ -471,7 +472,7 @@ test('a Pi that dies mid-tool: the tool row stops spinning and the exit reason s
     await win.emulateMedia({ colorScheme: scheme })
     await win.screenshot({ path: `test-results/screens/exited-${scheme}.png` })
   }
-  await win.keyboard.press('Control+b')
+  await win.keyboard.press('ControlOrMeta+b')
   await win.setViewportSize({ width: 390, height: 800 })
   await win.screenshot({ path: 'test-results/screens/exited-phone.png' })
   expect(errors).toEqual([])

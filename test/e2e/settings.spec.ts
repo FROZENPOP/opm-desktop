@@ -55,7 +55,7 @@ test('Settings: pick Dark, then Light, then Dark again; the choice survives a re
 
   // Ctrl+, opens it, Esc closes it and focus goes back.
   await win.getByRole('button', { name: 'Show right pane' }).focus()
-  await win.keyboard.press('Control+,')
+  await win.keyboard.press('ControlOrMeta+,')
   const dialog = win.getByRole('dialog', { name: 'Settings' })
   await expect(dialog).toBeVisible()
   await expect(dialog).toBeFocused()
@@ -102,7 +102,7 @@ test('Settings: pick Dark, then Light, then Dark again; the choice survives a re
   await expect(dialog).toBeHidden()
 
   // Dark again, then relaunch with the same profile.
-  await win.keyboard.press('Control+,')
+  await win.keyboard.press('ControlOrMeta+,')
   await radio('Dark').click()
   await expect.poll(() => readFileSync(join(profile, 'opm-settings.json'), 'utf8')).toContain('"dark"')
   expect(JSON.parse(readFileSync(join(profile, 'opm-settings.json'), 'utf8'))).toEqual({ keep: 1, theme: 'dark' })

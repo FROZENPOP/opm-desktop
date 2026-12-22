@@ -206,7 +206,7 @@ describe('Sidebar', () => {
     await user.pointer({ keys: '[MouseRight]', target: (await rows())[2] })
     await user.click(screen.getByRole('menuitem', { name: 'Delete' }))
     const dialog = screen.getByRole('alertdialog')
-    expect(dialog).toHaveTextContent('Recycle Bin')
+    expect(dialog).toHaveTextContent('It moves to the Recycle Bin.')
     await user.click(within(dialog).getByRole('button', { name: 'Cancel' }))
     expect(pi.deleteSession).not.toHaveBeenCalled()
     expect(usePiStore.getState().closeSession).not.toHaveBeenCalled()

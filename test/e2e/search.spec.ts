@@ -156,9 +156,9 @@ test('keyboard: Enter opens the first match, ArrowDown moves into the results, E
 test('Ctrl+K focuses the search from the composer, opening the collapsed sidebar or the narrow drawer first', async () => {
   const { app, win, errors } = await launch()
   await win.locator('body').click()
-  await win.keyboard.press('Control+b')
+  await win.keyboard.press('ControlOrMeta+b')
   await expect(sidebar(win)).toHaveCount(0)
-  await win.keyboard.press('Control+k')
+  await win.keyboard.press('ControlOrMeta+k')
   await expect(search(win)).toBeFocused()
 
   // Light and dark, desktop and phone, with a query in the field.
@@ -175,7 +175,7 @@ test('Ctrl+K focuses the search from the composer, opening the collapsed sidebar
   await size(app, 390, 844)
   await expect(sidebar(win)).toHaveCount(0)
   await win.getByRole('combobox', { name: 'Message' }).focus()
-  await win.keyboard.press('Control+k')
+  await win.keyboard.press('ControlOrMeta+k')
   await expect(win.getByRole('button', { name: 'Hide sessions' })).toHaveAttribute('aria-expanded', 'true')
   await expect(search(win)).toBeFocused()
   await win.keyboard.type('billing')

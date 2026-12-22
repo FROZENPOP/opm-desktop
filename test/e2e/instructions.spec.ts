@@ -45,7 +45,7 @@ test.afterEach(async () => {
 })
 
 async function openSettings(win: Page): Promise<ReturnType<Page['getByRole']>> {
-  await win.keyboard.press('Control+,')
+  await win.keyboard.press('ControlOrMeta+,')
   const dialog = win.getByRole('dialog', { name: 'Settings' })
   await expect(dialog).toBeVisible()
   return dialog
@@ -191,7 +191,10 @@ test('setInstructions rejects bad input; a failed write shows the error and keep
   const dialog = await openSettings(win)
   const box = dialog.getByRole('textbox', { name: 'Instructions' })
   await expect(box).toHaveValue('locked')
-  chmodSync(file, 0o444) // read-only: the rename onto it fails
+  // The save must fail: on Windows the rename onto a read-only file does; on macOS it goes by the folder's permissions.
+  const [locked, unlocked] = process.platform === 'win32' ? [0o444, 0o644] : [0o555, 0o755]
+  const target = process.platform === 'win32' ? file : agent
+  chmodSync(target, locked)
   try {
     await box.fill('my edit')
     await win.keyboard.press('Tab')
@@ -200,7 +203,7 @@ test('setInstructions rejects bad input; a failed write shows the error and keep
     expect(readFileSync(file, 'utf8')).toBe('locked')
     expect(readdirSync(agent)).toEqual(['AGENTS.md'])
   } finally {
-    chmodSync(file, 0o644)
+    chmodSync(target, unlocked)
   }
   // Once it can be written, the next blur saves.
   await box.focus()

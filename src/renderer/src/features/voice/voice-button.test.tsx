@@ -104,7 +104,9 @@ describe('VoiceButton', () => {
     getUserMedia.mockRejectedValue(Object.assign(new Error('Permission denied'), { name: 'NotAllowedError' }))
     render(<VoiceButton onTranscript={vi.fn()} />)
     fireEvent.click(mic())
-    expect(await screen.findByRole('alert')).toHaveTextContent('Microphone access was denied')
+    expect(await screen.findByRole('alert')).toHaveTextContent(
+      'Microphone access was denied. Allow it in Windows Settings > Privacy & security > Microphone.'
+    )
     expect(mic()).toHaveAttribute('aria-pressed', 'false')
   })
 
@@ -141,5 +143,13 @@ describe('VoiceButton', () => {
     fireEvent.keyUp(box, { code: 'Space', key: ' ', ctrlKey: true })
     await waitFor(() => expect(onTranscript).toHaveBeenCalledWith('hello world'))
     expect(getUserMedia).toHaveBeenCalledOnce()
+    // Releasing Ctrl stops it too, and Option+Space (the Mac keys) is nothing here.
+    fireEvent.keyDown(box, { code: 'Space', key: ' ', ctrlKey: true })
+    await waitFor(() => expect(mic()).toHaveAttribute('aria-pressed', 'true'))
+    fireEvent.keyUp(box, { code: 'ControlLeft', key: 'Control' })
+    expect(FakeRecorder.last?.state).toBe('inactive')
+    await waitFor(() => expect(mic()).toHaveAttribute('title', 'Voice input (or hold Ctrl+Space)'))
+    expect(fireEvent.keyDown(box, { code: 'Space', key: ' ', altKey: true })).toBe(true)
+    expect(getUserMedia).toHaveBeenCalledTimes(2)
   })
 })

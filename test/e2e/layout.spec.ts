@@ -81,10 +81,10 @@ test('the top-left toggle hides and shows the sidebar, agrees with Ctrl+B, and i
   await expect(toggle).toHaveAttribute('aria-label', 'Show sessions')
   await expect(toggle).toBeFocused()
   expect(Math.round((await toggle.boundingBox())!.x)).toBe(Math.round(box.x)) // same place, open or closed
-  await win.keyboard.press('Control+b')
+  await win.keyboard.press('ControlOrMeta+b')
   await expect(sidebar(win)).toBeVisible()
   await expect(toggle).toHaveAttribute('aria-expanded', 'true')
-  await win.keyboard.press('Control+b')
+  await win.keyboard.press('ControlOrMeta+b')
   await expect(sidebar(win)).toHaveCount(0)
   await expect(toggle).toHaveAttribute('aria-label', 'Show sessions')
 
@@ -229,7 +229,7 @@ test('arrow keys on a focused handle resize by 16 px; narrow windows keep the ov
   await win.keyboard.press('ArrowLeft')
   await expect(sidebarHandle(win)).toHaveAttribute('aria-valuenow', '244')
 
-  await win.keyboard.press('Control+j')
+  await win.keyboard.press('ControlOrMeta+j')
   await paneHandle(win).focus()
   await win.keyboard.press('ArrowLeft') // the pane's left edge moves left: wider
   await expect(paneHandle(win)).toHaveAttribute('aria-valuenow', '436')
@@ -237,7 +237,7 @@ test('arrow keys on a focused handle resize by 16 px; narrow windows keep the ov
   await win.keyboard.press('ArrowRight')
   await win.keyboard.press('ArrowRight')
   await expect(paneHandle(win)).toHaveAttribute('aria-valuenow', '404')
-  await win.keyboard.press('Control+j')
+  await win.keyboard.press('ControlOrMeta+j')
 
   // Narrow: the overlay from the top bar, at the stored width, and no handles.
   await win.setViewportSize({ width: 600, height: 800 })
