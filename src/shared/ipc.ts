@@ -31,9 +31,9 @@ export interface MoveResult {
   leftover?: string
 }
 
-/** What to tell the user about a move whose old copy stayed behind. */
-export const leftoverNote = (path: string): string =>
-  `Moved, but the old copy couldn't go to the Recycle Bin, so this session also shows in its old folder: ${path}`
+/** What to tell the user about a move whose old copy stayed behind. `trash`: what the system calls it ("Trash" on macOS). */
+export const leftoverNote = (path: string, trash = 'Recycle Bin'): string =>
+  `Moved, but the old copy couldn't go to the ${trash}, so this session also shows in its old folder: ${path}`
 
 export interface ExitInfo {
   code: number | null
