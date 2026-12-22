@@ -307,6 +307,10 @@ export const TOO_LARGE = 'this folder is too large to check for links to network
 export type TreeScan = 'ok' | 'network' | 'too-large'
 
 const PRUNE_FILES = ['.gitignore', '.ignore', '.rgignore', '.fdignore']
+/** What ends the reach of a parent's .gitignore: a repo root. rg and fd take `.jj` for one as well (since rg 15). */
+const REPO_ROOTS = ['.git', '.jj']
+/** rg and fd drop a whole ignore file whose patterns are too big to compile together, from about 90,000 characters. */
+const MAX_IGNORE_FILE = 32_768
 
 /**
  * The folder names an ignore file's text plainly ignores: `name`, `name/` (any depth below the file's folder) and
@@ -314,9 +318,11 @@ const PRUNE_FILES = ['.gitignore', '.ignore', '.rgignore', '.fdignore']
  */
 function plainIgnored(text: string): { here: string[]; below: string[] } {
   const found = { here: [] as string[], below: [] as string[] }
-  for (const line of text.split('\n')) {
+  // fd, and rg before 16, stop reading at a line that isn't UTF-8.
+  if (text.length > MAX_IGNORE_FILE || text.includes('\ufffd')) return found
+  // Only `\r\n` ends a line: a last line `name\r` names another folder.
+  for (const l of text.replaceAll('\r\n', '\n').split('\n')) {
     // An allow-list, not a deny-list: rg and fd read braces, escapes and trailing spaces in their own ways.
-    const l = line.replace(/\r$/, '')
     if (!/^\/?[A-Za-z0-9._-]+\/?$/.test(l)) continue
     const name = l.replace(/^\//, '').replace(/\/$/, '')
     if (name === '.' || name === '..') continue
@@ -421,14 +427,15 @@ export function scanTree(top: string, bases: string[], tool: 'grep' | 'find' = '
     }
     count += entries.length
     if (count > SCAN_BUDGET.entries || Date.now() - start > SCAN_BUDGET.ms) return 'too-large'
-    const hasGit = entries.some((e) => fold(e.name) === '.git')
+    const isRoot = entries.some((e) => REPO_ROOTS.includes(fold(e.name)))
     // macOS: rg and fd honor these names in lower case only, and a .git that is a link only when it leads somewhere,
     // so nothing else prunes; a `!`, a link to a share or a .git file under any case still counts.
     const asRead = (e: Dirent): boolean => !isMac || (e.name === fold(e.name) && !e.isSymbolicLink())
     const repo = item.repo || entries.some((e) => fold(e.name) === '.git' && asRead(e))
     const here: string[] = []
-    // A nested repo cuts off the parent's .gitignore (not its .ignore).
-    let below: Below = item.below === null ? null : { git: hasGit ? [] : [...item.below.git], ign: [...item.below.ign] }
+    // A nested repo cuts off the parent's .gitignore (not its .ignore). `.jj` only does that: it doesn't count for
+    // `repo`, since an rg before 15 would not honor .gitignore because of it.
+    let below: Below = item.below === null ? null : { git: isRoot ? [] : [...item.below.git], ign: [...item.below.ign] }
     if (isMac && entries.some(isLinkedIgnoreFile)) below = null
     const ignoreFiles = below === null ? [] : entries.filter((e) => e.isFile() && PRUNE_FILES.includes(fold(e.name)))
     for (const e of ignoreFiles) {
@@ -526,6 +533,15 @@ function summary(input: Record<string, unknown>, path: string | undefined): stri
   return typeof first === 'string' ? first : (JSON.stringify(input) ?? '')
 }
 
+/** The two kinds of call that must not overlap: a search follows what an edit or write may be changing. */
+const kindOf = (tool: string): 'edit' | 'search' | undefined =>
+  EDIT_TOOLS.has(tool) ? 'edit' : tool === 'grep' || tool === 'find' ? 'search' : undefined
+/** Why a call of each kind asks while one of the other kind is unfinished. */
+export const UNFINISHED = {
+  search: 'an edit or write approved just before it has not finished, so what it searches can still change',
+  edit: 'a search approved just before it has not finished, and could follow what this changes'
+}
+
 const isLevel = (s: string | undefined): s is Level => (LEVELS as readonly (string | undefined)[]).includes(s)
 
 export default function opmPermissions(pi: ExtensionAPI): void {
@@ -565,10 +581,17 @@ export default function opmPermissions(pi: ExtensionAPI): void {
     scans.clear()
     forgetMounts()
   }
+  // Edits and searches approved but not finished, by call id. Pi asks for approval of every call in a step before it
+  // runs any, so the checks of one can be out of date once the other has run. An aborted call, or one that another
+  // extension blocks, has no tool_result, only tool_execution_end; the end of the run clears whatever is left.
+  const unfinished = new Map<string, 'edit' | 'search'>()
   pi.on('tool_result', (event: ToolResultEvent, ctx: ExtensionContext): undefined => {
+    unfinished.delete(event.toolCallId)
     dropScans(event.toolName, event.input, ctx.cwd)
     return undefined
   })
+  pi.on('tool_execution_end', (event) => void unfinished.delete(event.toolCallId))
+  pi.on('agent_end', () => unfinished.clear())
 
   // `permissions` is for the owner to type; the app sends `opm-permissions`, which keeps working when another
   // extension also registers `permissions` (Pi then suffixes both).
@@ -591,7 +614,15 @@ export default function opmPermissions(pi: ExtensionAPI): void {
     if (EDIT_TOOLS.has(tool) && typeof input.path === 'string') path = resolveToolPath(input.path, ctx.cwd)
     // grep, find and ls search cwd when `path` is absent or empty, as Pi's tools do.
     else if (READ_PATH_TOOLS.has(tool)) path = resolveToolPath(typeof input.path === 'string' && input.path ? input.path : '.', ctx.cwd)
+    const kind = kindOf(tool)
+    const overlaps = (): boolean => level !== 'full' && kind !== undefined && [...unfinished.values()].some((k) => k !== kind)
+    const approve = (): undefined => {
+      if (kind !== undefined) unfinished.set(event.toolCallId, kind)
+      return undefined
+    }
     let decision = decide(level, tool, path, ctx.cwd)
+    const overlap = overlaps()
+    if (overlap && decision === 'run') decision = 'ask'
     // Below full, a grep/find that passed the path checks still asks when its tree holds a way to a share.
     // rg's --glob overrides ignore files, so a grep with a glob prunes nothing.
     const prune = !(tool === 'grep' && typeof input.glob === 'string' && input.glob !== '')
@@ -600,30 +631,37 @@ export default function opmPermissions(pi: ExtensionAPI): void {
         ? scan(tool, path, ctx.cwd, prune)
         : 'ok'
     if (tree !== 'ok') decision = 'ask'
-    if (decision === 'run') return undefined
+    if (decision === 'run') return approve()
     if (decision === 'block') {
       return { block: true, reason: `The ${tool} call was blocked: the permission level is read-only.` }
     }
     const secret = EDIT_TOOLS.has(tool) && path !== undefined ? protectedFile(path) : undefined
-    const why = tree === 'too-large' ? ` (${TOO_LARGE})` : secret !== undefined ? ` (protected file: ${secret})` : ''
+    const reasons = [
+      tree === 'too-large' ? TOO_LARGE : undefined,
+      secret !== undefined ? `protected file: ${secret}` : undefined,
+      overlap && kind !== undefined ? UNFINISHED[kind] : undefined
+    ].filter((r) => r !== undefined)
+    const why = reasons.length > 0 ? ` (${reasons.join('; ')})` : ''
     if (!ctx.hasUI) {
       return { block: true, reason: `The ${tool} call was blocked: it needs the user's approval, and this Pi has no way to ask${why}.` }
     }
     // "Allow <tool> for this session" never covers network, .git or .pi paths: those ask every time.
-    // Nor protected files (.env, keys, lockfiles).
+    // Nor protected files (.env, keys, lockfiles), nor a search and an edit at the same time.
     const special =
+      overlap ||
       tree !== 'ok' ||
       secret !== undefined ||
       (path !== undefined &&
         (READ_PATH_TOOLS.has(tool) ? touchesNetwork(tool, path, ctx.cwd) : isNetwork(path) || isProtectedPath(path)))
-    if (allowed.has(tool) && !special) return undefined
+    if (allowed.has(tool) && !special) return approve()
     const forSession = allowForSession(tool)
-    const choice = await ctx.ui.select(`Allow ${tool}: ${summary(input, path)}${why}`, [ALLOW_ONCE, forSession, DENY])
-    if (choice === ALLOW_ONCE) return undefined
-    if (choice === forSession) {
-      allowed.add(tool)
-      return undefined
+    const ask = async (reason: string): Promise<boolean> => {
+      const choice = await ctx.ui.select(`Allow ${tool}: ${summary(input, path)}${reason}`, [ALLOW_ONCE, forSession, DENY])
+      if (choice === forSession) allowed.add(tool)
+      return choice === ALLOW_ONCE || choice === forSession
     }
+    // Calls that another tool makes can be approved while this question is open. Then it is asked once more, with the reason.
+    if ((await ask(why)) && (overlap || kind === undefined || !overlaps() || (await ask(` (${UNFINISHED[kind]})`)))) return approve()
     return { block: true, reason: `The user denied this ${tool} call.` }
   })
 }

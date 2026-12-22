@@ -145,16 +145,22 @@ describe.skipIf(!isMac)('the permission gate on macOS', () => {
     select: Mock<Select>
   }
   async function gate(level: string, cwd: string, answer: Select = async () => DENY): Promise<Gate> {
-    let onCall: Handler | undefined
+    const handlers = new Map<string, Handler>()
     let setLevel: ((args: string, ctx: unknown) => Promise<void>) | undefined
     opmPermissions({
-      on: (name: string, h: Handler) => void (name === 'tool_call' && (onCall = h)),
+      on: (name: string, h: Handler) => void handlers.set(name, h),
       registerCommand: (_n: string, o: { handler: typeof setLevel }) => void (setLevel = o.handler)
     } as unknown as ExtensionAPI)
     const select = vi.fn(answer)
     const ctx = { cwd, hasUI: true, ui: { select, notify: vi.fn() } }
     await setLevel!(level, ctx)
-    return { call: (toolName, input) => onCall!({ type: 'tool_call', toolCallId: 't', toolName, input } as ToolCallEvent, ctx), select }
+    // A step of one call, which ends.
+    const call: Gate['call'] = async (toolName, input) => {
+      const result = await handlers.get('tool_call')!({ type: 'tool_call', toolCallId: 't', toolName, input } as ToolCallEvent, ctx)
+      void handlers.get('tool_execution_end')!({ type: 'tool_execution_end', toolCallId: 't', toolName } as unknown as ToolCallEvent, ctx)
+      return result
+    }
+    return { call, select }
   }
 
   let folders = 0
@@ -430,12 +436,35 @@ describe.skipIf(!isMac)('the permission gate on macOS', () => {
     for (const path of [join(cwd, 's'), join(cwd, 's/x'), join(cwd, 'loop'), '//h/s', '/Volumes/My Share']) expect(() => localPath(path)).toThrow(NetworkPathError)
     expect(() => localPath('/Volumes/My Share', true)).toThrow(NetworkPathError)
   })
-  it('nothing in the gate calls node:fs around localPath', () => {
-    // The calls left are the three wrappers', and those of the Windows code after its `if (isMac) return`.
-    const source = fs.readFileSync(join(__dirname, 'opm-permissions.ts'), 'utf8').split('\n').filter((l) => /\b\w+Sync(\.native)?\(/.test(l))
-    expect(source.filter((l) => !l.includes('localPath(')).map((l) => l.trim())).toEqual([
-      'return readlinkSync(p)', 'return lstatSync(p)', 'readlinkSync(p)', 'return realpathSync.native(p)'
-    ])
+  it('nothing in the gate reaches the file system around localPath', () => {
+    // What each file imports, so no other module or alias gets by, and every mention of an fs function in it. In
+    // opm-permissions.ts those are the three wrappers and the Windows code after its `if (isMac) return`; in
+    // opm-mac-paths.ts, walkMac and realMac, which check each name before they look at it.
+    const allowed: Record<string, { imports: string[]; uses: string[] }> = {
+      'opm-permissions.ts': {
+        imports: ['./opm-mac-paths', '@earendil-works/pi-coding-agent', 'node:fs', 'node:os', 'node:path', 'node:url'],
+        uses: [
+          'const readDir = (dir: string, real = false): Dirent[] => readdirSync(isMac ? localPath(dir, real) : dir, { withFileTypes: true })',
+          "const readText = (file: string, real = false): string => readFileSync(isMac ? localPath(file, real) : file, 'utf8')",
+          'const statOf = (p: string): Stats | undefined => statSync(isMac ? localPath(p) : p, { throwIfNoEntry: false })',
+          'return readlinkSync(p)', 'return lstatSync(p)', 'readlinkSync(p)', 'return realpathSync.native(p)'
+        ]
+      },
+      'opm-mac-paths.ts': {
+        imports: ['node:child_process', 'node:fs', 'node:path'],
+        uses: ['if (lstatSync(next).isSymbolicLink()) {', 'const target = readlinkSync(next)', 'return posix.join(realpathSync.native(p), rest)']
+      }
+    }
+    for (const [file, { imports, uses }] of Object.entries(allowed)) {
+      const source = fs.readFileSync(join(__dirname, file), 'utf8')
+      expect([...source.matchAll(/\bfrom '([^']+)'/g)].map((m) => m[1]).sort()).toEqual(imports)
+      expect(source).not.toMatch(/\bimport\s*\(|\bimport\s*['"]|\brequire\b|getBuiltinModule|\bfrom "/)
+      const [statement, list] = /^import \{([^}]*)\} from 'node:fs'$/m.exec(source) ?? []
+      const names = (list ?? '').split(',').map((n) => n.trim()).filter((n) => !n.startsWith('type '))
+      for (const name of names) expect(name).toMatch(/^\w+Sync$/) // no alias, no async fs
+      const mentions = source.replace(statement ?? '', '').split('\n').filter((l) => names.some((n) => new RegExp(`\\b${n}\\b`).test(l)))
+      expect(mentions.map((l) => l.trim())).toEqual(uses)
+    }
   })
 
   describe('when the mount table can’t be read', () => {
