@@ -152,4 +152,168 @@ describe('VoiceButton', () => {
     expect(fireEvent.keyDown(box, { code: 'Space', key: ' ', altKey: true })).toBe(true)
     expect(getUserMedia).toHaveBeenCalledTimes(2)
   })
+
+  // The microphone button must never go dead: whatever ends a take, the next click or hold records.
+  describe('after a take that failed or was dropped', () => {
+    const NOT_READY = "The microphone wasn't ready yet. Try again."
+    const TALK = { code: 'Space', key: ' ', ctrlKey: true }
+    const onTranscript = vi.fn()
+    let box: HTMLElement
+    beforeEach(() => {
+      render(
+        <div>
+          <textarea aria-label="Message" />
+          <VoiceButton onTranscript={onTranscript} />
+        </div>
+      )
+      box = screen.getByRole('textbox', { name: 'Message' })
+      box.focus()
+    })
+
+    const press = {
+      click: () => fireEvent.click(mic()),
+      hold: () => fireEvent.keyDown(box, TALK)
+    }
+    const release = { click: press.click, hold: () => fireEvent.keyUp(box, TALK) }
+    const recording = (): Promise<void> => waitFor(() => expect(mic()).toHaveAttribute('aria-pressed', 'true'))
+    /** One whole take, from start to transcript. */
+    const record = async (how: 'click' | 'hold'): Promise<void> => {
+      press[how]()
+      await recording()
+      expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+      release[how]()
+      await waitFor(() => expect(onTranscript).toHaveBeenCalledExactlyOnceWith('hello world'))
+    }
+    /** The next getUserMedia stays open, as while macOS asks for permission, until the test answers it. */
+    const pendingMic = (): { stop: () => void; open: () => Promise<void>; deny: () => Promise<void> } => {
+      const request = Promise.withResolvers<unknown>()
+      const stop = vi.fn()
+      getUserMedia.mockReturnValueOnce(request.promise)
+      return {
+        stop,
+        open: () => act(async () => request.resolve({ getTracks: () => [{ stop }] })),
+        deny: () => act(async () => request.reject(Object.assign(new Error('no'), { name: 'NotAllowedError' })))
+      }
+    }
+    /** Holds the talk keys and lets go before the microphone has opened. */
+    const drop = async (): Promise<void> => {
+      press.hold()
+      await waitFor(() => expect(getUserMedia).toHaveBeenCalledOnce())
+      release.hold()
+    }
+
+    for (const next of ['click', 'hold'] as const) {
+      it(`keys released before the microphone opened: says so, and the next ${next} records`, async () => {
+        const first = pendingMic()
+        await drop()
+        await first.open()
+        expect(first.stop).toHaveBeenCalledOnce()
+        expect(FakeRecorder.last).toBeUndefined()
+        await record(next)
+        expect(getUserMedia).toHaveBeenCalledTimes(2)
+      })
+
+      it(`the next ${next} records even while the first microphone request is still waiting`, async () => {
+        const first = pendingMic()
+        await drop()
+        press[next]()
+        await recording()
+        await first.open()
+        expect(first.stop).toHaveBeenCalledOnce()
+        expect(trackStop).not.toHaveBeenCalled()
+        expect(mic()).toHaveAttribute('aria-pressed', 'true')
+        release[next]()
+        await waitFor(() => expect(onTranscript).toHaveBeenCalledExactlyOnceWith('hello world'))
+      })
+    }
+
+    it('a dropped take shows a message, and a refusal that comes later replaces it', async () => {
+      const first = pendingMic()
+      await drop()
+      expect(await screen.findByRole('alert')).toHaveTextContent(NOT_READY)
+      await first.deny()
+      expect(screen.getByRole('alert')).toHaveTextContent('Microphone access was denied.')
+    })
+
+    it('a refusal of a dropped take leaves a newer recording alone', async () => {
+      const first = pendingMic()
+      await drop()
+      press.click()
+      await recording()
+      await first.deny()
+      expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+      release.click()
+      await waitFor(() => expect(onTranscript).toHaveBeenCalledExactlyOnceWith('hello world'))
+    })
+
+    it('unmounting before the microphone opened stops its tracks', async () => {
+      const first = pendingMic()
+      press.click()
+      await waitFor(() => expect(getUserMedia).toHaveBeenCalledOnce())
+      cleanup()
+      await first.open()
+      expect(first.stop).toHaveBeenCalledOnce()
+      expect(FakeRecorder.last).toBeUndefined()
+    })
+
+    for (const [what, Broken] of [
+      [
+        'new MediaRecorder()',
+        class {
+          constructor() {
+            throw new Error('no encoder')
+          }
+        }
+      ],
+      [
+        'recorder.start()',
+        class extends FakeRecorder {
+          start(): void {
+            throw new Error('no encoder')
+          }
+        }
+      ]
+    ] as const)
+      it(`${what} throws: tracks stopped, a readable message, and the next click records`, async () => {
+        vi.stubGlobal('MediaRecorder', Broken)
+        press.click()
+        expect(await screen.findByRole('alert')).toHaveTextContent("Couldn't start the microphone: no encoder")
+        expect(trackStop).toHaveBeenCalledOnce()
+        expect(mic()).toHaveAttribute('aria-pressed', 'false')
+        vi.stubGlobal('MediaRecorder', FakeRecorder)
+        await record('click')
+      })
+
+    it('losing the window while the keys are held stops the recording, and the next hold records', async () => {
+      press.hold()
+      await recording()
+      fireEvent.blur(window) // the keyup goes to another window
+      expect(FakeRecorder.last?.state).toBe('inactive')
+      await waitFor(() => expect(onTranscript).toHaveBeenCalledExactlyOnceWith('hello world'))
+      onTranscript.mockClear()
+      await waitFor(() => expect(mic()).toHaveAttribute('aria-pressed', 'false'))
+      await record('hold')
+    })
+
+    it('losing the window before the microphone opened drops the take, and the next hold records', async () => {
+      const first = pendingMic()
+      press.hold()
+      await waitFor(() => expect(getUserMedia).toHaveBeenCalledOnce())
+      fireEvent.blur(window)
+      await first.open()
+      expect(FakeRecorder.last).toBeUndefined()
+      expect(first.stop).toHaveBeenCalledOnce()
+      expect(screen.getByRole('alert')).toHaveTextContent(NOT_READY)
+      await record('hold')
+    })
+
+    it('a recording started by clicking goes on when the window loses focus', async () => {
+      press.click()
+      await recording()
+      fireEvent.blur(window)
+      expect(FakeRecorder.last?.state).toBe('recording')
+      release.click()
+      await waitFor(() => expect(onTranscript).toHaveBeenCalledExactlyOnceWith('hello world'))
+    })
+  })
 })
