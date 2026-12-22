@@ -155,6 +155,18 @@ describe('labels and words', () => {
     expect(await screen.findByText('System follows macOS')).toBeInTheDocument()
   })
 
+  it('a move whose old copy stayed behind says Trash, for a closed session and for an open one', async () => {
+    const said = (file: string): string => `Moved, but the old copy couldn't go to the Trash, so this session also shows in its old folder: ${file}`
+    Object.assign(window.pi, { pickFolder: async () => '/new', moveSession: async (file: string) => ({ file: '/new/a.jsonl', leftover: file }), close: async () => {} })
+    await userEvent.pointer({ keys: '[MouseRight]', target: screen.getByText('Saved one') })
+    await userEvent.click(screen.getByRole('menuitem', { name: 'Move to folder…' }))
+    expect(await screen.findByText(said('/s/a.jsonl'))).toBeInTheDocument()
+
+    act(() => usePiStore.setState((st) => ({ sessions: { k: { ...st.sessions.k, sessionFile: '/s/live.jsonl' } } })))
+    await act(async () => void (await usePiStore.getState().moveSession('k', '/new')))
+    expect(usePiStore.getState().sessions.k2.error).toBe(said('/s/live.jsonl'))
+  })
+
   it('a denied microphone names System Settings', async () => {
     getUserMedia.mockRejectedValue(Object.assign(new Error('no'), { name: 'NotAllowedError' }))
     fireEvent.click(screen.getByRole('button', { name: 'Start voice input' }))

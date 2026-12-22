@@ -164,6 +164,62 @@ test('the slash list shows the app commands first; /help lists them and the shor
   expect(errors).toEqual([])
 })
 
+test('/help scrolls to its last shortcut in a short window; /tree and the quit question stay whole and centred', async () => {
+  const { app: a, win, errors, folder, sessions } = await launch({ FAKE_PI_DELTA_MS: '100' })
+  seed(folder, sessions)
+  await resumeSeeded(win)
+  const sizes = [
+    { name: 'desktop', width: 1100, height: 600 },
+    { name: 'phone', width: 390, height: 600 }
+  ]
+  /** The dialog's edges, all inside the window with the backdrop's 16 px around it, and the same space on both sides. */
+  const inside = async (dialog: ReturnType<Page['getByRole']>, size: { width: number; height: number }): Promise<void> => {
+    const b = (await dialog.boundingBox())!
+    expect(b.x).toBeGreaterThanOrEqual(16)
+    expect(b.y).toBeGreaterThanOrEqual(16)
+    expect(Math.abs(b.x * 2 + b.width - size.width)).toBeLessThanOrEqual(1)
+    expect(Math.abs(b.y * 2 + b.height - size.height)).toBeLessThanOrEqual(1)
+  }
+
+  const help = win.getByRole('dialog', { name: 'Commands and shortcuts' })
+  const last = help.getByText('Reset zoom')
+  await command(win, '/help')
+  for (const size of sizes) {
+    await win.setViewportSize(size)
+    await help.getByText('Rename this session').first().scrollIntoViewIfNeeded()
+    await expect(last).not.toBeInViewport()
+    await help.hover()
+    await win.mouse.wheel(0, 5000)
+    await expect(last).toBeInViewport({ ratio: 1 })
+    await expect(help.getByRole('button', { name: 'Close' })).toBeInViewport({ ratio: 1 }) // the header stays put
+    await inside(help, size)
+    await shoot(a, win, `help-end-${size.name}`)
+  }
+  await help.press('Escape')
+
+  const tree = win.getByRole('dialog', { name: 'Session tree' })
+  await command(win, '/tree')
+  await expect(tree.getByText('Write the tests')).toBeVisible()
+  for (const size of sizes) {
+    await win.setViewportSize(size)
+    await inside(tree, size)
+    await shoot(a, win, `tree-${size.name}`)
+  }
+  await tree.press('Escape')
+
+  await command(win, 'busy: build it')
+  await expect(win.getByRole('button', { name: 'Stop' })).toBeVisible()
+  await command(win, '/quit')
+  const quit = win.getByRole('alertdialog', { name: 'Quit OPM Desktop?' })
+  for (const size of sizes) {
+    await win.setViewportSize(size)
+    await inside(quit, size)
+    await shoot(a, win, `quit-${size.name}`)
+  }
+  await quit.getByRole('button', { name: 'Cancel' }).click()
+  expect(errors).toEqual([])
+})
+
 test('rename: header title matches the sidebar; /rename, /name, a header click and a row double-click all rename', async () => {
   const { win, errors, folder, sessions } = await launch()
   seed(folder, sessions)
@@ -464,10 +520,10 @@ test.describe('macOS keys', () => {
     expect((await seen()).filter((t) => /Ctrl|Alt\+|Windows|Recycle/.test(t))).toEqual([])
     await win.keyboard.press('Meta+j')
     await shoot(a, win, 'mac-window')
-    await win.setViewportSize({ width: 1400, height: 1240 }) // tall enough for the whole list
     await command(win, '/help')
     await expect(win.getByRole('dialog', { name: 'Commands and shortcuts' })).toBeVisible()
     expect((await seen()).filter((t) => /Ctrl|Alt\+|Windows|Recycle/.test(t))).toEqual([])
+    await win.getByText('Reset zoom').scrollIntoViewIfNeeded()
     await shoot(a, win, 'mac-help')
     expect(errors).toEqual([])
   })
