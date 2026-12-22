@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useState, type CSSProperties } from 'react'
 import { MessageSquare, User } from 'lucide-react'
 import type { SessionKey } from '../../../../shared/ipc'
 import { sessionTree } from './api'
@@ -44,7 +44,11 @@ export function TreeDialog({
       ) : rows.length === 0 ? (
         <p className={styles.muted}>No messages yet.</p>
       ) : (
-        <ul className={styles.tree} aria-label="Session tree">
+        <ul
+          className={styles.tree}
+          aria-label="Session tree"
+          style={{ '--levels': rows.reduce((max, r) => Math.max(max, r.depth), 1) } as CSSProperties}
+        >
           {rows.map((r) => (
             <li
               key={r.id}
@@ -52,7 +56,7 @@ export function TreeDialog({
               data-off={!r.onBranch || undefined}
               data-current={r.current || undefined}
               aria-current={r.current ? 'step' : undefined}
-              style={{ paddingLeft: `calc(${r.depth} * var(--space-4) + var(--space-2))` }}
+              style={{ '--depth': r.depth } as CSSProperties}
             >
               {r.role === 'user' ? (
                 <User size={14} className={styles.treeIcon} aria-label="You" />

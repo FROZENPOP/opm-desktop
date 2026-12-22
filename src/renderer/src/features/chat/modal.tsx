@@ -78,7 +78,7 @@ export function Modal({
             </button>
           )}
         </header>
-        <div className={styles.body}>{children}</div>
+        <div>{children}</div>
       </div>
     </div>
   )
