@@ -581,17 +581,41 @@ export default function opmPermissions(pi: ExtensionAPI): void {
     scans.clear()
     forgetMounts()
   }
-  // Edits and searches approved but not finished, by call id. Pi asks for approval of every call in a step before it
+  // Edits and searches approved but not finished. Pi asks for approval of every call in a step before it
   // runs any, so the checks of one can be out of date once the other has run. An aborted call, or one that another
   // extension blocks, has no tool_result, only tool_execution_end; the end of the run clears whatever is left.
-  const unfinished = new Map<string, 'edit' | 'search'>()
+  const unfinished = new Set<{ id: string; kind: 'edit' | 'search' }>()
+  // Ids can repeat within a step (Pi stores '' when a server sends none), and then an end doesn't say whose it is. What
+  // such an id stands for counts until turn_end, which Pi sends when every call of the step has ended, aborted or not.
+  const started = new Set<string>()
+  const repeated = new Set<string>()
+  /** A call with this id has ended. */
+  const finish = (id: string): void => {
+    if (id === '' || repeated.has(id)) return
+    for (const entry of unfinished) if (entry.id === id) unfinished.delete(entry)
+  }
+  // Comes before the approval of every call, and before the end of one that never gets there (an unknown tool).
+  pi.on('tool_execution_start', ({ toolCallId: id }) => {
+    if (started.has(id)) repeated.add(id)
+    started.add(id)
+  })
   pi.on('tool_result', (event: ToolResultEvent, ctx: ExtensionContext): undefined => {
-    unfinished.delete(event.toolCallId)
+    finish(event.toolCallId)
     dropScans(event.toolName, event.input, ctx.cwd)
     return undefined
   })
-  pi.on('tool_execution_end', (event) => void unfinished.delete(event.toolCallId))
-  pi.on('agent_end', () => unfinished.clear())
+  pi.on('tool_execution_end', (event) => finish(event.toolCallId))
+  pi.on('turn_end', () => {
+    started.clear()
+    for (const entry of unfinished) {
+      if (entry.id === '' || repeated.has(entry.id)) unfinished.delete(entry)
+      else started.add(entry.id) // still running, for a tool that didn't wait for it
+    }
+    repeated.clear()
+  })
+  pi.on('agent_end', () => {
+    for (const set of [unfinished, started, repeated]) set.clear()
+  })
 
   // `permissions` is for the owner to type; the app sends `opm-permissions`, which keeps working when another
   // extension also registers `permissions` (Pi then suffixes both).
@@ -615,9 +639,9 @@ export default function opmPermissions(pi: ExtensionAPI): void {
     // grep, find and ls search cwd when `path` is absent or empty, as Pi's tools do.
     else if (READ_PATH_TOOLS.has(tool)) path = resolveToolPath(typeof input.path === 'string' && input.path ? input.path : '.', ctx.cwd)
     const kind = kindOf(tool)
-    const overlaps = (): boolean => level !== 'full' && kind !== undefined && [...unfinished.values()].some((k) => k !== kind)
+    const overlaps = (): boolean => level !== 'full' && kind !== undefined && [...unfinished].some((u) => u.kind !== kind)
     const approve = (): undefined => {
-      if (kind !== undefined) unfinished.set(event.toolCallId, kind)
+      if (kind !== undefined) unfinished.add({ id: event.toolCallId, kind })
       return undefined
     }
     let decision = decide(level, tool, path, ctx.cwd)

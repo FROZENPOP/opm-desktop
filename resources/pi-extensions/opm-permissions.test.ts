@@ -48,7 +48,7 @@ type CommandHandler = (args: string, ctx: unknown) => Promise<void>
 type Select = (title: string, options: string[]) => Promise<string | undefined>
 interface Ext {
   call(toolName: string, input?: Record<string, unknown>): Promise<ToolCallEventResult | undefined>
-  /** Pi's approval hook alone: the call isn't finished until `emit` says so. `call` is a step of one call, which ends. */
+  /** Pi's start event and approval hook alone: the call isn't finished until `emit` says so. `call` is a step of one call, which ends. */
   approve(id: string, toolName: string, input?: Record<string, unknown>): Promise<ToolCallEventResult | undefined>
   emit(event: { type: string; toolCallId?: string; toolName?: string; input?: Record<string, unknown> }): void
   finish(toolName: string, input?: Record<string, unknown>): void
@@ -71,11 +71,14 @@ function load(select: Select = async () => DENY, hasUI = true, dir = cwd): Ext {
   const ui = { select: vi.fn(select), notify: vi.fn<(message: string, type?: string) => void>() }
   const ctx = { cwd: dir, ui, hasUI }
   const emit: Ext['emit'] = (event) => void handlers.get(event.type)!(event as ToolCallEvent, ctx)
-  const approve: Ext['approve'] = (toolCallId, toolName, input = {}) =>
-    handlers.get('tool_call')!({ type: 'tool_call', toolCallId, toolName, input } as ToolCallEvent, ctx)
+  const approve: Ext['approve'] = (toolCallId, toolName, input = {}) => {
+    emit({ type: 'tool_execution_start', toolCallId, toolName })
+    return handlers.get('tool_call')!({ type: 'tool_call', toolCallId, toolName, input } as ToolCallEvent, ctx)
+  }
   const call: Ext['call'] = async (toolName, input) => {
     const result = await approve('t', toolName, input)
     emit({ type: 'tool_execution_end', toolCallId: 't', toolName })
+    emit({ type: 'turn_end' })
     return result
   }
   const setLevel = (args: string): Promise<void> => commands.get('opm-permissions')!(args, ctx)
@@ -678,12 +681,23 @@ describe('tree scan', () => {
       ext.emit({ type: 'tool_result', toolCallId: id, toolName, input })
       ext.emit({ type: 'tool_execution_end', toolCallId: id, toolName })
     }
-    /** Runs a step; the titles it asked with. */
-    const step = async (ext: Ext, calls: Call[]): Promise<string[]> => {
+    /** A call Pi ends before its approval hook: an unknown tool, or arguments that aren't valid. */
+    const NOPE: Call = ['nope', {}]
+    /** Runs a step, its calls with their own ids or all with `id`; the titles it asked with. */
+    const step = async (ext: Ext, calls: Call[], id?: string): Promise<string[]> => {
       ext.ui.select.mockClear()
-      const results: (ToolCallEventResult | undefined)[] = []
-      for (const [i, call] of calls.entries()) results.push(await ext.approve(`c${i}`, ...call))
-      calls.forEach((call, i) => (results[i]?.block ? ext.emit({ type: 'tool_execution_end', toolCallId: `c${i}`, toolName: call[0] }) : end(ext, `c${i}`, call)))
+      const approved: [string, Call][] = []
+      for (const [i, call] of calls.entries()) {
+        const toolCallId = id ?? `c${i}`
+        if (call === NOPE) ext.emit({ type: 'tool_execution_start', toolCallId, toolName: call[0] })
+        else if (!(await ext.approve(toolCallId, ...call))?.block) {
+          approved.push([toolCallId, call])
+          continue
+        }
+        ext.emit({ type: 'tool_execution_end', toolCallId, toolName: call[0] })
+      }
+      for (const [toolCallId, call] of approved) end(ext, toolCallId, call)
+      ext.emit({ type: 'turn_end' })
       return ext.ui.select.mock.calls.map(([title]) => title)
     }
     const start = async (name: string, select?: Select, level = 'auto-edit'): Promise<Ext> => {
@@ -744,6 +758,53 @@ describe('tree scan', () => {
           expect(await step(ext, [second])).toEqual([])
         }
       }
+    })
+    describe.each([['no id', ''], ['one id', 'same']])('calls with %s in a step', (label, id) => {
+      const name = label.replace(' ', '-')
+      it('the end of another call doesn’t end the first one', async () => {
+        const ext = await start(`${name}-end`, async () => ALLOW_ONCE)
+        for (const [first, second] of [[WRITE, GREP], [GREP, WRITE]]) {
+          expect(await step(ext, [first, NOPE, second], id)).toHaveLength(1)
+          expect(await step(ext, [second], id)).toEqual([]) // the next step
+        }
+      })
+      it('an approval doesn’t replace the first one’s', async () => {
+        const ext = await start(`${name}-replace`, async () => ALLOW_ONCE)
+        expect(await step(ext, [WRITE, GREP, GREP], id)).toHaveLength(2)
+        expect(await step(ext, [GREP], id)).toEqual([])
+        expect(await step(ext, [GREP, EDIT, EDIT], id)).toHaveLength(2)
+        expect(await step(ext, [EDIT], id)).toEqual([])
+      })
+      it('two edits or two searches run unasked', async () => {
+        const ext = await start(`${name}-kind`)
+        for (const calls of [[WRITE, EDIT], [GREP, FIND], [WRITE, NOPE, WRITE]]) expect(await step(ext, calls, id)).toEqual([])
+      })
+      it('the end of the run clears them without a turn_end', async () => {
+        const ext = await start(`${name}-run`)
+        for (const call of [WRITE, EDIT]) expect(await ext.approve(id, ...call)).toBeUndefined()
+        ext.emit({ type: 'agent_end' })
+        expect(await step(ext, [GREP], id)).toEqual([])
+      })
+    })
+    // One call at a time, as Pi runs a step that holds a sequential tool: the write has ended before the grep is approved.
+    it('a write without an id counts until turn_end, even alone; one whose id an earlier step used counts until its end', async () => {
+      const ext = await start('one-by-one', async () => ALLOW_ONCE)
+      for (const [id, asked] of [['', 1], ['same', 0]] as const) {
+        expect(await step(ext, [WRITE, EDIT], id)).toEqual([])
+        expect(await ext.approve(id, ...WRITE)).toBeUndefined()
+        end(ext, id, WRITE)
+        expect(await ext.approve('g', ...GREP)).toBeUndefined()
+        expect(ext.ui.select).toHaveBeenCalledTimes(asked)
+        end(ext, 'g', GREP)
+        ext.emit({ type: 'turn_end' })
+      }
+    })
+    it('turn_end leaves a call with its own id that is still running, and a new call with that id doesn’t end it', async () => {
+      const ext = await start('outlives')
+      expect(await ext.approve('w', ...WRITE)).toBeUndefined()
+      ext.emit({ type: 'turn_end' })
+      for (const type of ['tool_execution_start', 'tool_execution_end']) ext.emit({ type, toolCallId: 'w', toolName: 'nope' })
+      expect(await ext.approve('g', ...GREP)).toMatchObject({ block: true })
     })
     it('nothing asks at full, but a write approved there counts once the level is lower', async () => {
       const ext = await start('full', undefined, 'full')
