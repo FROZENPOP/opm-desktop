@@ -37,7 +37,7 @@ jobs:
         include:
           - os: windows-latest
             file: OPM-Desktop-Setup.exe
-          - os: macos-15 # Apple Silicon
+          - os: macos-latest # Apple Silicon
             file: OPM-Desktop-mac-arm64.dmg
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30

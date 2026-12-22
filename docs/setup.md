@@ -174,7 +174,7 @@ Click the microphone to start and again to stop, or hold Ctrl+Space (Option+Spac
 | Auto-accept edits | runs | asks | runs | asks |
 | Full access | runs | runs | runs | runs |
 
-An approval card shows the whole command or path before you allow it. `.git` and `.pi` folders and network paths are always asked about below Full access.
+An approval card shows the whole command or path before you allow it. `.git` and `.pi` folders and network paths are always asked about below Full access. So is a search while an edit from the same step is unfinished, and an edit while a search is.
 
 **Slash commands.** Type `/` at the start of a message. The list filters as you type; arrows move, Tab or Enter fills it in, Esc closes it. `/help` shows every command, and the keyboard shortcuts. The app's own commands:
 
