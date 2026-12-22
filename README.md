@@ -1,6 +1,6 @@
 # OPM Desktop
 
-A desktop app for the [Pi](https://github.com/earendil-works/pi) coding agent on Windows, **built for local models**. Run a model on your own machine with Ollama, llama.cpp or LM Studio, pick a folder, type what you want done, and watch Pi work: streaming replies, tool calls, file diffs, approvals and undo, all in one window. With a local model, your code and prompts stay on your computer; Pi only goes online when you allow a web search or page fetch.
+A desktop app for the [Pi](https://github.com/earendil-works/pi) coding agent on Windows and Apple Silicon Macs, **built for local models**. Run a model on your own machine with Ollama, llama.cpp or LM Studio, pick a folder, type what you want done, and watch Pi work: streaming replies, tool calls, file diffs, approvals and undo, all in one window. With a local model, your code and prompts stay on your computer; Pi only goes online when you allow a web search or page fetch.
 
 The app is tuned for what local models are like: it keeps tool output short and compacts the conversation early so a smaller context window goes further, shows how full the context is at a glance, and skips settings that only matter to cloud models. Cloud providers that Pi supports still work if you want them.
 
@@ -10,7 +10,12 @@ It is built to be bent to your taste. Everything Pi can be taught (instructions,
 
 ## Download
 
-**[Download OPM Desktop for Windows](https://github.com/FROZENPOP/opm-desktop/releases/latest/download/OPM-Desktop-Setup.exe)** (about 106 MB). All versions and release notes are on the [Releases page](https://github.com/FROZENPOP/opm-desktop/releases).
+- **[Download OPM Desktop for Windows](https://github.com/FROZENPOP/opm-desktop/releases/latest/download/OPM-Desktop-Setup.exe)** (about 99 MB)
+- **[Download OPM Desktop for Mac](https://github.com/FROZENPOP/opm-desktop/releases/latest/download/OPM-Desktop-mac-arm64.dmg)** (about 113 MB): Apple Silicon (M1 or newer) with macOS 13 or later. Intel Macs aren't supported.
+
+All versions and release notes are on the [Releases page](https://github.com/FROZENPOP/opm-desktop/releases).
+
+### On Windows
 
 1. **Install Pi** 1.8 or newer. In PowerShell: `powershell -c "irm https://pi.dev/install.ps1 | iex"`.
 2. **Set up a local model.** Install [Ollama](https://ollama.com/download), [llama.cpp](https://github.com/ggml-org/llama.cpp/releases) or [LM Studio](https://lmstudio.ai), download a model, and add it to `%USERPROFILE%\.pi\agent\models.json`. Check it with `pi --list-models`. The [setup guide](docs/setup.md#2-set-up-a-local-model) has step-by-step instructions and a ready-to-copy `models.json` for each one.
@@ -19,16 +24,26 @@ It is built to be bent to your taste. Everything Pi can be taught (instructions,
 
 Closing the window keeps the app in the system tray so Pi can keep working; right-click the tray icon and choose **Quit OPM Desktop** to end it. Uninstall from Settings → Apps → Installed apps; your sessions and settings are kept.
 
+### On a Mac
+
+1. **Install Pi** 1.8 or newer. In Terminal: `curl -fsSL https://pi.dev/install.sh | sh`. Pi needs Node.js 22.19 or newer; the installer offers to install it if it's missing.
+2. **Set up a local model.** Install [Ollama](https://ollama.com/download), [LM Studio](https://lmstudio.ai) or llama.cpp (`brew install llama.cpp`), download a model, and add it to `~/.pi/agent/models.json`. Check it with `pi --list-models`. The [setup guide](docs/setup.md#2-set-up-a-local-model) has the steps and a ready-to-copy `models.json` for each one.
+3. **Install OPM Desktop.** Open `OPM-Desktop-mac-arm64.dmg` and drag **OPM Desktop** onto **Applications**.
+4. **Allow it once.** The app isn't notarized by Apple, so macOS refuses to open it the first time. Try to open it and close the warning (don't move the app to the Trash). Then go to **System Settings → Privacy & Security**, scroll down, click **Open Anyway**, and confirm.
+5. **Start your model server**, then choose a folder in OPM Desktop, pick your model from the menu, and type a message.
+
+Closing the window keeps the app in the menu bar so Pi can keep working; click its Dock icon to bring the window back, and press Cmd+Q, or choose **Quit OPM Desktop** from the menu bar icon, to end it. To uninstall, quit it and drag it from Applications to the Trash; your sessions and settings are kept.
+
 ## What it does
 
-- **Sessions by folder.** Every conversation belongs to a folder; the sidebar groups them, collapses folders, searches them (Ctrl+K), renames them (click the title, double-click a row, or `/rename`).
+- **Sessions by folder.** Every conversation belongs to a folder; the sidebar groups them, collapses folders, searches them (Ctrl+K, or Cmd+K on a Mac), renames them (click the title, double-click a row, or `/rename`).
 - **Slash commands with autocomplete.** Type `/` for the app's commands (`/compact`, `/fork`, `/clone`, `/tree`, `/export`, `/copy`, `/reload`, `/theme`, `/help` and more) and every command Pi offers: your prompt templates, skills and extension commands.
 - **Permissions you control.** Read-only, Ask, Auto-accept edits or Full access, with approval cards that show the exact command or path before anything runs.
 - **Changes and undo.** Every edit shows as a diff in the right pane; Undo last run puts the files back.
 - **Context at a glance.** The right pane shows how full the model's context is, the environment Pi runs in, and live activity, including a todo list for multi-step tasks.
 - **Built-in Pi extensions:** permissions, read-only helper agents (one at a time, in a chain, or up to four at once), web search and fetch, context trimming for small context windows, todos and undo.
 - **Instructions** that apply everywhere, edited in Settings (like an `AGENTS.md` for all your folders).
-- Voice input, image and file attachments, light and dark themes, keyboard shortcuts for everything (`/help` lists them).
+- Voice input, image and file attachments, light and dark themes, and [keyboard shortcuts](docs/setup.md#a-tour).
 
 ## Docs
 
@@ -41,16 +56,16 @@ Closing the window keeps the app in the system tray so Pi can keep working; righ
 
 ## Building from source
 
-Windows with Node 22.19+ and Pi on PATH:
+Windows or an Apple Silicon Mac, with Node 22.19+ and Pi on PATH:
 
-```powershell
+```sh
 git clone https://github.com/FROZENPOP/opm-desktop.git
 cd opm-desktop
 npm ci
 npm run dev
 ```
 
-`npm run dist` builds the installer into `dist/OPM-Desktop-Setup.exe`. [CONTRIBUTING.md](CONTRIBUTING.md) lists every script and how the tests work.
+`npm run dist` builds the installer for the system you are on: `dist/OPM-Desktop-Setup.exe` or `dist/OPM-Desktop-mac-arm64.dmg`. [CONTRIBUTING.md](CONTRIBUTING.md) lists every script and how the tests work.
 
 ## License
 

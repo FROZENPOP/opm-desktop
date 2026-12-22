@@ -18,6 +18,6 @@ labels: bug
 - OPM Desktop:
 - Pi:
 - Model / provider:
-- Windows:
+- Windows or macOS version:
 
 Screenshots or the error text help a lot.
