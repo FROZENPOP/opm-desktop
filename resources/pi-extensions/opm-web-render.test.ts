@@ -152,22 +152,31 @@ fetch('${secretBase}/fetch').then((r) => r.text()).then(
     const controller = new AbortController()
     const renderTimeoutMs = how === 'timeout' ? 6_000 : 45_000
     const run = webFetch(`${base}/stuck`, undefined, controller.signal, { ...local, renderTimeoutMs }, true)
-    // The browser is up once it writes in its profile. PowerShell can take 15 s to start on GitHub, longer than the 6 s limit.
-    await expect.poll(() => readdirSync(tempRoot, { recursive: true }).length, { timeout: 15_000 }).toBeGreaterThan(1)
-    if (how === 'timeout') {
-      const out = await run
-      expect(out).toContain('Stuck page')
-      expect(out).toContain(`[Rendering this page in ${browser?.name} failed, so this is the page without its scripts run: Timed out after 6 s: rendering ${base}/stuck]`)
-    } else {
-      expect(browserProcessesUsing(tempRoot)).toBeGreaterThan(0) // so the 0 below means something
-      const tree = process.platform === 'darwin' ? browserTree() : []
-      if (process.platform === 'darwin') expect(tree.length).toBeGreaterThan(1) // the browser and its helpers
+    const ended = run.catch(() => {})
+    try {
+      // The browser is up once it writes in its profile. PowerShell can take 15 s to start on GitHub, longer than the 6 s limit.
+      await expect.poll(() => readdirSync(tempRoot, { recursive: true }).length, { timeout: 15_000 }).toBeGreaterThan(1)
+      if (how === 'timeout') {
+        const out = await run
+        expect(out).toContain('Stuck page')
+        expect(out).toContain(`[Rendering this page in ${browser?.name} failed, so this is the page without its scripts run: Timed out after 6 s: rendering ${base}/stuck]`)
+      } else {
+        expect(browserProcessesUsing(tempRoot)).toBeGreaterThan(0) // so the 0 below means something
+        let tree: number[] = []
+        // The browser and at least one helper, which on a slow Mac starts well after the profile is written.
+        if (process.platform === 'darwin')
+          await expect.poll(() => (tree = browserTree()).length, { timeout: 15_000, interval: 200 }).toBeGreaterThan(1)
+        controller.abort()
+        await expect(run).rejects.toThrow(`Cancelled: rendering ${base}/stuck`)
+        expect(tree.filter(alive)).toEqual([])
+      }
+      expect(browserProcessesUsing(tempRoot)).toBe(0)
+      expect(readdirSync(tempRoot)).toEqual([])
+    } finally {
+      // A failure above must not leave the browser running: afterEach could not delete the profile it still writes in.
       controller.abort()
-      await expect(run).rejects.toThrow(`Cancelled: rendering ${base}/stuck`)
-      expect(tree.filter(alive)).toEqual([])
+      await ended
     }
-    expect(browserProcessesUsing(tempRoot)).toBe(0)
-    expect(readdirSync(tempRoot)).toEqual([])
   })
   it('a kill that fails is reported, and the tool still returns within a bounded time', { timeout: 60_000 }, async () => {
     routes.set('/never2.js', () => {})

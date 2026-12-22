@@ -1,4 +1,4 @@
-import { _electron as electron, expect, test, type ElectronApplication, type Page } from '@playwright/test'
+import { _electron as electron, expect, test, type ElectronApplication, type Locator, type Page } from '@playwright/test'
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
@@ -248,6 +248,45 @@ async function wholeRing(win: Page): Promise<void> {
   expect((await ringRoom(win)).outline).toBe(RING[dark ? 'dark' : 'light'])
 }
 
+/**
+ * Presses keys that should scroll `dialog`. When `moved` fails, the error says what the page saw of that key. It never
+ * presses again: a key the app loses has to fail the test.
+ */
+async function scrollKeys(win: Page, dialog: Locator): Promise<(key: string, moved: () => Promise<void>) => Promise<void>> {
+  // The first key waits until the dialog keeps its place and size over two animation frames, so it has been painted.
+  await (await dialog.elementHandle())!.waitForElementState('stable', { timeout: 10_000 })
+  const seen = await dialog.evaluateHandle((d) => {
+    const log: { event: Event; text: string }[] = []
+    const name = (t: unknown): string => (t === d ? 'the dialog' : t instanceof Element ? `<${t.tagName.toLowerCase()} ${t.getAttribute('aria-label') ?? t.className}>` : 'the document')
+    const add = (event: Event, text: string): number => log.push({ event, text: `${Math.round(event.timeStamp)} ms ${event.type} ${text} on ${name(event.target)}` })
+    addEventListener('keydown', (e) => add(e, e.key), true)
+    for (const type of ['scroll', 'scrollend']) addEventListener(type, (e) => add(e, `at ${Math.round((e.target as Element).scrollTop)}`), true)
+    return {
+      clear: () => void log.splice(0),
+      report: async () => {
+        const frame = await Promise.race([new Promise((r) => requestAnimationFrame(() => r('yes'))), new Promise((r) => setTimeout(r, 1000, 'none in 1 s'))])
+        const keys = log.filter((l) => l.event.type === 'keydown')
+        const scrolls = log.filter((l) => l.event.type !== 'keydown')
+        return [
+          `keydown: ${keys.map((l) => l.text + (l.event.defaultPrevented ? ' (default prevented)' : '')).join('; ') || 'none reached the page'}`,
+          `scroll events: ${scrolls.length ? `${scrolls.length}, first ${scrolls[0].text}, last ${scrolls[scrolls.length - 1].text}` : 'none'}`,
+          `now: scrollTop ${d.scrollTop}, scrollHeight ${d.scrollHeight}, clientHeight ${d.clientHeight}, overflow-y ${getComputedStyle(d).overflowY}`,
+          `active element: ${name(document.activeElement)}, document.hasFocus() ${document.hasFocus()}, page ${document.visibilityState}, new frames: ${frame}`
+        ].join('\n')
+      }
+    }
+  })
+  return async (key, moved) => {
+    await seen.evaluate((s) => s.clear())
+    await win.keyboard.press(key)
+    try {
+      await moved()
+    } catch (cause) {
+      throw new Error(`${key} did not scroll the dialog as expected.\n${await seen.evaluate((s) => s.report())}`, { cause })
+    }
+  }
+}
+
 test('/help scrolls from the keyboard, from the dialog and from Close; Tab, Esc and the focus ring work', async () => {
   const { app: a, win, errors } = await launch()
   await start(win)
@@ -260,14 +299,14 @@ test('/help scrolls from the keyboard, from the dialog and from Close; Tab, Esc 
   const y = async (): Promise<number> => (await first.boundingBox())!.y
   const press = async (key: string, moves: 'up' | 'down'): Promise<void> => {
     const before = await y()
-    await win.keyboard.press(key)
-    if (moves === 'down') await expect.poll(y).toBeLessThan(before)
-    else await expect.poll(y).toBeGreaterThan(before)
+    await scrollKey(key, () => (moves === 'down' ? expect.poll(y).toBeLessThan(before) : expect.poll(y).toBeGreaterThan(before)))
   }
-  const top = await y()
 
   await expect(help).toBeFocused() // labelled by its title
   await wholeRing(win)
+  const scrollKey = await scrollKeys(win, help)
+  const top = await y()
+  const home = (): Promise<void> => scrollKey('Home', () => expect.poll(y).toBe(top))
   for (const from of ['the dialog', 'Close']) {
     if (from === 'Close') {
       await win.keyboard.press('Tab')
@@ -275,22 +314,18 @@ test('/help scrolls from the keyboard, from the dialog and from Close; Tab, Esc 
       await wholeRing(win)
     }
     await expect(last).not.toBeInViewport()
-    await win.keyboard.press('End')
-    await expect(last).toBeInViewport({ ratio: 1 })
+    await scrollKey('End', () => expect(last).toBeInViewport({ ratio: 1 }))
     await expect(close).toBeInViewport({ ratio: 1 }) // the header stays put
     if (from === 'the dialog') await shoot(a, win, 'help-keyboard-end')
-    await win.keyboard.press('Home')
-    await expect.poll(y).toBe(top)
+    await home()
     await press('ArrowDown', 'down')
     await press('ArrowUp', 'up')
     await press('PageDown', 'down')
     await press('PageUp', 'up')
-    await win.keyboard.press('Home')
-    await expect.poll(y).toBe(top)
+    await home()
     if (from === 'the dialog') {
       await press('Space', 'down') // on Close, Space presses it
-      await win.keyboard.press('Home')
-      await expect.poll(y).toBe(top)
+      await home()
     }
   }
   await win.keyboard.press('Tab') // stays inside
