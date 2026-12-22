@@ -9,6 +9,7 @@ import { ExtensionUiCard, ExtensionUiHost, PermissionPicker } from '../features/
 import { applyLevelText } from '../features/permissions/level'
 import { VoiceButton } from '../features/voice'
 import { SettingsDialog } from '../features/settings'
+import { keyLabel } from '../platform'
 import { handleShellKey, newSession } from './shortcuts'
 import { FeatureBoundary } from './feature-boundary'
 import { RightPane } from './right-pane'
@@ -234,7 +235,7 @@ export function App(): React.JSX.Element {
       aria-label={pane.open ? 'Hide right pane' : 'Show right pane'}
       aria-expanded={pane.open}
       aria-controls="right-pane"
-      title="Right pane (Ctrl+J)"
+      title={keyLabel('Right pane (Ctrl+J)')}
       onClick={togglePane}
     >
       {pane.open ? <PanelRightClose size={16} aria-hidden /> : <PanelRightOpen size={16} aria-hidden />}
@@ -246,7 +247,7 @@ export function App(): React.JSX.Element {
       className={styles.toggle}
       aria-label="Settings"
       aria-haspopup="dialog"
-      title="Settings (Ctrl+,)"
+      title={keyLabel('Settings (Ctrl+,)')}
       onClick={openSettings}
     >
       <Settings size={16} aria-hidden />
@@ -271,7 +272,7 @@ export function App(): React.JSX.Element {
             aria-label={overlayOpen ? 'Hide sessions' : 'Show sessions'}
             aria-expanded={overlayOpen}
             aria-controls="sessions-sidebar"
-            title="Sessions (Ctrl+B)"
+            title={keyLabel('Sessions (Ctrl+B)')}
             onClick={() => setLayout((l) => toggleSidebar(l, true))}
           >
             {overlayOpen ? <PanelLeftClose size={16} aria-hidden /> : <PanelLeftOpen size={16} aria-hidden />}
@@ -291,7 +292,7 @@ export function App(): React.JSX.Element {
             aria-label={sidebarOpen ? 'Hide sessions' : 'Show sessions'}
             aria-expanded={sidebarOpen}
             aria-controls="sessions-sidebar"
-            title="Sessions (Ctrl+B)"
+            title={keyLabel('Sessions (Ctrl+B)')}
             onClick={() => setLayout((l) => toggleSidebar(l, false))}
           >
             <PanelLeft size={16} aria-hidden />

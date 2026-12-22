@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import type { SessionSummary } from '../../../../shared/ipc'
+import { TRASH } from '../../platform'
 import { relativeTime } from './sessions'
 import styles from './sidebar.module.css'
 
@@ -137,7 +138,7 @@ export function SessionRow({ session, active, running, onOpen, onRename, onMove,
               back()
             }
           }}>
-          <p>Delete “{title}”? It moves to the Recycle Bin.</p>
+          <p>Delete “{title}”? It moves to the {TRASH}.</p>
           <div>
             <button
               type="button"

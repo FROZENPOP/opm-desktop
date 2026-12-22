@@ -1,4 +1,5 @@
 import { APP_COMMANDS } from './builtins'
+import { keyLabel } from '../../platform'
 import { SHORTCUTS } from './hotkeys'
 import { Modal } from './modal'
 import styles from './dialogs.module.css'
@@ -22,7 +23,7 @@ export function HelpDialog({ onClose }: { onClose: () => void }): React.JSX.Elem
         {SHORTCUTS.map((s) => (
           <div key={s.keys} className={styles.pair}>
             <dt>
-              <kbd className={styles.kbd}>{s.keys}</kbd>
+              <kbd className={styles.kbd}>{keyLabel(s.keys)}</kbd>
             </dt>
             <dd>{s.does}</dd>
           </div>

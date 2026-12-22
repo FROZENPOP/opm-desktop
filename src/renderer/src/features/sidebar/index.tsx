@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react'
 import { ChevronDown, ChevronRight, Search, SquarePen, X } from 'lucide-react'
 import { leftoverNote, type SessionKey, type SessionSummary } from '../../../../shared/ipc'
+import { keyLabel } from '../../platform'
 import { errorMessage, usePiStore, type PiStore, type SessionState } from '../../store'
 import { SessionRow } from './session-row'
 import { groupByFolder, matchSessions, folderKey, rememberCollapsed, rememberedCollapsed, samePath } from './sessions'
@@ -227,7 +228,7 @@ export function Sidebar(): React.JSX.Element {
 
   return (
     <div className={styles.sidebar}>
-      <button type="button" className={styles.newSession} onClick={newSession} title="New session (Ctrl+N)">
+      <button type="button" className={styles.newSession} onClick={newSession} title={keyLabel('New session (Ctrl+N)')}>
         <SquarePen size={15} aria-hidden />
         New session
       </button>
@@ -239,7 +240,7 @@ export function Sidebar(): React.JSX.Element {
           role="searchbox"
           aria-label="Search sessions"
           placeholder="Search sessions"
-          title="Search sessions (Ctrl+K)"
+          title={keyLabel('Search sessions (Ctrl+K)')}
           className={styles.searchInput}
           autoComplete="off"
           spellCheck={false}

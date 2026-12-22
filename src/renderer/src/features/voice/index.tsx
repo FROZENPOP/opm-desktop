@@ -1,10 +1,17 @@
 import { useEffect, useEffectEvent, useRef, useState } from 'react'
 import { Mic, Square, X } from 'lucide-react'
+import { isMac, keyLabel } from '../../platform'
 import { transcribe, voiceStatus } from './api'
 import { recordingToWav } from './wav'
 import styles from './voice-button.module.css'
 
 const MAX_MS = 2 * 60_000
+
+// Hold to talk: Ctrl+Space, or Option+Space on macOS, where Ctrl+Space switches input sources and Cmd+Space is Spotlight.
+const TALK_KEYS = isMac ? 'Alt+Space' : 'Ctrl+Space'
+const TALK_MODIFIER = isMac ? 'Alt' : 'Control'
+const isTalkKey = (e: KeyboardEvent): boolean =>
+  e.code === 'Space' && (isMac ? e.altKey && !e.ctrlKey && !e.metaKey && !e.isComposing : e.ctrlKey)
 
 type Status = { ready: true } | { ready: false; reason: string }
 type Take = { recorder?: MediaRecorder; stream?: MediaStream; started: number; cancelled: boolean }
@@ -12,7 +19,9 @@ type Take = { recorder?: MediaRecorder; stream?: MediaStream; started: number; c
 function micError(e: unknown): string {
   const name = e instanceof Error ? e.name : ''
   if (name === 'NotAllowedError' || name === 'SecurityError')
-    return 'Microphone access was denied. Allow it in Windows Settings > Privacy & security > Microphone.'
+    return isMac
+      ? 'Microphone access was denied. Allow it in System Settings > Privacy & Security > Microphone.'
+      : 'Microphone access was denied. Allow it in Windows Settings > Privacy & security > Microphone.'
   if (name === 'NotFoundError' || name === 'OverconstrainedError' || !navigator.mediaDevices)
     return 'No microphone was found. Connect one and try again.'
   if (name === 'NotReadableError') return 'The microphone is in use by another app or could not be opened.'
@@ -35,8 +44,8 @@ const clock = (ms: number): string => {
 }
 
 /**
- * Mic button for the composer. Click to start, click again to stop; or hold Ctrl+Space while the composer's
- * text box has focus. Esc cancels. The recording is transcribed locally and handed to onTranscript.
+ * Mic button for the composer. Click to start, click again to stop; or hold Ctrl+Space (Option+Space on macOS)
+ * while the composer's text box has focus. Esc cancels. The recording is transcribed locally and handed to onTranscript.
  */
 export function VoiceButton({ onTranscript, disabled }: { onTranscript: (text: string) => void; disabled?: boolean }): React.JSX.Element {
   const [status, setStatus] = useState<Status>()
@@ -45,6 +54,7 @@ export function VoiceButton({ onTranscript, disabled }: { onTranscript: (text: s
   const [message, setMessage] = useState<string>()
   const take = useRef<Take | undefined>(undefined)
   const holding = useRef(false)
+  const spaceHeld = useRef(false) // the Space key is still down from a hold to talk
   const root = useRef<HTMLSpanElement>(null)
 
   useEffect(() => {
@@ -136,7 +146,7 @@ export function VoiceButton({ onTranscript, disabled }: { onTranscript: (text: s
     return () => window.removeEventListener('keydown', onKey, true)
   }, [phase])
 
-  // Hold Ctrl+Space to talk while the composer's text box (the nearest textarea around this button) has focus.
+  // Hold the talk keys while the composer's text box (the nearest textarea around this button) has focus.
   const composerFocused = (): boolean => {
     const active = document.activeElement
     let el = root.current?.parentElement
@@ -144,14 +154,18 @@ export function VoiceButton({ onTranscript, disabled }: { onTranscript: (text: s
     return active instanceof HTMLTextAreaElement && !!el?.contains(active)
   }
   const onKeyDown = useEffectEvent((e: KeyboardEvent) => {
-    if (e.code !== 'Space' || !e.ctrlKey || !composerFocused()) return
-    e.preventDefault()
+    if (e.code !== 'Space') return
+    const talk = isTalkKey(e) && composerFocused()
+    if (!e.repeat) spaceHeld.current = talk
+    // macOS: with Option let go first, the Space still held down would go on to type spaces.
+    if (!talk && !(isMac && e.repeat && spaceHeld.current)) return
+    e.preventDefault() // on macOS, Option+Space would type a non-breaking space
     if (e.repeat || holding.current || take.current) return
     holding.current = true
     void start()
   })
   const onKeyUp = useEffectEvent((e: KeyboardEvent) => {
-    if (!holding.current || (e.code !== 'Space' && e.key !== 'Control')) return
+    if (!holding.current || (e.code !== 'Space' && e.key !== TALK_MODIFIER)) return
     holding.current = false
     stop()
   })
@@ -186,7 +200,7 @@ export function VoiceButton({ onTranscript, disabled }: { onTranscript: (text: s
         data-unavailable={status && !status.ready ? true : undefined}
         aria-label={recording ? 'Stop voice input' : 'Start voice input'}
         aria-pressed={recording}
-        title={recording ? 'Stop (Esc cancels)' : 'Voice input (or hold Ctrl+Space)'}
+        title={recording ? 'Stop (Esc cancels)' : keyLabel(`Voice input (or hold ${TALK_KEYS})`)}
         disabled={disabled || phase === 'transcribing'}
         onClick={() => (recording ? stop() : void start())}
       >

@@ -148,8 +148,11 @@ test('the slash list shows the app commands first; /help lists them and the shor
   const help = win.getByRole('dialog', { name: 'Commands and shortcuts' })
   await expect(help).toBeVisible()
   for (const c of APP_COMMANDS) await expect(help.getByText(`/${c.name}`, { exact: true })).toBeVisible()
-  for (const k of ['Enter', 'Shift+Enter', 'Alt+Enter', 'Esc', 'Ctrl+N', 'Ctrl+K', 'Ctrl+B', 'Ctrl+J', 'Ctrl+,'])
-    await expect(help.getByText(k, { exact: true })).toBeVisible()
+  const keys =
+    process.platform === 'darwin'
+      ? ['Enter', 'Shift+Enter', 'Option+Enter', 'Esc', '⌘N', '⌘F', '⌘K', '⌘B', '⌘J', '⌘,', '⌘= / ⌘-', '⌘0']
+      : ['Enter', 'Shift+Enter', 'Alt+Enter', 'Esc', 'Ctrl+N', 'Ctrl+F', 'Ctrl+K', 'Ctrl+B', 'Ctrl+J', 'Ctrl+,', 'Ctrl+= / Ctrl+-', 'Ctrl+0']
+  for (const k of keys) await expect(help.getByText(k, { exact: true })).toBeVisible()
   await shoot(a, win, 'builtins-help')
   await help.press('Escape')
   await expect(help).toHaveCount(0)
@@ -428,4 +431,70 @@ test('/quit asks first while Pi works (Cancel keeps the app), then quits through
   await win.getByRole('alertdialog', { name: 'Quit OPM Desktop?' }).getByRole('button', { name: 'Quit' }).click()
   await closed
   app = undefined
+})
+
+test.describe('macOS keys', () => {
+  test.skip(process.platform !== 'darwin', 'macOS only')
+
+  test('Ctrl keeps its text-field keys in the composer, and nothing on screen says Ctrl', async () => {
+    const { app: a, win, errors, folder, sessions } = await launch()
+    seed(folder, sessions)
+    await resumeSeeded(win)
+    const caret = (): Promise<number> => box(win).evaluate((t: HTMLTextAreaElement) => t.selectionStart)
+    await box(win).fill('hello world')
+    await box(win).evaluate((t: HTMLTextAreaElement) => t.setSelectionRange(4, 4))
+    await win.keyboard.press('Control+f')
+    expect(await caret()).toBe(5)
+    await win.keyboard.press('Control+b')
+    expect(await caret()).toBe(4)
+    await win.keyboard.press('Control+k')
+    await expect(box(win)).toHaveValue('hell')
+    await expect(box(win)).toBeFocused()
+    await expect(win.getByRole('search', { name: 'Find in conversation' })).toHaveCount(0)
+    await expect(sidebar(win)).toBeVisible()
+    await box(win).fill('')
+
+    await win.keyboard.press('Meta+j')
+    await expect(win.getByRole('button', { name: 'Close pane' })).toHaveAttribute('title', 'Close pane (⌘J)')
+    const seen = (): Promise<string[]> =>
+      win.evaluate(() => [
+        document.body.innerText,
+        ...[...document.querySelectorAll('*')].flatMap((e) => ['title', 'placeholder', 'aria-label'].flatMap((n) => e.getAttribute(n) ?? []))
+      ])
+    expect((await seen()).filter((t) => /Ctrl|Alt\+|Windows|Recycle/.test(t))).toEqual([])
+    await win.keyboard.press('Meta+j')
+    await shoot(a, win, 'mac-window')
+    await win.setViewportSize({ width: 1400, height: 1240 }) // tall enough for the whole list
+    await command(win, '/help')
+    await expect(win.getByRole('dialog', { name: 'Commands and shortcuts' })).toBeVisible()
+    expect((await seen()).filter((t) => /Ctrl|Alt\+|Windows|Recycle/.test(t))).toEqual([])
+    await shoot(a, win, 'mac-help')
+    expect(errors).toEqual([])
+  })
+
+  test('holding Option+Space in the composer starts voice input and types no non-breaking space', async () => {
+    // No whisper: voice input says why instead of opening the microphone.
+    const { app: a, win } = await launch({ OPM_WHISPER_BIN: join(temp(), 'none') })
+    await start(win)
+    // What macOS sends for Option+Space: a key press, then the non-breaking space it types unless the page prevents it.
+    // (Playwright's own keyboard never types with Option held, so it would prove nothing.)
+    const optionSpace = (): Promise<void> =>
+      a.evaluate(({ BrowserWindow }) => {
+        const wc = BrowserWindow.getAllWindows()[0].webContents
+        wc.sendInputEvent({ type: 'rawKeyDown', keyCode: 'Space', modifiers: ['alt'] })
+        wc.sendInputEvent({ type: 'char', keyCode: '\u00a0', modifiers: ['alt'] })
+        wc.sendInputEvent({ type: 'keyUp', keyCode: 'Space', modifiers: ['alt'] })
+      })
+    const search = win.getByRole('searchbox', { name: 'Search sessions' })
+    await search.focus()
+    await optionSpace()
+    await expect(search).toHaveValue('\u00a0') // any other field still types it
+    await expect(win.getByRole('alert')).toHaveCount(0)
+
+    await search.fill('')
+    await box(win).focus()
+    await optionSpace()
+    await expect(win.getByRole('alert')).toContainText(/whisper/i)
+    await expect(box(win)).toHaveValue('')
+  })
 })

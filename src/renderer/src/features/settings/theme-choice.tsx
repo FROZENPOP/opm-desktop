@@ -1,6 +1,7 @@
 import { useEffect, useId, useRef, useState, type KeyboardEvent } from 'react'
 import { Monitor, Moon, Sun } from 'lucide-react'
 import type { ThemeMode } from '../../../../shared/ipc'
+import { isMac } from '../../platform'
 import styles from './settings.module.css'
 
 const MODES = [
@@ -60,7 +61,7 @@ export function ThemeChoice(): React.JSX.Element {
           Theme
         </div>
         <div id={hintId} className={styles.hint}>
-          System follows Windows
+          System follows {isMac ? 'macOS' : 'Windows'}
         </div>
         {!available && <div className={styles.error}>Theme settings aren&apos;t available in this build.</div>}
         {error && (

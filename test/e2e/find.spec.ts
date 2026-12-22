@@ -68,7 +68,7 @@ const REPLY = ['## Start', '', 'The first needle, with foo **bar**.', '', 'Keep 
 test('Ctrl+F finds visible text, moves and wraps, stops following; Escape closes it; switching session closes it', async () => {
   const { win, errors } = await launch()
   // No conversation on screen: nothing opens.
-  await win.keyboard.press('Control+f')
+  await win.keyboard.press('ControlOrMeta+f')
   await expect(bar(win)).toHaveCount(0)
 
   await send(win, `find: ${REPLY}`)
@@ -76,10 +76,10 @@ test('Ctrl+F finds visible text, moves and wraps, stops following; Escape closes
   await expect(log.getByText('The last needle.')).toBeVisible({ timeout: 30_000 })
   await expect(win.getByRole('button', { name: 'Send' })).toBeVisible()
 
-  await win.keyboard.press('Control+Shift+f')
-  await win.keyboard.press('Control+Alt+f')
+  await win.keyboard.press('ControlOrMeta+Shift+f')
+  await win.keyboard.press('ControlOrMeta+Alt+f')
   await expect(bar(win)).toHaveCount(0)
-  await win.keyboard.press('Control+f')
+  await win.keyboard.press('ControlOrMeta+f')
   await expect(field(win)).toBeFocused()
 
   // The question's two (as typed), the reply's two and the last reply's one; not the thinking or the tool row.
@@ -116,7 +116,7 @@ test('Ctrl+F finds visible text, moves and wraps, stops following; Escape closes
 
   // Ctrl+F again refocuses and selects the text.
   await win.getByRole('combobox', { name: 'Message' }).focus()
-  await win.keyboard.press('Control+f')
+  await win.keyboard.press('ControlOrMeta+f')
   await expect(field(win)).toBeFocused()
   expect(await field(win).evaluate((i: HTMLInputElement) => [i.selectionStart, i.selectionEnd])).toEqual([0, 11])
 
@@ -137,21 +137,21 @@ test('Ctrl+F finds visible text, moves and wraps, stops following; Escape closes
 
   // A narrow window with the right pane over the conversation: Ctrl+F opens nothing nobody could see.
   await win.setViewportSize({ width: 600, height: 700 })
-  await win.keyboard.press('Control+j')
+  await win.keyboard.press('ControlOrMeta+j')
   await expect(log).toBeHidden()
-  await win.keyboard.press('Control+f')
+  await win.keyboard.press('ControlOrMeta+f')
   await expect(bar(win)).toHaveCount(0)
-  await win.keyboard.press('Control+j')
+  await win.keyboard.press('ControlOrMeta+j')
   await expect(log).toBeVisible()
   await win.setViewportSize({ width: 1200, height: 900 })
 
   // A new session (the empty screen) closes it, and Ctrl+F there does nothing.
-  await win.keyboard.press('Control+f')
+  await win.keyboard.press('ControlOrMeta+f')
   await expect(bar(win)).toBeVisible()
-  await win.keyboard.press('Control+n')
+  await win.keyboard.press('ControlOrMeta+n')
   await expect(win.getByRole('heading', { name: 'What should we work on?' })).toBeVisible()
   await expect(bar(win)).toHaveCount(0)
-  await win.keyboard.press('Control+f')
+  await win.keyboard.press('ControlOrMeta+f')
   await expect(bar(win)).toHaveCount(0)
   expect(errors).toEqual([])
 })
@@ -161,7 +161,7 @@ test('while a reply streams, matches refresh at most four times a second; Escape
   await send(win, 'slow: go')
   const log = win.getByRole('log')
   await expect(log.getByText(/word20 /)).toBeVisible({ timeout: 30_000 })
-  await win.keyboard.press('Control+f')
+  await win.keyboard.press('ControlOrMeta+f')
   await field(win).fill('word')
   await expect(count(win)).toHaveText(/of \d+$/)
   // Count how often the count changes over two seconds of streaming.
@@ -211,7 +211,7 @@ test('Copy reply shows on hover and focus without moving anything, and copies th
   if (shots) {
     await send(win, `find: ${REPLY}`)
     await expect(log.getByText('The last needle.').nth(1)).toBeVisible({ timeout: 30_000 })
-    await win.keyboard.press('Control+f')
+    await win.keyboard.press('ControlOrMeta+f')
     await field(win).fill('needle')
     await field(win).press('Enter')
     for (const scheme of ['light', 'dark'] as const) {
