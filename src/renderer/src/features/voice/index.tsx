@@ -87,40 +87,57 @@ export function VoiceButton({ onTranscript, disabled }: { onTranscript: (text: s
     const t: Take = { started: Date.now(), cancelled: false }
     take.current = t
     setMessage(undefined)
+    // A take dropped while it was starting is no longer the current one, and must not touch a newer one.
+    const fail = (text: string): void => {
+      if (take.current && take.current !== t) return
+      take.current = undefined
+      setMessage(text)
+    }
     try {
       const s = await voiceStatus() // re-checked each time: whisper may have been installed since
       setStatus(s)
       if (!s.ready) throw new Error(s.reason)
     } catch (e) {
-      take.current = undefined
-      return setMessage(e instanceof Error ? e.message : String(e))
+      return fail(e instanceof Error ? e.message : String(e))
     }
     try {
       t.stream = await navigator.mediaDevices.getUserMedia({ audio: true })
     } catch (e) {
-      take.current = undefined
-      return setMessage(micError(e))
+      return fail(micError(e))
     }
     const stream = t.stream
     // Stopped or cancelled before the microphone opened: too short to be worth transcribing.
     if (t.cancelled) return stream.getTracks().forEach((tr) => tr.stop())
-    const recorder = new MediaRecorder(stream)
-    const chunks: Blob[] = []
-    recorder.ondataavailable = (e) => chunks.push(e.data)
-    recorder.onstop = () => {
+    try {
+      const recorder = new MediaRecorder(stream)
+      const chunks: Blob[] = []
+      recorder.ondataavailable = (e) => chunks.push(e.data)
+      recorder.onstop = () => {
+        stream.getTracks().forEach((tr) => tr.stop())
+        take.current = undefined
+        if (t.cancelled) setPhase('idle')
+        else void finish(new Blob(chunks, { type: recorder.mimeType }))
+      }
+      t.recorder = recorder
+      t.started = Date.now()
+      recorder.start()
+    } catch (e) {
       stream.getTracks().forEach((tr) => tr.stop())
-      take.current = undefined
-      if (t.cancelled) setPhase('idle')
-      else void finish(new Blob(chunks, { type: recorder.mimeType }))
+      return fail(micError(e))
     }
-    t.recorder = recorder
-    t.started = Date.now()
-    recorder.start()
     setElapsed(0)
     setPhase('recording')
   }
 
-  const stop = (cancel = false): void => stopTake(take.current, cancel)
+  const stop = (): void => {
+    const t = take.current
+    stopTake(t)
+    if (!t || t.recorder) return
+    // Let go before the microphone opened (macOS may still be asking for permission): start() closes it when it
+    // opens. Forget the take now, so the next click or hold starts a new one.
+    take.current = undefined
+    setMessage("The microphone wasn't ready yet. Try again.")
+  }
 
   // Elapsed time and the 2-minute cap.
   useEffect(() => {
@@ -169,12 +186,21 @@ export function VoiceButton({ onTranscript, disabled }: { onTranscript: (text: s
     holding.current = false
     stop()
   })
+  // The keyup goes to another window once this one loses focus, so that counts as letting go.
+  const onBlur = useEffectEvent(() => {
+    spaceHeld.current = false
+    if (!holding.current) return
+    holding.current = false
+    stop()
+  })
   useEffect(() => {
     window.addEventListener('keydown', onKeyDown)
     window.addEventListener('keyup', onKeyUp)
+    window.addEventListener('blur', onBlur)
     return () => {
       window.removeEventListener('keydown', onKeyDown)
       window.removeEventListener('keyup', onKeyUp)
+      window.removeEventListener('blur', onBlur)
     }
   }, [])
 
