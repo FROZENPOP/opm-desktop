@@ -35,8 +35,10 @@ const near = (got: Partial<Rect>, want: Partial<Rect>): void => {
   for (const k of Object.keys(want) as (keyof Rect)[]) expect(Math.abs(got[k]! - want[k]!), `${k}: ${got[k]} vs ${want[k]}`).toBeLessThanOrEqual(1)
 }
 const zoom = (app: ElectronApplication): Promise<number> => app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].webContents.getZoomFactor())
+/** The zoom keys' modifier. */
+const MOD = process.platform === 'darwin' ? 'meta' : 'control'
 /** A key press through Electron's input path (Playwright's keyboard skips before-input-event). */
-const key = (app: ElectronApplication, keyCode: string, modifiers: string[] = ['control']): Promise<void> =>
+const key = (app: ElectronApplication, keyCode: string, modifiers: string[] = [MOD]): Promise<void> =>
   app.evaluate(({ BrowserWindow }, [keyCode, modifiers]) => {
     const wc = BrowserWindow.getAllWindows()[0].webContents
     wc.sendInputEvent({ type: 'keyDown', keyCode, modifiers: modifiers as never })
@@ -121,18 +123,18 @@ test('headless without its own file neither reads nor writes opm-window.json', a
   expect(JSON.parse(readFileSync(join(profile, 'opm-window.json'), 'utf8')).zoom).toBe(2)
 })
 
-test('zoom keys and Ctrl+wheel zoom, clamped, never reach the page, and survive a reload', async () => {
+test('zoom keys (and Ctrl+wheel on Windows) zoom, clamped, never reach the page, and survive a reload', async () => {
   const { app, win } = await launch()
   await win.evaluate(() => {
     ;(window as unknown as { keys: string[] }).keys = []
-    addEventListener('keydown', (e) => (window as unknown as { keys: string[] }).keys.push(`${e.ctrlKey ? 'Ctrl+' : ''}${e.code}`), true)
+    addEventListener('keydown', (e) => (window as unknown as { keys: string[] }).keys.push(`${e.ctrlKey ? 'Ctrl+' : ''}${e.metaKey ? 'Cmd+' : ''}${e.code}`), true)
   })
   const press = async (code: string, want: number, mods?: string[]): Promise<void> => {
     await key(app, code, mods)
     await expect.poll(() => zoom(app)).toBeCloseTo(want)
   }
   await press('=', 1.1)
-  await press('Plus', 1.25, ['control', 'shift'])
+  await press('Plus', 1.25, [MOD, 'shift'])
   await press('numadd', 1.5)
   await press('-', 1.25)
   await press('numsub', 1.1)
@@ -147,18 +149,25 @@ test('zoom keys and Ctrl+wheel zoom, clamped, never reach the page, and survive 
   await key(app, 'B')
   await key(app, '1')
   await key(app, 'A', [])
+  const mod = process.platform === 'darwin' ? 'Cmd+' : 'Ctrl+'
   await expect
-    .poll(() => win.evaluate(() => (window as unknown as { keys: string[] }).keys.filter((k) => !/Control|Shift/.test(k))))
-    .toEqual(['Ctrl+KeyB', 'Ctrl+Digit1', 'KeyA'])
+    .poll(() => win.evaluate(() => (window as unknown as { keys: string[] }).keys.filter((k) => !/Control|Shift|Meta/.test(k))))
+    .toEqual([`${mod}KeyB`, `${mod}Digit1`, 'KeyA'])
 
   // Ctrl+wheel: up zooms in, down zooms out. (sendInputEvent adds a synthetic phase-end event that Electron also
   // reports, so one synthetic notch moves two steps; only the direction is checked.)
+  // On macOS it does nothing: the system zooms the whole screen with it.
   await wheel(app, 120)
-  await expect.poll(() => zoom(app)).toBeGreaterThan(1)
-  await wheel(app, -120)
-  await wheel(app, -120)
-  await expect.poll(() => zoom(app)).toBeLessThan(1)
-  await press('0', 1)
+  if (process.platform === 'darwin') {
+    await win.waitForTimeout(500)
+    expect(await zoom(app)).toBe(1)
+  } else {
+    await expect.poll(() => zoom(app)).toBeGreaterThan(1)
+    await wheel(app, -120)
+    await wheel(app, -120)
+    await expect.poll(() => zoom(app)).toBeLessThan(1)
+    await press('0', 1)
+  }
   await press('=', 1.1)
 
   await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].webContents.reload())

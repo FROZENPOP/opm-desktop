@@ -288,8 +288,11 @@ describe('moveSession', () => {
     }
   })
 
-  it('names the folder the way Pi does', () => {
+  it.skipIf(process.platform !== 'win32')('names the folder the way Pi does', () => {
     expect(sessionDirFor('C:\\Users\\me\\proj', 'R')).toBe(join('R', '--C--Users-me-proj--'))
+  })
+  it.skipIf(process.platform === 'win32')('names the folder the way Pi does on macOS', () => {
+    expect(sessionDirFor('/Users/me/proj', 'R')).toBe(join('R', '--Users-me-proj--'))
   })
 
   it('keeps a file in a flat sessions folder where it is, and refuses a file outside the root', async () => {

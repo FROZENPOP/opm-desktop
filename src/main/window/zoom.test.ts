@@ -15,21 +15,33 @@ const key = (key: string, code: string, mods: Mods = { control: true }): Paramet
 
 describe('zoomKey', () => {
   it('every zoom key in the contract', () => {
-    expect(zoomKey(key('=', 'Equal'))).toBe('in')
-    expect(zoomKey(key('+', 'Equal', { control: true, shift: true }))).toBe('in')
-    expect(zoomKey(key('+', 'NumpadAdd'))).toBe('in')
-    expect(zoomKey(key('-', 'Minus'))).toBe('out')
-    expect(zoomKey(key('-', 'NumpadSubtract'))).toBe('out')
-    expect(zoomKey(key('0', 'Digit0'))).toBe('reset')
+    expect(zoomKey(key('=', 'Equal'), 'win32')).toBe('in')
+    expect(zoomKey(key('+', 'Equal', { control: true, shift: true }), 'win32')).toBe('in')
+    expect(zoomKey(key('+', 'NumpadAdd'), 'win32')).toBe('in')
+    expect(zoomKey(key('-', 'Minus'), 'win32')).toBe('out')
+    expect(zoomKey(key('-', 'NumpadSubtract'), 'win32')).toBe('out')
+    expect(zoomKey(key('0', 'Digit0'), 'win32')).toBe('reset')
   })
   it('no other key is taken', () => {
-    expect(zoomKey(key('=', 'Equal', {}))).toBeNull() // no Ctrl
-    expect(zoomKey(key('a', 'KeyA'))).toBeNull()
-    expect(zoomKey(key('f', 'KeyF'))).toBeNull()
-    expect(zoomKey(key('1', 'Digit1'))).toBeNull()
-    expect(zoomKey(key('=', 'Equal', { control: true, alt: true }))).toBeNull() // AltGr
-    expect(zoomKey(key('-', 'Minus', { control: true, meta: true }))).toBeNull()
-    expect(zoomKey({ ...key('=', 'Equal'), type: 'keyUp' })).toBeNull()
+    expect(zoomKey(key('=', 'Equal', {}), 'win32')).toBeNull() // no Ctrl
+    expect(zoomKey(key('a', 'KeyA'), 'win32')).toBeNull()
+    expect(zoomKey(key('f', 'KeyF'), 'win32')).toBeNull()
+    expect(zoomKey(key('1', 'Digit1'), 'win32')).toBeNull()
+    expect(zoomKey(key('=', 'Equal', { control: true, alt: true }), 'win32')).toBeNull() // AltGr
+    expect(zoomKey(key('-', 'Minus', { control: true, meta: true }), 'win32')).toBeNull()
+    expect(zoomKey({ ...key('=', 'Equal'), type: 'keyUp' }, 'win32')).toBeNull()
+  })
+  it('macOS takes Cmd instead of Ctrl, and neither takes the other', () => {
+    const cmd = { meta: true }
+    const keys = [['=', 'Equal', 'in'], ['+', 'Equal', 'in'], ['+', 'NumpadAdd', 'in'], ['-', 'Minus', 'out'], ['-', 'NumpadSubtract', 'out'], ['0', 'Digit0', 'reset']] as const
+    for (const [k, code, action] of keys) {
+      expect(zoomKey(key(k, code, cmd), 'darwin')).toBe(action)
+      expect(zoomKey(key(k, code), 'darwin')).toBeNull()
+      expect(zoomKey(key(k, code, cmd), 'win32')).toBeNull()
+    }
+    expect(zoomKey(key('=', 'Equal', { meta: true, control: true }), 'darwin')).toBeNull()
+    expect(zoomKey(key('=', 'Equal', { meta: true, alt: true }), 'darwin')).toBeNull()
+    expect(zoomKey(key('b', 'KeyB', cmd), 'darwin')).toBeNull()
   })
 })
 
@@ -51,10 +63,10 @@ describe('nextZoom', () => {
 })
 
 describe('handleZoom', () => {
-  const setup = (initial = 1): { wc: EventEmitter & { setZoomFactor: (z: number) => void }; factor: () => number; saved: number[] } => {
+  const setup = (initial = 1, platform: NodeJS.Platform = 'win32'): { wc: EventEmitter & { setZoomFactor: (z: number) => void }; factor: () => number; saved: number[] } => {
     const wc = Object.assign(new EventEmitter(), { setZoomFactor: vi.fn() })
     const saved: number[] = []
-    handleZoom(wc as unknown as ZoomContents, initial, (z) => saved.push(z))
+    handleZoom(wc as unknown as ZoomContents, initial, (z) => saved.push(z), platform)
     return { wc, factor: () => wc.setZoomFactor.mock.lastCall?.[0] as number, saved }
   }
   it('one zoom-changed event (Ctrl+wheel) moves exactly one step', () => {
@@ -73,6 +85,14 @@ describe('handleZoom', () => {
     wc.emit('did-navigate')
     expect(factor()).toBe(1)
     expect(saved).toEqual([1])
+  })
+  it('macOS zooms by Cmd and leaves Ctrl+wheel to the system', () => {
+    const { wc, factor, saved } = setup(1, 'darwin')
+    wc.emit('zoom-changed', {}, 'in')
+    wc.emit('before-input-event', { preventDefault: vi.fn() }, key('=', 'Equal'))
+    expect(saved).toEqual([])
+    wc.emit('before-input-event', { preventDefault: vi.fn() }, key('=', 'Equal', { meta: true }))
+    expect(factor()).toBe(1.1)
   })
   it('starts from the remembered zoom', () => {
     const { wc, factor } = setup(1.5)

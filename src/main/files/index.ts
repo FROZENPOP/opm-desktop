@@ -7,6 +7,18 @@ const SNIFF_BYTES = 8 * 1024
 /** The one answer for every path outside the session folder, so the renderer can't probe what exists there. */
 export const OUTSIDE = 'That path is outside the session folder.'
 
+/**
+ * `\\host\…`, `//host/…`, `\\?\UNC\…`, `\\?\GLOBALROOT\…`, `\\wsl$\…`, `\\wsl.localhost\…`: any path starting with
+ * two slashes, except the local device forms on a drive letter or volume (`\\?\C:\…`, `\\.\Volume{…}\…`). Every other
+ * device form (UNC, GLOBALROOT, a device name) counts, so it is refused before anything touches it. macOS has no
+ * device forms, so there every such path counts.
+ */
+export function isNetworkPath(p: string, platform: NodeJS.Platform = process.platform): boolean {
+  const device = platform !== 'darwin' && /^[\\/]{2}[?.][\\/](.*)$/s.exec(p)
+  if (device) return !/^([a-z]:([\\/]|$)|volume\{[0-9a-f-]+\}([\\/]|$))/i.test(device[1])
+  return /^[\\/]{2}/.test(p)
+}
+
 /** True when `child` is `root` or inside it. Case-insensitive on Windows (path.relative is). */
 function isInside(root: string, child: string): boolean {
   const rel = relative(root, child)
@@ -33,6 +45,8 @@ async function readInside(
 ): Promise<{ buf: Buffer } | { error: string }> {
   try {
     if (typeof path !== 'string' || path === '' || path.includes('\0')) return { error: 'Not a valid file path.' }
+    // macOS would read \\host\… or //host/… as some local path; Windows would contact the host.
+    if (isNetworkPath(path)) return { error: OUTSIDE }
     // Lexical check first: nothing outside cwd (other drives, UNC shares) is touched before it is refused.
     const lexical = resolve(cwd, path)
     if (!isInside(resolve(cwd), lexical)) return { error: OUTSIDE }

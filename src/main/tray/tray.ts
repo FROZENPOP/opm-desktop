@@ -26,9 +26,36 @@ export function closeAction(headless: boolean, quitting: boolean): 'hide' | 'clo
   return headless || quitting ? 'close' : 'hide'
 }
 
-/** The tray icon: resources/icon.ico in the installed app, build/icon.ico in dev. */
-export function trayIconPath(isPackaged: boolean, resourcesPath: string, appPath: string): string {
-  return isPackaged ? join(resourcesPath, 'icon.ico') : join(appPath, 'build', 'icon.ico')
+/** The window calls hideWindow makes. */
+export interface HideableWindow {
+  isDestroyed(): boolean
+  isFullScreen(): boolean
+  setFullScreen(on: boolean): void
+  once(event: 'leave-full-screen', fn: () => void): unknown
+  hide(): void
+}
+
+/** Hides the window. On macOS a full-screen one leaves full screen first: hidden, it would leave a black space. */
+export function hideWindow(win: HideableWindow, platform: NodeJS.Platform = process.platform): void {
+  if (platform !== 'darwin' || !win.isFullScreen()) return win.hide()
+  win.once('leave-full-screen', () => {
+    if (!win.isDestroyed()) win.hide()
+  })
+  win.setFullScreen(false)
+}
+
+/**
+ * The tray icon, in resources/ in the installed app and build/ in dev: icon.ico, and on macOS trayTemplate.png, whose
+ * name makes it a template image (black with alpha, which macOS colours to fit the menu bar; @2x is found beside it).
+ */
+export function trayIconPath(
+  isPackaged: boolean,
+  resourcesPath: string,
+  appPath: string,
+  platform: NodeJS.Platform = process.platform
+): string {
+  const file = platform === 'darwin' ? 'trayTemplate.png' : 'icon.ico'
+  return isPackaged ? join(resourcesPath, file) : join(appPath, 'build', file)
 }
 
 export function trayMenu(open: () => void, quit: () => void): MenuItemConstructorOptions[] {
@@ -52,14 +79,18 @@ export interface TrayHost<M, T extends TrayLike<M>> {
   iconPath: string
   open(): void
   quit(): void
+  platform?: NodeJS.Platform
 }
 
-/** The notification-area icon: tooltip "OPM Desktop", left click opens the window, right click shows Open / Quit. */
+/**
+ * The notification-area icon: tooltip "OPM Desktop", left click opens the window, right click shows Open / Quit. In
+ * the macOS menu bar a click shows the menu.
+ */
 export function createAppTray<M, T extends TrayLike<M>>(host: TrayHost<M, T>): T {
   const tray = host.createTray(host.iconPath)
   tray.setToolTip('OPM Desktop')
   tray.setContextMenu(host.buildMenu(trayMenu(host.open, host.quit)))
-  tray.on('click', host.open)
+  if ((host.platform ?? process.platform) !== 'darwin') tray.on('click', host.open)
   return tray
 }
 
