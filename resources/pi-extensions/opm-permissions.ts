@@ -448,7 +448,9 @@ export function scanTree(top: string, bases: string[], tool: 'grep' | 'find' = '
         if (name === '.git' && infoLinksToNetwork(full)) return 'network'
         // rg and fd don't walk an ignored folder, so they never read a .git file or ignore file inside it.
         const pruned = below !== null && [here, below.git, below.ign].some((names) => names.includes(e.name))
-        if (!pruned) stack.push({ dir: full, below, repo })
+        if (pruned) continue
+        if (isAmbiguous(full)) return 'network' // rg and fd may walk into the entry without the dot instead
+        stack.push({ dir: full, below, repo })
       } else if (e.isSymbolicLink()) {
         if (IGNORE_FILES.includes(name) && isNetwork(full)) return 'network'
         if (name === '.git' && (infoLinksToNetwork(full) || gitFileToNetwork(dir, bases))) return 'network'

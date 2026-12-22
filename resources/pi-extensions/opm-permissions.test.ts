@@ -668,6 +668,16 @@ describe('a share is not touched before the question', () => {
     }
     for (const path of ['sub', './sub/', 'sub/../sub/a.b.ts']) expect(await untouched('auto-edit', 'read', { path }, dir, ['l'])).toBe('run')
   })
+  it.runIf(process.platform === 'win32')('a search of a tree with a real folder whose name ends in a dot', async () => {
+    const dir = tree({ l: { to: share }, 'sub/a.ts': '' })
+    const dotted = join(dir, 'sub', 'l.')
+    mkdirSync(dotted) // Node keeps the dot
+    try {
+      await asks({ path: 'sub' }, dir, ['l'])
+    } finally {
+      rmdirSync(dotted)
+    }
+  })
   it('the title still names a protected file on a share, and a session allow never covers the share', async () => {
     const ext = load(async (_t, options) => options[1], true, tree({ l: { to: share } }))
     for (const path of ['//host.invalid/share/.env', 'l/.env', 'l/x', 'l/x']) await ext.call('write', { path, content: '' })
