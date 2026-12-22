@@ -33,6 +33,8 @@ async function readInside(
 ): Promise<{ buf: Buffer } | { error: string }> {
   try {
     if (typeof path !== 'string' || path === '' || path.includes('\0')) return { error: 'Not a valid file path.' }
+    // A network path, on every platform: Windows would contact the host, and macOS would read it as some local path.
+    if (/^[\\/]{2}/.test(path)) return { error: OUTSIDE }
     // Lexical check first: nothing outside cwd (other drives, UNC shares) is touched before it is refused.
     const lexical = resolve(cwd, path)
     if (!isInside(resolve(cwd), lexical)) return { error: OUTSIDE }

@@ -14,6 +14,9 @@ const h = vi.hoisted(() => {
     requestSingleInstanceLock: vi.fn(() => state.locked),
     exit: vi.fn(),
     quit: vi.fn(),
+    focus: vi.fn(),
+    setActivationPolicy: vi.fn(),
+    setApplicationMenu: vi.fn((_menu: unknown) => {}),
     closeAll: vi.fn(async () => {}),
     createFromPath: vi.fn((p: string) => ({ image: p })),
     /** What closeAllWhenRendererResets got to run after a crash's Pis closed. */
@@ -27,6 +30,9 @@ const h = vi.hoisted(() => {
     handlers = new Map<string, Handler>()
     minimized = false
     maximized = false
+    fullScreen = false
+    isFullScreen = (): boolean => this.fullScreen
+    setFullScreen = vi.fn()
     hide = vi.fn()
     show = vi.fn()
     focus = vi.fn()
@@ -97,11 +103,13 @@ vi.mock('electron', () => ({
     getPath: () => 'C:\\profile',
     requestSingleInstanceLock: s.requestSingleInstanceLock,
     exit: s.exit,
-    quit: s.quit
+    quit: s.quit,
+    focus: s.focus,
+    setActivationPolicy: s.setActivationPolicy
   },
   BrowserWindow: h.FakeWindow,
   Tray: h.FakeTray,
-  Menu: { setApplicationMenu: vi.fn(), buildFromTemplate: (t: unknown) => t },
+  Menu: { setApplicationMenu: s.setApplicationMenu, buildFromTemplate: (t: unknown) => t },
   nativeImage: { createFromPath: s.createFromPath },
   nativeTheme: { on: vi.fn() },
   session: {
@@ -132,13 +140,15 @@ vi.mock('node:fs/promises', async (actual) => ({
 vi.mock('node:fs', async (actual) => ({ ...(await actual<typeof import('node:fs')>()), writeFileSync: s.writeFileSync }))
 vi.mock('../pi/pi-process', () => ({ extensionsDir: () => 'ext', setExtensionsDir: vi.fn() }))
 
-async function boot(headless: boolean, locked = true): Promise<void> {
+/** Windows unless the test says otherwise, whatever this runs on. */
+async function boot(headless: boolean, locked = true, platform: NodeJS.Platform = 'win32'): Promise<void> {
+  Object.defineProperty(process, 'platform', { value: platform })
   s.appHandlers.clear()
   s.windows.length = 0
   s.trays.length = 0
   s.locked = locked
   s.openCount = 0
-  for (const f of [s.requestSingleInstanceLock, s.exit, s.quit, s.closeAll, s.createFromPath, s.showMessageBox, s.writeFileSync])
+  for (const f of [s.requestSingleInstanceLock, s.exit, s.quit, s.focus, s.setActivationPolicy, s.setApplicationMenu, s.closeAll, s.createFromPath, s.showMessageBox, s.writeFileSync])
     f.mockClear()
   s.afterGone = undefined
   if (headless) process.env.OPM_HEADLESS = '1'
@@ -151,7 +161,9 @@ async function boot(headless: boolean, locked = true): Promise<void> {
 const flush = (): Promise<void> => new Promise((r) => setImmediate(r))
 
 const saved = process.env.OPM_HEADLESS
+const realPlatform = process.platform
 afterEach(() => {
+  Object.defineProperty(process, 'platform', { value: realPlatform })
   s.windowFile = null
   if (saved === undefined) delete process.env.OPM_HEADLESS
   else process.env.OPM_HEADLESS = saved
@@ -223,6 +235,61 @@ describe('the tray icon', () => {
   it('is not created when headless', async () => {
     await boot(true)
     expect(s.trays).toHaveLength(0)
+  })
+})
+
+describe('on macOS', () => {
+  it('closing leaves full screen, then hides; the Dock icon shows the window again and brings the app forward', async () => {
+    await boot(false, true, 'darwin')
+    const win = s.windows[0]
+    win.fullScreen = true
+    expect(win.close()).toBe(true)
+    expect(win.setFullScreen).toHaveBeenCalledWith(false)
+    expect(win.hide).not.toHaveBeenCalled()
+    win.handlers.get('leave-full-screen')!()
+    expect(win.hide).toHaveBeenCalledOnce()
+    expect(s.quit).not.toHaveBeenCalled()
+
+    s.appHandlers.get('activate')!()
+    expect(win.show).toHaveBeenCalledOnce()
+    expect(s.focus).toHaveBeenCalledWith({ steal: true })
+  })
+
+  it('the menu bar icon is the template image, and a click only opens its menu', async () => {
+    await boot(false, true, 'darwin')
+    expect(s.createFromPath).toHaveBeenCalledWith(join('C:\\repo', 'build', 'trayTemplate.png'))
+    expect(s.trays[0].handlers.has('click')).toBe(false)
+    s.trays[0].menu[0].click!()
+    expect(s.windows[0].show).toHaveBeenCalledOnce()
+  })
+
+  it('Cmd+Q (before-quit) closes every Pi, then the window closes instead of hiding', async () => {
+    await boot(false, true, 'darwin')
+    s.openCount = 1
+    const preventDefault = vi.fn()
+    s.appHandlers.get('before-quit')!({ preventDefault })
+    expect(preventDefault).toHaveBeenCalledOnce()
+    await flush()
+    expect(s.closeAll).toHaveBeenCalledOnce()
+    expect(s.quit).toHaveBeenCalledOnce()
+    expect(s.windows[0].close()).toBe(false)
+  })
+
+  it('sets the application menu; Windows sets none', async () => {
+    await boot(false, true, 'darwin')
+    expect(s.setApplicationMenu.mock.calls[0][0]).toMatchObject([{ label: 'OPM Desktop' }, {}, {}, {}])
+    await boot(false)
+    expect(s.setApplicationMenu.mock.calls).toEqual([[null]])
+  })
+
+  it('headless stays out of the Dock, and activate shows nothing', async () => {
+    await boot(true, true, 'darwin')
+    expect(s.setActivationPolicy).toHaveBeenCalledWith('accessory')
+    s.appHandlers.get('activate')!()
+    expect(s.windows[0].show).not.toHaveBeenCalled()
+    expect(s.focus).not.toHaveBeenCalled()
+    await boot(false, true, 'darwin')
+    expect(s.setActivationPolicy).not.toHaveBeenCalled()
   })
 })
 

@@ -1,4 +1,4 @@
-import { spawn, type ChildProcess } from 'node:child_process'
+import { execFile, spawn, type ChildProcess } from 'node:child_process'
 import { EventEmitter } from 'node:events'
 import { existsSync } from 'node:fs'
 import { delimiter, join } from 'node:path'
@@ -177,15 +177,55 @@ export class PiProcess extends EventEmitter<PiProcessEvents> {
   }
 }
 
-function killTree(child: PiChild): void {
-  if (process.platform === 'win32' && child.pid) {
-    spawn('taskkill', ['/pid', String(child.pid), '/T', '/F'], { stdio: 'ignore', windowsHide: true })
-  } else {
+/**
+ * `root` and its descendants, parents first, from `ps -axo pid=,ppid=` output. Empty when `root` isn't a child of
+ * `parent` any more: it has exited, and its pid may be another program's by now.
+ */
+export function processTree(ps: string, root: number, parent: number): number[] {
+  const children = new Map<number, number[]>()
+  for (const line of ps.split('\n')) {
+    const [pid, ppid] = line.trim().split(/\s+/).map(Number)
+    if (pid) children.set(ppid, [...(children.get(ppid) ?? []), pid])
+  }
+  if (!children.get(parent)?.includes(root)) return []
+  const tree = [root]
+  for (const pid of tree) tree.push(...(children.get(pid) ?? [])) // grows while it is walked
+  return tree
+}
+
+/** How long a killed child's output may stay open before it is closed from this side. */
+const DRAIN_MS = 1000
+
+/** Kills a child of this process and everything under it. */
+export function killTree(child: Pick<PiChild, 'pid' | 'kill' | 'stdout' | 'stderr'>): void {
+  const { pid } = child
+  if (!pid) {
     child.kill('SIGKILL')
+  } else if (process.platform === 'win32') {
+    spawn('taskkill', ['/pid', String(pid), '/T', '/F'], { stdio: 'ignore', windowsHide: true })
+  } else {
+    // Read before anything is killed: Pi's tools and helpers are in process groups of their own, and once a parent is
+    // gone its children belong to launchd.
+    execFile('/bin/ps', ['-axo', 'pid=,ppid='], { timeout: 2000, maxBuffer: 16 * 1024 * 1024 }, (err, out) => {
+      const tree = err ? [pid] : processTree(out, pid, process.pid)
+      for (const p of tree) {
+        try {
+          if (p === pid) child.kill('SIGKILL')
+          else process.kill(p, 'SIGKILL')
+        } catch {
+          // Already gone.
+        }
+      }
+      // A program Pi left behind earlier can hold Pi's output open; 'close', which quitting waits for, must still come.
+      setTimeout(() => {
+        child.stdout?.destroy()
+        child.stderr?.destroy()
+      }, DRAIN_MS)
+    })
   }
 }
 
-function findOnPath(name: string): string | undefined {
+export function findOnPath(name: string): string | undefined {
   const exts = process.platform === 'win32' ? ['.cmd', '.exe', ''] : ['']
   for (const dir of (process.env.PATH ?? '').split(delimiter)) {
     for (const ext of exts) {

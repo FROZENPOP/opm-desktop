@@ -230,10 +230,16 @@ describe('open', () => {
     expect(() => refuseNetworkFolder('Z:\\proj', () => '\\\\server\\share\\proj')).toThrow(/network or WSL folder yet: Z:\\proj/)
     expect(() => refuseNetworkFolder('Z:\\proj', () => '\\\\?\\UNC\\server\\share\\proj')).toThrow(/network/)
     expect(() => refuseNetworkFolder('C:\\proj', () => 'C:\\proj')).not.toThrow()
-    expect(isNetworkPath('\\\\?\\C:\\proj')).toBe(false)
-    expect(isNetworkPath('\\\\.\\C:\\proj')).toBe(false)
-    expect(isNetworkPath('\\\\?\\unc\\host\\share')).toBe(true)
-    expect(isNetworkPath('\\\\?\\Volume{0a1b2c3d-0000-0000-0000-100000000000}\\proj')).toBe(false)
+    expect(isNetworkPath('\\\\?\\C:\\proj', 'win32')).toBe(false)
+    expect(isNetworkPath('\\\\.\\C:\\proj', 'win32')).toBe(false)
+    expect(isNetworkPath('\\\\?\\unc\\host\\share', 'win32')).toBe(true)
+    expect(isNetworkPath('\\\\?\\Volume{0a1b2c3d-0000-0000-0000-100000000000}\\proj', 'win32')).toBe(false)
+  })
+
+  it('on macOS every path starting with two slashes is refused, and a mounted volume is not', () => {
+    for (const p of ['//host/share', '\\\\host\\share', '/\\host', '//?/C:/proj', '\\\\?\\C:\\proj']) expect(isNetworkPath(p, 'darwin'), p).toBe(true)
+    for (const p of ['/Volumes/share/proj', '/Users/me/proj']) expect(isNetworkPath(p, 'darwin'), p).toBe(false)
+    expect(() => refuseNetworkFolder('/Volumes/share/proj', (p) => p)).not.toThrow()
   })
 
   it.each([

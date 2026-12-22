@@ -4,14 +4,18 @@ import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { app, BrowserWindow, clipboard, dialog, Menu, nativeImage, nativeTheme, screen, session, shell, Tray } from 'electron'
 import { closeAll, closeAllWhenRendererResets, openCount, registerIpc } from './ipc'
+import { applyLoginPath } from './env/login-path'
+import { appMenu } from './menu/menu'
 import { extensionsDir, setExtensionsDir } from './pi/pi-process'
 import { createTheme, type Theme } from './theme/theme'
-import { claimSingleInstance, closeAction, createAppTray, showWindow, trayIconPath } from './tray/tray'
+import { claimSingleInstance, closeAction, createAppTray, hideWindow, showWindow, trayIconPath } from './tray/tray'
 import { allowPermission, isExternalUrl, isHeadless, NO_DICTIONARY_DOWNLOADS, windowOptions } from './web-preferences'
 import { contextMenuTemplate } from './window/context-menu'
 import { createCrashPolicy } from './window/crash'
 import { chooseBounds, createWindowStateStore, DEFAULT_SIZE, settleSize, stateOf, type WindowStateStore } from './window/window-state'
 import { handleZoom } from './window/zoom'
+
+const isMac = process.platform === 'darwin'
 
 let win: BrowserWindow | null = null
 // Kept here so the icon isn't garbage-collected out of the notification area.
@@ -19,6 +23,9 @@ let tray: Tray | null = null
 
 // Windows shows a toast only when this matches the Start-menu shortcut's ID: electron-builder.yml's appId.
 app.setAppUserModelId('com.opm-desktop.app')
+
+// A headless run on macOS stays out of the Dock and never becomes the active app.
+if (isMac && isHeadless()) app.setActivationPolicy('accessory')
 
 const devUrl = !app.isPackaged ? process.env['ELECTRON_RENDERER_URL'] : undefined
 const indexFile = join(__dirname, '../renderer/index.html')
@@ -76,12 +83,12 @@ async function createWindow(theme: Theme): Promise<void> {
   w.on('maximize', save)
   w.on('unmaximize', save)
   w.on('hide', () => void windowState?.flush())
-  // × and Alt+F4 hide the window to the tray (its Pis keep running); headless runs and a quit close it.
+  // ×, Alt+F4 and Cmd+W hide the window to the tray (its Pis keep running); headless runs and a quit close it.
   w.on('close', (e) => {
     void windowState?.flush()
     if (closeAction(isHeadless(), quitting) !== 'hide') return
     e.preventDefault()
-    w.hide()
+    hideWindow(w)
   })
   w.on('closed', () => {
     win = null
@@ -138,9 +145,15 @@ async function createWindow(theme: Theme): Promise<void> {
 
 let quitting = false
 
+/** Shows the window because the user asked for it: macOS brings a window forward only with its app. */
+function reveal(): void {
+  showWindow(win)
+  if (isMac) app.focus({ steal: true })
+}
+
 app.whenReady().then(async () => {
   // A second launch (Start menu, shortcut) shows the running window and exits before it opens anything.
-  if (!claimSingleInstance(app, isHeadless(), () => showWindow(win))) {
+  if (!claimSingleInstance(app, isHeadless(), reveal)) {
     app.exit(0)
     return
   }
@@ -154,8 +167,9 @@ app.whenReady().then(async () => {
   await theme.load()
   nativeTheme.on('updated', () => win?.setBackgroundColor(theme.background()))
   setExtensionsDir(extensionsDir(app.isPackaged, process.resourcesPath, app.getAppPath()))
-  // No default menu: its Reload (Ctrl+R) would drop the renderer's sessions while their Pis keep running.
-  Menu.setApplicationMenu(null)
+  // Never the default menu: its Reload (Ctrl+R) would drop the renderer's sessions while their Pis keep running.
+  const menu = appMenu()
+  Menu.setApplicationMenu(menu && Menu.buildFromTemplate(menu))
   // Before the window loads, so the spellchecker never fetches a dictionary from the web.
   session.defaultSession.setSpellCheckerDictionaryDownloadURL(NO_DICTIONARY_DOWNLOADS)
   session.defaultSession.setPermissionRequestHandler((_wc, permission, callback, details) => {
@@ -165,6 +179,7 @@ app.whenReady().then(async () => {
   session.defaultSession.setPermissionCheckHandler((_wc, permission, origin, details) =>
     allowPermission(permission, details.requestingUrl ?? origin, [details.mediaType ?? 'unknown'], appPage)
   )
+  await applyLoginPath(app) // before anything is spawned, which only the window's page asks for
   registerIpc(
     () => win,
     () => quitting,
@@ -177,9 +192,14 @@ app.whenReady().then(async () => {
       createTray: (icon) => new Tray(nativeImage.createFromPath(icon)),
       buildMenu: (template) => Menu.buildFromTemplate(template),
       iconPath: trayIconPath(app.isPackaged, process.resourcesPath, app.getAppPath()),
-      open: () => showWindow(win),
+      open: reveal,
       quit: () => app.quit() // before-quit closes every Pi, then exits
     })
+})
+
+// A click on the Dock icon.
+app.on('activate', () => {
+  if (!isHeadless()) reveal()
 })
 
 app.on('before-quit', (e) => {

@@ -41,17 +41,19 @@ function isDir(p: unknown): p is string {
 /**
  * `\\host\…`, `//host/…`, `\\?\UNC\…`, `\\?\GLOBALROOT\…`, `\\wsl$\…`, `\\wsl.localhost\…`: any path starting with
  * two slashes, except the local device forms on a drive letter or volume (`\\?\C:\…`, `\\.\Volume{…}\…`). Every other
- * device form (UNC, GLOBALROOT, a device name) counts, so it is refused before anything touches it.
+ * device form (UNC, GLOBALROOT, a device name) counts, so it is refused before anything touches it. macOS has no
+ * device forms, so there every such path counts.
  */
-export function isNetworkPath(p: string): boolean {
-  const device = /^[\\/]{2}[?.][\\/](.*)$/s.exec(p)
+export function isNetworkPath(p: string, platform: NodeJS.Platform = process.platform): boolean {
+  const device = platform !== 'darwin' && /^[\\/]{2}[?.][\\/](.*)$/s.exec(p)
   if (device) return !/^([a-z]:([\\/]|$)|volume\{[0-9a-f-]+\}([\\/]|$))/i.test(device[1])
   return /^[\\/]{2}/.test(p)
 }
 
 /**
  * A network or WSL folder can't host Pi: cmd.exe refuses to start in one and runs Pi in C:\Windows instead.
- * The literal path is checked before anything touches it; then its real path, for a mapped drive.
+ * The literal path is checked before anything touches it; then its real path, for a mapped drive. On macOS a folder on
+ * a mounted network volume (/Volumes/…) is an ordinary path and is allowed.
  */
 export function refuseNetworkFolder(cwd: string, realpath: (p: string) => string = realpathSync.native): void {
   const refuse = (): never => {

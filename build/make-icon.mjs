@@ -1,8 +1,11 @@
-// Writes build/icon.ico: the app's own mark, a prompt (blue > and a cream cursor) on a rounded dark square,
-// PNG frames 16 to 256 px. Plain Node only: shapes are sampled per pixel, PNGs are deflated with zlib.
+// Writes the app's icons: its own mark, a prompt (blue > and a cream cursor) on a rounded dark square.
+//   icon.ico              Windows, PNG frames 16 to 256 px
+//   icon.icns             macOS, frames 16 to 1024 px, the square inset as on Apple's icon grid
+//   trayTemplate(@2x).png the macOS menu bar icon, 18 and 36 px: only the prompt, black with alpha
+// Plain Node only: shapes are sampled per pixel, PNGs are deflated with zlib.
 // Run: node build/make-icon.mjs
-import { writeFileSync } from 'node:fs'
-import { deflateSync, crc32 } from 'node:zlib'
+import { existsSync, readFileSync, writeFileSync } from 'node:fs'
+import { crc32, deflateSync, inflateSync } from 'node:zlib'
 
 const SIZES = [16, 24, 32, 48, 64, 128, 256]
 const SS = 4 // samples per axis for anti-aliasing
@@ -34,10 +37,23 @@ function shade(x, y) {
   return BG
 }
 
-function png(size) {
+// The same mark for macOS, where the square fills 824 of the icon's 1024 px (here 464 of 512 units).
+const INSET = 464 / ((824 / 1024) * 512)
+const macShade = (x, y) => shade(256 + (x - 256) * INSET, 256 + (y - 256) * INSET)
+
+// The prompt alone, drawn on the menu bar icon's 18 px grid so its edges fall on whole pixels.
+const BLACK = [0, 0, 0]
+function trayShade(x, y) {
+  const u = (x * 18) / 512, v = (y * 18) / 512
+  if (Math.min(toSegment(u, v, 3, 4.5, 7.5, 9), toSegment(u, v, 7.5, 9, 3, 13.5)) <= 1) return BLACK
+  return inRound(u, v, 9, 12, 16, 14, 0.5) ? BLACK : null
+}
+
+// PNG pixel rows: each a filter byte 0, then RGBA.
+function sample(size, shade) {
   const rows = []
   for (let py = 0; py < size; py++) {
-    const row = Buffer.alloc(1 + size * 4) // filter byte 0, then RGBA
+    const row = Buffer.alloc(1 + size * 4)
     for (let px = 0; px < size; px++) {
       let a = 0
       const sum = [0, 0, 0]
@@ -54,6 +70,10 @@ function png(size) {
     }
     rows.push(row)
   }
+  return Buffer.concat(rows)
+}
+
+function png(size, shade) {
   const chunk = (type, data) => {
     const len = Buffer.alloc(4)
     len.writeUInt32BE(data.length)
@@ -69,12 +89,31 @@ function png(size) {
   return Buffer.concat([
     Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
     chunk('IHDR', ihdr),
-    chunk('IDAT', deflateSync(Buffer.concat(rows))),
+    chunk('IDAT', deflateSync(sample(size, shade))),
     chunk('IEND', Buffer.alloc(0))
   ])
 }
 
-const images = SIZES.map(png)
+// The pixel rows of every PNG in `file`, one after another.
+function pixels(file) {
+  const all = []
+  for (let i = file.indexOf('IDAT'); i !== -1; i = file.indexOf('IDAT', i)) {
+    const end = i + 4 + file.readUInt32BE(i - 4)
+    all.push(inflateSync(file.subarray(i + 4, end)))
+    i = end
+  }
+  return Buffer.concat(all)
+}
+
+// zlib builds compress the same pixels to different bytes (Homebrew's Node and nodejs.org's do), so a file that already
+// shows this picture is left as it is.
+function write(name, data) {
+  const url = new URL(name, import.meta.url)
+  if (existsSync(url) && pixels(readFileSync(url)).equals(pixels(data))) return
+  writeFileSync(url, data)
+}
+
+const images = SIZES.map((size) => png(size, shade))
 const header = Buffer.alloc(6)
 header.writeUInt16LE(1, 2) // type: icon
 header.writeUInt16LE(images.length, 4)
@@ -90,4 +129,31 @@ const dir = images.map((img, i) => {
   offset += img.length
   return e
 })
-writeFileSync(new URL('./icon.ico', import.meta.url), Buffer.concat([header, ...dir, ...images]))
+write('icon.ico', Buffer.concat([header, ...dir, ...images]))
+
+// The 16 and 32 px frames, which macOS shows as noise when they are PNGs: "ARGB", then each channel on its own in runs
+// of a count byte (length - 1) and that many bytes.
+function argb(size) {
+  const rows = sample(size, macShade)
+  const out = [Buffer.from('ARGB', 'ascii')]
+  for (const c of [3, 0, 1, 2]) {
+    const channel = Buffer.from(Array.from({ length: size * size }, (_, i) => rows[Math.floor(i / size) * (1 + size * 4) + 1 + (i % size) * 4 + c]))
+    for (let i = 0; i < channel.length; i += 128) out.push(Buffer.from([127]), channel.subarray(i, i + 128))
+  }
+  return Buffer.concat(out)
+}
+
+// Each entry: a four-letter type, the entry's length, the image. A type is one size, or a size's @2x.
+const ICNS = [['ic07', 128], ['ic08', 256], ['ic09', 512], ['ic10', 1024], ['ic11', 32], ['ic12', 64], ['ic13', 256], ['ic14', 512]]
+const macImages = new Map([...new Set(ICNS.map(([, size]) => size))].map((size) => [size, png(size, macShade)]))
+const entry = (type, data) => {
+  const head = Buffer.alloc(8)
+  head.write(type, 'ascii')
+  head.writeUInt32BE(8 + data.length, 4)
+  return Buffer.concat([head, data])
+}
+const frames = [entry('ic04', argb(16)), entry('ic05', argb(32)), ...ICNS.map(([type, size]) => entry(type, macImages.get(size)))]
+write('icon.icns', entry('icns', Buffer.concat(frames)))
+
+write('trayTemplate.png', png(18, trayShade))
+write('trayTemplate@2x.png', png(36, trayShade))

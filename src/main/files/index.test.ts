@@ -55,12 +55,23 @@ describe('readFile', () => {
     }
   })
 
-  it('refuses other drives and UNC shares before touching them', async () => {
+  it.skipIf(process.platform !== 'win32')('refuses other drives before touching them', async () => {
     const drive = parse(cwd).root.toUpperCase().startsWith('Z') ? 'Y:\\x.txt' : 'Z:\\x.txt'
     expect(await readFile(cwd, drive)).toEqual({ error: OUTSIDE })
+  })
+
+  it('refuses UNC shares before touching them', async () => {
     const t = Date.now()
     expect(await readFile(cwd, '\\\\opm-no-such-host.invalid\\share\\x.txt')).toEqual({ error: OUTSIDE })
+    expect(await readFile(cwd, '//opm-no-such-host.invalid/share/x.txt')).toEqual({ error: OUTSIDE })
     expect(Date.now() - t).toBeLessThan(200) // refused lexically, no SMB lookup
+  })
+
+  // Two slashes before a path that is inside: macOS would collapse them and read the file.
+  it.skipIf(process.platform === 'win32')('refuses a path inside cwd typed with two slashes', async () => {
+    expect(await readFile(cwd, '/' + join(cwd, 'src', 'a.ts'))).toEqual({ error: OUTSIDE })
+    expect(await readImage(cwd, 'file:///' + join(cwd, 'src', 'a.ts'))).toEqual({ error: OUTSIDE })
+    expect(await readFile(cwd, '\\\\src\\a.ts')).toEqual({ error: OUTSIDE })
   })
 
   it('refuses a junction or symlink inside cwd that points outside', async () => {
@@ -125,7 +136,8 @@ describe('readImage', () => {
     expect(await readImage(cwd, './img/chart.png')).toEqual(ok)
     expect(await readImage(cwd, join(img, 'chart.png'))).toEqual(ok)
     expect(await readImage(cwd, pathToFileURL(join(img, 'chart.png')).href)).toEqual(ok)
-    expect(await readImage(cwd, 'file:///' + join(img, 'chart.png').replace(/\\/g, '/'))).toEqual(ok)
+    const slash = process.platform === 'win32' ? '/' : '' // file:///C:/… and file:///Users/…
+    expect(await readImage(cwd, `file://${slash}${join(img, 'chart.png').replace(/\\/g, '/')}`)).toEqual(ok)
   })
 
   it('decides the type from the first bytes, not the extension', async () => {
