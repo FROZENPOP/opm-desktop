@@ -1,7 +1,7 @@
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import { MOUNT_TABLE, forgetMounts } from './opm-mac-paths'
 import { moveSession } from './opm-move'
 
@@ -33,8 +33,10 @@ describe('move_session', () => {
   describe.skipIf(process.platform !== 'darwin')('macOS', () => {
     // A local folder that a made-up mount table calls a share.
     const share = join(dir, 'share')
-    mkdirSync(share)
-    symlinkSync(share, join(dir, 'link'))
+    beforeAll(() => {
+      mkdirSync(share)
+      symlinkSync(share, join(dir, 'link'))
+    })
     const realRead = MOUNT_TABLE.read
     beforeEach(() => {
       const point = realpathSync.native(share)

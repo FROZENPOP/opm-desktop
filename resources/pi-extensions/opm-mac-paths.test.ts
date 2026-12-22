@@ -4,7 +4,7 @@ import * as fs from 'node:fs'
 import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
-import { afterAll, afterEach, beforeEach, describe, expect, it, vi, type Mock } from 'vitest'
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi, type Mock } from 'vitest'
 import type { ExtensionAPI, ToolCallEvent, ToolCallEventResult } from '@earendil-works/pi-coding-agent'
 import { MOUNT_TABLE, foldMac, forgetMounts, parseMounts } from './opm-mac-paths'
 import opmPermissions, { DENY, isInside } from './opm-permissions'
@@ -31,7 +31,7 @@ const root = isMac ? fs.realpathSync.native(made) : made
 afterAll(() => rmSync(root, { recursive: true, force: true }))
 
 /** A plain local folder the made-up table calls an SMB share, so touching it would work and would be seen. */
-const mounted = join(root, 'mnt', 'share (old) on nas')
+const mounted = isMac ? join(root, 'mnt', 'share (old) on nas') : '/private/mnt/share (old) on nas'
 const TABLE = `/dev/disk3s1s1 on / (apfs, sealed, local, read-only, journaled)
 devfs on /dev (devfs, local, nobrowse)
 /dev/disk3s5 on /System/Volumes/Data (apfs, local, journaled, nobrowse, protect, root data)
@@ -122,8 +122,10 @@ describe.skipIf(!isMac)('the permission gate on macOS', () => {
     return dir
   }
 
-  mkdirSync(join(mounted, 'dir'), { recursive: true })
-  writeFileSync(join(mounted, 'dir', 'commondir'), '')
+  beforeAll(() => {
+    mkdirSync(join(mounted, 'dir'), { recursive: true })
+    writeFileSync(join(mounted, 'dir', 'commondir'), '')
+  })
   beforeEach(() => useTable(() => TABLE))
   afterEach(() => {
     vi.useRealTimers()
