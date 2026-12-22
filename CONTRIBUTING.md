@@ -70,6 +70,8 @@ A maintainer reviews every pull request. Expect questions; they're about the cha
 
 Starting the workflow by hand (**Actions → Release → Run workflow**) builds and tests both installers without making a release; download them from the run's page.
 
+GitHub sometimes has no Mac free and cancels a job that has waited 15 minutes for one. Use **Re-run failed jobs** on the run's page.
+
 ## Sharing customizations
 
 Prompt templates, skills and Pi extensions don't need to live in this repo to be useful. Share them in an issue labelled `showcase`, or publish them as a Pi package. Generally useful ones may be bundled with the app later.

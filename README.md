@@ -10,7 +10,7 @@ It is built to be bent to your taste. Everything Pi can be taught (instructions,
 
 ## Download
 
-- **[Download OPM Desktop for Windows](https://github.com/FROZENPOP/opm-desktop/releases/latest/download/OPM-Desktop-Setup.exe)** (about 106 MB)
+- **[Download OPM Desktop for Windows](https://github.com/FROZENPOP/opm-desktop/releases/latest/download/OPM-Desktop-Setup.exe)** (about 99 MB)
 - **[Download OPM Desktop for Mac](https://github.com/FROZENPOP/opm-desktop/releases/latest/download/OPM-Desktop-mac-arm64.dmg)** (about 113 MB): Apple Silicon (M1 or newer) with macOS 13 or later. Intel Macs aren't supported.
 
 All versions and release notes are on the [Releases page](https://github.com/FROZENPOP/opm-desktop/releases).
