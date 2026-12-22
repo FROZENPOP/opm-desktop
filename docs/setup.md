@@ -150,7 +150,7 @@ The microphone button turns speech into text on your own computer with [whisper.
 **Mac.** In Terminal:
 
 ```sh
-brew install whisper-cpp
+brew install whisper.cpp
 mkdir -p ~/Library/Application\ Support/opm-desktop/whisper/models
 curl -L -o ~/Library/Application\ Support/opm-desktop/whisper/models/ggml-base.en.bin https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-base.en.bin
 ```
@@ -176,7 +176,7 @@ Click the microphone to start and again to stop, or hold Ctrl+Space (Option+Spac
 
 An approval card shows the whole command or path before you allow it. `.git` and `.pi` folders and network paths are always asked about below Full access.
 
-**Slash commands.** Type `/` at the start of a message. The list filters as you type; arrows move, Tab or Enter fills it in, Esc closes it. `/help` shows every command and shortcut. The app's own commands:
+**Slash commands.** Type `/` at the start of a message. The list filters as you type; arrows move, Tab or Enter fills it in, Esc closes it. `/help` shows every command, and the keyboard shortcuts. The app's own commands:
 
 | Command | What it does |
 |---|---|
@@ -203,7 +203,7 @@ An approval card shows the whole command or path before you allow it. `.git` and
 
 **The right pane** (Ctrl+J, Cmd+J on a Mac). Collapsible sections: **Changes** (diffs of what Pi edited, with Undo last run), **Context** (how full the model's context is, compaction), **Environment** (folder, git, model, extensions, commands), **Activity** (what's running, and Pi's todo list).
 
-**Shortcuts.** `/help` lists them all.
+**Shortcuts.** `/help` lists most of these; hold to talk is only here and in the microphone button's tooltip.
 
 | | Windows | Mac |
 |---|---|---|

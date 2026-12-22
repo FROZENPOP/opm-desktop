@@ -19,8 +19,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # macos-latest is Apple Silicon.
-        os: [windows-latest, macos-latest]
+        # macos-15 is Apple Silicon.
+        os: [windows-latest, macos-15]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 20
     steps:
@@ -39,8 +39,8 @@ jobs:
       fail-fast: false
       matrix:
         shard: [1, 2]
-    name: e2e (macos-latest, ${{ matrix.shard }}/2)
-    runs-on: macos-latest
+    name: e2e (macos-15, ${{ matrix.shard }}/2)
+    runs-on: macos-15
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v7

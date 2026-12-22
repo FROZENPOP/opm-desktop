@@ -43,7 +43,7 @@ Closing the window keeps the app in the menu bar so Pi can keep working; click i
 - **Context at a glance.** The right pane shows how full the model's context is, the environment Pi runs in, and live activity, including a todo list for multi-step tasks.
 - **Built-in Pi extensions:** permissions, read-only helper agents (one at a time, in a chain, or up to four at once), web search and fetch, context trimming for small context windows, todos and undo.
 - **Instructions** that apply everywhere, edited in Settings (like an `AGENTS.md` for all your folders).
-- Voice input, image and file attachments, light and dark themes, keyboard shortcuts for everything (`/help` lists them).
+- Voice input, image and file attachments, light and dark themes, and [keyboard shortcuts](docs/setup.md#a-tour).
 
 ## Docs
 

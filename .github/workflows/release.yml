@@ -37,7 +37,7 @@ jobs:
         include:
           - os: windows-latest
             file: OPM-Desktop-Setup.exe
-          - os: macos-latest
+          - os: macos-15 # Apple Silicon
             file: OPM-Desktop-mac-arm64.dmg
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
@@ -77,12 +77,17 @@ jobs:
         run: |
           files=(installers/OPM-Desktop-Setup.exe installers/OPM-Desktop-mac-arm64.dmg)
           # Run again for the same tag: replace the draft's files, but never touch a published release.
-          if draft=$(gh release view "$TAG" --json isDraft --jq .isDraft 2>/dev/null); then
+          if draft=$(gh release view "$TAG" --json isDraft --jq .isDraft 2>view-error); then
             if [ "$draft" != true ]; then
               echo "::error::$TAG is already published."
               exit 1
             fi
             gh release upload "$TAG" "${files[@]}" --clobber
+          elif ! grep -qx 'release not found' view-error; then
+            # A network or server error says nothing about the release: creating one now could make a second draft.
+            cat view-error
+            echo "::error::Could not check whether $TAG already has a release. Run this job again."
+            exit 1
           else
             gh release create "$TAG" "${files[@]}" --draft --verify-tag \
               --title "OPM Desktop ${TAG#v} (beta)" --notes 'Release notes go here before publishing.'
