@@ -1,0 +1,8 @@
+# Xcode's per-user files and build output
+xcuserdata/
+*.xcuserstate
+*.xcscmblueprint
+DerivedData/
+build/
+*.xcresult
+.swiftpm/
