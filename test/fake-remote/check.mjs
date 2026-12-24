@@ -115,6 +115,18 @@ try {
   await again.next((m) => m.t === 'update' && m.seq === 10)
   assert.deepEqual(again.inbox.filter((m) => m.t === 'update').map((u) => u.seq), [8, 9, 10])
   assert.equal(again.inbox.some((m) => m.t === 'snapshot'), false)
+  // Replaying from before the put of i-6 gives it empty again, so its appends don't double.
+  const early = await connect()
+  await early.request('hello', { protocol: 1, app: '1.0', token: paired.data.token })
+  await early.request('watch', { session: 's-1', epoch: 'e-1', after: 3 })
+  await early.next((m) => m.t === 'update' && m.seq === 10)
+  const replayed = early.inbox.filter((m) => m.t === 'update')
+  assert.equal(replayed[0].ops[0].item.markdown, '')
+  const conv2 = { state: snap.state, items: structuredClone(snap.items) }
+  for (const u of updates.slice(0, 3)) apply(conv2, u.ops)
+  for (const u of replayed) apply(conv2, u.ops)
+  assert.deepEqual(conv2, fixture('expected-live.json'))
+  early.ws.close()
   // A stale epoch gets a snapshot.
   await again.request('watch', { session: 's-1', epoch: 'e-old', after: 3 })
   await again.next((m) => m.t === 'snapshot')

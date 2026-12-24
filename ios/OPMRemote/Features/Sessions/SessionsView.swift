@@ -95,7 +95,7 @@ struct SessionsView: View {
     }
 
     /// Folders in the order of their newest session; sessions newest first.
-    static func groups(_ sessions: [RemoteSession], matching query: String) -> [Group] {
+    nonisolated static func groups(_ sessions: [RemoteSession], matching query: String) -> [Group] {
         let q = query.trimmingCharacters(in: .whitespaces)
         let matching = sessions
             .filter { q.isEmpty || $0.title.localizedCaseInsensitiveContains(q) || $0.folder.localizedCaseInsensitiveContains(q) }

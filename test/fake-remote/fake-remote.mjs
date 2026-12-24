@@ -128,9 +128,11 @@ function schedule(s, ms, fn) {
 function emit(s, ops) {
   for (const op of ops) {
     if (op.op === 'put') {
-      const i = s.items.findIndex((it) => it.id === op.item.id)
-      if (i >= 0) s.items[i] = op.item
-      else s.items.push(op.item)
+      // A copy: later appends change the item, never the update already sent and kept for replay.
+      const item = structuredClone(op.item)
+      const i = s.items.findIndex((it) => it.id === item.id)
+      if (i >= 0) s.items[i] = item
+      else s.items.push(item)
     } else if (op.op === 'append') {
       const it = s.items.find((x) => x.id === op.id)
       if (it?.kind === 'text') it.markdown += op.text
@@ -176,7 +178,7 @@ function start(s) {
     let at = 0
     for (const line of live) {
       at += line.after
-      schedule(s, at, () => emit(s, line.msg.ops))
+      schedule(s, at, () => emit(s, structuredClone(line.msg.ops)))
     }
   }
   if (s.id === 's-big') bigStream(s, 0)
