@@ -1,0 +1,173 @@
+{
+  "hello": {
+    "protocol": 1,
+    "computer": {
+      "id": "c-1",
+      "name": "Studio Mac",
+      "platform": "mac",
+      "app": "0.10.0"
+    }
+  },
+  "pair": {
+    "token": "fixture-token-not-a-secret",
+    "protocol": 1,
+    "computer": {
+      "id": "c-1",
+      "name": "Studio Mac",
+      "platform": "mac",
+      "app": "0.10.0"
+    }
+  },
+  "sessions": {
+    "sessions": [
+      {
+        "id": "s-2",
+        "title": "Add a five-day forecast",
+        "folder": "weather-cli",
+        "updatedAt": 1798135200000,
+        "open": true,
+        "status": "running",
+        "waiting": 1,
+        "activity": "wants to run npm test"
+      },
+      {
+        "id": "s-1",
+        "title": "Fix the wind chill formula",
+        "folder": "weather-cli",
+        "updatedAt": 1798135140000,
+        "open": true,
+        "status": "running",
+        "waiting": 0,
+        "activity": "npm test"
+      },
+      {
+        "id": "s-3",
+        "title": "Write the README",
+        "folder": "weather-cli",
+        "updatedAt": 1798128000000,
+        "open": false,
+        "status": "idle",
+        "waiting": 0
+      },
+      {
+        "id": "s-4",
+        "title": "Group photos by month",
+        "folder": "photo-sorter",
+        "updatedAt": 1798041600000,
+        "open": false,
+        "status": "idle",
+        "waiting": 0
+      },
+      {
+        "id": "s-5",
+        "title": "Skip duplicates when importing",
+        "folder": "photo-sorter",
+        "updatedAt": 1797883200000,
+        "open": false,
+        "status": "idle",
+        "waiting": 0
+      },
+      {
+        "id": "s-6",
+        "title": "Dark theme for code blocks",
+        "folder": "notes-site",
+        "updatedAt": 1797789600000,
+        "open": false,
+        "status": "idle",
+        "waiting": 0
+      }
+    ]
+  },
+  "folders": {
+    "folders": [
+      {
+        "id": "f-1",
+        "name": "weather-cli",
+        "path": "~/Projects/weather-cli",
+        "lastUsed": 1798135200000
+      },
+      {
+        "id": "f-2",
+        "name": "photo-sorter",
+        "path": "~/Projects/photo-sorter",
+        "lastUsed": 1798041600000
+      },
+      {
+        "id": "f-3",
+        "name": "notes-site",
+        "path": "~/Projects/notes-site",
+        "lastUsed": 1797789600000
+      }
+    ]
+  },
+  "models": {
+    "models": [
+      {
+        "id": "m-1",
+        "name": "qwen3:8b",
+        "provider": "Ollama",
+        "images": false
+      },
+      {
+        "id": "m-2",
+        "name": "Glimmer 1.5",
+        "provider": "llama.cpp",
+        "images": true
+      }
+    ],
+    "current": "m-1"
+  },
+  "start": {
+    "session": "s-7"
+  },
+  "history": {
+    "items": [],
+    "more": false
+  },
+  "changes": {
+    "files": [
+      {
+        "path": "src/chill.ts",
+        "added": 4,
+        "removed": 1,
+        "edits": [
+          {
+            "item": "i-4",
+            "lines": [
+              {
+                "kind": "same",
+                "n": 14,
+                "text": "): number {"
+              },
+              {
+                "kind": "del",
+                "n": 15,
+                "text": "  const v = windKmh ** 0.16"
+              },
+              {
+                "kind": "add",
+                "n": 15,
+                "text": "  // The formula starts at 5 km/h."
+              },
+              {
+                "kind": "add",
+                "n": 16,
+                "text": "  if (windKmh < 5) return tempC"
+              },
+              {
+                "kind": "add",
+                "n": 17,
+                "text": ""
+              },
+              {
+                "kind": "add",
+                "n": 18,
+                "text": "  const v = windKmh ** 0.16"
+              }
+            ]
+          }
+        ]
+      }
+    ]
+  }
+}
