@@ -1,0 +1,59 @@
+{
+  "t": "snapshot",
+  "session": "s-2",
+  "epoch": "e-2",
+  "seq": 0,
+  "state": {
+    "title": "Add a five-day forecast",
+    "folder": "weather-cli",
+    "status": "running",
+    "model": {
+      "id": "m-1",
+      "name": "qwen3:8b",
+      "provider": "Ollama",
+      "images": false
+    },
+    "queue": {
+      "steering": [],
+      "followUp": []
+    }
+  },
+  "more": false,
+  "items": [
+    {
+      "id": "j-1",
+      "kind": "user",
+      "text": "Add a five-day forecast command, with tests.",
+      "images": []
+    },
+    {
+      "id": "j-2",
+      "kind": "tool",
+      "name": "write",
+      "title": "src/forecast.ts",
+      "state": "done",
+      "change": {
+        "path": "src/forecast.ts",
+        "added": 62,
+        "removed": 0
+      }
+    },
+    {
+      "id": "j-3",
+      "kind": "text",
+      "markdown": "The command and its tests are written. I’d like to run them."
+    }
+  ],
+  "dialogs": [
+    {
+      "id": "d-1",
+      "kind": "select",
+      "title": "Allow bash: npm test -- --run src/forecast.test.ts",
+      "options": [
+        "Allow once",
+        "Allow bash for this session",
+        "Deny"
+      ]
+    }
+  ]
+}

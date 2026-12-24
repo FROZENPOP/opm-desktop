@@ -1,0 +1,61 @@
+{
+  "t": "snapshot",
+  "session": "s-1",
+  "epoch": "e-1",
+  "seq": 0,
+  "state": {
+    "title": "Fix the wind chill formula",
+    "folder": "weather-cli",
+    "status": "running",
+    "model": {
+      "id": "m-1",
+      "name": "qwen3:8b",
+      "provider": "Ollama",
+      "images": false
+    },
+    "queue": {
+      "steering": [],
+      "followUp": []
+    },
+    "contextUsed": 0.12,
+    "tokensPerSecond": 41.2
+  },
+  "more": false,
+  "dialogs": [],
+  "items": [
+    {
+      "id": "i-1",
+      "kind": "user",
+      "text": "Wind chill is wrong below 5 km/h. It should just show the air temperature.",
+      "images": []
+    },
+    {
+      "id": "i-2",
+      "kind": "thinking",
+      "text": "The formula is only defined from 5 km/h.",
+      "seconds": 6
+    },
+    {
+      "id": "i-3",
+      "kind": "tool",
+      "name": "read",
+      "title": "src/chill.ts",
+      "state": "done",
+      "seconds": 0.1,
+      "output": "export function windChill("
+    },
+    {
+      "id": "i-4",
+      "kind": "tool",
+      "name": "edit",
+      "title": "src/chill.ts",
+      "state": "done",
+      "seconds": 0.1,
+      "change": {
+        "path": "src/chill.ts",
+        "added": 4,
+        "removed": 1
+      }
+    }
+  ]
+}

@@ -1,0 +1,10 @@
+{"after": 400, "msg": {"t": "update", "session": "s-1", "epoch": "e-1", "seq": 1, "ops": [{"op": "put", "item": {"id": "i-5", "kind": "tool", "name": "bash", "title": "npm test", "state": "running"}}]}}
+{"after": 300, "msg": {"t": "update", "session": "s-1", "epoch": "e-1", "seq": 2, "ops": [{"op": "append", "id": "i-5", "text": "✓ src/chill.test.ts (3 tests)\n"}]}}
+{"after": 900, "msg": {"t": "update", "session": "s-1", "epoch": "e-1", "seq": 3, "ops": [{"op": "put", "item": {"id": "i-5", "kind": "tool", "name": "bash", "title": "npm test", "state": "done", "seconds": 1.2, "output": "✓ src/chill.test.ts (3 tests)\n"}}]}}
+{"after": 100, "msg": {"t": "update", "session": "s-1", "epoch": "e-1", "seq": 4, "ops": [{"op": "put", "item": {"id": "i-6", "kind": "text", "markdown": ""}}]}}
+{"after": 120, "msg": {"t": "update", "session": "s-1", "epoch": "e-1", "seq": 5, "ops": [{"op": "append", "id": "i-6", "text": "The formula only holds from 5 km/h up, "}]}}
+{"after": 120, "msg": {"t": "update", "session": "s-1", "epoch": "e-1", "seq": 6, "ops": [{"op": "append", "id": "i-6", "text": "so `windChill()` now returns "}]}}
+{"after": 120, "msg": {"t": "update", "session": "s-1", "epoch": "e-1", "seq": 7, "ops": [{"op": "append", "id": "i-6", "text": "the air temperature below that.\n\n"}]}}
+{"after": 120, "msg": {"t": "update", "session": "s-1", "epoch": "e-1", "seq": 8, "ops": [{"op": "append", "id": "i-6", "text": "I added a test for 0, 4.9 and 5 km/h, "}]}}
+{"after": 120, "msg": {"t": "update", "session": "s-1", "epoch": "e-1", "seq": 9, "ops": [{"op": "append", "id": "i-6", "text": "and **all three pass**."}]}}
+{"after": 100, "msg": {"t": "update", "session": "s-1", "epoch": "e-1", "seq": 10, "ops": [{"op": "state", "state": {"title": "Fix the wind chill formula", "folder": "weather-cli", "status": "idle", "model": {"id": "m-1", "name": "qwen3:8b", "provider": "Ollama", "images": false}, "queue": {"steering": [], "followUp": []}, "contextUsed": 0.14, "tokensPerSecond": 43.0}}]}}

@@ -20,7 +20,7 @@ A desktop app for running open models through the Pi coding agent, laid out like
 ## Components and directories
 
 ```
-src/shared/            IPC contract and shared types. No runtime code beyond constants.
+src/shared/            IPC contract, the phone protocol (remote.ts) and shared types. No runtime code beyond constants.
 src/main/              Electron main process
   pi/                  PiProcess: spawn, JSONL framing, request/response correlation, shutdown
   sessions/            Session index: scan ~/.pi/agent/sessions, rename, delete (Recycle Bin)
@@ -517,6 +517,78 @@ Owner decision 2026-12-22: the app also runs on Apple Silicon Macs (macOS 13+), 
 - **Release workflow**, on a `v*` tag: builds both installers from the tagged commit on GitHub's Windows and macOS runners, runs the gate and the packaged tests on each, and attaches both to one **draft** release. It fails if the tag and the `package.json` version differ. A person publishes the draft. `OPM-Desktop-Setup.exe` keeps its name, because the README links to `releases/latest/download/`.
 - Docs cover both platforms, including opening an app that isn't notarized (System Settings > Privacy & Security > Open Anyway).
 
+## v13: remote control and the iPhone app (rc-host, rc-desktop, ios-*)
+
+Owner decisions 2026-12-24: OPM Desktop can be controlled from an iPhone app; the app is for anyone who uses OPM Desktop and ships through the App Store; phone and computer reach each other over the user's own Tailscale network, at home and away; we run no server.
+
+**Done, from the outside:** in Settings > Remote control, turn it on and scan the QR code with the iPhone app. The phone lists the sessions; opening one shows the conversation and follows it live. From the phone you can send, steer, queue, stop, answer approvals, start a session in a known folder with a chosen model, see code changes, dictate a message and attach photos. Whatever one side does shows on the other within a second.
+
+**First thing that must work:** pair, open one running session, watch text stream, send one message.
+
+**Out of scope for this version:** push notifications (Apple only accepts them from a server that holds our key; a small notification service is a later decision), Android, iPad layout, changing the permission level or Pi's instructions from the phone, picking a folder no session has used, deleting or moving sessions, more than one computer connected at once (several can be paired).
+
+### How it fits
+
+- **Main owns the connection.** `src/main/remote/` holds the server, pairing and the projection. Off by default; while off, nothing listens. This is the one exception to "no network calls from the app itself": it listens, and never calls out.
+- **Pi's protocol never reaches the phone.** App Store versions lag behind the desktop, so main turns Pi's events into a small protocol of its own (`src/shared/remote.ts`, `REMOTE_PROTOCOL = 1`). Both sides send their version in `hello`; a mismatch says which app to update. Unknown message types and fields are ignored on both sides.
+- **One session, two screens.** The window and the phone share the same Pi. A session the phone opens goes through the same `open` path as the window's, and the window is told with a new event, so it appears there too. Opening a session that is already open reuses its key. A dialog is settled by the first answer; main then tells the other side it is gone, and a late answer is refused with "Already answered".
+- **Permission level.** The window sends the level to each session it opens. Main remembers the last level it saw go by and sends it to a session the phone opens before that session accepts anything from the phone; with none seen yet, or if sending it fails, the session stays at `ask` or doesn't open. A session the phone opens is never looser than the window's.
+- **The window must exist, hidden or not.** Closing it to the tray keeps remote control running. A renderer crash still closes every Pi (as today); the phone shows the sessions as ended.
+- **Awake.** While remote control is on, main holds Electron's `prevent-app-suspension` power blocker, so the computer doesn't idle to sleep; the display still sleeps. A closed laptop lid still sleeps it, and Settings says so.
+
+### Connection and pairing
+
+- **Transport:** WebSocket (`ws`, MIT, no dependencies) on port 47615, bound only to this computer's Tailscale IPv4 address: the 100.64.0.0/10 address of an interface that also has an address in `fd7a:115c:a1e0::/48` (a carrier can hand out 100.64 addresses too). Never `0.0.0.0`, never another interface. No Tailscale address: Settings says what to install, and nothing listens. The address is checked again every 10 s and after sleep. Tailscale encrypts the traffic between the two devices end to end, so there is no second TLS layer.
+- **Development and tests:** an unpackaged build listens on `OPM_REMOTE_HOST` when it is `127.0.0.1`; a packaged build ignores it.
+- **A browser can't use it.** An upgrade request with an `Origin` header is refused.
+- **Pairing:** the QR code holds `{ v, host, port, name, code }`. `code` is 32 random bytes, valid once and for 2 minutes. The phone sends it with its own name; the computer then shows "Allow <phone> to control OPM Desktop?" and only Allow there finishes pairing. The phone gets a 32-byte token, kept in its Keychain (this device only); main stores only the token's SHA-256, the phone's name and the last time it connected, in `<userData>/opm-remote.json`.
+- **Every connection** authenticates in its first message within 5 s, or is dropped; comparison is constant-time. Five failures from an address block it for a minute. Settings lists paired phones with Remove, which drops a live connection at once.
+- **Limits** (`REMOTE_LIMITS`): 20 MB per message, 4 connections, 30 requests a second each. Every field from the phone is checked in main. Paths never come from the phone: sessions and folders are named by ids main handed out.
+- **What a paired phone can do** is what the person at the window can do within the current permission level, including approving commands. Settings says so in one sentence before pairing.
+
+### Protocol (`src/shared/remote.ts`)
+
+`src/shared/remote.ts` is the contract and says what every message means; examples both sides test against are in `test/fake-remote/fixtures/`. JSON text frames. Rules the types can't say:
+
+- The first message is `hello` or `pair`; anything else first closes the connection (4001). One reply per request; pushes come at any time.
+- **Watching.** A phone watches one session at a time. `watch` opens the session if needed (this is how the phone opens one), replies, then pushes a `snapshot`, or the updates after `after` when `epoch` still matches and the buffer (2,000 updates per session) still has them. The phone applies `update`s in `seq` order; a gap means it watches again.
+- **Projection.** Main keeps one per open session, from Pi's `get_messages` when the session opens and Pi's events after that, whether or not a phone is connected, but only while remote control is on. It is a pure function with its own tests. Text and tool-output deltas are joined and sent at most every 50 ms; everything else goes at once, after what is queued.
+- **Slash commands are refused** from the phone (`invalid`, "Commands can't be run from the phone."): any message whose first word, after trimming every kind of leading white space and invisible character, is `/` plus a name with no second slash. Pi runs `/opm-permissions full` as a command even mid-run, so without this a phone could raise its own permission level. `setModel` and the other requests are the only commands the phone can cause.
+- **Errors** carry a sentence the phone shows as it is, with no file paths outside the session and no stack traces.
+- Dialog text is never cut. A dialog the phone can't show whole is scrolled, not shortened.
+
+### iPhone app (`ios/`)
+
+- SwiftUI, Swift 6, iOS 26 or later, iPhone only, no third-party packages. One Xcode project, checked in, using file-system-synchronized folders so adding a file doesn't touch the project file. Targets: app, unit tests, UI tests.
+- `ios/OPMRemote/Connection/` (Network.framework WebSocket, reconnect with backoff, Keychain), `Model/` (protocol types and the store), `Features/{Pairing,Sessions,Conversation,NewSession,Changes}/`, `Design/` (tokens).
+- `test/fake-remote/` is a small Node server on 127.0.0.1 that speaks the protocol from the fixtures; the app's UI tests and the simulator use it.
+- **Demo mode:** "Try the demo" on the first screen plays a canned session with no computer. App Review needs a way in, and so does anyone curious.
+- Dictation uses Apple's on-device speech recognition; no audio leaves the phone. Photos are scaled to at most 1,568 px and sent as JPEG; the button is disabled, with the reason, when the model takes no images.
+- In the background iOS closes the connection. On return the app reconnects and catches up; an approval that came meanwhile is the first thing shown.
+
+### App Store risks
+
+- Guideline 4.2.7 (remote desktop clients) asks for a local network and a computer the user owns. This app draws its own native screens and mirrors nothing, and other Pi remotes that work away from home are in the store, but Apple decides. If it objects, the fallback is limiting the store build to the local network.
+- Guideline 2.1 wants a way for the reviewer in: demo mode, agreed with Apple before submission, plus a video of a real pairing.
+- Working name "OPM Remote"; the owner picks the final one before the store listing.
+
+### Look
+
+Same identity as the desktop: its tokens, light and dark, its quiet tone, blue accent. System fonts with Dynamic Type, system navigation and sheets. Screens: https://claude.ai/artifact/XLMmZq2RfGhkTsiBxRVnnp (private to the owner; briefs carry what a builder needs). Touch targets at least 44 pt; VoiceOver labels on every icon button; the live transcript doesn't re-announce each token.
+
+### Tasks
+
+| Order | Task | Role | Owns |
+|---|---|---|---|
+| 1 | `rc-host`: server, pairing, projection, a Node test client, the IPC the window needs | backend | `src/main/*`, `src/preload/*`, `src/shared/ipc.ts`, `test/e2e/remote.spec.ts` |
+| 1 | `ios-core`: project, connection, pairing, session list, live conversation, sending and stopping, demo mode, `test/fake-remote` | frontend | `ios/*`, `test/fake-remote/*` |
+| 2 | `rc-desktop`: Settings > Remote control, the Allow dialog, sessions opened by the phone, answered dialogs | frontend | `src/renderer/*`, its e2e specs |
+| 3 | `ios-approve-new`: approvals, starting a session, choosing a model | frontend | `ios/.../NewSession`, `ios/.../Approvals` |
+| 3 | `ios-changes-media`: code changes, dictation, photos | frontend | `ios/.../Changes`, `ios/.../Composer` |
+| 4 | `ios-store`: icon, privacy details, App Store text and screenshots, setup guide, CI | builder | `ios/store/*`, `docs/*`, `.github/*` |
+
+`rc-host` and `ios-core` run together. The architect owns `src/shared/remote.ts` and the fixtures' shapes. A security review of `rc-host` is part of its merge gate.
+
 ## Versions
 
 Owner decision 2026-12-10: releases stay below 1.0, titled "OPM Desktop 0.x.y (beta)" (every release is on the 0.9 line: on 2026-12-10 the first four, 0.1.0, 0.2.0, 0.2.1 and 0.3.0, were renumbered 0.9.0 to 0.9.3; the first three installers still report their old numbers), until the app has had user feedback and has no known functional bugs. Only the owner decides when it becomes 1.0. Releases are never marked as GitHub pre-releases, because that would break the `releases/latest/download/OPM-Desktop-Setup.exe` link.
@@ -539,7 +611,7 @@ All feature builders run at the same time, each in its own worktree and its own 
 - Naming: files `kebab-case.ts(x)`, components `PascalCase`, CSS modules `component-name.module.css`. One component per file.
 - **Headless by default.** With env `OPM_HEADLESS=1` the app creates its window with `show: false` and never shows or focuses it. The Playwright config sets it for every e2e run, and builders and reviewers set it for routine runs of the app (`npm run dev`, the built app). A visible window is allowed when debugging needs it (screenshots, focus or notification behaviour); close it when done. Never move the owner's mouse or send keystrokes or clicks to their desktop (no SendInput, mouse_event, SetCursorPos, AutoHotkey or similar): the owner may be using the machine. Check desktop behaviour through Electron's own APIs (`tray.popUpContextMenu`, `BrowserWindow` methods, `app.evaluate`), and leave anything that truly needs a human click to the owner, saying what to check.
 - A Pi process that fails to start or dies at any moment, including before `open` has returned, ends up visible in the UI with its real reason (the spawn error or the stderr tail), never as a generic message.
-- No `console.log` left in. No secrets in code. No network calls from the app itself.
+- No `console.log` left in. No secrets in code. No network calls from the app itself (v13's remote control listens on the Tailscale address while it is on, and never calls out).
 - A test for each acceptance criterion in your brief. Unit tests live beside the code as `*.test.ts(x)`. Unit and e2e tests use `test/fake-pi` through `OPM_PI_BIN` so they stay fast and repeatable. Checks against the owner's real Pi and models are allowed; give them a throwaway sessions folder and Electron profile.
 - New dependencies: ask the architect (package manifests are unowned).
 - Gate for every task: `npm run typecheck && npm run lint && npm test` all exit 0.
