@@ -103,3 +103,33 @@ import Testing
         #expect(SessionsView.groups(list, matching: "WEATHER").first?.sessions.count == 2)
     }
 }
+
+/// WCAG contrast of every text colour on every background it's drawn on, in both appearances.
+@Suite struct ContrastTests {
+    @Test(arguments: [UIUserInterfaceStyle.light, .dark])
+    func textIsReadable(_ style: UIUserInterfaceStyle) {
+        let on: [(String, Color, Color)] = [
+            ("text on page", Palette.text, Palette.bg), ("text on raised", Palette.text, Palette.raised),
+            ("text on code", Palette.text, Palette.bgSunken), ("muted on page", Palette.muted, Palette.bg),
+            ("muted on raised", Palette.muted, Palette.raised), ("muted on sunken", Palette.muted, Palette.bgSunken),
+            ("accent on page", Palette.accent, Palette.bg), ("accent on raised", Palette.accent, Palette.raised),
+            ("on accent", Palette.onAccent, Palette.accent), ("danger on page", Palette.danger, Palette.bg),
+            ("attention on page", Palette.attention, Palette.bg)
+        ]
+        for (name, front, back) in on {
+            #expect(contrast(front, back, style) >= 4.5, "\(name)")
+        }
+    }
+
+    private func contrast(_ a: Color, _ b: Color, _ style: UIUserInterfaceStyle) -> Double {
+        let l = [a, b].map { luminance(UIColor($0).resolvedColor(with: UITraitCollection(userInterfaceStyle: style))) }
+        return (max(l[0], l[1]) + 0.05) / (min(l[0], l[1]) + 0.05)
+    }
+
+    private func luminance(_ c: UIColor) -> Double {
+        var r: CGFloat = 0, g: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 0
+        c.getRed(&r, green: &g, blue: &b, alpha: &a)
+        func f(_ v: CGFloat) -> Double { v <= 0.03928 ? Double(v) / 12.92 : pow((Double(v) + 0.055) / 1.055, 2.4) }
+        return 0.2126 * f(r) + 0.7152 * f(g) + 0.0722 * f(b)
+    }
+}

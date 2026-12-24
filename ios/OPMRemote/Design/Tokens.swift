@@ -78,6 +78,7 @@ struct CircleButtonStyle: ButtonStyle {
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
             .font(.body)
+            .dynamicTypeSize(...DynamicTypeSize.xxxLarge) // an icon in a circle of fixed size, as in system bars
             .foregroundStyle(Palette.text)
             .frame(width: Metrics.target, height: Metrics.target)
             .background(Palette.raised, in: Circle())

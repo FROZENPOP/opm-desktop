@@ -24,6 +24,7 @@ struct SessionsView: View {
             ToolbarItem(placement: .topBarTrailing) {
                 Button { showSettings = true } label: {
                     Image(systemName: "slider.horizontal.3")
+                        .foregroundStyle(Palette.text)
                 }
                 .accessibilityLabel("Settings")
                 .accessibilityIdentifier("settings")
@@ -152,6 +153,9 @@ struct SessionRow: View {
     var session: RemoteSession
     @Environment(\.dynamicTypeSize) private var typeSize
 
+    /// One line at the usual sizes; larger text wraps instead of being cut.
+    private var lines: Int { typeSize > .large ? 3 : 1 }
+
     var body: some View {
         HStack(alignment: .center, spacing: 12) {
             Circle()
@@ -162,11 +166,11 @@ struct SessionRow: View {
                 Text(session.title)
                     .font(.body.weight(.medium))
                     .foregroundStyle(Palette.text)
-                    .lineLimit(typeSize.isAccessibilitySize ? 3 : 1)
+                    .lineLimit(lines)
                 subtitle
                     .font(.footnote)
                     .foregroundStyle(Palette.muted)
-                    .lineLimit(typeSize.isAccessibilitySize ? 3 : 1)
+                    .lineLimit(lines)
                 if typeSize.isAccessibilitySize { time }
             }
             if !typeSize.isAccessibilitySize {

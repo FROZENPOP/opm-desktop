@@ -5,6 +5,8 @@ struct ComposerView: View {
     @Environment(AppModel.self) private var model
     @Environment(\.dynamicTypeSize) private var typeSize
     let store: ConversationStore
+    /// Called as a message goes out, so the conversation shows it and its answer.
+    var onSend: () -> Void = {}
     @State private var mode: AppModel.BusyMode = .steer
     @FocusState private var focused: Bool
 
@@ -69,11 +71,12 @@ struct ComposerView: View {
         layout {
             if busy {
                 Picker("When to send", selection: $mode) {
-                    Text("Steer now").tag(AppModel.BusyMode.steer)
+                    Text("Steer").tag(AppModel.BusyMode.steer)
                     Text("Queue").tag(AppModel.BusyMode.queue)
                 }
                 .pickerStyle(.menu)
                 .tint(Palette.muted)
+                .fixedSize()
                 .frame(minHeight: Metrics.target)
                 .accessibilityIdentifier("sendMode")
             }
@@ -98,6 +101,7 @@ struct ComposerView: View {
                 }
                 if hasText || !busy {
                     Button {
+                        onSend()
                         Task { await model.send(mode) }
                     } label: {
                         Image(systemName: "arrow.up")
@@ -114,6 +118,7 @@ struct ComposerView: View {
                 }
             }
         }
+        .frame(maxWidth: .infinity, alignment: .trailing)
     }
 
     private var sendLabel: String {

@@ -5,9 +5,9 @@ import Testing
 @testable import OPMRemote
 
 /// The app's model with the real WebSocket against test/fake-remote, which the scheme starts on 127.0.0.1:47625
-/// (control 47626). One at a time: they share that server.
+/// (control: the next port). One at a time: they share that server.
 @MainActor @Suite(.serialized) struct AppModelTests {
-    static let port = 47625
+    static let port = ProcessInfo.processInfo.environment["FAKE_REMOTE_PORT"].flatMap(Int.init) ?? 47625
     static let token = "fixture-token-not-a-secret"
 
     static func code(_ secret: String = "fixture-code", v: Int = 1, port: Int = AppModelTests.port) -> String {
@@ -16,7 +16,7 @@ import Testing
 
     @discardableResult
     static func control(_ path: String) async throws -> Data {
-        var request = URLRequest(url: URL(string: "http://127.0.0.1:47626\(path)")!)
+        var request = URLRequest(url: URL(string: "http://127.0.0.1:\(port + 1)\(path)")!)
         request.httpMethod = path == "/requests" ? "GET" : "POST"
         return try await URLSession.shared.data(for: request).0
     }

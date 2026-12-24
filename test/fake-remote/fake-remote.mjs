@@ -22,6 +22,7 @@
 //   /close?code=N         closes every connection with code N (4001 unauthorized, 4002 removed, 4003 off)
 //   /protocol?v=N         the protocol this computer speaks from now on
 //   /end?session=ID       the session ends (an `ended` push)
+//   /restart              the computer's app restarted: cuts every connection, new epochs, new ids in s-big
 //   /reset                everything back to the start
 //   GET /requests         every request received, as JSON, oldest first
 import { readFileSync } from 'node:fs'
@@ -52,12 +53,14 @@ let protocol
 let sims
 let requests
 let epochCounter = 0
+let restarts = 0
 
 function reset() {
   for (const sim of sims?.values() ?? []) stopTimers(sim)
   replies = fixture('replies.json')
   protocol = 1
   requests = []
+  restarts = 0
   sims = new Map()
   if (process.env.FAKE_REMOTE_BIG === '1') {
     replies.sessions.sessions.unshift({
@@ -95,12 +98,14 @@ function newSim(id) {
   return sim
 }
 
+const bigId = (i) => (restarts ? `b${restarts}-${i}` : `b-${i}`)
+
 function bigItem(i) {
-  if (i % 10 === 0) return { id: `b-${i}`, kind: 'user', text: `Question number ${i / 10 + 1}: what changed in step ${i}?`, images: [] }
-  if (i % 10 === 3) return { id: `b-${i}`, kind: 'tool', name: 'bash', title: `npm test -- step ${i}`, state: 'done', seconds: 1.4, output: `✓ step ${i}\n` }
-  if (i % 10 === 5) return { id: `b-${i}`, kind: 'thinking', text: `Thinking about step ${i}.`, seconds: 3 }
+  if (i % 10 === 0) return { id: bigId(i), kind: 'user', text: `Question number ${i / 10 + 1}: what changed in step ${i}?`, images: [] }
+  if (i % 10 === 3) return { id: bigId(i), kind: 'tool', name: 'bash', title: `npm test -- step ${i}`, state: 'done', seconds: 1.4, output: `✓ step ${i}\n` }
+  if (i % 10 === 5) return { id: bigId(i), kind: 'thinking', text: `Thinking about step ${i}.`, seconds: 3 }
   return {
-    id: `b-${i}`, kind: 'text',
+    id: bigId(i), kind: 'text',
     markdown: `### Step ${i}\n\nThe change in **step ${i}** keeps \`windChill()\` honest:\n\n- it reads the input\n- it checks the range\n\n\`\`\`ts\nexport const step${i} = (x: number) => x * ${i} // a fairly long line that has to scroll sideways on a phone\n\`\`\``
   }
 }
@@ -425,6 +430,12 @@ const control = createServer((req, res) => {
       for (const c of conns) if (c.watching === id) c.send({ t: 'ended', session: id, message: 'The session was closed on the computer.' })
       return done()
     }
+    case '/restart':
+      for (const s of sims.values()) stopTimers(s)
+      sims = new Map()
+      restarts++
+      for (const c of conns) c.ws.terminate()
+      return done()
     case '/reset':
       reset()
       for (const c of conns) c.ws.terminate()

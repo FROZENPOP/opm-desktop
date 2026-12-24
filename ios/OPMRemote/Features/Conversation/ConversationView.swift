@@ -6,9 +6,12 @@ struct ConversationView: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let sessionID: String
 
+    /// Positioned at the bottom edge, the view holds on to the end as text arrives; any scrolling by the reader lets go.
     @State private var position = ScrollPosition(edge: .bottom)
-    @State private var following = true
-    @State private var userScrolling = false
+    @State private var atEnd = true
+    @State private var viewHeight: CGFloat = 0
+
+    private var following: Bool { position.edge == .bottom }
 
     private var store: ConversationStore? {
         model.conversation?.session == sessionID ? model.conversation : nil
@@ -17,7 +20,12 @@ struct ConversationView: View {
     var body: some View {
         Group {
             if let store, store.isLoaded {
-                transcript(store)
+                // The composer sits below the transcript, not in its safe area: a scroll view that holds on to its end
+                // overshoots by the height of a bottom inset.
+                VStack(spacing: 0) {
+                    transcript(store)
+                    if store.ended == nil { ComposerView(store: store, onSend: { position.scrollTo(edge: .bottom) }) }
+                }
             } else if let ended = store?.ended {
                 ContentUnavailableView("Session ended", systemImage: "stop.circle", description: Text(ended))
             } else {
@@ -31,10 +39,8 @@ struct ConversationView: View {
         .toolbar {
             ToolbarItem(placement: .principal) { header }
         }
-        .safeAreaInset(edge: .bottom, spacing: 0) {
-            if let store, store.isLoaded, store.ended == nil {
-                ComposerView(store: store)
-            }
+        .safeAreaInset(edge: .top, spacing: 0) {
+            ConnectionBanner()
         }
         .onAppear { model.open(sessionID) }
         .onDisappear { model.close(sessionID) }
@@ -64,6 +70,10 @@ struct ConversationView: View {
         }
         .accessibilityElement(children: .combine)
         .accessibilityAddTraits(.isHeader)
+        // Text in a navigation bar stops growing with the text size; holding it shows it large, as in system bars.
+        .accessibilityShowsLargeContentViewer {
+            Text(verbatim: "\(title)\n\(subtitle)")
+        }
     }
 
     // MARK: The transcript
@@ -71,6 +81,7 @@ struct ConversationView: View {
     private func transcript(_ store: ConversationStore) -> some View {
         ScrollView {
             LazyVStack(alignment: .leading, spacing: 14) {
+                Color.clear.frame(height: 4)
                 if store.more {
                     HStack {
                         Spacer()
@@ -79,56 +90,71 @@ struct ConversationView: View {
                     }
                     .frame(minHeight: Metrics.target)
                     .onAppear { Task { await loadOlder(store) } }
+                    // Still in view after a page arrived: fetch the next one.
+                    .onChange(of: store.rows.first?.id) { Task { await loadOlder(store) } }
                 }
                 let rows = store.rows
                 ForEach(Array(rows.enumerated()), id: \.element.id) { i, row in
                     RowView(row: row,
                             toolEdges: toolEdges(rows, i),
                             streaming: isStreaming(store, i, rows.count))
+                        // Full width, so keeping a row in view never moves the transcript sideways.
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.horizontal, 20)
                 }
                 if !store.dialogs.isEmpty {
                     Label("Waiting for approval on your computer", systemImage: "checkmark.shield")
                         .font(.subheadline)
                         .foregroundStyle(Palette.attention)
-                        .frame(minHeight: Metrics.target)
+                        .frame(maxWidth: .infinity, minHeight: Metrics.target, alignment: .leading)
+                        .padding(.horizontal, 20)
                         .accessibilityIdentifier("waitingApproval")
                 }
                 if let ended = store.ended {
                     Label(ended, systemImage: "stop.circle")
                         .font(.subheadline)
                         .foregroundStyle(Palette.muted)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.horizontal, 20)
                         .accessibilityIdentifier("sessionEnded")
                 }
+                Color.clear.frame(height: 4)
             }
+            // The margins are on the rows and in the stack, not around it: the scroll position lines up with the stack's
+            // own edges, so padding here would show as an offset.
             .scrollTargetLayout()
-            .padding(.horizontal, 20)
-            .padding(.vertical, 18)
+            // At least as tall as the view: held at its end, shorter content would sit a header's height too low.
+            .frame(minHeight: viewHeight, alignment: .top)
         }
-        .scrollPosition($position, anchor: .bottom)
-        .defaultScrollAnchor(.bottom)
+        // A new epoch is a new conversation, with other ids: a place in the old one means nothing, so start at the end.
+        .id(store.epoch)
+        .onChange(of: store.epoch) { position = ScrollPosition(edge: .bottom) }
+        .scrollPosition($position)
+        .defaultScrollAnchor(.bottom, for: .initialOffset)
         .scrollDismissesKeyboard(.interactively)
-        .onScrollPhaseChange { _, phase in
-            userScrolling = phase == .interacting || phase == .decelerating
+        .onScrollGeometryChange(for: CGFloat.self) { $0.containerSize.height } action: { _, height in
+            viewHeight = height
         }
         .onScrollGeometryChange(for: Bool.self) { g in
-            g.contentOffset.y + g.containerSize.height >= g.contentSize.height - 40
-        } action: { _, atEnd in
-            // Only the person's own scrolling changes whether we follow.
-            if userScrolling || atEnd { following = atEnd }
+            g.visibleRect.maxY >= g.contentSize.height - 40
+        } action: { _, end in
+            atEnd = end
         }
-        .onChange(of: store.revision) {
-            if following { position.scrollTo(edge: .bottom) }
+        .onScrollPhaseChange { _, phase in
+            // Scrolled back to the end: hold on to it again.
+            if phase == .idle, atEnd, !following { position.scrollTo(edge: .bottom) }
         }
         .onChange(of: store.state?.status) { old, new in
             if old?.isBusy == true, new?.isBusy == false {
                 AccessibilityNotification.Announcement(String(localized: "Reply finished")).post()
             }
         }
+        // Before the overlay: outside it, this would replace the button's own identifier.
+        .accessibilityIdentifier("transcript")
         .overlay(alignment: .bottomTrailing) {
-            if !following {
+            if !following && !atEnd {
                 Button {
-                    following = true
-                    if reduceMotion { position.scrollTo(edge: .bottom) } else { withAnimation(.easeOut(duration: 0.15)) { position.scrollTo(edge: .bottom) } }
+                    withAnimation(reduceMotion ? nil : .easeOut(duration: 0.15)) { position.scrollTo(edge: .bottom) }
                 } label: {
                     Label("Jump to latest", systemImage: "arrow.down")
                         .font(.subheadline.weight(.semibold))
@@ -142,7 +168,6 @@ struct ConversationView: View {
                 .accessibilityIdentifier("jumpToLatest")
             }
         }
-        .accessibilityIdentifier("transcript")
     }
 
     private func loadOlder(_ store: ConversationStore) async {
@@ -254,6 +279,8 @@ struct ThinkingRow: View {
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel(label)
             .accessibilityValue(open ? String(localized: "Shown") : String(localized: "Hidden"))
             .accessibilityHint("Shows or hides the thinking")
             if open {
@@ -381,5 +408,41 @@ struct ToolRow: View {
         }
         if let change = tool.change { parts.append(String(localized: "\(change.added) lines added, \(change.removed) removed")) }
         return parts.joined(separator: ", ")
+    }
+}
+
+/// Says when the link to the computer is down, inside the conversation, where the status line can't be seen.
+struct ConnectionBanner: View {
+    @Environment(AppModel.self) private var model
+
+    var body: some View {
+        if let text {
+            HStack(spacing: 8) {
+                if case .reconnecting = model.link { ProgressView().controlSize(.small).accessibilityHidden(true) }
+                if model.link == .connecting { ProgressView().controlSize(.small).accessibilityHidden(true) }
+                Text(text).font(.footnote)
+                Spacer(minLength: 0)
+            }
+            .foregroundStyle(Palette.muted)
+            .padding(.horizontal, 20)
+            .padding(.vertical, 8)
+            .frame(maxWidth: .infinity)
+            .background(Palette.bgSunken)
+            .overlay(alignment: .bottom) { Rectangle().fill(Palette.border).frame(height: 1) }
+            .accessibilityElement(children: .combine)
+            .accessibilityIdentifier("connectionBanner")
+        }
+    }
+
+    private var text: String? {
+        let name = model.current?.name ?? String(localized: "your computer")
+        if let note = model.linkNote, !model.isConnected { return note }
+        return switch model.link {
+        case .connected: nil
+        case .idle, .connecting: String(localized: "Connecting to \(name)…")
+        case .reconnecting: String(localized: "Connection lost. Reconnecting to \(name)…")
+        case .offline: String(localized: "Can’t reach \(name)")
+        case .blocked(let message): message
+        }
     }
 }

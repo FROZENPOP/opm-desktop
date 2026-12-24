@@ -1,10 +1,11 @@
 import XCTest
 
 /// The fake remote-control server the scheme starts for tests (test/fake-remote, ports 47625 and 47626).
+/// `TEST_RUNNER_FAKE_REMOTE_PORT` picks another one, so suites can run side by side; its control port is the next one.
 enum FakeRemote {
-    static let port = 47625
-    static let controlPort = 47626
-    static let code = #"{"v":1,"host":"127.0.0.1","port":47625,"name":"Studio Mac","code":"fixture-code"}"#
+    static let port = ProcessInfo.processInfo.environment["FAKE_REMOTE_PORT"].flatMap(Int.init) ?? 47625
+    static let controlPort = port + 1
+    static let code = code("fixture-code")
 
     static func code(_ secret: String, v: Int = 1, port: Int = FakeRemote.port) -> String {
         #"{"v":\#(v),"host":"127.0.0.1","port":\#(port),"name":"Studio Mac","code":"\#(secret)"}"#
@@ -54,7 +55,19 @@ extension XCUIApplication {
     }
 
     func waitForSessions() {
-        XCTAssertTrue(staticTexts["Fix the wind chill formula"].waitForExistence(timeout: 15), "the session list")
+        XCTAssertTrue(descendants(matching: .any)["statusLine"].waitForExistence(timeout: 15), "the session list")
+        XCTAssertTrue(buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'session-'")).firstMatch.waitForExistence(timeout: 15),
+                      "the session list")
+    }
+
+    /// Opens a session, scrolling the list to it first (at large text sizes it may be off screen).
+    func openSession(_ id: String) {
+        let row = buttons["session-\(id)"]
+        for i in 0..<10 where !(row.exists && row.isHittable) {
+            // Up to the top first, then down the list.
+            if i < 3 { collectionViews.firstMatch.swipeDown() } else { collectionViews.firstMatch.swipeUp() }
+        }
+        row.tap()
     }
 }
 

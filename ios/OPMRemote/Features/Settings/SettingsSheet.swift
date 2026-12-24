@@ -4,6 +4,7 @@ import SwiftUI
 struct SettingsSheet: View {
     @Environment(AppModel.self) private var model
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.dynamicTypeSize) private var typeSize
     @Binding var showPairing: Bool
     @State private var removing: PairedComputer?
 
@@ -22,8 +23,11 @@ struct SettingsSheet: View {
                         dismiss()
                         showPairing = true
                     } label: {
-                        Label("Pair another computer", systemImage: "plus")
-                            .frame(minHeight: Metrics.target)
+                        HStack(spacing: 12) {
+                            Image(systemName: "plus").accessibilityHidden(true)
+                            Text("Pair another computer").multilineTextAlignment(.leading)
+                        }
+                        .frame(minHeight: Metrics.target)
                     }
                     .accessibilityIdentifier("pairAnother")
                 } header: {
@@ -66,16 +70,22 @@ struct SettingsSheet: View {
 
     private func row(_ computer: PairedComputer) -> some View {
         let isCurrent = computer.id == model.current?.id && !model.isDemo
-        return HStack(spacing: 12) {
+        // At the accessibility sizes Remove goes below, so the name has the whole width.
+        let layout = typeSize.isAccessibilitySize
+            ? AnyLayout(VStackLayout(alignment: .leading, spacing: 4))
+            : AnyLayout(HStackLayout(spacing: 12))
+        return layout {
             Button {
                 model.switchTo(computer.id)
                 dismiss()
             } label: {
                 HStack(spacing: 12) {
-                    Image(systemName: computer.platform == "windows" ? "pc" : "desktopcomputer")
-                        .foregroundStyle(Palette.muted)
-                        .frame(width: 24)
-                        .accessibilityHidden(true)
+                    if !typeSize.isAccessibilitySize {
+                        Image(systemName: computer.platform == "windows" ? "pc" : "desktopcomputer")
+                            .foregroundStyle(Palette.muted)
+                            .frame(width: 24)
+                            .accessibilityHidden(true)
+                    }
                     VStack(alignment: .leading, spacing: 2) {
                         Text(computer.name).foregroundStyle(Palette.text)
                         Text(lastSeen(computer, isCurrent: isCurrent))

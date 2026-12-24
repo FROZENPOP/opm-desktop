@@ -18,7 +18,7 @@ final class LiveSessionUITests: XCTestCase {
         XCTAssertTrue(app.staticTexts["weather-cli"].exists || text(containing: "weather-cli", in: app).exists)
 
         // Open the live session: the snapshot, then text streaming in.
-        app.buttons["session-s-1"].tap()
+        app.openSession("s-1")
         XCTAssertTrue(text(containing: "Wind chill is wrong below 5 km/h", in: app).waitForExistence(timeout: 10))
         XCTAssertTrue(text(containing: "all three pass", in: app).waitForExistence(timeout: 15), "the streamed answer")
         XCTAssertTrue(text(containing: "Ready", in: app).waitForExistence(timeout: 10), "idle after the run")
