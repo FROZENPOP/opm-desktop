@@ -277,10 +277,10 @@ struct ThinkingRow: View {
                 .foregroundStyle(Palette.muted)
                 .frame(minHeight: Metrics.target)
                 .contentShape(Rectangle())
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel(label)
             }
             .buttonStyle(.plain)
-            .accessibilityElement(children: .ignore)
-            .accessibilityLabel(label)
             .accessibilityValue(open ? String(localized: "Shown") : String(localized: "Hidden"))
             .accessibilityHint("Shows or hides the thinking")
             if open {
@@ -327,10 +327,11 @@ struct ToolRow: View {
                 }
                 .frame(minHeight: Metrics.target)
                 .contentShape(Rectangle())
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel(accessibilityText)
             }
             .buttonStyle(.plain)
-            .accessibilityElement(children: .ignore)
-            .accessibilityLabel(accessibilityText)
+            .accessibilityValue(!hasOutput ? "" : open ? String(localized: "Shown") : String(localized: "Hidden"))
             .accessibilityHint(hasOutput ? String(localized: "Shows or hides the output") : "")
             if open, let output = tool.output {
                 ScrollView(.horizontal) {

@@ -55,6 +55,62 @@ final class ConversationUITests: XCTestCase {
         XCTAssertGreaterThanOrEqual(asked.count, 1)
     }
 
+    func testThinkingAndToolRowsExpand() {
+        let app = pairedApp()
+        app.openSession("s-1")
+        XCTAssertTrue(text(containing: "all three pass", in: app).waitForExistence(timeout: 15))
+        let thought = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Thought for'")).firstMatch
+        XCTAssertEqual(thought.value as? String, "Hidden")
+        thought.tap()
+        XCTAssertEqual(thought.value as? String, "Shown")
+
+        let run = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Run npm test'")).firstMatch
+        let before = app.scrollViews["transcript"].scrollViews.count
+        XCTAssertEqual(run.value as? String, "Hidden")
+        run.tap()
+        XCTAssertEqual(run.value as? String, "Shown")
+        XCTAssertEqual(app.scrollViews["transcript"].scrollViews.count, before + 1, "the output opened, scrolling sideways")
+        run.tap()
+        XCTAssertEqual(app.scrollViews["transcript"].scrollViews.count, before)
+    }
+
+    func testSteerQueueAndTheComputersErrorOnScreen() {
+        let app = pairedApp()
+        app.openSession("s-1")
+        XCTAssertTrue(text(containing: "all three pass", in: app).waitForExistence(timeout: 15))
+        XCTAssertTrue(waitGone(app.buttons["stop"], 10))
+        func say(_ text: String) {
+            let field = app.textFields["messageField"].firstMatch.exists ? app.textFields["messageField"] : app.textViews["messageField"]
+            field.tap()
+            field.typeText(text)
+            app.buttons["send"].tap()
+        }
+        // An error shows as the computer's sentence, and the message stays.
+        say("please fail")
+        let error = app.descendants(matching: .any)["composerError"]
+        XCTAssertTrue(error.waitForExistence(timeout: 5))
+        let sentence = error.label.isEmpty ? error.staticTexts.firstMatch.label : error.label
+        XCTAssertTrue(sentence.contains(" "), "a sentence: \(sentence)")
+        let field = app.textFields["messageField"].firstMatch.exists ? app.textFields["messageField"] : app.textViews["messageField"]
+        XCTAssertEqual(field.value as? String, "please fail")
+        field.tap()
+        field.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: 11))
+
+        // While it works: steering is the default, queueing the choice, and both wait where they can be seen.
+        say("a long one")
+        XCTAssertTrue(app.buttons["stop"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["sendMode"].label.contains("Steer") || (app.buttons["sendMode"].value as? String ?? "").contains("Steer"))
+        say("be brief")
+        app.buttons["sendMode"].tap()
+        app.buttons["Queue"].firstMatch.tap()
+        say("then stop")
+        XCTAssertTrue(text(containing: "Queued", in: app).waitForExistence(timeout: 5))
+        app.buttons["stop"].tap()
+        XCTAssertTrue(waitGone(app.buttons["stop"], 20))
+        let modes = FakeRemote.requests().filter { $0["t"] as? String == "send" }.compactMap { $0["mode"] as? String }
+        XCTAssertEqual(modes, ["prompt", "prompt", "steer", "followUp"])
+    }
+
     func testTranscriptStaysInsideTheScreen() {
         let app = pairedApp()
         let width = app.windows.firstMatch.frame.width
