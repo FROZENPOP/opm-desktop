@@ -71,6 +71,10 @@ export interface EnvironmentInfo {
 /** Electron's nativeTheme.themeSource. */
 export type ThemeMode = 'system' | 'light' | 'dark'
 
+/** The levels `/opm-permissions` takes (resources/pi-extensions/opm-permissions.ts). */
+export const PERMISSION_LEVELS = ['read-only', 'ask', 'auto-edit', 'full'] as const
+export type PermissionLevel = (typeof PERMISSION_LEVELS)[number]
+
 /** Remote control (ARCHITECTURE.md v13), as Settings > Remote control shows it. */
 export type RemoteHostState =
   | { status: 'off' }
@@ -168,6 +172,11 @@ export interface PiApi {
   setRemote?(on: boolean): Promise<RemoteInfo>
   /** A new pairing code (one use, 2 minutes), replacing the last. Rejects while nothing listens. */
   remotePairingCode?(): Promise<RemotePairingCode>
+  /**
+   * The window's saved permission level, at start and on every change, whether remote control is on or off. A session
+   * the phone opens gets it before the phone can use it; until main has heard a level, such a session is read-only.
+   */
+  setRemoteLevel?(level: PermissionLevel): Promise<void>
   /** A phone asks to pair: show "Allow <phone> to control OPM Desktop?" and answer with answerRemotePair. */
   onRemotePairRequest?(cb: (req: RemotePairRequest) => void): () => void
   /** That request is over (answered, timed out after 2 minutes, or the phone went away): close its dialog. */
@@ -221,7 +230,8 @@ export const Channels = {
   removeRemotePhone: 'remote:remove-phone',
   remoteOpened: 'remote:opened',
   dialogSettled: 'remote:dialog-settled',
-  remoteModel: 'remote:model'
+  remoteModel: 'remote:model',
+  setRemoteLevel: 'remote:level'
 } as const
 
 export const MAX_WAV_BYTES = 10 * 1024 * 1024

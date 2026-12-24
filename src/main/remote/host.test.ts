@@ -22,6 +22,8 @@ class ScriptedPi implements PiLike {
   fail = new Map<string, string>()
   held = new Map<string, () => void>()
   hold = new Set<string>()
+  /** The permissions extension is loaded. */
+  levels = true
 
   async send<T = unknown>(cmd: RpcCommandInput, mark?: () => void): Promise<RpcResult<T>> {
     this.sent.push(cmd)
@@ -37,6 +39,9 @@ class ScriptedPi implements PiLike {
         return ok({ model: this.model, sessionFile: undefined, isStreaming: false })
       case 'get_available_models':
         return ok({ models: [FAKE_MODEL, TEXT_MODEL] })
+      case 'prompt':
+        // Like Pi: `handled` when a command ran, `started` when the text went to the model (an unknown command too).
+        return ok({ disposition: this.levels && String(cmd.message).startsWith('/opm-permissions ') ? 'handled' : 'started' })
       case 'set_model':
         return ok([FAKE_MODEL, TEXT_MODEL].find((m) => m.id === cmd.modelId))
       default:
@@ -160,7 +165,7 @@ function setup(opts: SetupOptions = {}): Harness {
     throw new Error(`${req.t} did not fail`)
   }
   const emit = (key: string, e: PiEvent): void => void hub.emit('event', key, e)
-  const sentByWindow = (key: string, cmd: RpcCommandInput, r: RpcResult<unknown> = { ok: true, data: undefined }): void => void hub.emit('sent', key, cmd, r)
+  const sentByWindow = (key: string, cmd: RpcCommandInput, r: RpcResult<unknown> = { ok: true, data: { disposition: 'handled' } }): void => void hub.emit('sent', key, cmd, r)
   return { host, hub, sessions, window, folders, conn, ask, fails, emit, sentByWindow, windowOpens, answered, onNextPi: (f) => void (nextPi = f) }
 }
 
@@ -289,7 +294,9 @@ describe('a session the phone opens', () => {
     const w = t.windowOpens()
     t.sentByWindow(w.key, { type: 'prompt', message: '/opm-permissions full' })
     t.sentByWindow(w.key, { type: 'prompt', message: '/opm-permissions ask' })
-    // A level Pi refused is not the window's level.
+    // A level Pi refused, or took as a prompt for the model, is not the window's level; nor is an unknown one.
+    t.sentByWindow(w.key, { type: 'prompt', message: '/opm-permissions full' }, { ok: true, data: { disposition: 'started' } })
+    t.sentByWindow(w.key, { type: 'prompt', message: '/opm-permissions everything' })
     t.sentByWindow(w.key, { type: 'prompt', message: '/opm-permissions full' }, { ok: false, error: 'no' })
     const pis: ScriptedPi[] = []
     t.onNextPi((pi) => pis.push(pi))
@@ -299,14 +306,55 @@ describe('a session the phone opens', () => {
     expect(pis[0].inputs).toEqual([{ type: 'prompt', message: '/opm-permissions ask' }])
   })
 
-  it('with no level seen, stays at Pi’s own start (ask) and sends none', async () => {
+  it('is made read-only, explicitly, until main has heard a level', async () => {
     const t = make({ disk })
     const pis: ScriptedPi[] = []
     t.onNextPi((pi) => pis.push(pi))
     const c = t.conn()
     const { sessions } = (await t.ask(c, { t: 'sessions', id: '1' })) as { sessions: { id: string }[] }
     await t.ask(c, { t: 'watch', id: '2', session: sessions[0].id })
-    expect(pis[0].inputs).toEqual([])
+    expect(pis[0].inputs).toEqual([{ type: 'prompt', message: '/opm-permissions read-only' }])
+  })
+
+  it('takes the level the window told main over any seen in passing, before or after; only the four levels count', async () => {
+    const t = make({ disk })
+    const w = t.windowOpens()
+    t.sentByWindow(w.key, { type: 'prompt', message: '/opm-permissions full' })
+    t.host.setLevel('auto-edit')
+    t.sentByWindow(w.key, { type: 'prompt', message: '/opm-permissions full' })
+    for (const bad of ['everything', '', 'full ', 'FULL', undefined, null, 3, ['full'], { level: 'full' }]) expect(() => t.host.setLevel(bad)).toThrow(/one of/)
+    const pis: ScriptedPi[] = []
+    t.onNextPi((pi) => pis.push(pi))
+    const c = t.conn()
+    const { sessions } = (await t.ask(c, { t: 'sessions', id: '1' })) as { sessions: { id: string; title: string }[] }
+    await t.ask(c, { t: 'watch', id: '2', session: sessions.find((x) => x.title === 'Fix the build')!.id })
+    expect(pis[0].inputs).toEqual([{ type: 'prompt', message: '/opm-permissions auto-edit' }])
+  })
+
+  it('takes a level that changes while Pi takes the last one, still before the phone', async () => {
+    const t = make({ disk })
+    t.host.setLevel('full')
+    const pis: ScriptedPi[] = []
+    t.onNextPi((pi) => (pi.hold.add('prompt'), pis.push(pi)))
+    const c = t.conn()
+    const { sessions } = (await t.ask(c, { t: 'sessions', id: '1' })) as { sessions: { id: string }[] }
+    const watch = t.ask(c, { t: 'watch', id: '2', session: sessions[0].id })
+    await tick(10)
+    const send = t.ask(c, { t: 'send', id: '3', session: sessions[0].id, text: 'go', mode: 'prompt' })
+    t.host.setLevel('read-only')
+    pis[0].hold.clear()
+    pis[0].held.get('prompt')!()
+    await Promise.all([watch, send])
+    expect(pis[0].inputs.map((x) => x.message)).toEqual(['/opm-permissions full', '/opm-permissions read-only', 'go'])
+  })
+
+  it('closes when Pi has no such command: its ok only means the text went to the model', async () => {
+    const t = make({ disk })
+    t.onNextPi((pi) => (pi.levels = false))
+    const c = t.conn()
+    const { sessions } = (await t.ask(c, { t: 'sessions', id: '1' })) as { sessions: { id: string }[] }
+    expect((await t.fails(c, { t: 'watch', id: '2', session: sessions[0].id })).code).toBe('failed')
+    expect(t.sessions.size).toBe(0)
   })
 
   it("doesn't open when the level can't be applied, and nothing from the phone reaches it", async () => {
@@ -429,7 +477,7 @@ describe('dialogs on both sides', () => {
 
 describe('start, models, changes and images', () => {
   const disk: SessionSummary[] = [
-    { file: '/Users/owner/.pi/a.jsonl', id: 'a', cwd: '/Users/owner/proj', updatedAt: 2000 },
+    { file: '/Users/owner/.pi/a.jsonl', id: 'a', cwd: '/Users/owner/proj', updatedAt: 2000.4 },
     { file: '/Users/owner/.pi/b.jsonl', id: 'b', cwd: '/Users/owner/other', updatedAt: 3000 },
     { file: '/Users/owner/.pi/c.jsonl', id: 'c', cwd: '/Users/owner/gone', updatedAt: 4000 }
   ]
@@ -449,7 +497,10 @@ describe('start, models, changes and images', () => {
     const { session } = (await t.ask(c, { t: 'start', id: '3', folder: 'f-2', model: textOnly })) as { session: string }
     expect(session).toMatch(/^s-\d+$/)
     expect(t.window.opened.at(-1)).toEqual({ key: expect.any(String), cwd: '/Users/owner/proj', sessionFile: undefined })
-    expect(pis[0].inputs).toEqual([{ type: 'set_model', provider: 'fake', modelId: 'fake-model' }])
+    expect(pis[0].inputs).toEqual([
+      { type: 'prompt', message: '/opm-permissions read-only' },
+      { type: 'set_model', provider: 'fake', modelId: 'fake-model' }
+    ])
     expect(t.window.models).toEqual([FAKE_MODEL])
 
     for (const folder of ['f-99', '/Users/owner/proj', '../etc', 'f-0']) expect((await t.fails(c, { t: 'start', id: '4', folder })).code).toBe('not-found')

@@ -47,6 +47,7 @@ const api: PiApi = {
   onRemote: (cb) => listen<[RemoteInfo]>(Channels.remoteChanged, cb),
   setRemote: (on) => ipcRenderer.invoke(Channels.setRemote, on),
   remotePairingCode: () => ipcRenderer.invoke(Channels.remotePairingCode),
+  setRemoteLevel: (level) => ipcRenderer.invoke(Channels.setRemoteLevel, level),
   onRemotePairRequest: (cb) => listen<[RemotePairRequest]>(Channels.remotePairRequest, cb),
   onRemotePairEnded: (cb) => listen<[string]>(Channels.remotePairEnded, cb),
   answerRemotePair: (id, allow) => ipcRenderer.invoke(Channels.answerRemotePair, id, allow),

@@ -2,7 +2,19 @@
 // through the window's own open path, each with a projection and a feed while remote control is on.
 import type { EventEmitter } from 'node:events'
 import { basename } from 'node:path'
-import type { ExitInfo, ExtensionUiResponse, OpenOptions, PiEvent, RpcCommandInput, RpcResult, SessionKey, SessionList, SessionSummary } from '../../shared/ipc'
+import {
+  PERMISSION_LEVELS,
+  type ExitInfo,
+  type ExtensionUiResponse,
+  type OpenOptions,
+  type PermissionLevel,
+  type PiEvent,
+  type RpcCommandInput,
+  type RpcResult,
+  type SessionKey,
+  type SessionList,
+  type SessionSummary
+} from '../../shared/ipc'
 import { type RemoteFolder, type RemoteModel, type RemotePush, type RemoteRequest, type RemoteSession } from '../../shared/remote'
 import { Feed } from './feed'
 import { IdMap, isPiModel, ModelRegistry, type PiModel } from './ids'
@@ -67,12 +79,14 @@ interface Live {
   timers: Set<NodeJS.Timeout>
 }
 
-const LEVEL = /^\/opm-permissions (read-only|ask|auto-edit|full)$/
+const isObj = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v)
+const LEVEL = /^\/opm-permissions (\S+)$/
+const isLevel = (v: unknown): v is PermissionLevel => PERMISSION_LEVELS.some((l) => l === v)
+/** Pi ran the message as a command. It answers ok to an unknown command too, but then as a prompt for the model. */
+const handled = (r: RpcResult<unknown>): boolean => r.ok && isObj(r.data) && r.data.disposition === 'handled'
 const DISK_MS = 3000
 const SESSIONS_MS = 250
 const MAX_SESSIONS = 1000
-
-const isObj = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v)
 
 export class RemoteHost {
   private live = new Map<SessionKey, Live>()
@@ -81,7 +95,10 @@ export class RemoteHost {
   readonly models = new ModelRegistry()
   private disk?: { at: number; list: SessionSummary[] }
   private diskById = new Map<string, SessionSummary>()
-  private level?: string
+  /** The level the window told main it has saved (setLevel). */
+  private toldLevel?: PermissionLevel
+  /** The last level the window sent to a session, for when it told main none. */
+  private seenLevel?: PermissionLevel
   private opening = new Map<string, Promise<Live>>()
   private sessionsTimer?: NodeJS.Timeout
   private lastSessions = new WeakMap<Connection, string>()
@@ -96,9 +113,20 @@ export class RemoteHost {
     // The window's level is remembered from the app's start, on or off: turning remote control on later must not
     // forget a stricter level the window already sent.
     deps.hub.on('sent', (_key, cmd, r) => {
-      const level = r.ok && cmd.type === 'prompt' && typeof cmd.message === 'string' ? LEVEL.exec(cmd.message) : null
-      if (level) this.level = level[1]
+      const level = cmd.type === 'prompt' && typeof cmd.message === 'string' && handled(r) ? LEVEL.exec(cmd.message)?.[1] : undefined
+      if (isLevel(level)) this.seenLevel = level
     })
+  }
+
+  /** The window's saved level, from the window itself; it wins over any level seen on its way to a session. */
+  setLevel(level: unknown): void {
+    if (!isLevel(level)) throw new Error(`A permission level is one of: ${PERMISSION_LEVELS.join(', ')}.`)
+    this.toldLevel = level
+  }
+
+  /** What a session the phone opens gets: never looser than the window's, so read-only until main has heard one. */
+  private phoneLevel(): PermissionLevel {
+    return this.toldLevel ?? this.seenLevel ?? 'read-only'
   }
 
   /** Remote control turned on: every open session gets a projection, and so does every one opened from now on. */
@@ -399,10 +427,12 @@ export class RemoteHost {
     }
     const l = opened
     if (!l) throw new RemoteError('failed', 'Remote control was turned off.')
-    // The window's last permission level before anything from the phone; with none seen, Pi's own start (ask).
-    if (this.level) {
-      const r = await l.pi.send({ type: 'prompt', message: `/opm-permissions ${this.level}` }).catch((e: unknown) => ({ ok: false as const, error: String(e) }))
-      if (!r.ok) {
+    // The window's permission level before anything from the phone, and again if it changed while Pi took it.
+    let applied: PermissionLevel | undefined
+    while (applied !== this.phoneLevel()) {
+      applied = this.phoneLevel()
+      const r = await l.pi.send({ type: 'prompt', message: `/opm-permissions ${applied}` }).catch((e: unknown) => ({ ok: false as const, error: String(e) }))
+      if (!handled(r)) {
         const err = new RemoteError('failed', "The session couldn't take the computer's permission level, so it was closed.")
         gate?.reject(err)
         await this.deps.close(l.key).catch(() => {})
@@ -509,7 +539,7 @@ export class RemoteHost {
     return [...last]
       .filter(([cwd]) => this.deps.isFolder(cwd))
       .sort((a, b) => b[1] - a[1])
-      .map(([cwd, lastUsed]) => ({ id: this.folderIds.id(cwd, cwd), name: basename(cwd) || cwd, path: displayPath(cwd, '', this.deps.home), lastUsed }))
+      .map(([cwd, lastUsed]) => ({ id: this.folderIds.id(cwd, cwd), name: basename(cwd) || cwd, path: displayPath(cwd, '', this.deps.home), lastUsed: Math.round(lastUsed) }))
   }
 
   private async listModels(c: Connection): Promise<{ models: RemoteModel[]; current?: string }> {

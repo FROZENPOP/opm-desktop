@@ -4,7 +4,7 @@
 // first; a paired phone reconnects after a restart; turning off and quitting close every connection, and no Pi
 // outlives the app.
 import { _electron as electron, expect, test, type ElectronApplication, type Page } from '@playwright/test'
-import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { createServer } from 'node:net'
 import { tmpdir } from 'node:os'
 import { basename, join, resolve } from 'node:path'
@@ -219,6 +219,29 @@ test("a session the phone starts takes the window's permission level before the 
   expect(all.slice(0, phone).lastIndexOf('/opm-permissions read-only')).toBeGreaterThan(all.indexOf('hi'))
 
   expect((await client.request('start', { folder: 'f-999' })).t).toBe('error')
+})
+
+test('before main has heard a level a session the phone opens is read-only; then it takes the one the window told', async () => {
+  const r = await rig()
+  const folder = temp()
+  mkdirSync(r.sessions, { recursive: true })
+  const at = new Date().toISOString()
+  const lines = [
+    { type: 'session', version: 3, id: 'seed', timestamp: at, cwd: folder },
+    { type: 'message', id: 'm1', parentId: null, timestamp: at, message: { role: 'user', content: 'Fix the build', timestamp: Date.now() } }
+  ]
+  writeFileSync(join(r.sessions, 'seed.jsonl'), lines.map((l) => JSON.stringify(l) + '\n').join(''))
+  const { win } = await launch(r, { OPM_REMOTE: '1' })
+  const { client } = await pair(r, win)
+  const list = (await client.request('sessions')) as { data: { sessions: RemoteSession[] } }
+  expect((await client.request('watch', { session: list.data.sessions[0].id })).t).toBe('ok')
+  expect(messages(r).map((m) => m.message)).toEqual(['/opm-permissions read-only'])
+
+  expect(await win.evaluate(() => window.pi.setRemoteLevel!('everything' as 'full').then(() => 'taken', (e: Error) => e.message))).toContain('A permission level is one of')
+  await win.evaluate(() => window.pi.setRemoteLevel!('auto-edit'))
+  const { data } = (await client.request('folders')) as { data: { folders: { id: string }[] } }
+  expect((await client.request('start', { folder: data.folders[0].id })).t).toBe('ok')
+  expect(messages(r).map((m) => m.message)).toEqual(['/opm-permissions read-only', '/opm-permissions auto-edit'])
 })
 
 test('a paired phone reconnects after the app restarts; removed, its connection closes and its token never works again', async () => {

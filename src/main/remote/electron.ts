@@ -77,7 +77,7 @@ export function startRemoteControl(getWindow: () => BrowserWindow | null, sessio
     store,
     env: process.env,
     isPackaged: app.isPackaged,
-    interfaces: networkInterfaces,
+    interfaces: () => networkInterfaces(),
     computer,
     host,
     power: { start: () => powerSaveBlocker.start('prevent-app-suspension'), stop: (id) => powerSaveBlocker.stop(id) },
@@ -91,6 +91,7 @@ export function startRemoteControl(getWindow: () => BrowserWindow | null, sessio
       renameSync(`${path}.tmp`, path)
     }
   }))
+  ipcMain.handle(Channels.setRemoteLevel, (_e, level: unknown) => host.setLevel(level))
   ipcMain.handle(Channels.getRemote, () => c.info())
   ipcMain.handle(Channels.setRemote, (_e, on: unknown) => c.setEnabled(on as boolean))
   ipcMain.handle(Channels.remotePairingCode, () => c.pairingCode())
