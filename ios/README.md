@@ -37,7 +37,7 @@ From the repository, with a build (`npx electron-vite build`) and a folder `$DIR
 OPM_HEADLESS=1 OPM_REMOTE=1 OPM_REMOTE_ALLOW=1 OPM_REMOTE_HOST=127.0.0.1 OPM_REMOTE_CODE_FILE=$DIR/code.json OPM_PI_BIN="node $PWD/test/fake-pi/fake-pi.mjs" PI_CODING_AGENT_SESSION_DIR=$DIR/sessions npx electron out/main/index.js --user-data-dir=$DIR/profile
 ```
 
-`code.json` then holds a pairing code, renewed every minute. `RealHostTests` expects one saved session of 240 messages, in turn "Real question 1" to "Real question 120" and an answer to each.
+`code.json` then holds a pairing code, renewed every minute. `RealHostTests` expects one saved session of 240 messages, in turn "Real question 1" to "Real question 120" and an answer to each. It adds to that session, so restart OPM Desktop with a fresh one before each run.
 
 ## Where things are
 
