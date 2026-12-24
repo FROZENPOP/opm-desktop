@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto'
+import { EventEmitter } from 'node:events'
 import { existsSync, realpathSync, statSync } from 'node:fs'
 import { isAbsolute, join } from 'node:path'
 import { app, BrowserWindow, clipboard, dialog, ipcMain, Notification, shell, type WebContents } from 'electron'
@@ -23,12 +24,52 @@ import { getEnvironment } from './env'
 import { getInstructions, readInstructionsFile, setInstructions } from './instructions'
 import type { Theme } from './theme/theme'
 
-interface Open {
+export interface Open {
   pi: PiProcess
   cwd: string
 }
 
 const open = new Map<SessionKey, Open>()
+
+/** What happens to open sessions, for remote control (src/main/remote), whichever side opened them. */
+export const sessionHub = new EventEmitter<{
+  opened: [SessionKey]
+  event: [SessionKey, PiEvent]
+  exit: [SessionKey, ExitInfo]
+  closed: [SessionKey]
+  /** A command the window sent and Pi's answer. */
+  sent: [SessionKey, RpcCommandInput, RpcResult<unknown>]
+  /** The window answered a dialog. */
+  answered: [SessionKey, string]
+}>()
+
+/** Dialog ids answered per session: the first answer, from the window or the phone, settles a dialog. */
+const answered = new Map<SessionKey, Set<string>>()
+
+/** True for the first answer to this dialog; false once it was answered, on either side. */
+export function claimAnswer(key: SessionKey, id: string): boolean {
+  let ids = answered.get(key)
+  if (!ids) answered.set(key, (ids = new Set()))
+  if (ids.has(id)) return false
+  ids.add(id)
+  return true
+}
+
+/** An open session, for remote control. */
+export function openSession(key: SessionKey): Open | undefined {
+  return open.get(key)
+}
+export function openKeys(): SessionKey[] {
+  return [...open.keys()]
+}
+
+/** The window's open path and close path, set by registerIpc, so the phone opens and closes sessions the same way. */
+export interface SessionPaths {
+  open(opts: OpenOptions, onOpened?: (key: SessionKey) => void): Promise<{ key: SessionKey }>
+  close(key: SessionKey): Promise<void>
+}
+let paths: SessionPaths | undefined
+export const sessionPaths = (): SessionPaths | undefined => paths
 // Set by registerIpc; closeAll clears it.
 let activeNotifier: Notifier | undefined
 // Children spawned whose `open` hasn't resolved yet; tracked so quitting shuts them down too.
@@ -128,7 +169,7 @@ export function registerIpc(
   })
   activeNotifier = notifier
 
-  ipcMain.handle(Channels.open, async (_e, opts: OpenOptions) => {
+  const openPath = async (opts: OpenOptions, onOpened?: (key: SessionKey) => void): Promise<{ key: SessionKey }> => {
     if (isQuitting()) throw new Error('OPM Desktop is quitting.')
     if (typeof opts?.cwd === 'string') refuseNetworkFolder(opts.cwd)
     if (!isDir(opts?.cwd)) throw new Error('Folder does not exist.')
@@ -143,6 +184,7 @@ export function registerIpc(
     }
     const onEvent = (event: PiEvent): void => {
       notifier.event(key, event)
+      sessionHub.emit('event', key, event)
       deliver(() => toRenderer(Channels.event, key, event))
     }
     notifier.add(key, opts.cwd)
@@ -163,6 +205,7 @@ export function registerIpc(
       if (child) starting.delete(child)
     }
     open.set(key, { pi, cwd: opts.cwd })
+    sessionHub.emit('opened', key)
     // The name for notifications; later renames arrive as session_info_changed.
     // A Pi that dies before answering rejects this; its exit is reported through onExit.
     void pi.send<{ sessionName?: string }>({ type: 'get_state' }).then(
@@ -177,30 +220,41 @@ export function registerIpc(
     // A Pi the app closed (close, closeAll) is already out of `open`; only one that died on its own notifies.
     const onExit = (info: ExitInfo): void => {
       if (open.delete(key)) notifier.exited(key)
+      answered.delete(key)
+      sessionHub.emit('exit', key, info)
       deliver(() => toRenderer(Channels.exit, key, info))
     }
     pi.on('exit', onExit)
     // Died between answering and now: report it like any other exit, after the events it sent first.
     if (pi.exit) onExit(pi.exit)
+    onOpened?.(key)
     return { key }
-  })
+  }
+  ipcMain.handle(Channels.open, (_e, opts: OpenOptions) => openPath(opts))
 
-  ipcMain.handle(Channels.close, async (_e, key: SessionKey) => {
+  const closePath = async (key: SessionKey): Promise<void> => {
     const s = open.get(key)
     open.delete(key)
+    answered.delete(key)
     notifier.remove(key)
+    if (s) sessionHub.emit('closed', key)
     if (s) await closePi(s.pi)
-  })
+  }
+  ipcMain.handle(Channels.close, (_e, key: SessionKey) => closePath(key))
+  paths = { open: openPath, close: closePath }
 
   ipcMain.handle(Channels.send, async (_e, key: SessionKey, command: RpcCommandInput): Promise<RpcResult<unknown>> => {
     const s = open.get(key)
     if (!s) return { ok: false, error: 'This session is not running.' }
     if (typeof command?.type !== 'string') return { ok: false, error: 'Command needs a type.' }
+    let r: RpcResult<unknown>
     try {
-      return await s.pi.send(command)
+      r = await s.pi.send(command)
     } catch (e) {
-      return { ok: false, error: e instanceof Error ? e.message : String(e) }
+      r = { ok: false, error: e instanceof Error ? e.message : String(e) }
     }
+    sessionHub.emit('sent', key, command, r)
+    return r
   })
 
   ipcMain.handle(Channels.listSessions, () => listSessions())
@@ -241,7 +295,10 @@ export function registerIpc(
     }
     const s = open.get(key)
     if (!s) throw new Error('This session is not running.')
+    // Settled by the first answer: one from the phone came first.
+    if (!claimAnswer(key, response.id)) throw new Error('Already answered')
     s.pi.respondExtensionUi(response)
+    sessionHub.emit('answered', key, response.id)
   })
 
   ipcMain.handle(Channels.voiceStatus, () => voiceStatus())
@@ -303,7 +360,10 @@ export function registerIpc(
 /** Close every Pi child (stdin EOF, then kill after 5 s) and wait until all are gone, those already closing included. */
 export async function closeAll(): Promise<void> {
   const all = [...[...open.values()].map((s) => s.pi), ...starting]
+  const keys = [...open.keys()]
   open.clear()
+  answered.clear()
+  for (const key of keys) sessionHub.emit('closed', key)
   activeNotifier?.clear() // the renderer that could focus these sessions is gone (quit or reset)
   starting.clear()
   for (const pi of all) void closePi(pi)

@@ -1,5 +1,14 @@
 import { contextBridge, ipcRenderer, type IpcRendererEvent } from 'electron'
-import { Channels, type ExitInfo, type PiApi, type PiEvent, type SessionKey } from '../shared/ipc'
+import {
+  Channels,
+  type ExitInfo,
+  type PiApi,
+  type PiEvent,
+  type RemoteInfo,
+  type RemoteOpenedSession,
+  type RemotePairRequest,
+  type SessionKey
+} from '../shared/ipc'
 
 function listen<A extends unknown[]>(channel: string, cb: (...args: A) => void): () => void {
   const listener = (_e: IpcRendererEvent, ...args: unknown[]): void => cb(...(args as A))
@@ -33,7 +42,18 @@ const api: PiApi = {
   saveHtmlDialog: (name) => ipcRenderer.invoke(Channels.saveHtmlDialog, name),
   showInFolder: (path) => ipcRenderer.invoke(Channels.showInFolder, path),
   copyText: (text) => ipcRenderer.invoke(Channels.copyText, text),
-  quit: () => ipcRenderer.invoke(Channels.quit)
+  quit: () => ipcRenderer.invoke(Channels.quit),
+  getRemote: () => ipcRenderer.invoke(Channels.getRemote),
+  onRemote: (cb) => listen<[RemoteInfo]>(Channels.remoteChanged, cb),
+  setRemote: (on) => ipcRenderer.invoke(Channels.setRemote, on),
+  remotePairingCode: () => ipcRenderer.invoke(Channels.remotePairingCode),
+  onRemotePairRequest: (cb) => listen<[RemotePairRequest]>(Channels.remotePairRequest, cb),
+  onRemotePairEnded: (cb) => listen<[string]>(Channels.remotePairEnded, cb),
+  answerRemotePair: (id, allow) => ipcRenderer.invoke(Channels.answerRemotePair, id, allow),
+  removeRemotePhone: (id) => ipcRenderer.invoke(Channels.removeRemotePhone, id),
+  onRemoteOpened: (cb) => listen<[RemoteOpenedSession]>(Channels.remoteOpened, cb),
+  onDialogSettled: (cb) => listen<[SessionKey, string]>(Channels.dialogSettled, cb),
+  onRemoteModel: (cb) => listen<[SessionKey, unknown]>(Channels.remoteModel, cb)
 }
 
 contextBridge.exposeInMainWorld('pi', api)

@@ -71,6 +71,50 @@ export interface EnvironmentInfo {
 /** Electron's nativeTheme.themeSource. */
 export type ThemeMode = 'system' | 'light' | 'dark'
 
+/** Remote control (ARCHITECTURE.md v13), as Settings > Remote control shows it. */
+export type RemoteHostState =
+  | { status: 'off' }
+  /** Listening on the Tailscale address. */
+  | { status: 'on'; host: string; port: number }
+  /** On, but this computer has no Tailscale address, so nothing listens. */
+  | { status: 'no-tailscale' }
+  /** On, but another program holds the port; tried again every 10 s. */
+  | { status: 'port-in-use'; port: number }
+
+export interface RemotePhoneInfo {
+  id: string
+  name: string
+  pairedAt: number
+  lastConnected?: number
+  connected: boolean
+}
+
+export interface RemoteInfo {
+  state: RemoteHostState
+  phones: RemotePhoneInfo[]
+  /** The name the phone shows for this computer. */
+  computerName: string
+}
+
+/** A pairing code to show as a QR code: `qr` is the JSON text of a PairingCode (src/shared/remote.ts). */
+export interface RemotePairingCode {
+  qr: string
+  expiresAt: number
+}
+
+/** A phone that scanned the code and waits for Allow. */
+export interface RemotePairRequest {
+  id: string
+  phone: string
+}
+
+/** A session the phone opened, for the window to adopt (it went through the window's own open path). */
+export interface RemoteOpenedSession {
+  key: SessionKey
+  cwd: string
+  sessionFile?: string
+}
+
 export interface PiApi {
   open(opts: OpenOptions): Promise<{ key: SessionKey }>
   close(key: SessionKey): Promise<void>
@@ -116,6 +160,28 @@ export interface PiApi {
   copyText?(text: string): Promise<void>
   /** Quits the app the tray's way: every Pi closes first. */
   quit?(): Promise<void>
+  /** Remote control's state and paired phones. Preload always provides the remote calls below; optional like getTheme. */
+  getRemote?(): Promise<RemoteInfo>
+  /** Hears every change of the state or the phones (connected or not included). */
+  onRemote?(cb: (info: RemoteInfo) => void): () => void
+  /** Turns remote control on or off; remembered across restarts. Resolves to the new state. */
+  setRemote?(on: boolean): Promise<RemoteInfo>
+  /** A new pairing code (one use, 2 minutes), replacing the last. Rejects while nothing listens. */
+  remotePairingCode?(): Promise<RemotePairingCode>
+  /** A phone asks to pair: show "Allow <phone> to control OPM Desktop?" and answer with answerRemotePair. */
+  onRemotePairRequest?(cb: (req: RemotePairRequest) => void): () => void
+  /** That request is over (answered, timed out after 2 minutes, or the phone went away): close its dialog. */
+  onRemotePairEnded?(cb: (id: string) => void): () => void
+  answerRemotePair?(id: string, allow: boolean): Promise<void>
+  /** Unpairs a phone and drops its connection at once. */
+  removeRemotePhone?(id: string): Promise<void>
+  /** The phone opened a session: add it to the store like one the window opened (its events follow). */
+  onRemoteOpened?(cb: (session: RemoteOpenedSession) => void): () => void
+  /** A dialog of this session was answered on the phone: remove its card. A late answer from the window is refused with
+   * "Already answered". */
+  onDialogSettled?(cb: (key: SessionKey, id: string) => void): () => void
+  /** The phone chose a model for this session (Pi doesn't announce it): `model` is Pi's set_model answer. */
+  onRemoteModel?(cb: (key: SessionKey, model: unknown) => void): () => void
 }
 
 export const Channels = {
@@ -144,7 +210,18 @@ export const Channels = {
   saveHtmlDialog: 'host:save-html-dialog',
   showInFolder: 'host:show-in-folder',
   copyText: 'host:copy-text',
-  quit: 'host:quit'
+  quit: 'host:quit',
+  getRemote: 'remote:get',
+  remoteChanged: 'remote:changed',
+  setRemote: 'remote:set',
+  remotePairingCode: 'remote:pairing-code',
+  remotePairRequest: 'remote:pair-request',
+  remotePairEnded: 'remote:pair-ended',
+  answerRemotePair: 'remote:answer-pair',
+  removeRemotePhone: 'remote:remove-phone',
+  remoteOpened: 'remote:opened',
+  dialogSettled: 'remote:dialog-settled',
+  remoteModel: 'remote:model'
 } as const
 
 export const MAX_WAV_BYTES = 10 * 1024 * 1024

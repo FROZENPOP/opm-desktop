@@ -6,6 +6,8 @@ import { app, BrowserWindow, clipboard, dialog, Menu, nativeImage, nativeTheme, 
 import { closeAll, closeAllWhenRendererResets, openCount, registerIpc } from './ipc'
 import { applyLoginPath, loginShellRunning, stopLoginShell } from './env/login-path'
 import { appMenu } from './menu/menu'
+import type { RemoteControl } from './remote/control'
+import { startRemoteControl } from './remote/electron'
 import { extensionsDir, setExtensionsDir } from './pi/pi-process'
 import { createTheme, type Theme } from './theme/theme'
 import { claimSingleInstance, closeAction, createAppTray, hideWindow, showWindow, trayIconPath } from './tray/tray'
@@ -20,6 +22,7 @@ const isMac = process.platform === 'darwin'
 let win: BrowserWindow | null = null
 // Kept here so the icon isn't garbage-collected out of the notification area.
 let tray: Tray | null = null
+let remote: RemoteControl | undefined
 
 // Windows shows a toast only when this matches the Start-menu shortcut's ID: electron-builder.yml's appId.
 app.setAppUserModelId('com.opm-desktop.app')
@@ -187,6 +190,9 @@ app.whenReady().then(async () => {
     undefined,
     theme
   )
+  // Off unless the owner turned it on; while off nothing listens.
+  remote = startRemoteControl(() => win)
+  await remote.init()
   await createWindow(theme)
   if (!isHeadless())
     tray = createAppTray({
@@ -205,14 +211,14 @@ app.on('activate', () => {
 
 /** Ends every child process, then quits. Each has its own time limit, so this always finishes. */
 function shutDown(): void {
-  void Promise.all([closeAll(), stopLoginShell()]).finally(() => app.quit())
+  void Promise.all([remote?.shutdown(), closeAll(), stopLoginShell()]).finally(() => app.quit())
 }
 
 // Also for a second Cmd+Q while the first still waits: the app goes only once nothing it started is left.
 app.on('before-quit', (e) => {
   quitting = true
   void windowState?.flush()
-  if (openCount() === 0 && !loginShellRunning()) return
+  if (openCount() === 0 && !loginShellRunning() && !remote?.busy()) return
   e.preventDefault()
   shutDown()
 })
