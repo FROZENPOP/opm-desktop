@@ -93,6 +93,12 @@ export class RemoteHost {
   constructor(private deps: HostDeps) {
     this.now = deps.now ?? Date.now
     this.epoch = deps.epoch ?? (() => `${Date.now().toString(36)}-${this.nextEpoch++}`)
+    // The window's level is remembered from the app's start, on or off: turning remote control on later must not
+    // forget a stricter level the window already sent.
+    deps.hub.on('sent', (_key, cmd, r) => {
+      const level = r.ok && cmd.type === 'prompt' && typeof cmd.message === 'string' ? LEVEL.exec(cmd.message) : null
+      if (level) this.level = level[1]
+    })
   }
 
   /** Remote control turned on: every open session gets a projection, and so does every one opened from now on. */
@@ -247,11 +253,9 @@ export class RemoteHost {
     }
   }
 
-  /** The window's commands: the permission level it sends, and models it sets (Pi announces neither). */
+  /** Models the window sets (Pi doesn't announce them). */
   private onSent(key: SessionKey, cmd: RpcCommandInput, r: RpcResult<unknown>): void {
     if (!r.ok) return
-    const level = cmd.type === 'prompt' && typeof cmd.message === 'string' ? LEVEL.exec(cmd.message) : null
-    if (level) this.level = level[1]
     if (cmd.type === 'set_model') {
       const l = this.live.get(key)
       if (l?.projection && l.feed) l.feed.push(l.projection.modelChanged(r.data))
@@ -383,6 +387,8 @@ export class RemoteHost {
         // Synchronously, right after the open path registered the session: nothing from the phone gets in first.
         opened = this.live.get(key)
         if (opened) {
+          // The phone's id for this session is the one it asked for, from the first moment.
+          this.linkFile(opened, opts.sessionFile)
           opened.gate = new Promise<void>((resolve, reject) => (gate = { resolve, reject }))
           opened.gate.catch(() => {})
         }

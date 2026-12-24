@@ -32,7 +32,7 @@ export interface Open {
 const open = new Map<SessionKey, Open>()
 
 /** What happens to open sessions, for remote control (src/main/remote), whichever side opened them. */
-export const sessionHub = new EventEmitter<{
+const sessionHub = new EventEmitter<{
   opened: [SessionKey]
   event: [SessionKey, PiEvent]
   exit: [SessionKey, ExitInfo]
@@ -47,7 +47,7 @@ export const sessionHub = new EventEmitter<{
 const answered = new Map<SessionKey, Set<string>>()
 
 /** True for the first answer to this dialog; false once it was answered, on either side. */
-export function claimAnswer(key: SessionKey, id: string): boolean {
+function claimAnswer(key: SessionKey, id: string): boolean {
   let ids = answered.get(key)
   if (!ids) answered.set(key, (ids = new Set()))
   if (ids.has(id)) return false
@@ -55,21 +55,19 @@ export function claimAnswer(key: SessionKey, id: string): boolean {
   return true
 }
 
-/** An open session, for remote control. */
-export function openSession(key: SessionKey): Open | undefined {
-  return open.get(key)
-}
-export function openKeys(): SessionKey[] {
-  return [...open.keys()]
-}
-
-/** The window's open path and close path, set by registerIpc, so the phone opens and closes sessions the same way. */
-export interface SessionPaths {
+/**
+ * What remote control (src/main/remote) uses of the window's sessions: what happens to them, the open sessions, the
+ * window's own open and close paths (so the phone opens and closes sessions the same way), and the first-answer rule
+ * for dialogs. registerIpc hands it out.
+ */
+export interface SessionAccess {
+  hub: typeof sessionHub
+  get(key: SessionKey): Open | undefined
+  keys(): SessionKey[]
   open(opts: OpenOptions, onOpened?: (key: SessionKey) => void): Promise<{ key: SessionKey }>
   close(key: SessionKey): Promise<void>
+  claimAnswer(key: SessionKey, id: string): boolean
 }
-let paths: SessionPaths | undefined
-export const sessionPaths = (): SessionPaths | undefined => paths
 // Set by registerIpc; closeAll clears it.
 let activeNotifier: Notifier | undefined
 // Children spawned whose `open` hasn't resolved yet; tracked so quitting shuts them down too.
@@ -148,7 +146,7 @@ export function registerIpc(
   isQuitting: () => boolean = () => false,
   show: ShowNotification = electronNotification,
   theme?: Pick<Theme, 'get' | 'set'>
-): void {
+): SessionAccess {
   const liveWindow = (): BrowserWindow | undefined => {
     const win = getWindow()
     return win && !win.isDestroyed() ? win : undefined
@@ -241,7 +239,6 @@ export function registerIpc(
     if (s) await closePi(s.pi)
   }
   ipcMain.handle(Channels.close, (_e, key: SessionKey) => closePath(key))
-  paths = { open: openPath, close: closePath }
 
   ipcMain.handle(Channels.send, async (_e, key: SessionKey, command: RpcCommandInput): Promise<RpcResult<unknown>> => {
     const s = open.get(key)
@@ -355,6 +352,7 @@ export function registerIpc(
     ipcMain.handle(Channels.getTheme, () => theme.get())
     ipcMain.handle(Channels.setTheme, (_e, mode: unknown) => theme.set(mode))
   }
+  return { hub: sessionHub, get: (key) => open.get(key), keys: () => [...open.keys()], open: openPath, close: closePath, claimAnswer }
 }
 
 /** Close every Pi child (stdin EOF, then kill after 5 s) and wait until all are gone, those already closing included. */

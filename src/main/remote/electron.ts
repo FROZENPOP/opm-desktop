@@ -7,7 +7,7 @@ import { app, ipcMain, powerMonitor, powerSaveBlocker, type BrowserWindow } from
 import { Channels, type SessionKey } from '../../shared/ipc'
 import type { RemoteComputer } from '../../shared/remote'
 import { readProviders } from '../env'
-import { claimAnswer, openKeys, openSession, refuseNetworkFolder, sessionHub, sessionPaths } from '../ipc'
+import { refuseNetworkFolder, type SessionAccess } from '../ipc'
 import { listSessions } from '../sessions'
 import { createRemoteControl, type RemoteControl } from './control'
 import { RemoteHost } from './host'
@@ -41,7 +41,7 @@ async function writeAtomic(path: string, data: string): Promise<void> {
   await rename(tmp, path)
 }
 
-export function startRemoteControl(getWindow: () => BrowserWindow | null): RemoteControl {
+export function startRemoteControl(getWindow: () => BrowserWindow | null, sessions: SessionAccess): RemoteControl {
   const toWindow = (channel: string, ...args: unknown[]): void => {
     const win = getWindow()
     if (win && !win.isDestroyed()) win.webContents.send(channel, ...args)
@@ -56,16 +56,12 @@ export function startRemoteControl(getWindow: () => BrowserWindow | null): Remot
   // The host lists the connections the control's server holds; the control is made right after the host.
   const ref: { control?: RemoteControl } = {}
   const host = new RemoteHost({
-    hub: sessionHub,
-    get: (key) => openSession(key),
-    keys: openKeys,
-    open: (opts, onOpened) => {
-      const paths = sessionPaths()
-      if (!paths) return Promise.reject(new Error('OPM Desktop is starting.'))
-      return paths.open(opts, onOpened)
-    },
-    close: (key) => sessionPaths()?.close(key) ?? Promise.resolve(),
-    claimAnswer,
+    hub: sessions.hub,
+    get: sessions.get,
+    keys: sessions.keys,
+    open: sessions.open,
+    close: sessions.close,
+    claimAnswer: sessions.claimAnswer,
     listSessions,
     isFolder,
     fallbackModels,

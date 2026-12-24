@@ -652,7 +652,8 @@ export class Projection {
 
   /** New output of a running tool: appended when it extends what the phone has and still fits, else put whole. */
   private streamOutput(t: ToolRec): void {
-    const full = this.outputOf(t)
+    const r = isObj(t.result) ? t.result : undefined
+    const full = contentText(r?.content)
     if (full === t.shown) return
     const id = this.keys.get(t.key)
     const max = REMOTE_LIMITS.outputChars

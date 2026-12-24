@@ -184,15 +184,18 @@ app.whenReady().then(async () => {
   )
   await applyLoginPath(app) // before anything is spawned, which only the window's page asks for
   if (quitting) return
-  registerIpc(
+  const sessions = registerIpc(
     () => win,
     () => quitting,
     undefined,
     theme
   )
-  // Off unless the owner turned it on; while off nothing listens.
-  remote = startRemoteControl(() => win)
-  await remote.init()
+  // Off unless the owner turned it on; while off nothing listens. (Tests that stub registerIpc get no sessions, so no
+  // remote control.)
+  if (sessions) {
+    remote = startRemoteControl(() => win, sessions)
+    await remote.init()
+  }
   await createWindow(theme)
   if (!isHeadless())
     tray = createAppTray({

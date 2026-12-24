@@ -33,6 +33,8 @@ export interface ControlDeps {
   }
   /** Writes the pairing QR text to a file, for development without the Settings screen (OPM_REMOTE_CODE_FILE). */
   writeCodeFile?(path: string, text: string): void
+  /** Tests listen on a made-up address through a fake; the app uses the real server. */
+  listen?: typeof startServer
   checkMs?: number
   now?: () => number
 }
@@ -131,7 +133,7 @@ export function createRemoteControl(deps: ControlDeps): RemoteControl {
       return
     }
     try {
-      server = await startServer(host, port, serverDeps)
+      server = await (deps.listen ?? startServer)(host, port, serverDeps)
       listeningOn = host
       state = { status: 'on', host, port: server.port }
       writeCode()
