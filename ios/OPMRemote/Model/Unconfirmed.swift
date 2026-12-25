@@ -1,17 +1,70 @@
 import Foundation
 
-/// A message whose reply never came: the computer may or may not have it. It remembers what the conversation held
-/// before the message went out, so that after catching up the app can tell a new copy of it from an old one.
+/// What a conversation held at one moment, so that after catching up a new copy of a message can be told from an old one.
+@MainActor
+struct Baseline {
+    private let epoch: String?
+    /// The conversation's items from then, and any older ones loaded since.
+    private var seen: Set<String>
+    /// How many of the user's messages had each text.
+    private var sent: [String: Int]
+
+    init(_ store: ConversationStore) {
+        epoch = store.epoch
+        seen = Set(store.rows.map(\.id))
+        sent = Self.counts(store.items)
+    }
+
+    /// Older history isn't news.
+    mutating func ignore(_ older: [RemoteItem]) {
+        seen.formUnion(older.map(\.id))
+        sent.merge(Self.counts(older), uniquingKeysWith: +)
+    }
+
+    /// How many more of this message the conversation holds than then.
+    func arrived(_ text: String, in store: ConversationStore) -> Int {
+        let key = Self.key(text)
+        let now = store.items.compactMap { Self.said($0)?.text == key ? $0.id : nil }
+        // Ids last as long as the epoch; after a new one only the number of copies says anything.
+        return store.epoch == epoch ? now.filter { !seen.contains($0) }.count : max(0, now.count - (sent[key] ?? 0))
+    }
+
+    /// Whether everything said since then is loaded, so that what isn't there didn't arrive.
+    func reaches(_ store: ConversationStore) -> Bool {
+        !store.more || (store.epoch == epoch && store.rows.contains { seen.contains($0.id) })
+    }
+
+    static func key(_ text: String) -> String { text.trimmingCharacters(in: .whitespacesAndNewlines) }
+
+    static func queue(_ store: ConversationStore) -> [String] {
+        let queue = store.state?.queue ?? .empty
+        return queue.steering + queue.followUp
+    }
+
+    static func queued(_ text: String, _ store: ConversationStore) -> Int {
+        queue(store).filter { key($0) == key(text) }.count
+    }
+
+    private static func said(_ item: RemoteItem) -> (id: String, text: String)? {
+        guard case let .user(id, text, _) = item else { return nil }
+        return (id, key(text))
+    }
+
+    private static func counts(_ items: [RemoteItem]) -> [String: Int] {
+        items.reduce(into: [:]) { counts, item in
+            if let text = said(item)?.text { counts[text, default: 0] += 1 }
+        }
+    }
+}
+
+/// A message whose reply never came: the computer may or may not have it.
 @MainActor
 struct Unconfirmed {
     /// The box's text as it was sent, before trimming.
     let draft: String
     let text: String
-    private let epoch: String?
-    /// The conversation's items from before, and any older ones loaded since.
-    private var seen: Set<String>
-    /// How many of the user's messages, and of the queued ones, already had this text.
-    private var sent: Int
+    private var before: Baseline
+    /// How many of the queued messages already had this text.
     private let queued: Int
     /// Caught up without finding it; the person has been told.
     var settled = false
@@ -19,38 +72,71 @@ struct Unconfirmed {
     init(draft: String, text: String, store: ConversationStore) {
         self.draft = draft
         self.text = text
-        epoch = store.epoch
-        seen = Set(store.rows.map(\.id))
-        sent = Self.matches(text, store.items).count
-        queued = Self.queued(text, store)
+        before = Baseline(store)
+        queued = Baseline.queued(text, store)
     }
 
-    /// Older history isn't news.
-    mutating func ignore(_ older: [RemoteItem]) {
-        seen.formUnion(older.map(\.id))
-        sent += Self.matches(text, older).count
-    }
+    mutating func ignore(_ older: [RemoteItem]) { before.ignore(older) }
 
     /// Whether the conversation holds one more of this message than before. A queued one that has since been taken up
     /// moves from the queue to the messages, so the two count together.
     func arrived(in store: ConversationStore) -> Bool {
-        let now = Self.matches(text, store.items)
-        // Ids last as long as the epoch; after a new one only the number of copies says anything.
-        let new = store.epoch == epoch ? now.filter { !seen.contains($0) }.count : now.count - sent
-        return new + Self.queued(text, store) > queued
+        before.arrived(text, in: store) + Baseline.queued(text, store) > queued
+    }
+}
+
+/// What was waiting in a session when a stop went out. The computer empties its queue and hands the texts back in its
+/// answer only, so the phone keeps its own copy until that is here.
+@MainActor
+struct HeldQueue {
+    let computer: String?
+    let title: String?
+    private var before: Baseline?
+    private(set) var texts: [String] = []
+    /// The answer won't come any more.
+    var lost = false
+
+    init(computer: String?, title: String?) {
+        self.computer = computer
+        self.title = title
     }
 
-    private static func matches(_ text: String, _ items: [RemoteItem]) -> [String] {
-        items.compactMap { item in
-            guard case let .user(id, said, _) = item, said.trimmingCharacters(in: .whitespacesAndNewlines) == text else { return nil }
-            return id
+    /// While the stop is on its way: a message can still get into the queue before it.
+    mutating func note(_ store: ConversationStore) {
+        guard store.isLoaded else { return }
+        let before = before ?? Baseline(store)
+        self.before = before
+        for text in Baseline.queue(store) {
+            let held = texts.filter { Baseline.key($0) == Baseline.key(text) }.count
+            if held < before.arrived(text, in: store) + Baseline.queued(text, store) { texts.append(text) }
         }
     }
 
-    private static func queued(_ text: String, _ store: ConversationStore) -> Int {
-        let queue = store.state?.queue ?? .empty
-        return (queue.steering + queue.followUp).filter { $0.trimmingCharacters(in: .whitespacesAndNewlines) == text }.count
+    mutating func ignore(_ older: [RemoteItem]) { before?.ignore(older) }
+
+    mutating func remove(_ given: [String]) {
+        for text in given {
+            if let i = texts.firstIndex(where: { Baseline.key($0) == Baseline.key(text) }) { texts.remove(at: i) }
+        }
     }
+
+    /// What is neither in the conversation nor still waiting on the computer.
+    func missing(in store: ConversationStore) -> [String] {
+        var there: [String: Int] = [:]
+        return texts.filter { text in
+            let key = Baseline.key(text)
+            let n = there[key] ?? (before?.arrived(text, in: store) ?? 0) + (store.ended == nil ? Baseline.queued(text, store) : 0)
+            there[key] = max(0, n - 1)
+            return n == 0
+        }
+    }
+
+    func isWaiting(in store: ConversationStore) -> Bool {
+        store.ended == nil && texts.contains { Baseline.queued($0, store) > 0 }
+    }
+
+    /// Whether what is missing can't have been taken up unseen.
+    func isSure(in store: ConversationStore) -> Bool { before?.reaches(store) ?? false }
 }
 
 /// A session that is no longer there, said on the session list, with what was typed in it and not sent.

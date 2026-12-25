@@ -273,6 +273,17 @@ final class ManageUITests: XCTestCase {
         }
     }
 
+    func testTheDeleteQuestionHidesNothingInTheTitle() {
+        FakeRemote.control("/title?session=s-3", body: ["title": "safe\u{202E}gnihton"])
+        let app = XCUIApplication.paired()
+        app.swipeRow("s-3")
+        app.buttons["Delete"].firstMatch.tap()
+        let alert = app.alerts["Delete “safe⟨U+202E⟩gnihton”?"]
+        XCTAssertTrue(alert.waitForExistence(timeout: 5), app.alerts.firstMatch.label)
+        alert.buttons["Cancel"].tap()
+        XCTAssertEqual(changes(), [])
+    }
+
     func testRenaming() {
         let app = managed()
         func ask() -> XCUIElement {
@@ -353,6 +364,37 @@ final class ManageUITests: XCTestCase {
         XCTAssertEqual(FakeRemote.requests("stop").count, 1)
         Thread.sleep(forTimeInterval: 1.5)
         XCTAssertTrue(app.buttons["send"].isEnabled)
+    }
+
+    /// Stop, and the phone goes to its Home Screen before the answer: what waited is in the box when the app is back.
+    func testAStopCutOffByTheHomeScreenLosesNothing() {
+        FakeRemote.control("/scene?v=subagents")
+        let app = XCUIApplication.paired()
+        app.openSession("g-chain")
+        XCTAssertTrue(app.messageField.waitForExistence(timeout: 10))
+        FakeRemote.control("/hold?session=g-chain")
+        for text in ["Use metres", "Then the docs"] {
+            app.messageField.tap()
+            app.messageField.typeText(text)
+            app.buttons["send"].tap()
+            XCTAssertTrue(OPMRemoteUITests.text(containing: text, in: app).waitForExistence(timeout: 5))
+            Thread.sleep(forTimeInterval: 0.4)
+        }
+        FakeRemote.control("/slow?t=stop&ms=4000")
+        app.buttons["stop"].tap()
+        XCUIDevice.shared.press(.home)
+        Thread.sleep(forTimeInterval: 5)
+        app.activate()
+        let back = NSPredicate(format: "value == %@", "Use metres\n\nThen the docs")
+        XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: back, object: app.messageField)], timeout: 15), .completed,
+                       "\(app.messageField.value ?? "")")
+        XCTAssertTrue(OPMRemoteUITests.text(containing: "didn’t confirm the stop", in: app).exists)
+        XCTAssertEqual(FakeRemote.requests("send").count, 2)
+        // Sending them is up to the person, and works.
+        Thread.sleep(forTimeInterval: 1.5)
+        app.buttons["send"].tap()
+        Thread.sleep(forTimeInterval: 1)
+        XCTAssertEqual(FakeRemote.requests("send").last?["text"] as? String, "Use metres\n\nThen the docs")
     }
 
     // MARK: D. Archived

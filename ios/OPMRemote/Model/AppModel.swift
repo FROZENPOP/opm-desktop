@@ -49,6 +49,8 @@ final class AppModel {
         var confirmGrace: Duration = .milliseconds(1500)
         /// How long Send takes no taps after a stop put messages back in the box.
         var returnGrace: Duration = .seconds(1)
+        /// After catching up, how long a stop whose answer was lost may still take to empty the queue.
+        var lateStop: Duration = .seconds(30)
         /// Unreachable this long: the Offline screen.
         var offlineAfter: Double = 30
         var heartbeat: Duration = .seconds(15)
@@ -125,6 +127,8 @@ final class AppModel {
     /// Goes up when the phone turns to another computer: what was asked of, or shown for, the last one no longer counts.
     private(set) var era = 0
     private var unconfirmed: [String: Unconfirmed] = [:]
+    /// By session: what waited when a stop went out, until its answer is in or the conversation shows where it went.
+    private var held: [String: HeldQueue] = [:]
     private var attempt = 0
     private var firstFailure: Date?
     private var retryTask: Task<Void, Never>?
@@ -248,7 +252,9 @@ final class AppModel {
             guard gen == generation else { return }
             keepDrafts(of: before)
             // One that ended is opened again only when asked.
-            if let store = conversation, store.ended == nil { await watch(store) }
+            if let store = conversation {
+                if store.ended == nil { await watch(store) } else { Task { await recover(store) } }
+            }
         } catch let error as RemoteError {
             guard gen == generation else { return }
             helloFailed(error, computer: computer, gen: gen)
@@ -337,11 +343,13 @@ final class AppModel {
         switch message {
         case .sessions(let list):
             sessions = list
+            keepHeld()
         case .snapshot(let snap):
             guard let store = conversation, store.session == snap.session else { return }
             let before = (store.epoch, store.dialogs)
             store.apply(snap)
             rewatching = false
+            noteHeld(store)
             checkUnconfirmed(store)
             // After a new epoch the same questions have new ids: nothing says they were answered.
             if before.0 == store.epoch { settled(store, before: before.1) }
@@ -355,6 +363,7 @@ final class AppModel {
             switch store.apply(update) {
             case .applied:
                 rewatching = false
+                noteHeld(store)
                 checkUnconfirmed(store)
                 settled(store, before: before)
             case .ignored:
@@ -385,6 +394,7 @@ final class AppModel {
             guard connection === conn else { return false }
             sessions = list
             sessionsError = nil
+            keepHeld()
             return true
         } catch {
             // A lost connection says so itself, and loads the list when it's back.
@@ -427,6 +437,7 @@ final class AppModel {
             store.problem = nil
             store.olderProblem = nil
             store.setLive(true)
+            Task { await recover(store) }
             await confirm(store)
         } catch {
             guard connection === conn, conversation === store else { return }
@@ -484,8 +495,11 @@ final class AppModel {
     }
 
     private func addClosed(_ session: String, title: String?) {
-        let draft = drafts.removeValue(forKey: session) ?? ""
-        let maybeSent = unconfirmed.removeValue(forKey: session)?.draft == draft
+        let typed = drafts.removeValue(forKey: session) ?? ""
+        // Nothing can say any more where these went.
+        let waited = held.removeValue(forKey: session)?.texts ?? []
+        let draft = Self.box(waited, typed)
+        let maybeSent = unconfirmed.removeValue(forKey: session)?.draft == typed || !waited.isEmpty
         let blank = draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         closed.removeAll { $0.session == session }
         closed.insert(ClosedSession(session: session, title: title, unsent: blank ? nil : draft, maybeSent: !blank && maybeSent), at: 0)
@@ -498,6 +512,14 @@ final class AppModel {
         for s in before where !there.contains(s.id) && s.id != conversation?.session {
             guard !(drafts[s.id] ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { continue }
             addClosed(s.id, title: s.title)
+        }
+    }
+
+    /// The same for what a lost stop took out of the queue of a session that is gone since.
+    private func keepHeld() {
+        guard let sessions else { return }
+        for (id, h) in held where h.lost && h.computer == current?.id && id != conversation?.session && !sessions.contains(where: { $0.id == id }) {
+            addClosed(id, title: h.title)
         }
     }
 
@@ -518,6 +540,7 @@ final class AppModel {
         do {
             let reply = try await conn.request(Requests.History(session: store.session, before: first))
             unconfirmed[store.session]?.ignore(reply.items)
+            held[store.session]?.ignore(reply.items)
             store.prepend(reply.items, more: reply.more)
         } catch {
             // Whatever the reason, `not-found` included: only the older messages are missing, the session stays open.
@@ -605,24 +628,91 @@ final class AppModel {
     }
 
     func stop() async {
-        guard let store = conversation, let conn = connection, returning.insert(store.session).inserted else { return }
+        guard let store = conversation, let conn = connection else { return }
         let sentIn = era
-        defer { if era == sentIn { release(store.session) } }
         do {
-            let queued = try await conn.request(Requests.Stop(session: store.session)).queued
-            if era == sentIn { giveBack(queued, to: store.session) }
+            try await halt(store.session, title: store.state?.title, on: conn)
         } catch {
             guard era == sentIn else { return }
             if await !closedIfGone(store, error), conversation === store { composerError = Self.sentence(error) }
         }
     }
 
+    /// Stops a session, open or not, and puts what the computer still had waiting back into its box.
+    func halt(_ session: String, title: String?, on conn: RemoteConnection) async throws {
+        guard returning.insert(session).inserted else { return }
+        let sentIn = era
+        defer { if era == sentIn { release(session) } }
+        // An earlier stop may have been lost, and what it took not found yet.
+        let earlier = held[session]
+        held[session] = earlier ?? HeldQueue(computer: current?.id, title: title)
+        held[session]?.lost = false
+        if let store = conversation, store.session == session { noteHeld(store) }
+        do {
+            let queued = try await conn.request(Requests.Stop(session: session)).queued
+            guard era == sentIn else { return }
+            held[session]?.remove(queued)
+            if earlier == nil { held[session] = nil } else { lose(session) }
+            giveBack(queued, to: session)
+        } catch {
+            if era == sentIn { lose(session) }
+            throw error
+        }
+    }
+
+    func forgetHeld(_ session: String) { held[session] = nil }
+
+    private func noteHeld(_ store: ConversationStore) {
+        if held[store.session]?.lost == false { held[store.session]?.note(store) }
+    }
+
+    /// No answer will say what waited in this session: look for it, now or when it is watched again.
+    private func lose(_ session: String) {
+        held[session]?.lost = true
+        if held[session]?.texts.isEmpty == true { held[session] = nil }
+        if let store = conversation, store.session == session, isConnected { Task { await recover(store) } }
+    }
+
+    /// After a stop whose answer was lost: what the computer no longer has goes back into the box, once, and is never
+    /// sent from here. What it still has stays there; the stop may only be late, so that is watched for a while.
+    private func recover(_ store: ConversationStore) async {
+        let session = store.session
+        guard held[session]?.lost == true, let conn = connection else { return }
+        // Everything missed comes before this answer.
+        _ = try? await conn.request(Requests.Sessions())
+        let end = ContinuousClock.now + settings.lateStop
+        var last: [String] = []
+        while connection === conn, conversation === store, store.isLoaded, let h = held[session], h.lost {
+            let missing = h.missing(in: store)
+            // Twice in a row: a message leaves the queue a moment before it shows in the conversation.
+            if !missing.isEmpty, missing == last {
+                let sure = h.isSure(in: store) && unconfirmed[session] == nil
+                held[session]?.remove(missing)
+                returning.insert(session)
+                giveBack(missing, to: session)
+                release(session)
+                composerError = sure
+                    ? String(localized: "Your computer didn’t confirm the stop. What was still waiting is back in the message box.")
+                    : String(localized: "Your computer didn’t confirm the stop. What was waiting is back in the message box, but it may have been sent. Check before you send it again.")
+            } else if missing.isEmpty, !h.isWaiting(in: store) || ContinuousClock.now > end {
+                held[session] = nil
+            }
+            last = missing
+            try? await Task.sleep(for: settings.confirmGrace)
+        }
+    }
+
+    /// The box with these before what is typed in it, a blank line between.
+    private static func box(_ queued: [String], _ draft: String) -> String {
+        guard !queued.isEmpty else { return draft }
+        let blank = draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        return (queued + (blank ? [] : [draft])).joined(separator: "\n\n")
+    }
+
     /// Messages a stop took out of the queue go back into the session's box, before what is typed there.
     func giveBack(_ queued: [String], to session: String) {
-        let draft = drafts[session] ?? ""
-        let blank = draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         guard !queued.isEmpty else { return }
-        drafts[session] = (queued + (blank ? [] : [draft])).joined(separator: "\n\n")
+        drafts[session] = Self.box(queued, drafts[session] ?? "")
         if conversation?.session == session {
             AccessibilityNotification.Announcement(queued.count == 1 ? String(localized: "A message that was waiting is back in the message box")
                 : String(localized: "\(queued.count) messages that were waiting are back in the message box")).post()
@@ -632,9 +722,9 @@ final class AppModel {
     /// Send comes where Stop was, so a second tap on Stop lands on it: it takes no taps for a moment after.
     private func release(_ session: String) {
         guard !(drafts[session] ?? "").isEmpty else { returning.remove(session); return }
-        Task {
+        Task { [era] in
             try? await Task.sleep(for: settings.returnGrace)
-            returning.remove(session)
+            if self.era == era { returning.remove(session) }
         }
     }
 
@@ -794,9 +884,14 @@ final class AppModel {
             isDemo = false
             savedBeforeDemo = nil
             drafts = [:]
+            held = held.filter { $0.value.computer != current?.id }
             lastConnected = nil
         }
         era += 1
+        // No answer comes from there any more. What waited is kept like what was typed, for when it is in use again.
+        returning = []
+        for session in held.keys { held[session]?.lost = true }
+        held = held.filter { !$0.value.texts.isEmpty }
         unconfirmed = [:]
         closed = []
         asks = [:]

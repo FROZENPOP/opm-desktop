@@ -71,6 +71,40 @@ final class RealHostTests: XCTestCase {
         XCTAssertTrue(text(containing: "README and a src directory", in: app).waitForExistence(timeout: 20))
     }
 
+    /// The link drops when the computer has the stop and before its answer: what waited is in the box again, not sent.
+    /// Needs lost-stop.mjs between the two, on the port in `TEST_RUNNER_LOST_STOP_PORT`.
+    func testAStopWhoseAnswerIsLostGivesBackWhatWaited() throws {
+        let env = ProcessInfo.processInfo.environment
+        guard let path = env["REMOTE_CODE_FILE"], let port = env["LOST_STOP_PORT"] else {
+            throw XCTSkip("Set TEST_RUNNER_REMOTE_CODE_FILE and TEST_RUNNER_LOST_STOP_PORT to run against OPM Desktop")
+        }
+        continueAfterFailure = false
+        let app = XCUIApplication.fresh()
+        app.launch()
+        let code = try freshCode(path).replacing(/"port":\s*\d+/, with: "\"port\":\(port)")
+        app.pair(code: code)
+        app.waitForSessions()
+        let row = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'session-' AND label CONTAINS 'Real question'")).firstMatch
+        XCTAssertTrue(row.waitForExistence(timeout: 10), "the seeded session")
+        row.tap()
+        XCTAssertTrue(app.messageField.waitForExistence(timeout: 20))
+        say("slow: count", app)
+        XCTAssertTrue(app.buttons["stop"].waitForExistence(timeout: 10))
+        XCTAssertTrue(text(containing: "word20", in: app).waitForExistence(timeout: 15))
+        say("first of two", app)
+        XCTAssertTrue(text(containing: "first of two", in: app).waitForExistence(timeout: 5))
+        say("second of two", app)
+        XCTAssertTrue(text(containing: "second of two", in: app).waitForExistence(timeout: 5))
+        app.buttons["stop"].tap()
+        let back = NSPredicate(format: "value == %@", "first of two\n\nsecond of two")
+        XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: back, object: app.messageField)], timeout: 20), .completed,
+                       "\(app.messageField.value ?? "")")
+        XCTAssertTrue(waitGone(app.buttons["stop"], 10), "it did stop")
+        Thread.sleep(forTimeInterval: 5)
+        XCTAssertEqual(app.messageField.value as? String, "first of two\n\nsecond of two", "once")
+        XCTAssertFalse(text(containing: "You: first of two", in: app).exists, "and not sent")
+    }
+
     /// Renames, archives, brings back and deletes a saved session of its own, and looks at a subagent.
     func testManageASessionAndSeeASubagent() throws {
         guard let path = ProcessInfo.processInfo.environment["REMOTE_CODE_FILE"] else {

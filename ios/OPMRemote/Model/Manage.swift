@@ -18,7 +18,7 @@ enum Trash {
         }
     }
 
-    static func question(_ title: String) -> String { String(localized: "Delete “\(title)”?") }
+    static func question(_ title: String) -> String { String(localized: "Delete “\(Paths.name(title))”?") }
     static func explanation(_ platform: String?, on name: String) -> String {
         String(localized: "It moves to the \(Trash.name(platform)) on \(name).")
     }
@@ -130,6 +130,7 @@ extension AppModel {
             _ = try await conn.request(Requests.Delete(session: session.id), timeout: self.settings.startTimeout)
             // Gone because this phone asked: nothing typed in it is missed.
             if self.drafts[session.id] == draft { self.drafts[session.id] = nil }
+            self.forgetHeld(session.id)
         }
         guard let problem else { return }
         deleting.remove(session.id)
@@ -157,9 +158,7 @@ extension AppModel {
         if conversation?.session == session.id { return await stop() }
         dismissListNote()
         let problem = await ask(session, .stop) { conn in
-            let sentIn = self.era
-            let queued = try await conn.request(Requests.Stop(session: session.id)).queued
-            if self.era == sentIn { self.giveBack(queued, to: session.id) }
+            try await self.halt(session.id, title: session.title, on: conn)
         }
         if let problem, !problem.isEmpty { say(problem) }
     }

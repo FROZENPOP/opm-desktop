@@ -231,7 +231,7 @@ struct NewSessionView: View {
         ScrollView {
             VStack(spacing: 14) {
                 ProgressView().controlSize(.large)
-                Text("Starting a session in \(starting.folder)…")
+                Text("Starting a session in \(Paths.name(starting.folder))…")
                     .font(.headline)
                     .foregroundStyle(Palette.text)
                     .accessibilityIdentifier("startProgress")

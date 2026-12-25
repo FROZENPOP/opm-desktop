@@ -78,6 +78,47 @@ import Testing
         #expect(Paths.drawn(#"D:\a b"#) == "D\u{2060}:\u{2060}\\\u{200B}a\u{2060} b\u{2060}")
     }
 
+    /// The names as they follow each other on the line, from left to right, as the system lays it out.
+    private func order(_ text: String, _ names: [String]) -> [String] {
+        let line = CTLineCreateWithAttributedString(NSAttributedString(string: text, attributes: [.font: UIFont.systemFont(ofSize: 13)]))
+        // Of the letters only: a name drawn from right to left has its first letter at its right end.
+        let plain = text.replacing(VisibleText.joiner, with: "")
+        #expect(names.allSatisfy { plain.contains($0) })
+        var at: [(String, CGFloat)] = []
+        for name in names {
+            let drawn = name.map { "\($0)\(VisibleText.joiner)" }.joined()
+            let r = (text as NSString).range(of: (text as NSString).range(of: name).location == NSNotFound ? drawn : name)
+            at.append((name, CTLineGetOffsetForStringIndex(line, r.location, nil)))
+        }
+        return at.sorted { $0.1 < $1.1 }.map(\.0)
+    }
+
+    /// New session: the folder that is read is the folder Pi starts in.
+    @Test(arguments: ["/", "\\"]) func aPathsNamesFollowEachOtherFromLeftToRight(_ separator: String) {
+        let names = ["Projects", "תמונות", "ישן", "صور", "new"]
+        #expect(order(Paths.drawn("~" + separator + names.joined(separator: separator)), names) == names)
+        // A name that begins with a digit, and one with both kinds of letters.
+        let mixed = ["2024", "תמונות", "7"]
+        #expect(order(Paths.drawn(mixed.joined(separator: separator)), mixed) == mixed)
+        // Not on its own: this is what the isolates are for.
+        #expect(order(names.joined(separator: separator), names) != names)
+    }
+
+    @Test func whatCantBeSeenInANameIsSpelledOut() {
+        func bare(_ s: String) -> String { s.filter { !"\u{2060}\u{200B}\u{2066}\u{2068}\u{2069}".contains($0) } }
+        for (name, shown) in [("safe\u{202E}gnihton", "safe⟨U+202E⟩gnihton"), ("Clean\u{200B}up", "Clean⟨U+200B⟩up"), ("a\nb", "a⟨U+000A⟩b"),
+                              ("a\u{2069}b", "a⟨U+2069⟩b"), ("תמונות\u{200F}", "תמונות⟨U+200F⟩")] {
+            #expect(bare(Paths.name(name)) == shown)
+            #expect(bare(Paths.drawn("~/" + name + "/x")) == "~/" + shown + "/x")
+            #expect(bare(Trash.question(name)) == "Delete “\(shown)”?")
+        }
+        // A mark at the start of a name has no letter to sit on: it must not change the separator.
+        #expect(bare(Paths.drawn("a/\u{0338}b")) == "a/⟨U+0338⟩b")
+        // Nothing is added to an ordinary name.
+        #expect(Paths.name("Café notes 日本語") == "Café notes 日本語" && Trash.question("Write the README") == "Delete “Write the README”?")
+        #expect(Paths.name("ישן") == "\u{2068}ישן\u{2069}")
+    }
+
     @Test @MainActor func inlineCodeKeepsEveryBackslash() {
         for path in [#"\\server\share\x"#, #"D:\work\*_old_*\_x_"#, #"C:\.config\new"#] {
             #expect(String(Inline.render("see `\(path)` now").characters) == "see \(path) now")

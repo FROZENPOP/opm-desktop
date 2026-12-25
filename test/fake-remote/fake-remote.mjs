@@ -44,6 +44,8 @@
 //                         them; cuts every connection
 //   /put?session=ID       the body, a list of ops, happens in the session. A tool's `startedAgo` (seconds) becomes its
 //                         `startedAt`
+//   /folder?id=ID         the folder's name and path from now on: the body, { name, path }
+//   /title?session=ID     the session's title from now on, as it is: the body, { title }
 //   /hold?session=ID      its queued messages wait until it is stopped
 //   /pulse?session=ID&ms=N  its state changes every N ms until /reset: the model's speed, as in a real run
 //   /clock?ms=N           the computer's clock is N ms ahead
@@ -730,6 +732,13 @@ function command(url, res, text) {
       at(() => emit(target(), ops.map((o) => (o.item ? { ...o, item: began(o.item) } : o))))
       return done()
     }
+    case '/folder':
+      Object.assign(replies.folders.folders.find((f) => f.id === url.searchParams.get('id')), JSON.parse(text))
+      return done()
+    case '/title':
+      Object.assign(replies.sessions.sessions.find((x) => x.id === url.searchParams.get('session')), JSON.parse(text))
+      pushSessions()
+      return done()
     case '/hold':
       at(() => (target().hold = true))
       return done()
