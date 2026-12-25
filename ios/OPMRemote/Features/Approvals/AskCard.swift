@@ -423,7 +423,8 @@ struct WaitingBanner: View {
                     Image(systemName: "shield")
                         .accessibilityHidden(true)
                     VStack(alignment: .leading, spacing: 1) {
-                        Text(SessionWords.waiting(first)).font(.subheadline.weight(.semibold))
+                        // Whole, however little room there is; what is asked gives way.
+                        Text(SessionWords.waiting(first)).font(.subheadline.weight(.semibold)).fixedSize(horizontal: false, vertical: true)
                         Text(detail(first)).font(.footnote).foregroundStyle(Palette.text).lineLimit(typeSize.isAccessibilitySize ? 3 : 2)
                     }
                     .multilineTextAlignment(.leading)

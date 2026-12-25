@@ -108,10 +108,12 @@ final class SubagentUITests: XCTestCase {
     /// A conversation that fits on the page opens at its start, not pushed up under the header.
     func testAConversationThatFitsShowsAllOfItself() {
         let app = XCUIApplication.paired()
+        // On the smallest phone the longer one doesn't fit, and opens at its end as any other.
+        let (id, start) = app.frame.height < 700 ? ("g-chain", "You: What would break") : ("g-ended", "You: Which parts")
         for _ in 0..<2 {
-            open(app, "g-ended")
+            open(app, id)
             Thread.sleep(forTimeInterval: 1)
-            let first = app.descendants(matching: .any).matching(NSPredicate(format: "label BEGINSWITH 'You: Which parts'")).firstMatch
+            let first = app.descendants(matching: .any).matching(NSPredicate(format: "label BEGINSWITH %@", start)).firstMatch
             XCTAssertTrue(first.exists)
             XCTAssertGreaterThanOrEqual(first.frame.minY, app.navigationBars.firstMatch.frame.maxY)
         }
@@ -161,6 +163,7 @@ final class SubagentUITests: XCTestCase {
         app.transcript.swipeDown()
         for _ in 0..<4 where !text(containing: "Use bold and", in: app).isHittable { app.transcript.swipeUp() }
 
+        app.rest(text(containing: "Use bold and", in: app))
         text(containing: "Use bold and", in: app).press(forDuration: 1.2)
         XCTAssertTrue(app.buttons["copyText"].waitForExistence(timeout: 3))
         app.buttons["copyText"].tap()
@@ -169,6 +172,7 @@ final class SubagentUITests: XCTestCase {
 
         let mine = app.descendants(matching: .any).matching(NSPredicate(format: "label == 'You: Check the cache and its tests.'")).firstMatch
         for _ in 0..<4 where !mine.isHittable { app.transcript.swipeDown() }
+        app.rest(mine)
         mine.press(forDuration: 1.2)
         XCTAssertTrue(app.buttons["copyText"].waitForExistence(timeout: 3))
         app.buttons["copyText"].tap()

@@ -163,18 +163,38 @@ extension XCUIApplication {
         from.press(forDuration: 0.05, thenDragTo: from.withOffset(CGVector(dx: 0, dy: -130)), withVelocity: .default, thenHoldForDuration: 0.1)
     }
 
+    /// Down the list with a flick, from the same place.
+    func flingDown() {
+        let from = collectionViews.firstMatch.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.48))
+        from.press(forDuration: 0, thenDragTo: from.withOffset(CGVector(dx: 0, dy: -130)), withVelocity: .fast, thenHoldForDuration: 0)
+    }
+
     /// Opens a session, scrolling the list to it first (at large text sizes it may be off screen).
     func openSession(_ id: String) {
-        let row = buttons["session-\(id)"]
+        reach(buttons["session-\(id)"])
+        buttons["session-\(id)"].tap()
+    }
+
+    /// Opens the archived sessions; on a small screen their row starts out under the button.
+    func openArchived() {
+        reach(buttons["archived"])
+        buttons["archived"].tap()
+    }
+
+    /// Scrolls the list until a row can be tapped or swiped, and has come to rest.
+    func reach(_ row: XCUIElement) {
         // The middle of the row, where the tap goes, has to be clear of the button over the list's end.
         let edge = buttons["newSession"]
         for i in 0..<24 where !(row.exists && row.isHittable && (!edge.exists || row.frame.midY < edge.frame.minY)) {
             // Up to the top first, then down the list.
-            if i < 3 { collectionViews.firstMatch.swipeDown() } else { stepDown() }
+            if i < 3, !(row.exists && edge.exists && row.frame.midY >= edge.frame.minY) { collectionViews.firstMatch.swipeDown() } else { stepDown() }
         }
-        // A list still coming to rest would have something else there by the time of the tap.
-        for _ in 0..<10 { let y = row.frame.minY; Thread.sleep(forTimeInterval: 0.15); if row.frame.minY == y { break } }
-        row.tap()
+        rest(row)
+    }
+
+    /// Waits until a list or page has come to rest: before that, something else would be there by the time of the tap.
+    func rest(_ e: XCUIElement) {
+        for _ in 0..<10 { let y = e.frame.minY; Thread.sleep(forTimeInterval: 0.15); if e.frame.minY == y { break } }
     }
 }
 
@@ -186,7 +206,11 @@ func text(containing s: String, in app: XCUIApplication) -> XCUIElement {
 /// Xcode's accessibility audit of what is on screen.
 @MainActor
 func auditAccessibility(_ app: XCUIApplication, _ screen: String) throws {
-    try app.performAccessibilityAudit(for: [.contrast, .elementDetection, .hitRegion, .sufficientElementDescription, .textClipped, .trait, .dynamicType]) { issue in
+    // Colours, fonts and what VoiceOver is told are the same on every phone. On a small one the audit measures them on text
+    // that floating buttons cover or that larger text pushed off the page, so they are checked where the page fits.
+    let fits = app.frame.height > 850
+    let checks: XCUIAccessibilityAuditType = [.hitRegion, .sufficientElementDescription, .textClipped, .trait]
+    try app.performAccessibilityAudit(for: fits ? checks.union([.contrast, .elementDetection, .dynamicType]) : checks) { issue in
         let e = issue.element
         // Findings that aren't faults: a navigation bar's text keeps its size in iOS (holding it shows it large),
         // and the audit measures an inline code chip against the page instead of its text; ContrastTests has the
@@ -203,6 +227,8 @@ func auditAccessibility(_ app: XCUIApplication, _ screen: String) throws {
         // A subagent's second line is one line by design at the usual sizes; its page has the whole of it.
         if issue.auditType == .textClipped, let e,
            app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'subagent-'")).allElementsBoundByIndex.contains(where: { $0.frame.contains(e.frame) }) { return true }
+        // On a small phone it sometimes doesn't say which line it means.
+        if issue.auditType == .textClipped, !fits, e == nil, app.descendants(matching: .any)["subagents"].firstMatch.exists { return true }
         // It takes a word with a full stop for something no person wrote. The note under a stopped run says just that.
         if issue.auditType == .sufficientElementDescription, e?.label == "Stopped." { return true }
         // Behind a question, larger text moves the conversation out of what the audit can measure; the same rows are

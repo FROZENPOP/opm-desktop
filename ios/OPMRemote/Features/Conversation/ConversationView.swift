@@ -146,18 +146,12 @@ struct ConversationView: View {
 
     @ViewBuilder
     private var header: some View {
-        let session = session
         let actions = session.map { model.actions(for: $0).menu } ?? []
-        if let session, !actions.isEmpty {
-            Menu {
-                SessionMenuItems(actions: actions) { perform($0, on: session) }
-            } label: {
-                PageTitle(title: title, subtitle: subtitle, opens: true)
+        if !actions.isEmpty {
+            TitleMenu(title: title, subtitle: subtitle, actions: actions) { action in
+                if let session { perform(action, on: session) }
             }
-            .menuOrder(.fixed)
-            .accessibilityAddTraits(.isHeader)
-            .accessibilityHint("Shows what you can do with the session")
-            .accessibilityIdentifier("sessionMenu")
+            .equatable()
         } else {
             PageTitle(title: title, subtitle: subtitle).accessibilityAddTraits(.isHeader).accessibilityIdentifier("sessionTitle")
         }

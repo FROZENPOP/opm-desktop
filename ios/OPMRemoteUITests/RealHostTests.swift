@@ -100,7 +100,7 @@ final class RealHostTests: XCTestCase {
         app.swipeRowFully(id)
         XCTAssertTrue(app.buttons["undo"].waitForExistence(timeout: 10))
         XCTAssertTrue(app.buttons["archived"].waitForExistence(timeout: 5))
-        app.buttons["archived"].tap()
+        app.openArchived()
         XCTAssertTrue(row("Spare renamed").waitForExistence(timeout: 5))
         app.swipeRowFully(id)
         XCTAssertTrue(app.staticTexts["No archived sessions."].waitForExistence(timeout: 10))

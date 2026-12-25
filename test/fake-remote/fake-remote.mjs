@@ -45,6 +45,7 @@
 //   /put?session=ID       the body, a list of ops, happens in the session. A tool's `startedAgo` (seconds) becomes its
 //                         `startedAt`
 //   /hold?session=ID      its queued messages wait until it is stopped
+//   /pulse?session=ID&ms=N  its state changes every N ms until /reset: the model's speed, as in a real run
 //   /clock?ms=N           the computer's clock is N ms ahead
 //   /models?n=N           the computer has N models
 //   /slow?t=TYPE&ms=N     every request of that type is answered N ms late from now on (start: the session comes then)
@@ -391,6 +392,7 @@ function answer(s, text) {
 const conns = new Set()
 let wss = null
 let downTimer = null
+let pulse = null
 
 function listen() {
   if (wss) return
@@ -731,6 +733,12 @@ function command(url, res, text) {
     case '/hold':
       at(() => (target().hold = true))
       return done()
+    case '/pulse': {
+      const s = target()
+      clearInterval(pulse)
+      pulse = setInterval(() => emit(s, [{ op: 'state', state: { ...s.state, tokensPerSecond: 30 + (s.seq % 20) } }]), Number(url.searchParams.get('ms') ?? 100))
+      return done()
+    }
     case '/clock':
       clock = Number(url.searchParams.get('ms') ?? 0)
       return done()
@@ -802,6 +810,7 @@ function command(url, res, text) {
       loseNext.set(url.searchParams.get('t'), url.searchParams.get('done') === '1')
       return done()
     case '/reset':
+      clearInterval(pulse)
       reset()
       for (const c of conns) c.ws.terminate()
       clearTimeout(downTimer)

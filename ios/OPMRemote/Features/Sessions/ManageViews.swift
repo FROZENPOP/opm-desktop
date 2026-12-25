@@ -93,6 +93,32 @@ struct SessionMenuItems: View {
     }
 }
 
+/// The title of a conversation, which opens its menu. Drawn again only when its own words change: every redraw replaces
+/// the open menu's rows, and a tap on one at that moment is lost, while a run changes the page many times a second.
+struct TitleMenu: View, Equatable {
+    let title: String
+    let subtitle: String
+    let actions: [SessionActions.Action]
+    /// Looks the session up when it is called: this may be the closure of an earlier redraw.
+    let perform: (SessionActions.Action) -> Void
+
+    nonisolated static func == (a: Self, b: Self) -> Bool {
+        a.title == b.title && a.subtitle == b.subtitle && a.actions == b.actions
+    }
+
+    var body: some View {
+        Menu {
+            SessionMenuItems(actions: actions, perform: perform)
+        } label: {
+            PageTitle(title: title, subtitle: subtitle, opens: true)
+        }
+        .menuOrder(.fixed)
+        .accessibilityAddTraits(.isHeader)
+        .accessibilityHint("Shows what you can do with the session")
+        .accessibilityIdentifier("sessionMenu")
+    }
+}
+
 /// The two questions about a session: its new name, and whether it may go. Alerts: iOS shows a confirmation dialog as a
 /// popover without a Cancel.
 struct SessionDialogs: ViewModifier {

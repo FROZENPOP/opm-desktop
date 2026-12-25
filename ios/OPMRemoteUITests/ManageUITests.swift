@@ -53,9 +53,16 @@ final class ManageUITests: XCTestCase {
         let plain = text(containing: "Some plain text", in: app)
         XCTAssertTrue(plain.waitForExistence(timeout: 10))
         for _ in 0..<4 where !plain.isHittable { app.transcript.swipeDown() }
+        // Slowly, as a drag that stops dead halfway may stay: iOS decides that, on every page.
         let start = left.withOffset(CGVector(dx: 90, dy: plain.frame.midY))
-        start.press(forDuration: 0.05, thenDragTo: start.withOffset(CGVector(dx: 270, dy: 0)))
+        start.press(forDuration: 0.05, thenDragTo: start.withOffset(CGVector(dx: 270, dy: 0)), withVelocity: .slow, thenHoldForDuration: 0.3)
         XCTAssertTrue(list(app), "from plain text")
+
+        // And with a flick.
+        app.openSession("s-3")
+        XCTAssertTrue(plain.waitForExistence(timeout: 10))
+        start.press(forDuration: 0, thenDragTo: start.withOffset(CGVector(dx: 270, dy: 0)))
+        XCTAssertTrue(list(app), "a flick from plain text")
 
         // With the keyboard up, the draft is kept.
         app.openSession("s-3")
@@ -151,7 +158,7 @@ final class ManageUITests: XCTestCase {
         XCTAssertTrue(app.buttons["session-s-4"].exists && !app.buttons["session-s-3"].exists)
         app.buttons["Clear search"].tap()
         if app.keyboards.firstMatch.exists { app.collectionViews.firstMatch.swipeUp() }
-        app.buttons["archived"].tap()
+        app.openArchived()
         XCTAssertTrue(app.buttons["session-a-1"].waitForExistence(timeout: 5))
         app.pullIn(200, y: 500)
         XCTAssertFalse(app.transcript.waitForExistence(timeout: 1.5))
@@ -181,7 +188,7 @@ final class ManageUITests: XCTestCase {
         Thread.sleep(forTimeInterval: 0.8)
         XCTAssertTrue(app.buttons["newSession"].exists, "a finger going sideways opens nothing")
 
-        app.buttons["archived"].tap()
+        app.openArchived()
         XCTAssertTrue(app.buttons["session-a-1"].waitForExistence(timeout: 5))
         XCTAssertEqual(app.offered("a-1"), ["Delete", "Unarchive"])
         app.collectionViews.firstMatch.swipeDown()
@@ -358,7 +365,7 @@ final class ManageUITests: XCTestCase {
         XCTAssertTrue(app.buttons["session-a-1"].exists)
         app.buttons["Clear search"].tap()
         app.collectionViews.firstMatch.swipeUp()
-        app.buttons["archived"].tap()
+        app.openArchived()
         XCTAssertTrue(app.buttons["session-a-1"].waitForExistence(timeout: 5))
         let y = ["a-1", "a-2", "a-3", "a-4"].map { app.buttons["session-\($0)"].frame.minY }
         XCTAssertEqual(y, y.sorted(), "newest first")
@@ -432,14 +439,36 @@ final class ManageUITests: XCTestCase {
         XCTAssertEqual(changes(), ["stop", "rename", "archive", "delete"])
     }
 
+    /// The open menu isn't drawn again with everything a run changes: a tap would get lost.
+    func testTheTitlesMenuTakesTapsWhileTheSessionWorks() {
+        FakeRemote.control("/scene?v=subagents")
+        let app = XCUIApplication.paired()
+        app.openSession("g-four")
+        XCTAssertTrue(app.buttons["stop"].waitForExistence(timeout: 10))
+        FakeRemote.control("/pulse?session=g-four&ms=100")
+        func choose(_ id: String) {
+            app.buttons["sessionMenu"].tap()
+            XCTAssertTrue(app.buttons[id].firstMatch.waitForExistence(timeout: 3), id)
+            Thread.sleep(forTimeInterval: 0.6)
+            app.buttons[id].firstMatch.tap()
+        }
+        for round in 1...4 {
+            choose("menu-rename")
+            XCTAssertTrue(app.alerts["Rename session"].waitForExistence(timeout: 3), "tap \(round)")
+            app.alerts.buttons["Cancel"].tap()
+            XCTAssertTrue(waitGone(app.alerts.firstMatch, 3))
+        }
+        choose("menu-stop")
+        XCTAssertTrue(waitGone(app.buttons["stop"], 5))
+        XCTAssertEqual(changes(), ["stop"])
+    }
+
     // MARK: At the largest text, and for VoiceOver
 
     func testNothingIsCutAtTheLargestText() throws {
         let app = managed(extra: ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"])
-        for _ in 0..<8 where !(app.buttons["session-s-3"].exists && app.buttons["session-s-3"].frame.maxY < app.buttons["newSession"].frame.minY) {
-            app.collectionViews.firstMatch.swipeUp(velocity: .slow)
-        }
-        app.swipeRow("s-3", by: 230)
+        app.reach(app.buttons["session-s-3"])
+        app.swipeRow("s-3", by: app.frame.width * 0.5) // a longer one is a full swipe, which archives
         for word in ["Archive", "Delete"] {
             let b = app.buttons[word].firstMatch
             XCTAssertTrue(b.waitForExistence(timeout: 3) && b.isHittable, word)
@@ -451,7 +480,8 @@ final class ManageUITests: XCTestCase {
         XCTAssertTrue(undo.isHittable && app.frame.contains(undo.frame))
         XCTAssertLessThanOrEqual(undo.frame.maxY, app.buttons["newSession"].frame.minY)
         let last = app.buttons["archived"]
-        for _ in 0..<12 where !(last.exists && last.isHittable && last.frame.maxY < app.buttons["newSession"].frame.minY - 80) { app.collectionViews.firstMatch.swipeUp() }
+        for _ in 0..<24 where !(last.exists && last.isHittable) { app.flingDown() }
+        app.reach(last)
         XCTAssertGreaterThan(last.frame.height, 60, "it grows")
     }
 
@@ -461,7 +491,7 @@ final class ManageUITests: XCTestCase {
         app.swipeRowFully("s-3")
         XCTAssertTrue(app.buttons["undo"].waitForExistence(timeout: 5))
         try auditAccessibility(app, "archived just now")
-        app.buttons["archived"].tap()
+        app.openArchived()
         XCTAssertTrue(app.buttons["session-a-1"].waitForExistence(timeout: 5))
         try auditAccessibility(app, "archived")
     }
