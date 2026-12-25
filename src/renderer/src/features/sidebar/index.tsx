@@ -236,6 +236,16 @@ export function Sidebar(): React.JSX.Element {
     el.focus()
   })
 
+  // Undo leaves while it has the focus: that goes to the Archived header, the last one, and not to nowhere.
+  useEffect(
+    () =>
+      useArchive.subscribe((st) => {
+        if (st.undo || follow.current || !undoRef.current || document.activeElement !== undoRef.current) return
+        ;[...(listRef.current?.querySelectorAll<HTMLElement>('[data-folder]') ?? [])].at(-1)?.focus()
+      }),
+    []
+  )
+
   /** Archive or bring back; a refusal says why, where it can be seen however far the list is scrolled. */
   const mark = async (work: () => Promise<void>, failed: string, next: { file: string; to: 'undo' | 'row' }): Promise<void> => {
     follow.current = next // before it is done: the list can change before we hear so

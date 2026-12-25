@@ -223,8 +223,10 @@ describe('Undo', () => {
     await waitFor(() => expect(undo()).toHaveAccessibleName('Undo archiving “oldest”'))
     act(() => void vi.advanceTimersByTime(UNDO_MS - 1500))
     expect(undo()).toBeInTheDocument()
+    expect(undo()).toHaveFocus()
     act(() => void vi.advanceTimersByTime(1500))
     expect(undo()).toBeNull()
+    expect(archivedHeader()).toHaveFocus()
     expect(archiveSession.mock.calls.map((c) => c[1])).toEqual([true, true])
   })
 
