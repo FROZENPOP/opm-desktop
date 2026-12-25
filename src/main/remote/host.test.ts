@@ -1075,7 +1075,7 @@ describe('Fork and Clone in the window (review 14)', () => {
     await tick(5)
     expect(w.pi.inputs).toEqual([])
     w.pi.file = '/Users/owner/.pi/y.jsonl'
-    t.sentByWindow(w.key, { type: 'clone' }, { ok: true, data: { cancelled: false } })
+    t.hub.emit('sent', w.key, { type: 'clone' }, { ok: true, data: { cancelled: false } })
     await send
     expect(levels(w.pi)).toEqual(['/opm-permissions read-only', '/opm-permissions read-only', 'go'])
   })
@@ -1188,13 +1188,15 @@ describe("an extension of the owner's that forks or reloads Pi itself", () => {
 })
 
 describe('a Fork while the level is on its way to Pi', () => {
-  it('the message waits for the level in the new conversation', async () => {
+  it('the message was meant for the old conversation: it never goes, and one sent after goes at the level', async () => {
     const t = make()
     const { key, pi, id, c } = await watching(t)
     pi.hold.add('prompt')
-    const send = t.ask(c, { t: 'send', id: '1', session: id, text: 'go', mode: 'prompt' })
+    const failed = t.fails(c, { t: 'send', id: '1', session: id, text: 'old', mode: 'prompt' })
     await tick()
     t.hub.emit('sending', key, { type: 'clone' })
+    expect(await failed).toMatchObject({ code: 'failed', message: expect.stringMatching(/another conversation.*wasn't sent/) })
+    const send = t.ask(c, { t: 'send', id: '2', session: id, text: 'go', mode: 'prompt' })
     pi.hold.clear()
     pi.held.get('prompt')!()
     await tick(5)
@@ -1203,6 +1205,28 @@ describe('a Fork while the level is on its way to Pi', () => {
     await send
     expect(levels(pi).slice(-2)).toEqual(['/opm-permissions ask', 'go'])
     expect(levels(pi)).toHaveLength(4) // the first, one for the move, one for the message
+  })
+})
+
+describe('an extension moves Pi while a message waits', () => {
+  it('noticed when the command ends: the message never goes', async () => {
+    const t = make()
+    const w = t.windowOpens('/Users/owner/proj', '/Users/owner/.pi/x.jsonl')
+    await tick()
+    const c = t.conn()
+    const id = t.host.remoteIdOf(w.key)!
+    await t.ask(c, { t: 'watch', id: '0', session: id })
+    t.sentByWindow(w.key, { type: 'prompt', message: '/opm-permissions ask' })
+    w.pi.hold.add('prompt')
+    const failed = t.fails(c, { t: 'send', id: '1', session: id, text: 'old', mode: 'prompt' })
+    await tick()
+    w.pi.hold.clear()
+    t.sessions.get(w.key)!.sessionFile = '/Users/owner/.pi/y.jsonl'
+    t.sentByWindow(w.key, { type: 'prompt', message: '/their-fork' }, { ok: true, data: { disposition: 'handled' } })
+    w.pi.held.get('prompt')!()
+    expect((await failed).message).toMatch(/another conversation.*wasn't sent/)
+    await tick(5)
+    expect(levels(w.pi)).not.toContain('old')
   })
 })
 

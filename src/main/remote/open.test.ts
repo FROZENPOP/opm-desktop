@@ -14,7 +14,7 @@ const h = vi.hoisted(() => ({
   /** Every path node:fs was called with, synchronously. */
   touched: [] as string[],
   /** Each Pi: where it writes, what a command does to it, and how long each kind of reply takes. */
-  pis: [] as { file: string; run?: (cmd: { type: string }) => Promise<unknown>; slow: Record<string, number>; level: string; ran: string[]; texts: string[]; levels: string[]; refuse?: boolean }[],
+  pis: [] as { file: string; run?: (cmd: { type: string }) => Promise<unknown>; slow: Record<string, number>; level: string; ran: string[]; texts: string[]; levels: string[]; refuse?: boolean; log: string[]; die: () => void }[],
   /** How the next Pis start out. */
   next: {} as { slow?: Record<string, number>; refuse?: boolean; run?: (cmd: { type: string }) => Promise<unknown> },
   order: [] as string[]
@@ -22,7 +22,11 @@ const h = vi.hoisted(() => ({
 vi.mock('electron', () => ({
   app: { getPath: () => '', quit: vi.fn() },
   BrowserWindow: class {},
-  Notification: class {},
+  Notification: class {
+    on = vi.fn()
+    show = vi.fn()
+    close = vi.fn()
+  },
   clipboard: {},
   shell: {},
   dialog: {},
@@ -77,10 +81,10 @@ beforeEach(async () => {
   h.next = {}
   h.startPi.mockReset().mockImplementation(async (_cwd: string, file: string | undefined) => {
     await new Promise<void>((r) => h.release.push(r))
-    const state: (typeof h.pis)[number] = { file: file ?? at(`new-${h.pis.length}.jsonl`), slow: {}, level: 'ask', ran: [], texts: [], levels: [], ...h.next }
+    const state: (typeof h.pis)[number] = { file: file ?? at(`new-${h.pis.length}.jsonl`), slow: {}, level: 'ask', ran: [], texts: [], levels: [], log: [], die: () => {}, ...h.next }
     h.pis.push(state)
-    return Object.assign(new EventEmitter(), {
-      exit: undefined,
+    const pi = Object.assign(new EventEmitter(), {
+      exit: undefined as object | undefined,
       close: vi.fn(async () => {}),
       respondExtensionUi: vi.fn(),
       send: vi.fn(async (cmd: { type: string; message?: string }) => {
@@ -89,6 +93,7 @@ beforeEach(async () => {
         const level = /^\/opm-permissions (.*)$/.exec(cmd.message ?? '')?.[1]
         if (level) state.levels.push((state.level = level))
         else if (cmd.type === 'prompt') state.texts.push(cmd.message ?? '') && state.ran.push(state.level)
+        if (!level && !cmd.type.startsWith('get_')) state.log.push(cmd.message ?? cmd.type)
         const wait = state.slow[level ? 'level' : cmd.type]
         if (wait) await new Promise((r) => setTimeout(r, wait))
         if (level) return { ok: true, data: { disposition: state.refuse ? 'started' : 'handled' } }
@@ -100,6 +105,8 @@ beforeEach(async () => {
         )
       })
     })
+    state.die = () => pi.emit('exit', (pi.exit = { code: 1, signal: null, stderrTail: '' }))
+    return pi
   })
 })
 
@@ -384,6 +391,104 @@ describe("a phone's messages keep their order", () => {
           expect(pi.texts, JSON.stringify({ slow, gap, change })).toEqual(['m0', 'm1', 'm2', 'm3'])
           await h.handlers.get(Channels.close)!({}, key)
         }
+    host.stop()
+  })
+})
+
+describe('what ends the run or the session: a waiting message goes to Pi before it, or never', () => {
+  const wait = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms))
+  type Ends = { host: RemoteHost; c: Connection; other: Connection; key: SessionKey; session: string; pi: (typeof h.pis)[number] }
+  const move = (type: string) => (x: Ends): Promise<unknown> => {
+    x.pi.run = async (cmd) => (cmd.type === type ? ((x.pi.file = at(`moved-${x.key}.jsonl`)), { cancelled: false }) : {})
+    return windowSends(x.key, { type })
+  }
+  /** `mark`: how it shows in what Pi got, where it does. `goesOn`: the session takes a message sent after it. */
+  const enders: [string, { end(x: Ends): unknown; mark?: string; goesOn?: boolean; why: RegExp }][] = [
+    ["the phone's Stop", { end: (x) => x.host.handle(x.c, { t: 'stop', id: 's', session: x.session }), mark: 'abort', goesOn: true, why: /was stopped/ }],
+    ["another phone's Stop", { end: (x) => x.host.handle(x.other, { t: 'stop', id: 's', session: x.session }), mark: 'abort', goesOn: true, why: /was stopped/ }],
+    ["the window's Stop", { end: (x) => windowSends(x.key, { type: 'abort' }), mark: 'abort', goesOn: true, why: /was stopped/ }],
+    ['a clone', { end: move('clone'), mark: 'clone', goesOn: true, why: /another conversation/ }],
+    ['a new session', { end: move('new_session'), mark: 'new_session', goesOn: true, why: /another conversation/ }],
+    ['compacting', { end: (x) => windowSends(x.key, { type: 'compact' }), mark: 'compact', goesOn: true, why: /compacted/ }],
+    ['closing it', { end: (x) => h.handlers.get(Channels.close)!({}, x.key), why: /has ended/ }],
+    ['Pi stopping', { end: (x) => x.pi.die(), why: /has ended/ }],
+    ['remote control off', { end: (x) => x.host.stop(), why: /turned off/ }],
+    ['Remove', { end: (x) => x.host.removed('p'), why: /removed/ }]
+  ]
+
+  for (const [name, { end, mark, goesOn, why }] of enders)
+    it(name, { timeout: 30_000 }, async () => {
+      let cancelled = 0
+      for (const slow of [{}, { level: 4 }, { level: 9, get_state: 3 }, { level: 3, clear_queue: 9 }] as Record<string, number>[])
+        for (const gap of [0, 2, 6]) {
+          const { host, c } = remote()
+          const other: Connection = { ...c, id: 2, phone: { ...c.phone, id: 'q' } }
+          const run = windowOpens(FILE)
+          letPiStart()
+          const { key } = await run
+          await windowSends(key, { type: 'prompt', message: '/opm-permissions ask' })
+          const pi = h.pis.at(-1)!
+          const session = host.remoteIdOf(key)!
+          pi.slow = slow
+          const send = (by: Connection, text: string, mode: 'prompt' | 'steer' | 'followUp'): Promise<unknown> =>
+            host.handle(by, { t: 'send', id: text, session, text, mode } as Parameters<RemoteHost['handle']>[1]).then(
+              () => 'sent',
+              (e: unknown) => e
+            )
+          // From this phone, and from another, which Remove leaves alone.
+          const texts = name === 'Remove' ? ['one', 'two'] : ['one', 'two', 'three']
+          const replies = [send(c, 'one', 'prompt'), send(c, 'two', 'steer'), ...(texts[2] ? [send(other, 'three', 'followUp')] : [])]
+          if (gap) await wait(gap)
+          const before = pi.log.length
+          const ended = end({ host, c, other, key, session, pi })
+          const later = goesOn ? send(c, 'later', 'prompt') : undefined
+          await ended
+          const got = await Promise.all(replies)
+          expect(await later).toBe(goesOn ? 'sent' : undefined)
+          await wait(12) // time for a late answer to let one through
+          const where = JSON.stringify({ slow, gap, log: pi.log })
+          const cut = mark ? pi.log.indexOf(mark) : before
+          expect(cut, where).toBeGreaterThanOrEqual(0)
+          texts.forEach((text, i) => {
+            const at = pi.log.indexOf(text)
+            if (at >= 0) {
+              expect(at, `${text} ${where}`).toBeLessThan(cut)
+              expect(got[i]).toBe('sent')
+            } else {
+              cancelled++
+              expect(got[i], where).toMatchObject({ code: 'failed', message: expect.stringMatching(why) })
+              expect((got[i] as Error).message).toMatch(/wasn't sent/)
+            }
+          })
+          if (goesOn) expect(pi.log.indexOf('later'), where).toBeGreaterThan(cut)
+          host.stop()
+          // Opened again, on the same file: nothing comes after all.
+          await h.handlers.get(Channels.close)!({}, key)
+          const again = windowOpens(FILE)
+          letPiStart()
+          const next = (await again).key
+          await wait(2)
+          expect(h.pis.at(-1)!.log).toEqual([])
+          await h.handlers.get(Channels.close)!({}, next)
+        }
+      expect(cancelled).toBeGreaterThan(0)
+    })
+
+  it("the window's Stop is two commands: a message that went to Pi between them is cleared from its queue too", async () => {
+    const { host, c } = remote()
+    const run = windowOpens(FILE)
+    letPiStart()
+    const { key } = await run
+    const steer = (text: string): Promise<unknown> => host.handle(c, { t: 'send', id: text, session: host.remoteIdOf(key)!, text, mode: 'steer' })
+    await windowSends(key, { type: 'prompt', message: '/opm-permissions ask' })
+    await windowSends(key, { type: 'clear_queue' })
+    await steer('between')
+    await windowSends(key, { type: 'abort' })
+    expect(h.pis[0].log).toEqual(['clear_queue', 'between', 'clear_queue', 'abort'])
+    await steer('before')
+    await windowSends(key, { type: 'clear_queue' })
+    await windowSends(key, { type: 'abort' })
+    expect(h.pis[0].log.slice(4)).toEqual(['before', 'clear_queue', 'abort'])
     host.stop()
   })
 })

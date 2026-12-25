@@ -159,8 +159,22 @@ const shut = (l: { gate: Gate }): void => {
 const ENDED = (): RemoteError => new RemoteError('not-found', 'This session has ended.')
 const STOPPED = (): RemoteError => new RemoteError('failed', 'Remote control was turned off on the computer, or this phone was removed.')
 const NO_LEVEL_YET = "This session hasn't taken the computer's permission level, so the phone can't use it yet."
+/** Why a message that was still waiting here never goes to Pi. */
+const UNSENT = {
+  stop: "The session was stopped before this message reached Pi, so it wasn't sent.",
+  move: "The session went on in another conversation before this message reached Pi, so it wasn't sent.",
+  compact: "The conversation was compacted on the computer before this message reached Pi, so it wasn't sent.",
+  ended: "This session has ended, so the message wasn't sent.",
+  off: "Remote control was turned off on the computer, or this phone was removed, so the message wasn't sent."
+}
 const check = (job: Job): void => {
   if (job.stopped) throw STOPPED()
+}
+
+interface Waiting {
+  phone: string
+  key: SessionKey
+  cancel(why: string): void
 }
 
 export class RemoteHost {
@@ -191,6 +205,12 @@ export class RemoteHost {
   private jobs = new Set<Job>()
   /** The last message of each phone to each session that has not gone to Pi yet. */
   private turns = new Map<string, Promise<void>>()
+  /** Every message from a phone that has not gone to Pi yet: what ends the run or the session cancels it. */
+  private waiting = new Set<Waiting>()
+  /** Stops from a phone whose abort has not gone to Pi yet: a later message goes after it. */
+  private stops = new Map<SessionKey, Promise<unknown>>()
+  /** Sessions a phone's message went to since the queue was last cleared. */
+  private queued = new Set<SessionKey>()
   private on = false
   private sessionsTimer?: NodeJS.Timeout
   private lastSessions = new WeakMap<Connection, string>()
@@ -210,6 +230,14 @@ export class RemoteHost {
       // Counted before Pi gets it: whatever this host sends later is then never an older choice than the window's.
       const level = levelIn(cmd)
       if (level) this.chose(level)
+      if (cmd.type === 'clear_queue') this.queued.delete(key)
+      // Each of these ends the run in Pi. What a phone still has waiting was meant for that run.
+      if (cmd.type === 'abort') {
+        this.unsend(UNSENT.stop, (w) => w.key === key)
+        // The window's Stop is clear_queue, then abort, and Pi keeps its queue on abort: clear what came in between.
+        if (this.queued.delete(key)) void this.live.get(key)?.pi.send({ type: 'clear_queue' }).catch(() => {}) // Pi died: its exit is reported
+      } else if (cmd.type === 'compact') this.unsend(UNSENT.compact, (w) => w.key === key)
+      else if (MOVES.has(cmd.type)) this.unsend(UNSENT.move, (w) => w.key === key)
       if (!MOVES.has(cmd.type)) return
       this.moving.add(key)
       if (this.levelled.delete(key)) this.lostLevel.add(key)
@@ -223,6 +251,8 @@ export class RemoteHost {
     deps.hub.on('event', (key, e) => this.followDialogs(key, e))
     deps.hub.on('answered', (key, id) => this.dialogDone(key, id))
     const gone = (key: SessionKey): void => {
+      this.unsend(UNSENT.ended, (w) => w.key === key)
+      this.queued.delete(key)
       for (const id of [...(this.dialogs.get(key)?.keys() ?? [])]) this.dialogDone(key, id)
       this.levelled.delete(key)
       this.lostLevel.delete(key)
@@ -306,6 +336,7 @@ export class RemoteHost {
    */
   stop(): void {
     this.on = false
+    this.unsend(UNSENT.off, () => true)
     for (const j of this.jobs) j.stopped = true
     this.opening.clear()
     for (const off of this.off.splice(0)) off()
@@ -317,6 +348,7 @@ export class RemoteHost {
 
   /** The phone was removed: the same, for what it asked for. */
   removed(phoneId: string): void {
+    this.unsend(UNSENT.off, (w) => w.phone === phoneId)
     for (const j of this.jobs) if (j.phone === phoneId) j.stopped = true
   }
 
@@ -499,7 +531,7 @@ export class RemoteHost {
           const file = r.ok ? r.data?.sessionFile : undefined
           if (typeof file === 'string' && this.live.get(l.key) === l) {
             // Another file: a command of an extension moved Pi, which the window's own commands don't show.
-            if (l.file !== undefined && l.file !== fileKey(file) && !this.moving.has(l.key)) this.moved(l)
+            if (l.file !== undefined && l.file !== fileKey(file) && !this.moving.has(l.key)) this.movedUnseen(l)
             else this.linkFile(l, file)
           }
           this.sessionsChanged()
@@ -517,6 +549,17 @@ export class RemoteHost {
     if (this.lostLevel.has(l.key)) void this.relevel(l)
     this.linkFile(l, this.deps.get(l.key)?.sessionFile) // known already after a command of the window
     this.rebuild(l)
+  }
+
+  /** An extension moved Pi, noticed only now. */
+  private movedUnseen(l: Live): void {
+    this.unsend(UNSENT.move, (w) => w.key === l.key)
+    this.moved(l)
+  }
+
+  /** The phone is told these waiting messages weren't sent, and none of them goes to Pi later. */
+  private unsend(why: string, which: (w: Waiting) => boolean): void {
+    for (const w of [...this.waiting]) if (which(w)) w.cancel(why)
   }
 
   private onExit(key: SessionKey, info: ExitInfo): void {
@@ -565,7 +608,7 @@ export class RemoteHost {
     if (!r.ok) return
     // Another file after a command ran: an extension moved Pi. Only then has ipc.ts just asked which file it is.
     const file = cmd.type === 'prompt' && handled(r) ? this.deps.get(key)?.sessionFile : undefined
-    if (l?.file !== undefined && file !== undefined && l.file !== fileKey(file) && !this.moving.has(key)) return this.moved(l)
+    if (l?.file !== undefined && file !== undefined && l.file !== fileKey(file) && !this.moving.has(key)) return this.movedUnseen(l)
     if (cmd.type === 'set_model') {
       if (l?.projection && l.feed) l.feed.push(l.projection.modelChanged(r.data))
     }
@@ -821,14 +864,8 @@ export class RemoteHost {
       }
       case 'send':
         return this.send(req, job)
-      case 'stop': {
-        const l = await this.ready(req.session, job)
-        await l.pi.send({ type: 'clear_queue' })
-        check(job)
-        const r = await l.pi.send({ type: 'abort' })
-        if (!r.ok) throw new RemoteError('failed', scrub(r.error, this.deps.home))
-        return {}
-      }
+      case 'stop':
+        return this.stopRun(req.session, job)
       case 'setModel': {
         const l = await this.ready(req.session, job)
         const m = this.models.pi(req.model)
@@ -967,6 +1004,7 @@ export class RemoteHost {
     if (images.length) cmd.images = images.map((i) => ({ type: 'image', data: i.data, mimeType: i.mimeType }))
     const r = await this.inTurn(req.session, job, async (l) => {
       if (images.length && l.projection?.state().model?.images === false) throw new RemoteError('invalid', "This model doesn't take images.")
+      this.queued.add(l.key)
       return { answer: l.pi.send(cmd) }
     }).then((x) => x.answer)
     if (!r.ok) throw new RemoteError('failed', scrub(r.error, this.deps.home))
@@ -978,25 +1016,64 @@ export class RemoteHost {
    * The time limit counts from here, so a message the phone was told of as failed never goes later, however many wait.
    */
   private async inTurn<T>(id: string, job: Job, act: (l: Live) => Promise<T>): Promise<T> {
-    const queue = `${job.phone} ${id}`
-    const before = this.turns.get(queue)
+    const { key } = this.openOnly(id)
+    const queue = `${job.phone} ${key}`
+    const before = [this.turns.get(queue), this.stops.get(key)]
     let done: () => void = () => {}
     const turn = new Promise<void>((r) => (done = r))
     this.turns.set(queue, turn)
+    let cancel: Waiting['cancel'] = () => {}
+    const cancelled = new Promise<never>((_, reject) => {
+      cancel = (why) => {
+        job.stopped = true
+        reject(new RemoteError('failed', why))
+      }
+    })
+    const w: Waiting = { phone: job.phone, key, cancel }
+    this.waiting.add(w)
     const run = async (): Promise<T> => {
-      await before
+      await Promise.all(before)
       check(job)
-      return this.atLevel(id, job, act)
+      return this.atLevel(id, job, (l) => {
+        this.waiting.delete(w) // on its way to Pi, in this same tick
+        return act(l)
+      })
     }
     try {
-      return await this.inTime(run(), () => {
+      return await this.inTime(Promise.race([run(), cancelled]), () => {
         job.stopped = true
         return this.byRemote(id)?.gate.state === 'shut' ? NO_LEVEL_YET : "Pi didn't confirm the computer's permission level in time, so the message wasn't sent. Try again."
       })
     } finally {
+      this.waiting.delete(w)
       done()
       if (this.turns.get(queue) === turn) this.turns.delete(queue)
     }
+  }
+
+  /** Stop: no message that came before it goes to Pi any more, from any phone, and one that comes after goes after it. */
+  private async stopRun(id: string, job: Job): Promise<object> {
+    const { key } = this.openOnly(id)
+    this.unsend(UNSENT.stop, (w) => w.key === key)
+    let sent: () => void = () => {}
+    const all = Promise.all([this.stops.get(key), new Promise<void>((r) => (sent = r))])
+    this.stops.set(key, all)
+    void all.then(() => {
+      if (this.stops.get(key) === all) this.stops.delete(key)
+    })
+    let abort: Promise<RpcResult<unknown>>
+    try {
+      const l = await this.ready(id, job)
+      await l.pi.send({ type: 'clear_queue' })
+      check(job)
+      this.queued.delete(key)
+      abort = l.pi.send({ type: 'abort' })
+    } finally {
+      sent()
+    }
+    const r = await abort
+    if (!r.ok) throw new RemoteError('failed', scrub(r.error, this.deps.home))
+    return {}
   }
 
   private async answer(req: Extract<RemoteRequest, { t: 'answer' }>, job: Job): Promise<object> {
