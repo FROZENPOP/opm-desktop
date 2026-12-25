@@ -118,8 +118,12 @@ interface Doing {
 /** The open session on the file, now: as last known, or once every Pi has said which file it is on. Both throw when the
  * session asked for is on another one. */
 interface Now {
-  key(): SessionKey | undefined
+  /** Every open one last known to be on the file, whichever was asked for; never throws. */
+  holding(): SessionKey[]
   confirmed(): Promise<SessionKey | undefined>
+  /** Asks only the session known to be on the file, and nobody else when it says it still is: enough for what that Pi
+   * does by itself, and never for closing it or touching the file. */
+  ownConfirmed(): Promise<SessionKey | undefined>
 }
 
 /** Commands that only read, and the permission level, which the app sends by itself. */
@@ -132,6 +136,8 @@ const ASK_MS = 5000
 const QUEUED = 'A message is still waiting in this session. Stop it, or send another message first.'
 const MOVED = 'This session went on in another conversation, so nothing was changed. Look at it again first.'
 const SILENT = "Pi didn't say which session it is on, so nothing was changed. Try again."
+const NAME_MOVED = 'This session went on in another conversation just then, and the new name may be on that one. Look at both.'
+const NAME_UNSURE = "The name was changed, but Pi didn't say which session it is on now. Look whether this one has it."
 
 export function createSessionManager(deps: ManageDeps): SessionManager {
   const root = deps.root ?? sessionsRoot
@@ -195,11 +201,11 @@ export function createSessionManager(deps: ManageDeps): SessionManager {
     deps.hub.emit('file', key, file)
     return state
   }
-  /** Whether Pi answered in time. */
-  const learned = (key: SessionKey): Promise<boolean> => {
+  /** The same, for only so long. */
+  const learned = (key: SessionKey): Promise<PiState | undefined> => {
     let timer: NodeJS.Timeout | undefined
-    const late = new Promise<boolean>((r) => (timer = setTimeout(() => r(false), deps.askMs ?? ASK_MS)))
-    return Promise.race([learn(key).then((s) => s !== undefined), late]).finally(() => clearTimeout(timer))
+    const late = new Promise<undefined>((r) => (timer = setTimeout(() => r(undefined), deps.askMs ?? ASK_MS)))
+    return Promise.race([learn(key), late]).finally(() => clearTimeout(timer))
   }
 
   /** A run starts: the session it runs in isn't put away any more. */
@@ -284,17 +290,22 @@ export function createSessionManager(deps: ManageDeps): SessionManager {
       if (held === undefined ? file !== undefined : on[0] !== t.key) throw new Error(MOVED)
       return t.key
     }
-    const confirmed = async (): Promise<SessionKey | undefined> => {
-      // Another Pi may have gone to this file unseen; the one on it is asked last, so its answer is the freshest.
-      const own = (): SessionKey[] => (t.key !== undefined && deps.get(t.key) ? [t.key] : holding())
-      const first = own()
-      await Promise.all(deps.keys().filter((k) => !first.includes(k)).map(learned))
+    const own = (): SessionKey[] => (t.key !== undefined && deps.get(t.key) ? [t.key] : holding())
+    const ownConfirmed = async (): Promise<SessionKey | undefined> => {
       for (const k of own()) if (!(await learned(k)) && deps.get(k)) throw new Error(SILENT)
       return key()
     }
+    const confirmed = async (): Promise<SessionKey | undefined> => {
+      // Another Pi may have gone to this file unseen; the one on it is asked last, so its answer is the freshest. One
+      // that doesn't answer is waited for whatever it did so far: an extension can run its own command, and so move
+      // Pi, at any time and without a word to us.
+      const first = own()
+      await Promise.all(deps.keys().filter((k) => !first.includes(k)).map(learned))
+      return ownConfirmed()
+    }
     return locked(name, async () => {
       if (file !== undefined) await deps.starting(name)?.catch(() => {}) // whoever opens it hears why it failed
-      return act(file, { key, confirmed })
+      return act(file, { holding, confirmed, ownConfirmed })
     })
   }
 
@@ -323,14 +334,23 @@ export function createSessionManager(deps: ManageDeps): SessionManager {
     },
 
     rename: (t, name, by) =>
-      on(t, async (file, { confirmed }) => {
-        const k = await confirmed()
+      on(t, async (file, { confirmed, ownConfirmed }) => {
+        const k = (await ownConfirmed()) ?? (await confirmed())
         by?.check()
         const s = k === undefined ? undefined : deps.get(k)
-        if (s) {
+        if (k !== undefined && s) {
           // A running Pi owns its file.
           const r = await s.pi.send({ type: 'set_session_name', name })
           if (!r.ok) throw new Error(r.error)
+          // It names the session it is on by then.
+          const state = await learned(k)
+          const now = s.sessionFile
+          const moved = (now && fileKey(now)) !== (file && fileKey(file))
+          if (!state || moved) {
+            if (now && moved && state?.sessionName === name.trim()) tell({ file: now, key: k, what: 'renamed', name }, true)
+            else changed()
+            throw new Error(moved ? NAME_MOVED : NAME_UNSURE)
+          }
         } else {
           if (file === undefined) throw new MissingFile()
           await renameSession(file, name, root())
@@ -369,10 +389,12 @@ export function createSessionManager(deps: ManageDeps): SessionManager {
       }),
 
     unarchive: (t, by) =>
-      on(t, async (file, { key }) => {
+      on(t, async (file, { holding }) => {
         by?.check()
         if (file === undefined || !(await deps.archive.change([{ file, archived: false }]))) return
-        tell({ file, key: key(), what: 'unarchived' }, by !== undefined)
+        // Done, however many open sessions are on it: it closes none and changes nothing in them.
+        const open = holding()
+        tell({ file, key: open.find((k) => k === t.key) ?? open[0], what: 'unarchived' }, by !== undefined)
       }),
 
     remove: (t, by) =>
