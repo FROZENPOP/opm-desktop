@@ -4,7 +4,7 @@ import type { SessionChange, SessionKey, SessionSummary } from '../../../../shar
 import { usePiStore } from '../../store'
 import { sessionTitle } from '../chat/builtins'
 import { keepDraft, takeDraft } from '../chat/drafts'
-import { sayGone, seenGone } from '../chat/gone'
+import { sayGone, seenGone, unsayGone } from '../chat/gone'
 import { rowTitle, samePath } from './sessions'
 
 /** How long the line with Undo stays. */
@@ -30,6 +30,10 @@ const setUndo = (undo: SessionSummary | undefined): void => {
   if (undo) timer = setTimeout(() => useArchive.setState({ undo: undefined }), UNDO_MS)
 }
 export const forgetUndo = (): void => setUndo(undefined)
+const isUndo = (file: string): boolean => {
+  const { undo } = useArchive.getState()
+  return undo !== undefined && samePath(undo.file) === samePath(file)
+}
 
 /** Runs `work` on a session unless something is being done to it already: then nothing happens, and it resolves false. */
 export async function whileDoing(s: SessionSummary, what: Doing, work: () => Promise<unknown>): Promise<boolean> {
@@ -47,6 +51,8 @@ export async function whileDoing(s: SessionSummary, what: Doing, work: () => Pro
 // What the window itself is doing to a file right now: the news of that is no news. Anything else a phone did.
 const own = new Map<string, SessionChange['what']>()
 let archivings = 0
+// Files brought back while the window archives them: a message in one, or a phone, took the mark off again.
+const broughtBack = new Set<string>()
 /** Whether a session that leaves the front does so because the owner archives it here. */
 export const isArchiving = (): boolean => archivings > 0
 /** Runs `work`, which archives or deletes this file. */
@@ -71,28 +77,38 @@ const held = ({ key, file }: { key?: SessionKey; file: string }): SessionKey | u
  * saves the mark and closes the Pi in one step, so the window closes nothing before that.
  */
 export async function archiveSession(s: SessionSummary): Promise<void> {
+  const file = samePath(s.file)
   archivings++
+  broughtBack.delete(file)
   try {
     await asOwn(s.file, 'archived', async () => {
       await window.pi.archiveSession!(s.file, true)
       archived(held(s), s.file)
     })
+    // Its Pi is closed, but the session isn't archived.
+    if (broughtBack.has(file)) throw new Error('It was brought back at once, by a message in it or from your phone.')
   } finally {
     archivings--
+    broughtBack.delete(file)
   }
   setUndo(s)
 }
 
+/** The owner deletes the session here: there is nothing left to undo, or to say of it. */
+export async function deleteSession(file: string): Promise<void> {
+  await window.pi.deleteSession(file)
+  takeDraft(undefined, file) // one it was archived with
+  if (isUndo(file)) forgetUndo()
+  unsayGone(file)
+}
+
 export async function unarchiveSession(file: string): Promise<void> {
-  const undone = (): boolean => {
-    const { undo } = useArchive.getState()
-    return undo !== undefined && samePath(undo.file) === samePath(file)
-  }
-  if (undone()) clearTimeout(timer) // the line stays until it is done
+  if (isUndo(file)) clearTimeout(timer) // the line stays until it is done
   try {
     await window.pi.archiveSession!(file, false)
+    unsayGone(file)
   } finally {
-    if (undone()) forgetUndo()
+    if (isUndo(file)) forgetUndo()
   }
 }
 
@@ -106,12 +122,15 @@ function archived(key: SessionKey | undefined, file: string): boolean {
 }
 
 function onChange(c: SessionChange): void {
-  const { undo } = useArchive.getState()
   // Not for 'archived': main tells of the window's own one too when the session was open, sometimes after it has answered.
-  if (undo && (c.what === 'unarchived' || c.what === 'deleted') && samePath(undo.file) === samePath(c.file)) forgetUndo()
+  if ((c.what === 'unarchived' || c.what === 'deleted') && isUndo(c.file)) forgetUndo()
   const st = usePiStore.getState()
   const key = held(c)
   if (c.what === 'renamed' && key !== undefined && c.name !== undefined) st.adoptName(key, c.name)
+  if (c.what === 'unarchived') {
+    unsayGone(c.file)
+    if (own.get(samePath(c.file)) === 'archived') broughtBack.add(samePath(c.file))
+  }
   if (c.what === 'renamed' || c.what === 'unarchived') return // the sidebar reads the list again
 
   const s = key === undefined ? undefined : st.sessions[key]
@@ -119,14 +138,16 @@ function onChange(c: SessionChange): void {
   const mine = own.get(samePath(c.file)) === c.what
   if (c.what === 'archived') {
     const kept = archived(key, c.file)
-    if (front && !mine) sayGone({ title: sessionTitle(s), what: 'archived', kept })
+    if (front && !mine) sayGone({ file: c.file, title: sessionTitle(s), what: 'archived', kept })
     return
   }
   const { draft, title } = takeDraft(key, c.file)
   if (s) st.dropSession(s.key)
-  if (mine || (!front && !draft)) return
+  const said = unsayGone(c.file) // that it was archived, while it was in front
+  if (mine || (!front && !draft && !said)) return
   sayGone({
-    title: s ? sessionTitle(s) : (title ?? rowTitle({})),
+    file: c.file,
+    title: s ? sessionTitle(s) : (title ?? said?.title ?? rowTitle({})),
     what: 'deleted',
     lost: draft && { text: draft.text, files: draft.attachments.map((a) => a.name) }
   })

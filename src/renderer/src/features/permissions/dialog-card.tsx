@@ -27,11 +27,23 @@ export const SETTLE_MS = 500
 /**
  * A card comes unasked, often right where another was: the phone answers one and the next takes its place. A click meant
  * for the first must not approve the second, so a button works only once the card has been there for SETTLE_MS, and only
- * for a press that began on it after that. `aria-disabled` says so to whoever can't see it.
+ * for a press that began on it after that. `aria-disabled` says so to whoever can't see it. The keys go by the same rule:
+ * one that was down before (it repeats), or that went down elsewhere or too early, presses nothing however late it is
+ * let go. `guard` is for the buttons, `keyGuard` for the whole card, as Enter in its text field answers too.
  */
-function useSettled(): { settled: boolean; guard: Pick<React.DOMAttributes<HTMLElement>, 'onPointerDownCapture' | 'onClickCapture'> } {
+function useSettled(): {
+  settled: boolean
+  guard: Pick<React.DOMAttributes<HTMLElement>, 'onPointerDownCapture' | 'onClickCapture'>
+  keyGuard: Pick<React.DOMAttributes<HTMLElement>, 'onKeyDownCapture' | 'onKeyUpCapture'>
+} {
   const [settled, setSettled] = useState(false)
   const pressed = useRef(false)
+  const down = useRef(new Map<string, EventTarget>()) // Enter and Space: where a press that counts began
+  const stale = (e: KeyboardEvent): boolean => {
+    const el = e.target as HTMLElement
+    const answers = el.tagName === 'BUTTON' || (el.tagName === 'INPUT' && e.key === 'Enter')
+    return answers && down.current.get(e.key) !== el
+  }
   useEffect(() => {
     const timer = setTimeout(() => setSettled(true), SETTLE_MS)
     return () => clearTimeout(timer)
@@ -41,9 +53,26 @@ function useSettled(): { settled: boolean; guard: Pick<React.DOMAttributes<HTMLE
     guard: {
       onPointerDownCapture: () => void (pressed.current = settled),
       onClickCapture: (e) => {
-        const own = e.detail === 0 || pressed.current // 0: from the keyboard, or a screen reader
+        const own = e.detail === 0 || pressed.current // 0: from the keyboard (see keyGuard), or a screen reader
         pressed.current = false
         if (!settled || !own) e.stopPropagation()
+      }
+    },
+    keyGuard: {
+      onKeyDownCapture: (e) => {
+        if (e.key !== 'Enter' && e.key !== ' ') return
+        if (!e.repeat) {
+          if (settled) down.current.set(e.key, e.target)
+          else down.current.delete(e.key)
+        }
+        if (!stale(e)) return
+        e.preventDefault() // no click, now or when the key is let go
+        e.stopPropagation()
+      },
+      onKeyUpCapture: (e) => {
+        if (e.key !== 'Enter' && e.key !== ' ') return
+        if (stale(e)) e.preventDefault()
+        down.current.delete(e.key)
       }
     }
   }
@@ -63,7 +92,7 @@ export function DialogCard({ sessionKey, dialog }: { sessionKey: string; dialog:
   const approval = isApproval(dialog)
 
   const answered = useRef(false)
-  const { settled, guard } = useSettled()
+  const { settled, guard, keyGuard } = useSettled()
   const waiting = !settled || undefined
 
   // Focus moves to the card itself, never to a button: Enter or Space from someone mid-typing must not approve.
@@ -105,7 +134,7 @@ export function DialogCard({ sessionKey, dialog }: { sessionKey: string; dialog:
     if (e.key !== 'Escape') return
     e.preventDefault()
     e.stopPropagation() // Esc answers the dialog; it must not also stop the run
-    void cancel()
+    if (!e.repeat) void cancel() // held from before the card, it was meant for something else
   }
 
   let body: React.ReactNode
@@ -177,6 +206,7 @@ export function DialogCard({ sessionKey, dialog }: { sessionKey: string; dialog:
       aria-labelledby={titleId}
       data-approval={approval || undefined}
       onKeyDown={onKey}
+      {...keyGuard}
     >
       <div id={titleId} className={styles.title}>
         {dialog.title}
