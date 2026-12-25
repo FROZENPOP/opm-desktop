@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto'
+import { EventEmitter } from 'node:events'
 import { existsSync, realpathSync, statSync } from 'node:fs'
 import { isAbsolute, join } from 'node:path'
 import { app, BrowserWindow, clipboard, dialog, ipcMain, Notification, shell, type WebContents } from 'electron'
@@ -23,12 +24,58 @@ import { getEnvironment } from './env'
 import { getInstructions, readInstructionsFile, setInstructions } from './instructions'
 import type { Theme } from './theme/theme'
 
-interface Open {
+export interface Open {
   pi: PiProcess
   cwd: string
+  /** The file it was opened on; unknown for a new session, and after Fork or Clone. */
+  sessionFile?: string
+  /** The window asked for it (the phone may have too). */
+  window?: boolean
 }
 
 const open = new Map<SessionKey, Open>()
+
+/** What happens to open sessions, for remote control (src/main/remote), whichever side opened them. */
+const sessionHub = new EventEmitter<{
+  opened: [SessionKey]
+  event: [SessionKey, PiEvent]
+  exit: [SessionKey, ExitInfo]
+  closed: [SessionKey]
+  /** A command the window is about to send. */
+  sending: [SessionKey, RpcCommandInput]
+  /** A command the window sent and Pi's answer. */
+  sent: [SessionKey, RpcCommandInput, RpcResult<unknown>]
+  /** The window answered a dialog. */
+  answered: [SessionKey, string]
+}>()
+
+/** Dialog ids answered per session: the first answer, from the window or the phone, settles a dialog. */
+const answered = new Map<SessionKey, Set<string>>()
+
+/** True for the first answer to this dialog; false once it was answered, on either side. */
+function claimAnswer(key: SessionKey, id: string): boolean {
+  let ids = answered.get(key)
+  if (!ids) answered.set(key, (ids = new Set()))
+  if (ids.has(id)) return false
+  ids.add(id)
+  return true
+}
+
+/**
+ * What remote control (src/main/remote) uses of the window's sessions: what happens to them, the open sessions, the
+ * window's own open and close paths (so the phone opens and closes sessions the same way), and the first-answer rule
+ * for dialogs. registerIpc hands it out.
+ */
+export interface SessionAccess {
+  hub: typeof sessionHub
+  get(key: SessionKey): Open | undefined
+  keys(): SessionKey[]
+  open(opts: OpenOptions, onOpened?: (key: SessionKey) => void): Promise<{ key: SessionKey }>
+  close(key: SessionKey): Promise<void>
+  /** Closes a session the phone was opening, unless the window asked for the same one meanwhile. */
+  abandon(key: SessionKey): Promise<void>
+  claimAnswer(key: SessionKey, id: string): boolean
+}
 // Set by registerIpc; closeAll clears it.
 let activeNotifier: Notifier | undefined
 // Children spawned whose `open` hasn't resolved yet; tracked so quitting shuts them down too.
@@ -107,7 +154,7 @@ export function registerIpc(
   isQuitting: () => boolean = () => false,
   show: ShowNotification = electronNotification,
   theme?: Pick<Theme, 'get' | 'set'>
-): void {
+): SessionAccess {
   const liveWindow = (): BrowserWindow | undefined => {
     const win = getWindow()
     return win && !win.isDestroyed() ? win : undefined
@@ -128,7 +175,7 @@ export function registerIpc(
   })
   activeNotifier = notifier
 
-  ipcMain.handle(Channels.open, async (_e, opts: OpenOptions) => {
+  const openPath = async (opts: OpenOptions, onOpened?: (key: SessionKey) => void): Promise<{ key: SessionKey }> => {
     if (isQuitting()) throw new Error('OPM Desktop is quitting.')
     if (typeof opts?.cwd === 'string') refuseNetworkFolder(opts.cwd)
     if (!isDir(opts?.cwd)) throw new Error('Folder does not exist.')
@@ -143,6 +190,7 @@ export function registerIpc(
     }
     const onEvent = (event: PiEvent): void => {
       notifier.event(key, event)
+      sessionHub.emit('event', key, event)
       deliver(() => toRenderer(Channels.event, key, event))
     }
     notifier.add(key, opts.cwd)
@@ -158,11 +206,13 @@ export function registerIpc(
       })
     } catch (e) {
       notifier.remove(key)
+      sessionHub.emit('closed', key) // its dialogs, if it asked any, are gone
       throw e
     } finally {
       if (child) starting.delete(child)
     }
-    open.set(key, { pi, cwd: opts.cwd })
+    open.set(key, { pi, cwd: opts.cwd, sessionFile, window: !onOpened })
+    sessionHub.emit('opened', key)
     // The name for notifications; later renames arrive as session_info_changed.
     // A Pi that dies before answering rejects this; its exit is reported through onExit.
     void pi.send<{ sessionName?: string }>({ type: 'get_state' }).then(
@@ -177,30 +227,66 @@ export function registerIpc(
     // A Pi the app closed (close, closeAll) is already out of `open`; only one that died on its own notifies.
     const onExit = (info: ExitInfo): void => {
       if (open.delete(key)) notifier.exited(key)
+      answered.delete(key)
+      sessionHub.emit('exit', key, info)
       deliver(() => toRenderer(Channels.exit, key, info))
     }
     pi.on('exit', onExit)
     // Died between answering and now: report it like any other exit, after the events it sent first.
     if (pi.exit) onExit(pi.exit)
+    onOpened?.(key)
     return { key }
-  })
+  }
 
-  ipcMain.handle(Channels.close, async (_e, key: SessionKey) => {
+  // One Pi per session file, whichever side asks first: the other gets the same key, also while it is still starting.
+  // `onOpened` is the phone's; without it the window asks, and then the session is the window's to close.
+  const starts = new Map<string, { run: Promise<{ key: SessionKey }>; window: boolean }>()
+  const openOnce = async (opts: OpenOptions, onOpened?: (key: SessionKey) => void): Promise<{ key: SessionKey }> => {
+    const file = opts?.sessionFile
+    if (typeof file !== 'string') return openPath(opts, onOpened)
+    const running = [...open].find(([, s]) => s.sessionFile === file)?.[0]
+    const start = starts.get(file) ?? { run: running ? Promise.resolve({ key: running }) : openPath(opts, onOpened), window: false }
+    if (!onOpened) start.window = true
+    if (!running) starts.set(file, start)
+    try {
+      const r = await start.run
+      const s = open.get(r.key)
+      if (s && start.window) s.window = true
+      return r
+    } finally {
+      if (starts.get(file) === start) starts.delete(file)
+    }
+  }
+  ipcMain.handle(Channels.open, (_e, opts: OpenOptions) => openOnce(opts))
+
+  const closePath = async (key: SessionKey): Promise<void> => {
     const s = open.get(key)
     open.delete(key)
+    answered.delete(key)
     notifier.remove(key)
+    if (s) sessionHub.emit('closed', key)
     if (s) await closePi(s.pi)
-  })
+  }
+  const abandon = async (key: SessionKey): Promise<void> => {
+    if (!open.get(key)?.window) await closePath(key)
+  }
+  ipcMain.handle(Channels.close, (_e, key: SessionKey) => closePath(key))
 
   ipcMain.handle(Channels.send, async (_e, key: SessionKey, command: RpcCommandInput): Promise<RpcResult<unknown>> => {
     const s = open.get(key)
     if (!s) return { ok: false, error: 'This session is not running.' }
     if (typeof command?.type !== 'string') return { ok: false, error: 'Command needs a type.' }
+    sessionHub.emit('sending', key, command)
+    // Pi goes on in another file; get_state says which.
+    if (command.type === 'fork' || command.type === 'clone') s.sessionFile = undefined
+    let r: RpcResult<unknown>
     try {
-      return await s.pi.send(command)
+      r = await s.pi.send(command)
     } catch (e) {
-      return { ok: false, error: e instanceof Error ? e.message : String(e) }
+      r = { ok: false, error: e instanceof Error ? e.message : String(e) }
     }
+    sessionHub.emit('sent', key, command, r)
+    return r
   })
 
   ipcMain.handle(Channels.listSessions, () => listSessions())
@@ -241,7 +327,10 @@ export function registerIpc(
     }
     const s = open.get(key)
     if (!s) throw new Error('This session is not running.')
+    // Settled by the first answer: one from the phone came first.
+    if (!claimAnswer(key, response.id)) throw new Error('Already answered')
     s.pi.respondExtensionUi(response)
+    sessionHub.emit('answered', key, response.id)
   })
 
   ipcMain.handle(Channels.voiceStatus, () => voiceStatus())
@@ -298,12 +387,16 @@ export function registerIpc(
     ipcMain.handle(Channels.getTheme, () => theme.get())
     ipcMain.handle(Channels.setTheme, (_e, mode: unknown) => theme.set(mode))
   }
+  return { hub: sessionHub, get: (key) => open.get(key), keys: () => [...open.keys()], open: openOnce, close: closePath, abandon, claimAnswer }
 }
 
 /** Close every Pi child (stdin EOF, then kill after 5 s) and wait until all are gone, those already closing included. */
 export async function closeAll(): Promise<void> {
   const all = [...[...open.values()].map((s) => s.pi), ...starting]
+  const keys = [...open.keys()]
   open.clear()
+  answered.clear()
+  for (const key of keys) sessionHub.emit('closed', key)
   activeNotifier?.clear() // the renderer that could focus these sessions is gone (quit or reset)
   starting.clear()
   for (const pi of all) void closePi(pi)

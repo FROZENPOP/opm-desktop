@@ -74,6 +74,8 @@ export type PiChild = Pick<ChildProcess, 'stdin' | 'stdout' | 'stderr' | 'pid' |
 interface Pending {
   resolve: (r: RpcResult<unknown>) => void
   reject: (e: Error) => void
+  /** Runs as the response line is read, before any line after it. */
+  mark?: () => void
 }
 
 export interface PiProcessEvents {
@@ -131,11 +133,15 @@ export class PiProcess extends EventEmitter<PiProcessEvents> {
     return this.exitInfo
   }
 
-  send<T = unknown>(command: RpcCommandInput): Promise<RpcResult<T>> {
+  /**
+   * `mark` runs synchronously when Pi's response is read, before any event Pi wrote after it: a caller that takes a
+   * snapshot (get_messages) and also listens to events knows exactly which events came after the snapshot.
+   */
+  send<T = unknown>(command: RpcCommandInput, mark?: () => void): Promise<RpcResult<T>> {
     if (this.exitInfo) return Promise.resolve({ ok: false, error: 'Pi is not running.' })
     const id = String(this.nextId++)
     return new Promise<RpcResult<T>>((resolve, reject) => {
-      this.pending.set(id, { resolve: resolve as (r: RpcResult<unknown>) => void, reject })
+      this.pending.set(id, { resolve: resolve as (r: RpcResult<unknown>) => void, reject, mark })
       this.write({ ...command, id })
     })
   }
@@ -173,6 +179,7 @@ export class PiProcess extends EventEmitter<PiProcessEvents> {
     if (record.type === 'response' && typeof record.id === 'string' && this.pending.has(record.id)) {
       const p = this.pending.get(record.id)!
       this.pending.delete(record.id)
+      p.mark?.()
       p.resolve(
         record.success === true
           ? { ok: true, data: record.data }
