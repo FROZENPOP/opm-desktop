@@ -1,11 +1,17 @@
 name: Tests
 
+# Pull requests and main run the Windows tests here; the Mac ones run on a maintainer's Mac (see CONTRIBUTING.md).
+# The release workflow runs both.
 on:
   pull_request:
   push:
     branches: [main]
-  # The release workflow runs the same checks.
   workflow_call:
+    inputs:
+      mac:
+        description: Run the macOS jobs too
+        type: boolean
+        default: true
 
 permissions:
   contents: read
@@ -20,7 +26,7 @@ jobs:
       fail-fast: false
       matrix:
         # macos-latest is Apple Silicon.
-        os: [windows-latest, macos-latest]
+        os: ${{ fromJSON(inputs.mac && '["windows-latest", "macos-latest"]' || '["windows-latest"]') }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 20
     steps:
@@ -35,6 +41,7 @@ jobs:
       - run: npm test
 
   e2e:
+    if: inputs.mac
     strategy:
       fail-fast: false
       matrix:
