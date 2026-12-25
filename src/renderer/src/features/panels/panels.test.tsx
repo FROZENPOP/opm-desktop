@@ -168,6 +168,24 @@ describe('ContextPanel', () => {
   })
 })
 
+it('hidden characters in the name of a folder are spelled out in the panels, and copied as they are', async () => {
+  const rlo = String.fromCodePoint(0x202e)
+  open('a', session('a', { status: 'running', cwd: `/w/bidi${rlo}gnp.exe` }))
+  const Summary = (): React.JSX.Element => <output>{useEnvironmentSummary()}</output>
+  render(
+    <>
+      <EnvironmentPanel />
+      <ActivityPanel pendingApprovals={{}} />
+      <Summary />
+    </>
+  )
+  expect(screen.getAllByText('/w/bidi⟨U+202E⟩gnp.exe')).toHaveLength(2)
+  expect(screen.getByRole('status')).toHaveTextContent('bidi⟨U+202E⟩gnp.exe')
+  expect(document.body.textContent).not.toContain(rlo)
+  await userEvent.setup().click(screen.getByRole('button', { name: 'Copy folder path' })) // its own clipboard, not the owner's
+  expect(await navigator.clipboard.readText()).toBe(`/w/bidi${rlo}gnp.exe`)
+})
+
 describe('EnvironmentPanel', () => {
   it("another folder: asked again, and the old one's branch never stands under the new name; not known: it says so", async () => {
     open('a', session('a', { cwd: 'C:\\code\\app' }))

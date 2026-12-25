@@ -2,6 +2,7 @@ import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { useShallow } from 'zustand/react/shallow'
 import type { SessionKey } from '../../../../shared/ipc'
 import { UNKNOWN_FOLDER, usePiStore } from '../../store'
+import { visibleText } from '../../visible-text'
 import { sessionTitle, type AppActions } from './builtins'
 import { Composer, type ComposerSession } from './composer'
 import { GoneLines } from './gone-lines'
@@ -106,6 +107,7 @@ export function Conversation({
 
   // What is typed belongs to one conversation: not to another session's, nor to the next one of a Pi that moved on.
   const conversation = session && placeOf(session)
+  const folder = cwd === undefined ? UNKNOWN_FOLDER : visibleText(cwd)
 
   // One tree for both screens, with the composer keyed in the same place, so sending the first message docks it
   // without remounting (focus, attachments and a pending send survive).
@@ -114,8 +116,8 @@ export function Conversation({
       {session && (
         <header className={styles.top}>
           <Title key={conversation} sessionKey={session.key} editRequest={renameRequest} />
-          <span className={styles.folder} data-testid="session-folder" title={cwd}>
-            {cwd ?? UNKNOWN_FOLDER}
+          <span className={styles.folder} data-testid="session-folder" title={folder}>
+            {folder}
           </span>
         </header>
       )}

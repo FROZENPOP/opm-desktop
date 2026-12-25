@@ -32,6 +32,13 @@
   white-space: pre-wrap;
 }
 
+/* Left to right whatever the letters: Hebrew or Arabic ones can't reorder a command or a path. */
+.card[data-approval] .title,
+.folder {
+  direction: ltr;
+  unicode-bidi: bidi-override;
+}
+
 .field {
   padding: var(--space-1) var(--space-2);
   border: 1px solid var(--border);

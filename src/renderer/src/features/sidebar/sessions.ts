@@ -1,3 +1,4 @@
+import { visibleText } from '../../visible-text'
 import type { SessionSummary } from '../../../../shared/ipc'
 
 export interface Group {
@@ -13,7 +14,7 @@ export function groupByFolder(list: SessionSummary[]): Group[] {
   const groups = new Map<string, Group>()
   for (const s of list) {
     const k = folderKey(s.cwd)
-    const g = groups.get(k) ?? { cwd: s.cwd, label: s.cwd.split(/[\\/]/).filter(Boolean).pop() ?? s.cwd, sessions: [] }
+    const g = groups.get(k) ?? { cwd: s.cwd, label: visibleText(s.cwd.split(/[\\/]/).filter(Boolean).pop() ?? s.cwd), sessions: [] }
     g.sessions.push(s)
     groups.set(k, g)
   }

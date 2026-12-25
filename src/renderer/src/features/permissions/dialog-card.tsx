@@ -1,5 +1,6 @@
 import { useEffect, useId, useLayoutEffect, useRef, useState, type KeyboardEvent } from 'react'
 import { errorMessage, UNKNOWN_FOLDER } from '../../store'
+import { visibleLines, visibleText } from '../../visible-text'
 import { respondExtensionUi, type ExtensionUiResponse } from './api'
 import { usePending, type DialogRequest } from './pending'
 import styles from './dialog-card.module.css'
@@ -101,7 +102,9 @@ export function DialogCard({ sessionKey, dialog }: { sessionKey: string; dialog:
 
   // Focus moves to the card itself, never to a button: Enter or Space from someone mid-typing must not approve.
   useEffect(() => {
-    card.current?.focus()
+    // One that is taller than the window starts at its beginning; the focus alone would scroll past that.
+    card.current?.focus({ preventScroll: true })
+    card.current?.scrollIntoView?.({ block: 'start' })
   }, [])
   // The card can go while it has the focus (the phone answered): the message box gets it, until a next card takes it.
   useLayoutEffect(() => {
@@ -153,11 +156,11 @@ export function DialogCard({ sessionKey, dialog }: { sessionKey: string; dialog:
         data-style={approval ? STYLE_BY_INDEX[i] : 'secondary'}
         onClick={() => void answer({ value: option })}
       >
-        {approval && i === 1 ? 'Allow for session' : option}
+        {approval && i === 1 ? 'Allow for session' : visibleText(option)}
       </button>
     ))
   } else if (dialog.method === 'confirm') {
-    body = dialog.message && <p className={styles.message}>{dialog.message}</p>
+    body = dialog.message && <p className={styles.message}>{visibleLines(dialog.message, true)}</p>
     actions = (
       <>
         <button type="button" aria-disabled={waiting} className={styles.button} data-style="primary" onClick={() => void answer({ confirmed: true })}>
@@ -209,16 +212,17 @@ export function DialogCard({ sessionKey, dialog }: { sessionKey: string; dialog:
       tabIndex={-1}
       aria-labelledby={titleId}
       aria-describedby={approval ? folderId : undefined}
+      data-card
       data-approval={approval || undefined}
       onKeyDown={onKey}
       {...keyGuard}
     >
       <div id={titleId} className={styles.title}>
-        {dialog.title}
+        {visibleLines(dialog.title, !dialog.title.startsWith('Allow bash: '))}
       </div>
       {approval && (
-        <p id={folderId} className={styles.message}>
-          {dialog.cwd ? `In ${dialog.cwd}` : UNKNOWN_FOLDER}
+        <p id={folderId} className={`${styles.message} ${styles.folder}`}>
+          {dialog.cwd ? `In ${visibleText(dialog.cwd)}` : UNKNOWN_FOLDER}
         </p>
       )}
       {body}

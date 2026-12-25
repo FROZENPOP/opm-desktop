@@ -6,6 +6,7 @@ import { keyLabel, TRASH } from '../../platform'
 import { errorMessage, usePiStore, type PiStore, type SessionState } from '../../store'
 import { moveDraft } from '../chat/drafts'
 import { usePending } from '../permissions/pending'
+import { visibleText } from '../../visible-text'
 import { archiveSession, asOwn, deleteSession, unarchiveSession, useArchive, whileDoing, type Doing } from './archive'
 import { Late } from './late'
 import { SessionRow } from './session-row'
@@ -429,7 +430,7 @@ export function Sidebar(): React.JSX.Element {
           })
           return (
             <section key={k} aria-label={g.label} className={styles.group}>
-              <h2 className={styles.groupLabel} title={g.cwd}>
+              <h2 className={styles.groupLabel} title={g.cwd && visibleText(g.cwd)}>
                 <button
                   type="button"
                   className={styles.groupHeader}

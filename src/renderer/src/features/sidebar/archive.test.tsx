@@ -900,6 +900,10 @@ describe('from the phone', () => {
     act(() => tell({ file: C, key: 'k', what: 'renamed', cwd: 'C:/work/beta/' })) // written another way
     expect(card()).toHaveTextContent('In C:\\work\\beta')
     expect(usePiStore.getState().sessions.k.name).not.toBe('')
+    const rlo = String.fromCodePoint(0x202e)
+    act(() => tell({ file: C, key: 'k', what: 'renamed', cwd: `C:\\work\\beta${rlo}x\n` }))
+    expect(screen.getByTestId('session-folder').textContent).toBe('C:\\work\\beta⟨U+202E⟩x⟨U+000A⟩')
+    expect(screen.getByTestId('session-folder').title).toBe('C:\\work\\beta⟨U+202E⟩x⟨U+000A⟩')
     act(() => usePending.getState().remove('k', 'new'))
     // Without a folder of its own the session's never stands in for it, now or later.
     for (const [id, cwd] of [['a', null], ['b', undefined]] as const) {

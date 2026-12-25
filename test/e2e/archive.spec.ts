@@ -75,7 +75,7 @@ const slowBy = (dir: string, ms: number): void => writeFileSync(join(dir, 'slow'
 // "Landed elsewhere" is on "blog one" from then on, whose messages come after `messagesMs`. One named
 // "Slipped away" doesn't have that name when it is asked. A new session has a file then. A message with "on the blog"
 // has it on "blog one" too, before it asks anything; while <dir>/refuse is there, Pi refuses messages, 2.5 s late.
-// With <dir>/told, a question comes with the folder in it, as opm-permissions says it.
+// With <dir>/told, a question comes with the `cwd` in it, as opm-permissions says it, and with the `title` in it.
 async function launch(dir = temp(), slow = false, messagesMs = 0): Promise<Rig> {
   if (!existsSync(join(dir, 'sessions'))) seed(dir)
   const trash = join(dir, 'trash')
@@ -95,8 +95,10 @@ process.stdout.write = (line, ...rest) => {
     return void setTimeout(() => write(JSON.stringify({ id, type, command, success: false, error: 'Not now.' }) + '\\n'), 2500)
   }
   if (line.includes('"extension_ui_request"') && existsSync(${JSON.stringify(join(dir, 'told'))})) {
-    const statusText = JSON.stringify({ cwd: readFileSync(${JSON.stringify(join(dir, 'told'))}, 'utf8') })
+    const { cwd, title } = JSON.parse(readFileSync(${JSON.stringify(join(dir, 'told'))}, 'utf8'))
+    const statusText = JSON.stringify({ cwd })
     write(JSON.stringify({ type: 'extension_ui_request', id: 'told', method: 'setStatus', statusKey: 'opm-approval', statusText }) + '\\n')
+    if (title) line = JSON.stringify({ ...JSON.parse(line), title }) + '\\n'
   }
   if (moved && line.includes('"command":"get_state"')) {
     const m = JSON.parse(line)
@@ -537,11 +539,78 @@ test('an approval names the folder its command runs in: the new one after Pi wen
 
   // Pi itself says where the command runs: another folder than the session's file names.
   const told = join(r.dir, 'work', 'told')
-  writeFileSync(join(r.dir, 'told'), told)
+  writeFileSync(join(r.dir, 'told'), JSON.stringify({ cwd: told }))
   await box(win).fill('select: there')
   await box(win).press('Enter')
   await expect(card).toContainText(`In ${told}`)
   await expect(folder).toHaveText(told)
+  expect(r.errors).toEqual([])
+})
+
+test('an approval at 360x480, at any zoom: a long command and folder can be read whole, and every button reached and clicked', async () => {
+  const r = await launch(temp(), true)
+  const { app, win } = r
+  await open(win, 'shop one')
+  const card = win.getByRole('dialog', { name: /^Allow bash/ })
+  const command = `Allow bash: ${Array.from({ length: 30 }, (_, i) => `echo ${i} >> notes.txt`).join(' && ')}`
+  const folders = [
+    `/${'x'.repeat(249)}`,
+    `/C:\\Users\\Some One\\${'My Documents\\'.repeat(20)}`.slice(0, 250),
+    `/אבג/דהו/bidi\u202egnp.exe\n/ok`
+  ]
+  await win.setViewportSize({ width: 360, height: 480 })
+  for (const [n, zoom] of [1, 1.5, 2].entries())
+    for (const [m, cwd] of folders.entries()) {
+      await app.evaluate(({ BrowserWindow }, z) => BrowserWindow.getAllWindows()[0].webContents.setZoomFactor(z), zoom)
+      writeFileSync(join(r.dir, 'told'), JSON.stringify({ cwd, title: command }))
+      await box(win).fill(`select: ${n} ${m}`)
+      await box(win).press('Enter')
+      await expect(card).toBeVisible()
+      const where = `zoom ${zoom}, folder ${m}`
+      if (m === 1) await win.screenshot({ path: `test-results/screens/card-long-${zoom}.png` })
+      /** Is this point of the card's `part` on screen, with nothing over it? */
+      const seen = (part: string, end: 'start' | 'end' | 'middle'): Promise<boolean> =>
+        card.evaluate((c, [part, end]) => {
+          const el = part === 'title' ? c.firstElementChild! : part === 'folder' ? c.querySelector('p')! : [...c.querySelectorAll('button')].find((b) => b.textContent === part)!
+          const b = el.getBoundingClientRect()
+          const y = end === 'start' ? b.top + 5 : end === 'end' ? b.bottom - 5 : (b.top + b.bottom) / 2
+          return el.contains(document.elementFromPoint(b.left + 5, y))
+        }, [part, end])
+      expect(await seen('title', 'start'), `${where}: it starts at its beginning`).toBe(true)
+      expect(await card.locator('p').evaluate((p) => p.scrollWidth <= p.clientWidth && p.scrollHeight <= p.clientHeight), where).toBe(true)
+      expect(await card.locator('p').textContent()).toBe(`In ${m === 2 ? '/אבג/דהו/bidi⟨U+202E⟩gnp.exe⟨U+000A⟩/ok' : cwd}`)
+      if (m === 2)
+        for (const place of [card.locator('p'), win.getByTestId('session-folder')])
+          expect(await place.evaluate((el) => {
+            const text = el.firstChild!
+            const x = (letter: string): number => {
+              const at = document.createRange()
+              const i = [...el.childNodes].map((c) => c.textContent).join('').indexOf(letter)
+              at.setStart(text, i)
+              at.setEnd(text, i + 1)
+              return at.getBoundingClientRect().left
+            }
+            return x('א') < x('ג') && x('ג') < x('ד')
+          }), `${where}: letters stay in their order`).toBe(true)
+      // By the wheel, as a person does; over the long command first, which scrolls too.
+      const wheelTo = async (part: string, end: 'start' | 'end' | 'middle'): Promise<void> => {
+        const b = (await card.boundingBox())!
+        await win.mouse.move(b.x + 30, Math.max(b.y, 60) + 30)
+        await expect(async () => {
+          if (await seen(part, end)) return
+          await win.mouse.wheel(0, 60)
+          await win.waitForTimeout(30)
+          expect(await seen(part, end), `${where}: ${part} ${end}`).toBe(true)
+        }).toPass({ timeout: 10_000, intervals: [10] })
+      }
+      for (const end of ['start', 'end'] as const) await wheelTo('folder', end)
+      for (const name of ['Allow once', 'Allow for session', 'Deny']) await wheelTo(name, 'middle')
+      if (m === 1) await win.screenshot({ path: `test-results/screens/card-long-${zoom}-buttons.png` })
+      await win.waitForTimeout(600) // the card's buttons do nothing at first
+      await card.getByRole('button', { name: 'Deny' }).click()
+      await expect(card).toHaveCount(0)
+      await expect(win.getByRole('button', { name: 'Stop', exact: true })).toHaveCount(0)
+    }
   expect(r.errors).toEqual([])
 })
 

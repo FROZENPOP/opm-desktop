@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { Folder } from 'lucide-react'
 import { errorMessage, UNKNOWN_FOLDER, usePiStore } from '../../store'
+import { visibleText } from '../../visible-text'
 import { Menu } from './menu'
 import { folderName, recentFolders, rememberFolder, shortPath } from './memory'
 import styles from './controls.module.css'
@@ -49,11 +50,11 @@ export function FolderChip(): React.JSX.Element {
     <Menu
       name={name}
       label={label}
-      title={cwd ?? name}
+      title={cwd === undefined ? name : visibleText(cwd)}
       icon={cwd ? <Folder size={14} aria-hidden /> : undefined}
       disabled={opening !== undefined}
       items={[
-        ...others.map((f) => ({ id: f, label: folderName(f), detail: shortPath(f), title: f })),
+        ...others.map((f) => ({ id: f, label: visibleText(folderName(f)), detail: visibleText(shortPath(f)), title: visibleText(f) })),
         { id: OTHER, label: 'Choose another folder…' }
       ]}
       onSelect={(id) => void start(id === OTHER ? undefined : id)}
@@ -62,7 +63,7 @@ export function FolderChip(): React.JSX.Element {
   return (
     <span ref={wrap} className={styles.contents}>
       {cwd ? (
-        menu(`Folder: ${folderName(cwd)}`, folderName(cwd))
+        menu(`Folder: ${visibleText(folderName(cwd))}`, visibleText(folderName(cwd)))
       ) : unknown ? (
         menu(UNKNOWN_FOLDER, UNKNOWN_FOLDER)
       ) : (

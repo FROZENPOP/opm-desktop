@@ -49,6 +49,14 @@
   width: min(var(--sidebar-width), 85vw);
 }
 
+/* The layout is the app's to set, on the resize. Until it has, a window this narrow must not keep the wide one: the
+   sidebar and the rail would leave the conversation some 60 px. */
+@media (max-width: 700px) {
+  .shell[data-layout='wide'] :is(.sidebar, .leftRail, .rail) {
+    display: none;
+  }
+}
+
 /* Basis 0: the centre takes what the sidebar and the pane leave, so the pane keeps its 420 px until the centre is
    down to its minimum. */
 .center {

@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react'
 import { Check, Copy, RefreshCw } from 'lucide-react'
 import type { SessionKey } from '../../../../shared/ipc'
 import { errorMessage, UNKNOWN_FOLDER, usePiStore } from '../../store'
+import { visibleText } from '../../visible-text'
 import { getEnvironment, send, type EnvironmentInfo } from './api'
 import { recordBranch } from './summary'
 import styles from './panels.module.css'
@@ -123,7 +124,7 @@ export function EnvironmentPanel(): React.JSX.Element {
       <dl className={styles.grid}>
         <dt>Folder</dt>
         <dd className={styles.folder}>
-          <span className={cwd === undefined ? undefined : styles.mono}>{cwd ?? UNKNOWN_FOLDER}</span>
+          <span className={cwd === undefined ? undefined : styles.mono}>{cwd === undefined ? UNKNOWN_FOLDER : visibleText(cwd)}</span>
           {cwd !== undefined && (
             <button
               type="button"
