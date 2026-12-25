@@ -420,11 +420,10 @@ test('/tree stays inside the window from 360 px, with long messages and deep bra
   // The keyboard, at the narrowest: Tab goes to Close, then each Fork in order, each one whole and in view, then round.
   await win.setViewportSize({ width: 360, height: 480 })
   await expect(tree).toBeFocused()
-  await win.keyboard.press('End') // rows off the branch have no button, so the tree itself scrolls too
-  await expect(tree.getByText(/^Level 30/)).toBeInViewport({ ratio: 1 })
+  const press = await scrollKeys(win, tree, () => tree.evaluate((d) => d.scrollTop))
+  await press('End', () => expect(tree.getByText(/^Level 30/)).toBeInViewport({ ratio: 1 })) // rows off the branch have no button, so the tree itself scrolls too
   await shoot(a, win, 'tree-360-deep')
-  await win.keyboard.press('Home')
-  await expect(tree.getByText('Deep session')).toBeInViewport({ ratio: 1 })
+  await press('Home', () => expect(tree.getByText('Deep session')).toBeInViewport({ ratio: 1 }))
   await win.keyboard.press('Tab')
   await expect(tree.getByRole('button', { name: 'Close' })).toBeFocused()
   const forks = tree.getByRole('button', { name: 'Fork from here' })
