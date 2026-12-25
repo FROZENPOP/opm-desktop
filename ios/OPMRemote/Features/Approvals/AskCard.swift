@@ -414,6 +414,7 @@ struct AnswerNoteView: View {
 /// On top of every other screen while a session waits for an answer: one tap shows it.
 struct WaitingBanner: View {
     @Environment(AppModel.self) private var model
+    @Environment(\.dynamicTypeSize) private var typeSize
 
     var body: some View {
         if let first = model.waitingElsewhere.first, model.sessions != nil {
@@ -423,7 +424,7 @@ struct WaitingBanner: View {
                         .accessibilityHidden(true)
                     VStack(alignment: .leading, spacing: 1) {
                         Text(SessionWords.waiting(first)).font(.subheadline.weight(.semibold))
-                        Text(detail(first)).font(.footnote).foregroundStyle(Palette.text).lineLimit(2)
+                        Text(detail(first)).font(.footnote).foregroundStyle(Palette.text).lineLimit(typeSize.isAccessibilitySize ? 3 : 2)
                     }
                     .multilineTextAlignment(.leading)
                     .frame(maxWidth: .infinity, alignment: .leading)

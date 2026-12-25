@@ -7,6 +7,9 @@ struct SessionsView: View {
     @Binding var showNew: Bool
     /// Nothing is pushed over it.
     var isFront: Bool
+    /// The Offline screen is over it. The list isn't there then: only hidden, VoiceOver finds it again after a way back
+    /// from a page.
+    var covered: Bool
     var open: (Screen) -> Void
     @State private var query = ""
     @FocusState private var typing: Bool
@@ -27,16 +30,16 @@ struct SessionsView: View {
             Palette.bg.frame(height: 1)
             // Once the waiting sessions may be out of sight, this says so instead. Beside the list, not over it: VoiceOver
             // would find the rows underneath.
-            if scrolled { WaitingBanner() }
-            list
+            if scrolled, !covered { WaitingBanner() }
+            if covered { Palette.bg } else { list }
         }
         .background(Palette.bg)
         .navigationTitle("Sessions") // what the way back is called
         .toolbar(.hidden, for: .navigationBar)
         .safeAreaInset(edge: .bottom, spacing: 0) {
             VStack(spacing: 0) {
-                ListNoteBar()
-                if !searching {
+                if !covered { ListNoteBar() }
+                if !searching, !covered {
                     Button { showNew = true } label: { Label("New session", systemImage: "plus") }
                         .buttonStyle(WideButtonStyle(primary: true))
                         .disabled(!model.isConnected)

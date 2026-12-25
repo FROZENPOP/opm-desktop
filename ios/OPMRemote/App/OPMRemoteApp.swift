@@ -91,7 +91,7 @@ struct MainView: View {
             ZStack {
                 NavigationStack(path: $path) {
                     SessionsView(showSettings: $showSettings, showNew: $showNew, isFront: path.isEmpty && !covered,
-                                 open: { if path.isEmpty { path = [$0] } })
+                                 covered: covered, open: { if path.isEmpty { path = [$0] } })
                         .navigationDestination(for: Screen.self) { screen in
                             switch screen {
                             // Going from one session straight to another is a new screen.
@@ -106,6 +106,8 @@ struct MainView: View {
                 .id(model.era)
                 if covered {
                     OfflineView(showSettings: $showSettings, showPairing: $showPairing)
+                        .accessibilityElement(children: .contain)
+                        .accessibilityAddTraits(.isModal)
                         .transition(.opacity)
                 }
             }

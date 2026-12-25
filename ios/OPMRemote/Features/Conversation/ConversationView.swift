@@ -603,6 +603,7 @@ struct EndedPanel: View {
             Text(store.ended ?? String(localized: "This session ended."))
                 .font(.subheadline)
                 .foregroundStyle(Palette.muted)
+                .fixedSize(horizontal: false, vertical: true)
                 .accessibilityIdentifier("sessionEnded")
             if let problem = store.problem {
                 Label(problem, systemImage: "exclamationmark.circle")

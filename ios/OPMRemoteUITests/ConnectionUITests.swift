@@ -75,7 +75,7 @@ final class ConnectionUITests: XCTestCase {
         app.navigationBars.buttons.firstMatch.tap()
         XCTAssertTrue(app.descendants(matching: .any)["offlineTitle"].waitForExistence(timeout: 5))
         XCTAssertTrue(app.buttons["Pair another computer"].exists)
-        XCTAssertFalse(app.buttons["session-s-3"].exists || app.buttons["newSession"].exists)
+        XCTAssertFalse(app.buttons["session-s-3"].exists || app.buttons["newSession"].exists, app.debugDescription)
         FakeRemote.control("/up")
         app.buttons["offlineTryAgain"].tap()
         XCTAssertTrue(waitGone(app.descendants(matching: .any)["offlineTitle"], 15), "back from Offline")

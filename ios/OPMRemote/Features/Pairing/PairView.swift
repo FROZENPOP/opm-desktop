@@ -237,11 +237,8 @@ struct PasteSheet: View {
                     .overlay(RoundedRectangle(cornerRadius: Metrics.radius).strokeBorder(Palette.border))
                     .focused($focused)
                     .accessibilityIdentifier("codeField")
-                PasteButton(payloadType: String.self) { strings in
-                    if let s = strings.first { text = s }
-                }
-                .controlSize(.large)
-                .frame(minHeight: Metrics.target)
+                PasteControl { text = $0 }
+                    .fixedSize()
                 Spacer()
             }
             .padding(20)
@@ -259,6 +256,53 @@ struct PasteSheet: View {
                 }
             }
             .onAppear { focused = true }
+        }
+    }
+}
+
+/// The system's Paste button, which pastes without asking first. SwiftUI's own is 34 points high whatever its size is set to.
+private struct PasteControl: UIViewRepresentable {
+    var onText: (String) -> Void
+
+    func makeUIView(context: Context) -> Target { Target() }
+    func updateUIView(_ view: Target, context: Context) { view.onText = onText }
+
+    final class Target: UIView {
+        var onText: (String) -> Void = { _ in }
+        private let control: UIPasteControl
+
+        init() {
+            let look = UIPasteControl.Configuration()
+            look.baseBackgroundColor = UIColor(Palette.accent)
+            look.baseForegroundColor = UIColor(Palette.onAccent)
+            look.cornerStyle = .medium
+            control = UIPasteControl(configuration: look)
+            super.init(frame: .zero)
+            pasteConfiguration = UIPasteConfiguration(forAccepting: NSString.self)
+            control.target = self
+            control.translatesAutoresizingMaskIntoConstraints = false
+            addSubview(control)
+            NSLayoutConstraint.activate([
+                control.leadingAnchor.constraint(equalTo: leadingAnchor), control.trailingAnchor.constraint(equalTo: trailingAnchor),
+                control.topAnchor.constraint(equalTo: topAnchor), control.bottomAnchor.constraint(equalTo: bottomAnchor),
+                control.heightAnchor.constraint(greaterThanOrEqualToConstant: Metrics.target)
+            ])
+        }
+
+        @available(*, unavailable)
+        required init?(coder: NSCoder) { fatalError("not from a nib") }
+
+        override var intrinsicContentSize: CGSize {
+            let own = control.intrinsicContentSize
+            return CGSize(width: own.width + 16, height: max(own.height, Metrics.target))
+        }
+
+        override func paste(itemProviders: [NSItemProvider]) {
+            guard let found = itemProviders.first(where: { $0.canLoadObject(ofClass: NSString.self) }) else { return }
+            _ = found.loadObject(ofClass: NSString.self) { [weak self] object, _ in
+                guard let text = object as? String else { return }
+                Task { @MainActor in self?.onText(text) }
+            }
         }
     }
 }

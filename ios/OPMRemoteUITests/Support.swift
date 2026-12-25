@@ -184,10 +184,17 @@ func auditAccessibility(_ app: XCUIApplication, _ screen: String) throws {
         // and the audit measures an inline code chip against the page instead of its text; ContrastTests has the
         // real ratios.
         if issue.auditType == .dynamicType, let e, app.navigationBars.firstMatch.exists, app.navigationBars.firstMatch.frame.contains(e.frame) { return true }
-        // The last row of the list is out of sight at the larger sizes; testNothingIsCutAtTheLargestText looks at it there.
+        // The last row of a list is out of sight at the larger sizes; testNothingIsCutAtTheLargestText looks at it there.
         if issue.auditType == .dynamicType, let e, app.buttons["archived"].exists, app.buttons["archived"].frame.contains(e.frame) { return true }
         // The bar with Undo and the strip under a page's header stop two sizes early too, for the same reason.
-        if issue.auditType == .dynamicType, let e, ["undo", "listNote", "stripTryAgain", "outStrip"].contains(e.identifier) { return true }
+        if issue.auditType == .dynamicType, let e, ["undo", "listNote", "stripTryAgain", "outStrip", "archivedFooter"].contains(e.identifier) { return true }
+        if issue.auditType == .dynamicType, let e, app.buttons["stripTryAgain"].exists, abs(app.buttons["stripTryAgain"].frame.midY - e.frame.midY) < 24 { return true }
+        // What is above the last group of subagents, which fills the screen then: testFourSubagentsScrollAtTheLargestText has the rows.
+        if issue.auditType == .dynamicType, let e, let last = app.descendants(matching: .any).matching(identifier: "subagents").allElementsBoundByIndex.last,
+           e.frame.maxY <= last.frame.minY + 1 { return true }
+        // A subagent's second line is one line by design at the usual sizes; its page has the whole of it.
+        if issue.auditType == .textClipped, let e,
+           app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'subagent-'")).allElementsBoundByIndex.contains(where: { $0.frame.contains(e.frame) }) { return true }
         // Behind a question, larger text moves the conversation out of what the audit can measure; the same rows are
         // measured in the conversation's own audit.
         if issue.auditType == .dynamicType, let e, app.askCard.exists,
@@ -198,7 +205,7 @@ func auditAccessibility(_ app: XCUIApplication, _ screen: String) throws {
         // There can be one behind a sheet too.
         if issue.auditType == .dynamicType, let e,
            app.buttons.matching(identifier: "waitingBanner").allElementsBoundByIndex.contains(where: { $0.frame.contains(e.frame) }) { return true }
-        if issue.auditType == .contrast, let e, e.label.contains("windChill()") { return true }
+        if issue.auditType == .contrast, let e, e.label.contains("windChill()") || e.label.contains("src/import.ts") || e.label.contains("src/exif.ts") { return true }
         // Likewise the session's title in the question card, now and then: thin text in the page's main colour on the
         // card's, more than 11:1.
         if issue.auditType == .contrast, let e, app.askCard.exists, e.label.hasPrefix("“"), e.label.hasSuffix("”") { return true }

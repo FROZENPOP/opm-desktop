@@ -50,6 +50,7 @@ final class SubagentUITests: XCTestCase {
         let all = app.descendants(matching: .any).matching(identifier: "subagents").allElementsBoundByIndex.map(\.label)
         XCTAssertTrue(all.contains("1 subagent, 34s") && all.contains("2 subagents, Stopped after 21s"), "\(all)")
         XCTAssertTrue(rows(app).contains("Scout, stopped. Find the tests that touch the cache. Read src/cache.test.ts."), "\(rows(app))")
+        app.transcript.swipeDown() // nothing half under the header
         try auditAccessibility(app, "ended subagents")
 
         open(app, "g-failed")
@@ -235,12 +236,15 @@ final class SubagentUITests: XCTestCase {
         XCTAssertTrue(paste.waitForExistence(timeout: 5))
         XCTAssertGreaterThanOrEqual(paste.frame.height, 43.9)
         app.navigationBars.buttons["Cancel"].tap()
+        FakeRemote.control("/models?n=60")
         app.pair()
         app.waitForSessions()
         app.buttons["newSession"].tap()
-        XCTAssertTrue(app.buttons["chooseModel"].waitForExistence(timeout: 10))
-        app.buttons["chooseModel"].tap()
-        XCTAssertTrue(app.buttons["model-m-1"].waitForExistence(timeout: 5))
+        let all = app.buttons["allModels"]
+        XCTAssertTrue(app.buttons["folder-f-1"].waitForExistence(timeout: 10))
+        for _ in 0..<5 where !(all.exists && all.isHittable) { app.scrollViews.firstMatch.swipeUp() }
+        all.tap()
+        XCTAssertTrue(app.navigationBars["Model"].waitForExistence(timeout: 5))
         XCTAssertTrue(app.buttons["waitingBanner"].allElementsHittable)
     }
 }

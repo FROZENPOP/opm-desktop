@@ -60,6 +60,8 @@ struct ComposerView: View {
             .background(Palette.raised, in: RoundedRectangle(cornerRadius: Metrics.composerRadius))
             .overlay(RoundedRectangle(cornerRadius: Metrics.composerRadius).strokeBorder(Palette.border))
             .opacity(model.link.isOut ? 0.5 : 1)
+            // Nothing to send it to: the keyboard makes room for reading. A tap brings it back.
+            .onChange(of: model.link.isOut) { _, out in if out { focused = false } }
         }
         .padding(.horizontal, 12)
         .padding(.bottom, 8)
