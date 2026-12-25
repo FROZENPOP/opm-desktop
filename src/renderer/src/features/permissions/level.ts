@@ -1,35 +1,19 @@
 // The permission level the app remembers (localStorage) and sends to every session as `/opm-permissions <level>`.
-import { usePiStore } from '../../store'
+import type { PermissionLevel } from '../../../../shared/ipc'
+import { errorMessage, usePiStore } from '../../store'
+import { isLevel, savedLevel, saveLevel } from '../../store/permission-level'
 import { sendLevel } from './api'
+
+export { savedLevel }
 
 export const LEVELS = [
   { id: 'read-only', label: 'Read only', detail: 'Reads and searches; asks before web access; never edits or runs commands' },
   { id: 'ask', label: 'Ask', detail: 'Asks before every edit, command or other tool' },
   { id: 'auto-edit', label: 'Auto-accept edits', detail: 'Edits inside the folder freely; asks for the rest' },
   { id: 'full', label: 'Full access', detail: 'Runs every tool, web access included, without asking' }
-] as const
+] as const satisfies readonly { id: PermissionLevel; label: string; detail: string }[]
 
-export type Level = (typeof LEVELS)[number]['id']
-
-const KEY = 'opm.permissionLevel'
-const isLevel = (v: unknown): v is Level => LEVELS.some((l) => l.id === v)
-
-export function savedLevel(): Level {
-  try {
-    const v = localStorage.getItem(KEY)
-    return isLevel(v) ? v : 'ask'
-  } catch {
-    return 'ask' // storage unavailable: the extension's own default
-  }
-}
-
-export function saveLevel(level: Level): void {
-  try {
-    localStorage.setItem(KEY, level)
-  } catch {
-    // Quota or disabled storage: remembering is a convenience; the level still applies to the session.
-  }
-}
+export type Level = PermissionLevel
 
 type Listener = (level: Level, error?: string) => void
 const listeners = new Set<Listener>()
@@ -41,6 +25,12 @@ export function onLevel(listener: Listener): () => void {
 }
 
 /**
+ * Tells main the level, for the sessions a phone opens (remote control on or off). Main goes by the order in which
+ * the window's calls arrive, so a change is told before it goes to the sessions, never after their answers.
+ */
+export const tellMain = (level: Level = savedLevel()): Promise<void> => window.pi.setRemoteLevel?.(level) ?? Promise.resolve()
+
+/**
  * The app's level setter (the chip, and `/permissions <level>` typed in the composer): remember it and send
  * `/opm-permissions <level>` to every open session, since the level is app-wide.
  */
@@ -48,6 +38,10 @@ export function onLevel(listener: Listener): () => void {
 export async function applyLevel(level: Level): Promise<string | undefined> {
   saveLevel(level)
   listeners.forEach((l) => l(level))
+  const told = tellMain(level).then(
+    () => undefined,
+    (e: unknown) => `Couldn't set the phone's permissions to ${level}: ${errorMessage(e)}`
+  )
   const keys = Object.values(usePiStore.getState().sessions)
     .filter((s) => s.status !== 'exited')
     .map((s) => s.key)
@@ -68,7 +62,9 @@ export async function applyLevel(level: Level): Promise<string | undefined> {
     listeners.forEach((l) => l(level, error))
     return error
   }
-  return undefined
+  const untold = await told
+  if (untold) listeners.forEach((l) => l(level, untold))
+  return untold
 }
 
 /**

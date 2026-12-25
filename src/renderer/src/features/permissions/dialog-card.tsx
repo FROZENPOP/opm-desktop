@@ -1,4 +1,5 @@
-import { useEffect, useId, useRef, useState, type KeyboardEvent } from 'react'
+import { useEffect, useId, useLayoutEffect, useRef, useState, type KeyboardEvent } from 'react'
+import { errorMessage } from '../../store'
 import { respondExtensionUi, type ExtensionUiResponse } from './api'
 import { usePending, type DialogRequest } from './pending'
 import styles from './dialog-card.module.css'
@@ -10,6 +11,15 @@ const isApproval = (d: DialogRequest): boolean =>
   d.options[0] === 'Allow once' &&
   /^Allow .+ for this session$/.test(d.options[1]) &&
   d.options[2] === 'Deny'
+
+/** Main's refusal of a second answer: the phone's came first, or Pi stopped waiting. */
+const ALREADY_ANSWERED = 'Already answered'
+
+/** The composer box: it shares an ancestor with the card (chat's composer column), however many wrappers sit between. */
+function messageBox(card: HTMLElement): HTMLElement | null | undefined {
+  const message = 'textarea[aria-label="Message"]'
+  return card.closest(`:has(${message})`)?.querySelector<HTMLElement>(message)
+}
 
 const STYLE_BY_INDEX = ['primary', 'secondary', 'danger'] as const
 
@@ -30,18 +40,28 @@ export function DialogCard({ sessionKey, dialog }: { sessionKey: string; dialog:
   useEffect(() => {
     card.current?.focus()
   }, [])
+  // The card can go while it has the focus (the phone answered): the message box gets it, until a next card takes it.
+  useLayoutEffect(() => {
+    const el = card.current
+    return () => {
+      if (el?.contains(document.activeElement)) messageBox(el)?.focus()
+    }
+  }, [])
 
   /** Answers once: a double-click, or Esc after Deny, is ignored. A failed send can be retried. */
   const answer = async (body: Omit<ExtensionUiResponse, 'id'>): Promise<void> => {
     if (answered.current) return
     answered.current = true
     setError(undefined)
-    // The composer box shares an ancestor with the card (chat's composer column), however many wrappers sit between.
-    const message = 'textarea[aria-label="Message"]'
-    const composer = card.current?.closest(`:has(${message})`)?.querySelector<HTMLElement>(message)
+    const composer = card.current && messageBox(card.current)
     try {
       await respondExtensionUi(sessionKey, { id: dialog.id, ...body } as ExtensionUiResponse)
     } catch (e) {
+      if (errorMessage(e) === ALREADY_ANSWERED) {
+        const { add } = usePending.getState()
+        add(sessionKey, { type: 'extension_ui_request', id: `answered-${dialog.id}`, method: 'notify', notifyType: 'info', message: ALREADY_ANSWERED })
+        return remove(sessionKey, dialog.id)
+      }
       answered.current = false
       setError(`Couldn't send the answer to Pi: ${e instanceof Error ? e.message : String(e)}`)
       return

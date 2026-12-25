@@ -1,0 +1,59 @@
+/* Above every other modal (Settings and the app commands' are at 100). */
+.backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 200;
+  display: grid;
+  grid-template: minmax(0, 1fr) / minmax(0, 1fr);
+  place-items: center;
+  padding: var(--space-4);
+  background: rgb(0 0 0 / 0.35);
+}
+
+.dialog {
+  width: min(420px, 100%);
+  max-height: 100%;
+  overflow-y: auto;
+  padding: var(--space-6);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--bg-raised);
+}
+
+.title {
+  margin: 0 0 var(--space-2);
+  font-size: 16px;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.text {
+  margin: 0 0 var(--space-2);
+  color: var(--text-muted);
+  line-height: 1.5;
+}
+
+.error {
+  margin: 0;
+  color: var(--danger);
+}
+
+.buttons {
+  display: flex;
+  justify-content: flex-end;
+  gap: var(--space-2);
+  margin-top: var(--space-4);
+}
+
+.button {
+  height: 32px;
+  padding: 0 14px;
+  background: transparent;
+  font-weight: 500;
+}
+
+.default {
+  border-color: var(--accent);
+  background: var(--accent);
+  color: var(--bg-raised);
+}
