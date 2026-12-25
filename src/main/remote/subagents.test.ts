@@ -50,6 +50,9 @@ const models = new ModelRegistry()
 const fresh = (messages: unknown[] = []): Projection =>
   new Projection({ cwd: dir, home: '/home', messages, state: {}, modelOf: (m) => models.remote(m), newId: (p) => `${p}1` })
 
+/** A path as this system writes it: the app shows backslashes on Windows. */
+const own = (path: string): string => (process.platform === 'win32' ? path.replaceAll('/', '\\') : path)
+
 type ToolItem = Extract<RemoteItem, { kind: 'tool' }>
 type Group = NonNullable<ToolItem['subagents']>
 const itemOf = (p: Projection): ToolItem => p.items().find((i): i is ToolItem => i.kind === 'tool')!
@@ -107,11 +110,11 @@ describe('live, and from a session opened again', () => {
     expect(seen(r.groups)).toEqual([
       undefined, // the call isn't there yet
       { mode: 'single', list: [{ ...row, state: 'running' }] },
-      { mode: 'single', list: [{ ...row, state: 'running', line: 'Read src/hash.ts' }] },
+      { mode: 'single', list: [{ ...row, state: 'running', line: own('Read src/hash.ts') }] },
       { mode: 'single', list: [{ ...row, state: 'done', line: 'src/hash.ts (lines 1-5): hash of a file' }] }
     ])
     expect(seen(r.activity)).toEqual([undefined, 'subagent: Check how duplicates are detected.', undefined])
-    const whole = { kind: 'scout', task: 'Check how duplicates are detected.\nAll of them.', state: 'done', steps: [{ name: 'read', title: 'src/hash.ts' }], result: '## Files\n\n- **src/hash.ts** (lines 1-5): `hash` of a file', turns: 2, tokens: 6000, model: 'qwen3:8b' }
+    const whole = { kind: 'scout', task: 'Check how duplicates are detected.\nAll of them.', state: 'done', steps: [{ name: 'read', title: own('src/hash.ts') }], result: '## Files\n\n- **src/hash.ts** (lines 1-5): `hash` of a file', turns: 2, tokens: 6000, model: 'qwen3:8b' }
     expect([detail(r.p, 0), detail(r.resumed, 0)]).toEqual([whole, whole])
     expect(itemOf(r.p)).toMatchObject({ state: 'done', seconds: 0.1, startedAt: 1000 })
   })
@@ -154,7 +157,7 @@ describe('live, and from a session opened again', () => {
 
   it('stopped: the helpers under way are stopped, with their last tool; one that finished keeps its answer', async () => {
     const r = await run({ tasks: [{ agent: 'scout', task: 'look' }, { agent: 'scout', task: 'hang after 300' }] }, (g) => g?.list[1].line !== undefined)
-    expect(itemOf(r.p)).toMatchObject({ state: 'error', stopped: true, subagents: { list: [{ state: 'done' }, { state: 'stopped', line: 'Read src/cache.test.ts' }] } })
+    expect(itemOf(r.p)).toMatchObject({ state: 'error', stopped: true, subagents: { list: [{ state: 'done' }, { state: 'stopped', line: own('Read src/cache.test.ts') }] } })
     const chain = await run({ chain: [{ agent: 'scout', task: 'hang' }, { agent: 'scout', task: 'find' }] }, (g) => g?.list[0].line !== undefined)
     expect(itemOf(chain.p)).toMatchObject({ state: 'error', stopped: true, subagents: { list: [{ state: 'stopped' }, { state: 'notRun' }] } })
   }, 20_000)

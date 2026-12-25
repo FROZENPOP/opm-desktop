@@ -522,8 +522,8 @@ describe('start, models, changes and images', () => {
     const c = t.conn()
     const { folders } = (await t.ask(c, { t: 'folders', id: '1' })) as { folders: { id: string; name: string; path: string }[] }
     expect(folders).toEqual([
-      { id: expect.stringMatching(/^f-[\w-]{16}$/), name: 'other', path: '~/other', lastUsed: 3000 },
-      { id: expect.stringMatching(/^f-[\w-]{16}$/), name: 'proj', path: '~/proj', lastUsed: 2000 }
+      { id: expect.stringMatching(/^f-[\w-]{16}$/), name: 'other', path: own('~/other'), lastUsed: 3000 },
+      { id: expect.stringMatching(/^f-[\w-]{16}$/), name: 'proj', path: own('~/proj'), lastUsed: 2000 }
     ])
     const [other, proj] = folders.map((f) => f.id)
     const { models } = (await t.ask(c, { t: 'models', id: '2' })) as { models: { id: string; name: string }[] }
@@ -602,8 +602,8 @@ describe('start, models, changes and images', () => {
     }
     const { files } = (await t.ask(a.c, { t: 'changes', id: '2', session: a.id })) as { files: { path: string; edits: { lines: { kind: string; n?: number }[] }[] }[] }
     expect(files.map((f) => [f.path, f.edits.length])).toEqual([
-      ['src/a.ts', 2],
-      ['src/b.ts', 1]
+      [own('src/a.ts'), 2],
+      [own('src/b.ts'), 1]
     ])
     expect(files[0].edits[1].lines).toEqual([
       { kind: 'del', n: 30, text: 'x' },
@@ -703,6 +703,9 @@ function latch(): { wait: Promise<void>; open: () => void } {
   const wait = new Promise<void>((r) => (open = r))
   return { wait, open }
 }
+/** A path as this system writes it: the app shows backslashes on Windows. */
+const own = (path: string): string => (process.platform === 'win32' ? path.replaceAll('/', '\\') : path)
+
 const saved = (n: string): SessionSummary => ({ file: `/Users/owner/.pi/${n}.jsonl`, id: n, cwd: '/Users/owner/proj', name: n, updatedAt: 1000 })
 const levels = (pi: ScriptedPi): unknown[] => pi.inputs.map((x) => x.message)
 async function idOf(t: Harness, c: Connection, title: string): Promise<string> {

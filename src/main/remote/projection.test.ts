@@ -150,6 +150,9 @@ function replay(rec: Recording, flushEvery = 7): Projection {
 }
 
 /** Items without what only a live run knows (ids are compared by position instead; durations aren't in the file). */
+/** A path as this system writes it: the app shows backslashes on Windows. */
+const own = (path: string): string => (process.platform === 'win32' ? path.replaceAll('/', '\\') : path)
+
 const shape = (items: RemoteItem[]): unknown[] =>
   items.map((i) => {
     const rest: Record<string, unknown> = { ...i }
@@ -381,8 +384,8 @@ describe('projection of hand-written events Pi sends and the fake Pi does not', 
 
   it('every tool kind gets a one-line title', () => {
     const cwd = '/Users/owner/proj'
-    expect(toolTitle('read', { path: '/Users/owner/proj/src/a.ts' }, cwd, HOME)).toBe('src/a.ts')
-    expect(toolTitle('read', { path: '/Users/owner/other/b.ts' }, cwd, HOME)).toBe('~/other/b.ts')
+    expect(toolTitle('read', { path: '/Users/owner/proj/src/a.ts' }, cwd, HOME)).toBe(own('src/a.ts'))
+    expect(toolTitle('read', { path: '/Users/owner/other/b.ts' }, cwd, HOME)).toBe(own('~/other/b.ts'))
     expect(toolTitle('bash', { command: 'npm test\n  -- --run' }, cwd, HOME)).toBe('npm test -- --run')
     expect(toolTitle('grep', { pattern: 'TODO', path: 'src' }, cwd, HOME)).toBe('TODO in src')
     expect(toolTitle('find', { pattern: '*.ts' }, cwd, HOME)).toBe('*.ts')
@@ -523,11 +526,11 @@ describe('what a session waits for, in the sessions list', () => {
   it.each([
     ['Allow bash: npm test', 'wants to run npm test'],
     ['Allow powershell: npm test', 'wants to run npm test'],
-    ['Allow edit: /w/src/a.ts', 'wants to edit src/a.ts'],
+    ['Allow edit: /w/src/a.ts', own('wants to edit src/a.ts')],
     ['Allow write: /w/.env (protected file: .env)', 'wants to write .env'],
     ['Allow edit: /w/a.ts (protected file: a; a search approved just before it has not finished, and could follow what this changes)', 'wants to edit a.ts'],
     ['Allow bash: echo (protected file: no)\nls (x)', 'wants to run echo (protected file: no) ls (x)'],
-    ['Allow read: /etc/hosts', 'wants to read /etc/hosts'],
+    ['Allow read: /etc/hosts', own('wants to read /etc/hosts')],
     ['Allow grep: /w/src (this folder is too large to check for links to network shares)', 'wants to search src'],
     ['Allow web_fetch: https://example.com/', 'wants to open example.com'],
     ['Allow web_search: node 24', 'wants to search the web for node 24'],
