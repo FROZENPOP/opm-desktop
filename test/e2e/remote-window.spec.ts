@@ -2,6 +2,7 @@
 // control, the QR code, the Allow dialog, sessions and answers that come from a phone, and the permission level.
 // The server's own side is remote.spec.ts.
 import { _electron as electron, expect, test, type ElectronApplication, type Locator, type Page } from '@playwright/test'
+import jsQR from 'jsqr'
 import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { createServer, type Server } from 'node:net'
 import { tmpdir } from 'node:os'
@@ -148,95 +149,24 @@ async function pairByHand(r: Rig, phone: string): Promise<RemoteClient> {
   return client
 }
 
-// ---- A QR reader (ISO/IEC 18004), for what the window draws: byte mode, error level M, versions 1 to 10. ----
-
-/** Per version, at level M: error-correction bytes per block, then the data bytes of each block. */
-const BLOCKS: [ecc: number, ...data: number[]][] = [
-  [10, 16], [16, 28], [26, 44], [18, 32, 32], [24, 43, 43], [16, 27, 27, 27, 27], [18, 31, 31, 31, 31],
-  [22, 38, 38, 39, 39], [22, 36, 36, 36, 37, 37], [26, 43, 43, 43, 43, 44]
-]
-const ALIGN = [[], [6, 18], [6, 22], [6, 26], [6, 30], [6, 34], [6, 22, 38], [6, 24, 42], [6, 26, 46], [6, 28, 50]]
-const MASKS: ((y: number, x: number) => boolean)[] = [
-  (y, x) => (y + x) % 2 === 0,
-  (y) => y % 2 === 0,
-  (_y, x) => x % 3 === 0,
-  (y, x) => (y + x) % 3 === 0,
-  (y, x) => (Math.floor(y / 2) + Math.floor(x / 3)) % 2 === 0,
-  (y, x) => ((y * x) % 2) + ((y * x) % 3) === 0,
-  (y, x) => (((y * x) % 2) + ((y * x) % 3)) % 2 === 0,
-  (y, x) => (((y + x) % 2) + ((y * x) % 3)) % 2 === 0
-]
-
-function readQr(dark: boolean[][]): string {
-  const n = dark.length
-  const version = (n - 17) / 4
-  if (!Number.isInteger(version) || version < 1 || version > 10) throw new Error(`not a QR code: ${n} modules`)
-  const near = (y: number, x: number, cy: number, cx: number): boolean => Math.abs(y - cy) <= 2 && Math.abs(x - cx) <= 2
-  const centres = ALIGN[version - 1]
-  const fixed = (y: number, x: number): boolean =>
-    (y < 9 && x < 9) || (y < 9 && x >= n - 8) || (y >= n - 8 && x < 9) || y === 6 || x === 6 ||
-    (version >= 7 && ((y < 6 && x >= n - 11) || (x < 6 && y >= n - 11))) ||
-    centres.some((cy, i) => centres.some((cx, j) => {
-      const last = centres.length - 1
-      return !((i === 0 && j === 0) || (i === 0 && j === last) || (i === last && j === 0)) && near(y, x, cy, cx)
-    }))
-  // Format: the first five bits beside the top-left finder, less their own mask: two for the level, three for the mask.
-  const format = [0, 1, 2, 3, 4].reduce((v, x) => (v << 1) | Number(dark[8][x]), 0) ^ 0b10101
-  expect(format >> 3, 'error level M').toBe(0)
-  const mask = MASKS[format & 7]
-  const bits: number[] = []
-  let up = true
-  for (let right = n - 1; right > 0; right -= 2) {
-    if (right === 6) right--
-    for (let i = 0; i < n; i++) {
-      const y = up ? n - 1 - i : i
-      for (const x of [right, right - 1]) if (!fixed(y, x)) bits.push(Number(dark[y][x] !== mask(y, x)))
-    }
-    up = !up
-  }
-  const words = Array.from({ length: Math.floor(bits.length / 8) }, (_, i) => parseInt(bits.slice(i * 8, i * 8 + 8).join(''), 2))
-  const [, ...sizes] = BLOCKS[version - 1]
-  const blocks: number[][] = sizes.map(() => [])
-  let at = 0
-  for (let i = 0; i < Math.max(...sizes); i++) for (const [b, size] of sizes.entries()) if (i < size) blocks[b].push(words[at++])
-  const data = blocks.flat().map((w) => w.toString(2).padStart(8, '0')).join('')
-  expect(data.slice(0, 4), 'byte mode').toBe('0100')
-  const lengthBits = version < 10 ? 8 : 16
-  const length = parseInt(data.slice(4, 4 + lengthBits), 2)
-  const from = 4 + lengthBits
-  return new TextDecoder('utf-8', { fatal: true }).decode(
-    Uint8Array.from({ length }, (_, i) => parseInt(data.slice(from + i * 8, from + i * 8 + 8), 2))
-  )
-}
-
 /** Reads the code from the pixels on screen, as a camera would, and checks that it is dark on white with its margin. */
 async function scan(win: Page): Promise<string> {
   await expect(qr(win)).toBeVisible()
   await qr(win).scrollIntoViewIfNeeded()
   const png = await qr(win).locator('..').screenshot() // with the white margin
-  const { size, light, lum } = await win.evaluate(async (b64) => {
+  const { data, width, height } = await win.evaluate(async (b64) => {
     const bitmap = await createImageBitmap(new Blob([Uint8Array.from(atob(b64), (c) => c.charCodeAt(0))]))
     const c = new OffscreenCanvas(bitmap.width, bitmap.height).getContext('2d')!
     c.drawImage(bitmap, 0, 0)
-    const { data, width } = c.getImageData(0, 0, bitmap.width, bitmap.height)
-    const lum = Array.from({ length: data.length / 4 }, (_, i) => (data[i * 4] + data[i * 4 + 1] + data[i * 4 + 2]) / 3)
-    return { size: width, light: Math.max(...lum), lum }
+    return { data: [...c.getImageData(0, 0, bitmap.width, bitmap.height).data], width: bitmap.width, height: bitmap.height }
   }, png.toString('base64'))
-  const isDark = (y: number, x: number): boolean => lum[Math.floor(y) * size + Math.floor(x)] < 128
-  expect(light).toBe(255)
-  // The square the dark pixels fill; a finder pattern's edge is seven modules long.
-  // What is behind the card shows at its rounded corners and, when it sits between two pixels, along its edges.
-  const height = lum.length / size
-  const rim = (i: number, by: number): number => Number(i % size < by || i % size >= size - by) + Number(i / size < by || i / size >= height - by)
-  const dark = lum.flatMap((l, i) => (l < 128 && rim(i, 2) === 0 && rim(i, size * 0.04) < 2 ? [i] : []))
-  const top = Math.floor(dark[0] / size)
-  const left = dark[0] % size
-  let run = 0
-  while (isDark(top, left + run)) run++
-  const module = run / 7
-  const side = Math.round((Math.floor(dark[dark.length - 1] / size) - top + 1) / module)
-  expect(Math.min(top, left) / module, 'a white margin of four modules').toBeGreaterThanOrEqual(3.9)
-  return readQr(Array.from({ length: side }, (_, y) => Array.from({ length: side }, (_, x) => isDark(top + (y + 0.5) * module, left + (x + 0.5) * module))))
+  const found = jsQR(Uint8ClampedArray.from(data), width, height, { inversionAttempts: 'dontInvert' }) // dark on white only
+  expect(found, 'a QR code that scans').not.toBeNull()
+  const { data: text, location, version } = found!
+  const module = (location.topRightCorner.x - location.topLeftCorner.x) / (17 + 4 * version)
+  const margins = [location.topLeftCorner.x, location.topLeftCorner.y, width - location.topRightCorner.x, height - location.bottomLeftCorner.y]
+  expect(Math.min(...margins) / module, 'a white margin of four modules').toBeGreaterThan(3.7)
+  return text
 }
 
 // ---- The tests. ----

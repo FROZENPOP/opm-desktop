@@ -221,7 +221,7 @@ test("a session the phone starts takes the window's permission level before the 
   expect((await client.request('start', { folder: 'f-999' })).t).toBe('error')
 })
 
-test('before main has heard a level a session the phone opens is read-only; then it takes the one the window told', async () => {
+test('a session the phone opens takes the saved level the window told main at start, then the one it was changed to', async () => {
   const r = await rig()
   const folder = temp()
   mkdirSync(r.sessions, { recursive: true })
@@ -232,16 +232,23 @@ test('before main has heard a level a session the phone opens is read-only; then
   ]
   writeFileSync(join(r.sessions, 'seed.jsonl'), lines.map((l) => JSON.stringify(l) + '\n').join(''))
   const { win } = await launch(r, { OPM_REMOTE: '1' })
+  await win.evaluate(() => localStorage.setItem('opm.permissionLevel', 'auto-edit'))
+  await win.reload()
   const { client } = await pair(r, win)
   const list = (await client.request('sessions')) as { data: { sessions: RemoteSession[] } }
   expect((await client.request('watch', { session: list.data.sessions[0].id })).t).toBe('ok')
-  expect(messages(r).map((m) => m.message)).toEqual(['/opm-permissions read-only'])
+  // Main sends it, and so does the window when the session appears there. (Until main has heard one it is read-only:
+  // host.test.ts.)
+  const levels = (): Set<string> => new Set(messages(r).map((m) => m.message))
+  expect(levels()).toEqual(new Set(['/opm-permissions auto-edit']))
 
   expect(await win.evaluate(() => window.pi.setRemoteLevel!('everything' as 'full').then(() => 'taken', (e: Error) => e.message))).toContain('A permission level is one of')
-  await win.evaluate(() => window.pi.setRemoteLevel!('auto-edit'))
+  await win.getByRole('button', { name: /^Permissions:/ }).click()
+  await win.getByRole('option', { name: /^Read only/ }).click()
   const { data } = (await client.request('folders')) as { data: { folders: { id: string }[] } }
   expect((await client.request('start', { folder: data.folders[0].id })).t).toBe('ok')
-  expect(messages(r).map((m) => m.message)).toEqual(['/opm-permissions read-only', '/opm-permissions auto-edit'])
+  await expect.poll(() => messages(r).at(-1)?.message).toBe('/opm-permissions read-only')
+  expect(levels()).toEqual(new Set(['/opm-permissions auto-edit', '/opm-permissions read-only']))
 })
 
 test('a paired phone reconnects after the app restarts; removed, its connection closes and its token never works again', async () => {
