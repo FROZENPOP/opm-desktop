@@ -33,7 +33,7 @@ export interface Open {
   sessionFile?: string
   /** A Fork or Clone under way: when it ends, `sessionFile` is right again. */
   moving?: Promise<void>
-  /** The window asked for it (the phone may have too). */
+  /** The window asked for it, or the owner has used it there: then only the window closes it. */
   window?: boolean
 }
 
@@ -67,16 +67,15 @@ function claimAnswer(key: SessionKey, id: string): boolean {
 
 /**
  * What remote control (src/main/remote) uses of the window's sessions: what happens to them, the open sessions, the
- * window's own open and close paths (so the phone opens and closes sessions the same way), and the first-answer rule
- * for dialogs. registerIpc hands it out.
+ * window's own open path (so the phone opens sessions the same way), and the first-answer rule for dialogs. There is no
+ * plain close: nothing the phone does may close a session the window uses. registerIpc hands it out.
  */
 export interface SessionAccess {
   hub: typeof sessionHub
   get(key: SessionKey): Open | undefined
   keys(): SessionKey[]
   open(opts: OpenOptions, onOpened?: (key: SessionKey) => void): Promise<{ key: SessionKey }>
-  close(key: SessionKey): Promise<void>
-  /** Closes a session the phone was opening, unless the window asked for the same one meanwhile. */
+  /** Closes a session the phone was opening, unless the window uses it too. */
   abandon(key: SessionKey): Promise<void>
   claimAnswer(key: SessionKey, id: string): boolean
 }
@@ -257,6 +256,7 @@ export function registerIpc(
     // Whether a Fork under way leaves this file shows when it ends: an extension can cancel it.
     for (let s = onFile()?.[1]; s?.moving; s = onFile()?.[1]) await s.moving
     const running = onFile()?.[0]
+    if (running && !onOpened) open.get(running)!.window = true
     const start = starts.get(file) ?? { run: running ? Promise.resolve({ key: running }) : openPath(opts, onOpened), window: false }
     if (!onOpened) start.window = true
     if (!running) starts.set(file, start)
@@ -271,6 +271,8 @@ export function registerIpc(
   }
   ipcMain.handle(Channels.open, (_e, opts: OpenOptions) => openOnce(opts))
 
+  /** What the window sends by itself to a session the phone started, to show it: reads, and the level. */
+  const isLooking = (c: RpcCommandInput): boolean => c.type.startsWith('get_') || (typeof c.message === 'string' && c.message.startsWith('/opm-permissions '))
   /** Pi ran a prompt as a command instead of giving it to the model. */
   const ranCommand = (r: RpcResult<unknown>): boolean => r.ok && (r.data as { disposition?: unknown } | undefined)?.disposition === 'handled'
   const learnFile = async (s: Open): Promise<void> => {
@@ -296,6 +298,7 @@ export function registerIpc(
     const s = open.get(key)
     if (!s) return { ok: false, error: 'This session is not running.' }
     if (typeof command?.type !== 'string') return { ok: false, error: 'Command needs a type.' }
+    if (!isLooking(command)) s.window = true
     sessionHub.emit('sending', key, command)
     const run = async (): Promise<RpcResult<unknown>> => {
       let r: RpcResult<unknown>
@@ -360,6 +363,7 @@ export function registerIpc(
     if (!s) throw new Error('This session is not running.')
     // Settled by the first answer: one from the phone came first.
     if (!claimAnswer(key, response.id)) throw new Error('Already answered')
+    s.window = true
     s.pi.respondExtensionUi(response)
     sessionHub.emit('answered', key, response.id)
   })
@@ -418,7 +422,7 @@ export function registerIpc(
     ipcMain.handle(Channels.getTheme, () => theme.get())
     ipcMain.handle(Channels.setTheme, (_e, mode: unknown) => theme.set(mode))
   }
-  return { hub: sessionHub, get: (key) => open.get(key), keys: () => [...open.keys()], open: openOnce, close: closePath, abandon, claimAnswer }
+  return { hub: sessionHub, get: (key) => open.get(key), keys: () => [...open.keys()], open: openOnce, abandon, claimAnswer }
 }
 
 /** Close every Pi child (stdin EOF, then kill after 5 s) and wait until all are gone, those already closing included. */

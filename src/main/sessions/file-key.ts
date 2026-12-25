@@ -1,30 +1,49 @@
 import { realpathSync } from 'node:fs'
-import { basename, dirname, join, resolve } from 'node:path'
+import { posix, win32 } from 'node:path'
+import { isNetworkPath } from '../files'
+import { sessionsRoot } from './root'
 
-const real = new Map<string, string>()
+export interface FileKeyDeps {
+  platform: NodeJS.Platform
+  root: string
+  realpath(path: string): string
+}
 
-/** The folder's real path: links, 8.3 names and mapped letters followed. One that doesn't exist (yet) stays as given. */
-function realDir(dir: string): string {
-  let r = real.get(dir)
-  if (r === undefined) {
+const realRoots = new Map<string, string>()
+
+/** The sessions folder's real path. One that doesn't exist yet, or is on a share, stays as given. */
+function realRoot({ root, platform, realpath }: FileKeyDeps): string {
+  if (isNetworkPath(root, platform)) return root
+  let real = realRoots.get(root)
+  if (real === undefined) {
     try {
-      r = realpathSync.native(dir)
+      real = realpath(root)
     } catch {
-      return dir
+      return root
     }
-    real.set(dir, r)
+    realRoots.set(root, real)
   }
-  return r
+  return real
 }
 
 /**
- * One spelling per session file, to compare by and never to open: the window, the sessions list, a moved session and
- * Pi's get_state can each write the same path differently. The file itself need not exist: Pi writes a new session's
- * only with the first answer. Windows and macOS don't tell letter case apart, as in opm-permissions' `fold`.
+ * One spelling per session file, to compare by and never to open: the window, the sessions list and Pi's get_state can
+ * each write the same path differently, and a moved session comes with the real path of the sessions folder.
+ *
+ * It never looks at `file` on disk: that would contact a share before anything has refused it, and send it the Windows
+ * sign-in hash. Only the app's own sessions folder is resolved, which the app reads anyway; nothing in it that is a
+ * link is listed. Windows and macOS don't tell letter case apart, as in opm-permissions' `fold`.
  */
-export function fileKey(file: string, platform: NodeJS.Platform = process.platform): string {
-  const path = resolve(file)
-  const key = join(realDir(dirname(path)), basename(path))
-  if (platform === 'win32') return key.toLowerCase()
-  return platform === 'darwin' ? key.normalize('NFC').toLowerCase() : key
+export function fileKey(file: string, over: Partial<FileKeyDeps> = {}): string {
+  const deps: FileKeyDeps = { platform: process.platform, root: sessionsRoot(), realpath: realpathSync.native, ...over }
+  const { platform, root } = deps
+  if (isNetworkPath(file, platform)) return file
+  const path = platform === 'win32' ? win32 : posix
+  const fold = (p: string): string => {
+    const abs = path.resolve(p)
+    return platform === 'win32' ? abs.toLowerCase() : platform === 'darwin' ? abs.normalize('NFC').toLowerCase() : abs
+  }
+  const key = fold(file)
+  const real = fold(realRoot(deps))
+  return key.startsWith(real + path.sep) ? fold(root) + key.slice(real.length) : key
 }

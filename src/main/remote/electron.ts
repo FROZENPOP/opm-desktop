@@ -60,7 +60,6 @@ export function startRemoteControl(getWindow: () => BrowserWindow | null, sessio
     get: sessions.get,
     keys: sessions.keys,
     open: sessions.open,
-    close: sessions.close,
     abandon: sessions.abandon,
     claimAnswer: sessions.claimAnswer,
     listSessions,

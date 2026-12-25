@@ -11,8 +11,12 @@ const h = vi.hoisted(() => ({
   handlers: new Map<string, (...args: unknown[]) => unknown>(),
   startPi: vi.fn(),
   release: [] as (() => void)[],
+  /** Every path node:fs was called with, synchronously. */
+  touched: [] as string[],
   /** Each Pi: where it writes, what a command does to it, and how long each kind of reply takes. */
-  pis: [] as { file: string; run?: (cmd: { type: string }) => Promise<unknown>; slow: Record<string, number>; level: string; ran: string[]; levels: string[] }[],
+  pis: [] as { file: string; run?: (cmd: { type: string }) => Promise<unknown>; slow: Record<string, number>; level: string; ran: string[]; texts: string[]; levels: string[]; refuse?: boolean }[],
+  /** How the next Pis start out. */
+  next: {} as { slow?: Record<string, number>; refuse?: boolean; run?: (cmd: { type: string }) => Promise<unknown> },
   order: [] as string[]
 }))
 vi.mock('electron', () => ({
@@ -24,12 +28,20 @@ vi.mock('electron', () => ({
   dialog: {},
   ipcMain: { handle: (channel: string, fn: (...args: unknown[]) => unknown) => h.handlers.set(channel, fn) }
 }))
+vi.mock('node:fs', async (orig) => {
+  const fs = await orig<typeof import('node:fs')>()
+  const watched = <F extends (...a: never[]) => unknown>(f: F): F => Object.assign((...a: Parameters<F>) => (h.touched.push(String(a[0])), f(...a)), f) as F
+  const realpathSync = Object.assign(watched(fs.realpathSync), { native: watched(fs.realpathSync.native) })
+  const over = { realpathSync, statSync: watched(fs.statSync), lstatSync: watched(fs.lstatSync), existsSync: watched(fs.existsSync), readdirSync: watched(fs.readdirSync), readlinkSync: watched(fs.readlinkSync) }
+  return { ...fs, ...over, default: { ...fs, ...over } }
+})
 vi.mock('../voice', () => ({ voiceStatus: vi.fn(), transcribe: vi.fn() }))
 vi.mock('../env', () => ({ getEnvironment: vi.fn() }))
 vi.mock('../pi/pi-process', () => ({ startPi: h.startPi }))
 
 const { registerIpc, closeAll } = await import('../ipc')
 const access = registerIpc(() => null)
+access.hub.setMaxListeners(0) // the app has one host, these tests one each
 const cwd = process.cwd()
 /** Absolute as this platform writes it. */
 const at = (name: string): string => resolve('/sessions', name)
@@ -39,7 +51,7 @@ const windowSends = (key: SessionKey, cmd: { type: string; [k: string]: unknown 
 const letPiStart = (): void => h.release.splice(0).forEach((f) => f())
 
 /** Remote control on, with one phone and FILE in the sessions folder. */
-function remote(file = FILE): { host: RemoteHost; c: Connection; opened: string[] } {
+function remote(file = FILE, levelMs?: number): { host: RemoteHost; c: Connection; opened: string[] } {
   const summary: SessionSummary = { file, id: 'a', cwd, name: 'a', updatedAt: 1 }
   const c: Connection = { id: 1, phone: { id: 'p', name: 'p', tokenHash: '', pairedAt: 0 }, wantsSessions: false, lagging: false, push: () => true }
   const opened: string[] = []
@@ -49,6 +61,7 @@ function remote(file = FILE): { host: RemoteHost; c: Connection; opened: string[
     isFolder: () => true,
     fallbackModels: async () => [],
     home: '/home',
+    levelMs,
     connections: () => [c],
     window: { opened: (i) => opened.push(i.key), dialogSettled: () => {}, model: () => {} }
   })
@@ -61,9 +74,10 @@ beforeEach(async () => {
   h.release = []
   h.order = []
   h.pis = []
+  h.next = {}
   h.startPi.mockReset().mockImplementation(async (_cwd: string, file: string | undefined) => {
     await new Promise<void>((r) => h.release.push(r))
-    const state: (typeof h.pis)[number] = { file: file ?? at(`new-${h.pis.length}.jsonl`), slow: {}, level: 'ask', ran: [], levels: [] }
+    const state: (typeof h.pis)[number] = { file: file ?? at(`new-${h.pis.length}.jsonl`), slow: {}, level: 'ask', ran: [], texts: [], levels: [], ...h.next }
     h.pis.push(state)
     return Object.assign(new EventEmitter(), {
       exit: undefined,
@@ -74,13 +88,16 @@ beforeEach(async () => {
         // Like Pi: commands take effect in the order they arrive, whenever their replies come.
         const level = /^\/opm-permissions (.*)$/.exec(cmd.message ?? '')?.[1]
         if (level) state.levels.push((state.level = level))
-        else if (cmd.type === 'prompt') state.ran.push(state.level)
+        else if (cmd.type === 'prompt') state.texts.push(cmd.message ?? '') && state.ran.push(state.level)
         const wait = state.slow[level ? 'level' : cmd.type]
         if (wait) await new Promise((r) => setTimeout(r, wait))
-        if (level) return { ok: true, data: { disposition: 'handled' } }
+        if (level) return { ok: true, data: { disposition: state.refuse ? 'started' : 'handled' } }
         if (cmd.type === 'get_messages') return { ok: true, data: { messages: [] } }
         if (cmd.type === 'get_state') return { ok: true, data: { sessionFile: state.file } }
-        return { ok: true, data: await state.run?.(cmd) }
+        return Promise.resolve(state.run?.(cmd)).then(
+          (data) => ({ ok: true, data }),
+          (e: Error) => ({ ok: false, error: e.message })
+        )
       })
     })
   })
@@ -265,4 +282,108 @@ describe("the owner's level and a phone's message at the same time", () => {
             }
       host.stop()
     })
+})
+
+describe('nothing the phone does closes a session the window uses', () => {
+  const ids = async (host: RemoteHost, c: Connection): Promise<string> => ((await host.handle(c, { t: 'sessions', id: 'l' })) as { sessions: { id: string }[] }).sessions[0].id
+
+  for (const how of ['refuses', 'never answers'] as const)
+    for (const inWindow of [true, false])
+      it(`Pi ${how} the level while the phone opens a session${inWindow ? ' the window opens too: it stays, without the phone' : ': it is closed'}`, async () => {
+        const { host, c } = remote(FILE, 40)
+        const id = await ids(host, c)
+        const watch = host.handle(c, { t: 'watch', id: '1', session: id })
+        const failed = expect(watch).rejects.toThrow(/couldn't take the computer's permission level/)
+        await vi.waitFor(() => expect(h.release).toHaveLength(1))
+        const byWindow = inWindow ? windowOpens(FILE) : undefined
+        h.next = how === 'refuses' ? { refuse: true } : { slow: { level: 100 } }
+        letPiStart()
+        await failed
+        expect(access.keys()).toEqual(byWindow ? [(await byWindow).key] : [])
+        if (byWindow) {
+          await expect(host.handle(c, { t: 'send', id: '2', session: id, text: 'go', mode: 'prompt' })).rejects.toThrow(/couldn't take the computer's permission level/)
+          expect(h.pis[0].texts).toEqual([])
+          // The window's own level goes through: the phone may use it again.
+          Object.assign(h.pis[0], { refuse: false, slow: {} })
+          await windowSends((await byWindow).key, { type: 'prompt', message: '/opm-permissions ask' })
+          await host.handle(c, { t: 'send', id: '3', session: id, text: 'go', mode: 'prompt' })
+          expect(h.pis[0].texts).toEqual(['go'])
+        }
+        host.stop()
+      })
+
+  for (const [what, cmd, stays] of [
+    ['the owner writes in it', { type: 'prompt', message: 'hello' }, true],
+    ['the window only shows it', { type: 'get_messages' }, false],
+    ['the window only sends its level', { type: 'prompt', message: '/opm-permissions ask' }, false]
+  ] as const)
+    it(`a session the phone starts whose model can't be chosen ${stays ? 'stays' : 'closes'} when ${what}`, async () => {
+      const { host, c } = remote()
+      await host.handle(c, { t: 'sessions', id: '0' })
+      const { folders } = (await host.handle(c, { t: 'folders', id: '1' })) as { folders: { id: string }[] }
+      const model = host.models.remote({ provider: 'p', id: 'm' }).id
+      const start = host.handle(c, { t: 'start', id: '2', folder: folders[0].id, model })
+      const failed = expect(start).rejects.toThrow(/model couldn't be chosen/)
+      await vi.waitFor(() => expect(h.release).toHaveLength(1))
+      let refuse: () => void = () => {}
+      h.next.run = (x) => (x.type === 'set_model' ? new Promise((_, no) => (refuse = () => no(new Error('no key')))) : Promise.resolve({}))
+      letPiStart()
+      await vi.waitFor(() => expect(h.order).toContain('set_model'))
+      const [key] = access.keys()
+      await windowSends(key, cmd)
+      refuse()
+      await failed
+      expect(access.keys()).toEqual(stays ? [key] : [])
+      host.stop()
+    })
+})
+
+describe('a session file on a share', () => {
+  const shares = process.platform === 'win32' ? ['\\\\host\\share\\a.jsonl', '//host/share/a.jsonl'] : ['//host/share/a.jsonl']
+
+  it('is not touched before the folder is refused, nor by comparing it with the open ones', async () => {
+    const run = windowOpens(FILE)
+    letPiStart()
+    await run
+    h.touched = []
+    for (const file of shares) {
+      for (const folder of ['//host/share', undefined]) await expect(h.handlers.get(Channels.open)!({}, { cwd: folder, sessionFile: file })).rejects.toThrow()
+      // With a local folder Pi gets the path, as before; the app itself still doesn't look.
+      const open = windowOpens(file)
+      letPiStart()
+      await open
+      await windowOpens(FILE)
+    }
+    expect(h.touched).toContain(cwd) // the watch works
+    expect(h.touched.filter((p) => /^[\\/]{2}/.test(p))).toEqual([])
+  })
+})
+
+describe("a phone's messages keep their order", () => {
+  const wait = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms))
+
+  it('while the owner changes the level, however the answers fall', { timeout: 30_000 }, async () => {
+    const { host, c } = remote()
+    for (const slow of [{ level: 4 }, { level: 2, get_state: 5 }, {}] as Record<string, number>[])
+      for (const gap of [0, 1, 3])
+        for (let change = 0; change <= 4; change++) {
+          const run = windowOpens()
+          letPiStart()
+          const { key } = await run
+          const pi = h.pis.at(-1)!
+          await windowSends(key, { type: 'prompt', message: '/opm-permissions full' })
+          const session = host.remoteIdOf(key)!
+          pi.slow = slow
+          const all: Promise<unknown>[] = []
+          for (let i = 0; i <= 4; i++) {
+            if (i === change) all.push(windowSends(key, { type: 'prompt', message: '/opm-permissions read-only' }))
+            if (i < 4) all.push(host.handle(c, { t: 'send', id: `${i}`, session, text: `m${i}`, mode: 'prompt' }))
+            if (gap) await wait(gap)
+          }
+          await Promise.all(all)
+          expect(pi.texts, JSON.stringify({ slow, gap, change })).toEqual(['m0', 'm1', 'm2', 'm3'])
+          await h.handlers.get(Channels.close)!({}, key)
+        }
+    host.stop()
+  })
 })

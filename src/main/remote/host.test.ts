@@ -136,11 +136,8 @@ function setup(opts: SetupOptions = {}): Harness {
       onOpened?.(key)
       return { key }
     },
-    async close(key) {
-      if (sessions.delete(key)) hub.emit('closed', key)
-    },
     async abandon(key) {
-      await deps.close(key)
+      if (sessions.delete(key)) hub.emit('closed', key)
     },
     claimAnswer: (key, id) => !answered.has(`${key}:${id}`) && (answered.add(`${key}:${id}`), true),
     async listSessions() {
@@ -1209,6 +1206,70 @@ describe('a Fork while the level is on its way to Pi', () => {
   })
 })
 
+describe("a phone's messages to one session", () => {
+  const go = (text: string, session: string, more: object = {}): RemoteRequest => ({ t: 'send', id: text, session, text, mode: 'prompt', ...more }) as RemoteRequest
+  /** Every level answer waits until let go. */
+  function slowLevels(pi: ScriptedPi): { next(): Promise<void> } {
+    const waiting: (() => void)[] = []
+    const send = pi.send.bind(pi)
+    pi.send = async (cmd, mark) => {
+      const r = send(cmd, mark)
+      if (String(cmd.message).startsWith('/opm-permissions ')) await new Promise<void>((go) => waiting.push(go))
+      return (await r) as never
+    }
+    return { next: async () => (waiting.shift()?.(), tick(1)) }
+  }
+
+  it('one that fails, for whatever reason, does not hold up the next', async () => {
+    const t = make({ levelMs: 40 })
+    const { pi, id, c } = await watching(t)
+    pi.model = TEXT_MODEL
+    t.sentByWindow([...t.sessions.keys()][0], { type: 'set_model' }, { ok: true, data: TEXT_MODEL })
+    const png = { images: [{ data: 'iVBORw0KGgo=', mimeType: 'image/png' }] }
+    const refused = t.fails(c, go('with an image', id, png))
+    const second = t.ask(c, go('two', id))
+    expect((await refused).message).toMatch(/doesn't take images/)
+    await second
+    // Pi never answers the level of the first: it fails in time, and one sent later goes at once.
+    const l = slowLevels(pi)
+    const late = t.fails(c, go('three', id))
+    await tick(25)
+    const next = t.ask(c, go('four', id))
+    expect((await late).message).toMatch(/in time/)
+    await tick(1)
+    await l.next() // the old answer: too late for its message
+    await l.next()
+    await next
+    expect(levels(pi).filter((m) => !String(m).startsWith('/'))).toEqual(['two', 'four'])
+  })
+
+  it('all waiting for a Pi that answers nothing fail in the one time limit, not one after another', async () => {
+    const t = make({ levelMs: 40 })
+    const { pi, id, c } = await watching(t)
+    slowLevels(pi)
+    const started = Date.now()
+    await Promise.all(['a', 'b', 'c', 'd', 'e'].map((x) => t.fails(c, go(x, id))))
+    expect(Date.now() - started).toBeLessThan(120)
+    await tick(20)
+    expect(levels(pi).filter((m) => !String(m).startsWith('/'))).toEqual([])
+  })
+
+  it('wait only for each other: not for another phone or another session', async () => {
+    const t = make()
+    const { pi, id, c } = await watching(t)
+    const other = await watching(t)
+    const l = slowLevels(pi)
+    const first = t.ask(c, go('one', id))
+    await t.ask(c, go('elsewhere', other.id))
+    const phone2 = t.ask(t.conn('ph-2'), go('from another phone', id))
+    await tick(1)
+    expect(levels(pi)).toHaveLength(2) // both levels are on their way at once
+    await l.next()
+    await l.next()
+    await Promise.all([first, phone2])
+  })
+})
+
 describe('a Pi that does not answer the level', () => {
   const go = (id: string, session: string): RemoteRequest => ({ t: 'send', id, session, text: `go ${id}`, mode: 'prompt' })
 
@@ -1242,7 +1303,7 @@ describe('a Pi that does not answer the level', () => {
     const c = t.conn()
     const id = await idOf(t, c, 'a')
     t.onNextPi((pi) => pi.hold.add('prompt'))
-    expect((await t.fails(c, { t: 'watch', id: '1', session: id })).message).toMatch(/so it was closed/)
+    expect((await t.fails(c, { t: 'watch', id: '1', session: id })).message).toMatch(/couldn't take the computer's permission level/)
     expect(t.sessions.size).toBe(0)
   })
 })

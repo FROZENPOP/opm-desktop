@@ -48,8 +48,7 @@ export interface HostDeps {
   /** The window's open path. `onOpened` isn't called when a session on that file is open or opening already: its key
    * is returned, and one Pi runs on the file. */
   open(opts: OpenOptions, onOpened: (key: SessionKey) => void): Promise<{ key: SessionKey }>
-  close(key: SessionKey): Promise<void>
-  /** Closes a session the phone was opening, unless the window asked for the same one meanwhile. */
+  /** Closes a session the phone was opening, unless the window uses it too. The only way to close one from here. */
   abandon(key: SessionKey): Promise<void>
   claimAnswer(key: SessionKey, id: string): boolean
   listSessions(): Promise<SessionList>
@@ -159,6 +158,7 @@ const shut = (l: { gate: Gate }): void => {
 
 const ENDED = (): RemoteError => new RemoteError('not-found', 'This session has ended.')
 const STOPPED = (): RemoteError => new RemoteError('failed', 'Remote control was turned off on the computer, or this phone was removed.')
+const NO_LEVEL_YET = "This session hasn't taken the computer's permission level, so the phone can't use it yet."
 const check = (job: Job): void => {
   if (job.stopped) throw STOPPED()
 }
@@ -189,6 +189,8 @@ export class RemoteHost {
   private moving = new Set<SessionKey>()
   private dialogs = new Map<SessionKey, Map<string, OpenDialog>>()
   private jobs = new Set<Job>()
+  /** The last message of each phone to each session that has not gone to Pi yet. */
+  private turns = new Map<string, Promise<void>>()
   private on = false
   private sessionsTimer?: NodeJS.Timeout
   private lastSessions = new WeakMap<Connection, string>()
@@ -442,6 +444,7 @@ export class RemoteHost {
   /** Pi doesn't take a level: nothing from the phone gets in until the window's does. */
   private unusable(l: Live): RemoteError {
     const err = new RemoteError('failed', "This session couldn't take the computer's permission level, so the phone can't use it.")
+    this.levelled.delete(l.key)
     shut(l)
     l.gate.fail(err)
     return err
@@ -454,14 +457,15 @@ export class RemoteHost {
    * run: Pi refuses to reload during one, and a fork ends it.
    *
    * `act` runs in the same tick as the check that the level Pi confirmed is still the owner's choice, and Pi takes
-   * commands in order, so a choice made later also reaches Pi later.
+   * commands in order, so a choice made later also reaches Pi later. Waits as long as Pi does: the caller has the
+   * time limit, and marks the job stopped.
    */
   private async atLevel<T>(id: string, job: Job, act: (l: Live) => Promise<T>): Promise<T> {
     for (;;) {
       const l = await this.ready(id, job)
       const { gate } = l
       const choice = this.choices
-      const r = await this.inTime(this.sendLevel(l.pi, this.phoneLevel()), "Pi didn't confirm the computer's permission level in time, so the message wasn't sent. Try again.")
+      const r = await this.sendLevel(l.pi, this.phoneLevel())
       check(job)
       if (l.exit || this.live.get(l.key) !== l) throw ENDED()
       // The owner chose again, or Pi moved: from the start.
@@ -732,7 +736,7 @@ export class RemoteHost {
       if (mine) await this.levelOrClose(key, wanted)
     } finally {
       this.phoneOpening.delete(key)
-      if (this.levelled.has(key)) this.live.get(key)?.gate.open()
+      if (this.levelled.has(key)) this.tookLevel(key)
     }
     const l = this.live.get(key)
     if (!l) throw wanted() ? ENDED() : STOPPED()
@@ -746,11 +750,11 @@ export class RemoteHost {
     let applied: PermissionLevel | undefined
     while (wanted() && applied !== this.phoneLevel()) {
       applied = this.phoneLevel()
-      const err = new RemoteError('failed', "The session couldn't take the computer's permission level, so it was closed.")
-      const r = await this.inTime(this.sendLevel(pi, applied), err.message).catch(() => undefined)
+      const r = await this.inTime(this.sendLevel(pi, applied), 'late').catch(() => undefined)
       if (r && handled(r)) continue
-      this.live.get(key)?.gate.fail(err)
-      await this.deps.close(key).catch(() => {})
+      const l = this.live.get(key)
+      const err = l ? this.unusable(l) : ENDED()
+      await this.deps.abandon(key).catch(() => {}) // open in the window too, it stays, and the gate keeps the phone out
       throw err
     }
     if (!wanted()) {
@@ -873,14 +877,14 @@ export class RemoteHost {
   }
 
   private pass(gate: Gate): Promise<void> {
-    return this.inTime(gate.passed, "This session hasn't taken the computer's permission level, so the phone can't use it yet.")
+    return this.inTime(gate.passed, NO_LEVEL_YET)
   }
 
   /** What `p` gives, or `failed` with this sentence when it takes too long. */
-  private async inTime<T>(p: Promise<T>, message: string): Promise<T> {
+  private async inTime<T>(p: Promise<T>, message: string | (() => string)): Promise<T> {
     let timer: NodeJS.Timeout | undefined
     const late = new Promise<never>((_, reject) => {
-      timer = setTimeout(() => reject(new RemoteError('failed', message)), this.deps.levelMs ?? LEVEL_MS)
+      timer = setTimeout(() => reject(new RemoteError('failed', typeof message === 'string' ? message : message())), this.deps.levelMs ?? LEVEL_MS)
     })
     try {
       return await Promise.race([p, late])
@@ -935,7 +939,7 @@ export class RemoteHost {
         const r = await l.pi.send({ type: 'set_model', provider: m.provider, modelId: m.id })
         await this.unlessStopped(l, job)
         if (!r.ok) {
-          await this.deps.close(l.key).catch(() => {})
+          await this.deps.abandon(l.key).catch(() => {})
           throw new RemoteError('failed', `The model couldn't be chosen: ${scrub(r.error, this.deps.home)}`)
         }
         if (l.projection && l.feed) l.feed.push(l.projection.modelChanged(isPiModel(r.data) ? r.data : m))
@@ -961,12 +965,38 @@ export class RemoteHost {
     const type = req.mode === 'prompt' ? 'prompt' : req.mode === 'steer' ? 'steer' : 'follow_up'
     const cmd: RpcCommandInput = { type, message: req.text }
     if (images.length) cmd.images = images.map((i) => ({ type: 'image', data: i.data, mimeType: i.mimeType }))
-    const r = await this.atLevel(req.session, job, async (l) => {
+    const r = await this.inTurn(req.session, job, async (l) => {
       if (images.length && l.projection?.state().model?.images === false) throw new RemoteError('invalid', "This model doesn't take images.")
-      return l.pi.send(cmd)
-    })
+      return { answer: l.pi.send(cmd) }
+    }).then((x) => x.answer)
     if (!r.ok) throw new RemoteError('failed', scrub(r.error, this.deps.home))
     return {}
+  }
+
+  /**
+   * `act` at the owner's level (atLevel), after this phone's earlier messages to the session have gone to Pi or failed.
+   * The time limit counts from here, so a message the phone was told of as failed never goes later, however many wait.
+   */
+  private async inTurn<T>(id: string, job: Job, act: (l: Live) => Promise<T>): Promise<T> {
+    const queue = `${job.phone} ${id}`
+    const before = this.turns.get(queue)
+    let done: () => void = () => {}
+    const turn = new Promise<void>((r) => (done = r))
+    this.turns.set(queue, turn)
+    const run = async (): Promise<T> => {
+      await before
+      check(job)
+      return this.atLevel(id, job, act)
+    }
+    try {
+      return await this.inTime(run(), () => {
+        job.stopped = true
+        return this.byRemote(id)?.gate.state === 'shut' ? NO_LEVEL_YET : "Pi didn't confirm the computer's permission level in time, so the message wasn't sent. Try again."
+      })
+    } finally {
+      done()
+      if (this.turns.get(queue) === turn) this.turns.delete(queue)
+    }
   }
 
   private async answer(req: Extract<RemoteRequest, { t: 'answer' }>, job: Job): Promise<object> {
