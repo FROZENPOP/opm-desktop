@@ -1,0 +1,696 @@
+import Foundation
+import Observation
+
+/// Where the link to the computer stands.
+enum Link: Equatable, Sendable {
+    case idle
+    case connecting
+    case connected
+    case reconnecting(attempt: Int)
+    /// Unreachable for a while: the Offline screen. Retries go on in the background.
+    case offline
+    /// Retrying won't help until someone updates an app.
+    case blocked(String)
+}
+
+/// A pairing attempt, as the Pair screen shows it.
+enum PairingStep: Equatable, Sendable {
+    case idle
+    case connecting(name: String)
+    /// Connected; the person at the computer has to choose Allow.
+    case waitingForAllow(name: String)
+    case failed(PairingFailure)
+}
+
+struct PairingFailure: Equatable, Sendable {
+    enum Kind: Equatable, Sendable { case invalidCode, expired, denied, unreachable, updatePhone, updateComputer, other }
+    var kind: Kind
+    var title: String
+    var message: String
+}
+
+/// The app's state and everything that changes it. Views read it and call its methods.
+@MainActor @Observable
+final class AppModel {
+    struct Settings: Sendable {
+        var backoff = Backoff()
+        /// After catching up, how long a message whose reply was lost may take to show.
+        var confirmGrace: Duration = .milliseconds(1500)
+        /// Unreachable this long: the Offline screen.
+        var offlineAfter: Double = 30
+        var heartbeat: Duration = .seconds(15)
+        var pairTimeout: Duration = .seconds(150)
+        var appVersion = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0"
+        var build = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "0"
+        var phoneName = "iPhone"
+    }
+
+    // MARK: State the screens show
+
+    private(set) var computers: [PairedComputer] = []
+    private(set) var current: PairedComputer?
+    private(set) var isDemo = false
+    private(set) var link: Link = .idle
+    /// Why the computer can't be used right now, when it said (Remote control turned off).
+    private(set) var linkNote: String?
+    private(set) var lastConnected: Date?
+    /// Nil until the first list arrives.
+    private(set) var sessions: [RemoteSession]?
+    private(set) var sessionsError: String?
+    private(set) var conversation: ConversationStore?
+    private(set) var loadingOlder = false
+    private(set) var pairing: PairingStep = .idle
+    /// Said on the Pair screen after the computer forgot this phone.
+    var notice: String?
+    /// What's typed in each session's box, kept until the computer accepts it.
+    var drafts: [String: String] = [:]
+    var composerError: String?
+    private(set) var sending = false
+    /// Sessions that went away while the phone still showed them or held a message for them, newest first.
+    private(set) var closed: [ClosedSession] = []
+
+    // MARK: Parts
+
+    let settings: Settings
+    private let realFactory: TransportFactory
+    /// Follows from where we are, so nothing can leave the demo and keep its pretend computer.
+    private var factory: TransportFactory { isDemo ? DemoTransportFactory() : realFactory }
+    private let tokens: TokenStore
+    private let paired: PairedComputers
+    private var connection: RemoteConnection?
+    private var generation = 0
+    /// Goes up when the phone turns to another computer: what was asked of, or shown for, the last one no longer counts.
+    private(set) var era = 0
+    private var unconfirmed: [String: Unconfirmed] = [:]
+    private var attempt = 0
+    private var firstFailure: Date?
+    private var retryTask: Task<Void, Never>?
+    private var pairingConnection: RemoteConnection?
+    private var rewatching = false
+    private var savedBeforeDemo: PairedComputer?
+
+    init(factory: TransportFactory = NetworkTransportFactory(), tokens: TokenStore = Keychain(),
+         defaults: UserDefaults = .standard, settings: Settings = Settings()) {
+        self.realFactory = factory
+        self.tokens = tokens
+        self.paired = PairedComputers(defaults: defaults)
+        self.settings = settings
+        computers = paired.load()
+        current = computers.first { $0.id == paired.currentID } ?? computers.first
+        lastConnected = current?.lastConnected
+    }
+
+    var isConnected: Bool { link == .connected }
+
+    // MARK: Connecting
+
+    /// Connects to the current computer now, replacing any connection or pending retry.
+    func connect() {
+        guard let computer = current else { return }
+        retryTask?.cancel()
+        retryTask = nil
+        generation += 1
+        let gen = generation
+        connection?.close()
+        connection = nil
+        switch link {
+        case .offline, .blocked: break
+        default: link = attempt == 0 ? .connecting : .reconnecting(attempt: attempt)
+        }
+        Task { await run(computer, gen: gen) }
+    }
+
+    /// Back from the background, or Try again: at once, and from the start of the backoff.
+    func reconnectNow() {
+        guard current != nil else { return }
+        if case .blocked = link { link = .connecting }
+        if link == .connected, let c = connection, !c.isClosed { return }
+        attempt = 0
+        // The time spent away doesn't count as unreachable.
+        firstFailure = nil
+        connect()
+    }
+
+    /// Into the background: iOS would close the connection anyway.
+    func suspend() {
+        retryTask?.cancel()
+        retryTask = nil
+        generation += 1
+        connection?.close()
+        connection = nil
+        if link == .connected { link = .idle }
+    }
+
+    private func run(_ computer: PairedComputer, gen: Int) async {
+        let token: String
+        do {
+            guard let saved = isDemo ? "demo" : try tokens.token(for: computer.id) else {
+                forget(computer, because: String(localized: "This phone needs to be paired with \(computer.name) again."))
+                return
+            }
+            token = saved
+        } catch {
+            Log.info("the Keychain can't be read")
+            lost(.unreachable("keychain"), gen: gen,
+                 note: String(localized: "This phone can’t read its key to \(computer.name) right now. Unlock the phone; it keeps trying."))
+            return
+        }
+        Log.info("connecting to", address: "\(computer.host):\(computer.port)")
+        let conn = RemoteConnection(transport: factory.make(host: computer.host, port: computer.port))
+        conn.onPush = { [weak self] in self?.push($0) }
+        conn.onEnd = { [weak self] in self?.lost($0, gen: gen) }
+        do {
+            try await conn.open()
+            guard gen == generation else { conn.close(); return }
+            connection = conn
+            let hello = try await conn.request(Requests.Hello(app: settings.appVersion, token: token), timeout: .seconds(10))
+            guard gen == generation else { return }
+            connected(hello.computer)
+            conn.startHeartbeat(every: settings.heartbeat)
+            let before = sessions
+            await loadSessions()
+            guard gen == generation else { return }
+            keepDrafts(of: before)
+            if let store = conversation { await watch(store) }
+        } catch let error as RemoteError {
+            guard gen == generation else { return }
+            helloFailed(error, computer: computer, gen: gen)
+        } catch let error as TransportError {
+            lost(error, gen: gen)
+        } catch {
+            lost(.closed(code: nil), gen: gen)
+        }
+    }
+
+    private func connected(_ computer: RemoteComputer) {
+        Log.info("connected")
+        attempt = 0
+        firstFailure = nil
+        rewatching = false
+        link = .connected
+        linkNote = nil
+        let now = Date()
+        lastConnected = now
+        guard !isDemo, var c = current else { return }
+        c.lastConnected = now
+        c.name = computer.name
+        c.platform = computer.platform
+        update(c)
+    }
+
+    private func helloFailed(_ error: RemoteError, computer: PairedComputer, gen: Int) {
+        connection?.close()
+        connection = nil
+        switch error {
+        case .server(.updatePhone, let message):
+            Log.info("hello refused: update-phone")
+            link = .blocked(message)
+        case .server(.updateComputer, let message):
+            Log.info("hello refused: update-computer")
+            link = .blocked(message)
+        case .server(.unauthorized, _):
+            Log.info("hello refused: unauthorized")
+            forget(computer, because: String(localized: "\(computer.name) no longer knows this phone. Pair again to use it."))
+        default:
+            lost(.closed(code: nil), gen: gen)
+        }
+    }
+
+    /// The connection ended or never started: retry with backoff, and after a while show the Offline screen.
+    private func lost(_ error: TransportError, gen: Int, note: String? = nil) {
+        guard gen == generation else { return }
+        generation += 1
+        connection = nil
+        if case .closed(let code) = error {
+            Log.info("connection ended, code \(code.map(String.init) ?? "none")")
+            if code == Remote.Close.unauthorized || code == Remote.Close.removed, let c = current {
+                forget(c, because: String(localized: "\(c.name) removed this phone. Pair again to use it."))
+                return
+            }
+            linkNote = code == Remote.Close.off
+                ? String(localized: "Remote control is off in OPM Desktop on \(current?.name ?? "your computer").")
+                : note
+        } else {
+            linkNote = note
+            Log.info("could not connect")
+        }
+        let now = Date()
+        if firstFailure == nil { firstFailure = now }
+        attempt += 1
+        if now.timeIntervalSince(firstFailure ?? now) >= settings.offlineAfter {
+            link = .offline
+        } else if link != .offline {
+            link = .reconnecting(attempt: attempt)
+        }
+        let delay = settings.backoff.delay(attempt: attempt)
+        retryTask = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(delay))
+            guard !Task.isCancelled else { return }
+            self?.connect()
+        }
+    }
+
+    // MARK: Pushes
+
+    private func push(_ message: Incoming) {
+        switch message {
+        case .sessions(let list):
+            sessions = list
+        case .snapshot(let snap):
+            guard let store = conversation, store.session == snap.session else { return }
+            store.apply(snap)
+            rewatching = false
+            checkUnconfirmed(store)
+        case .update(let update):
+            guard let store = conversation else { return }
+            switch store.apply(update) {
+            case .applied:
+                rewatching = false
+                checkUnconfirmed(store)
+            case .ignored:
+                break
+            case let .rewatch(epoch, after):
+                // After a refusal it's up to the person: asking on every update would only repeat it.
+                guard !rewatching, store.problem == nil else { return }
+                rewatching = true
+                Log.info("rewatching after a gap or a new epoch")
+                Task { await watch(store, epoch: epoch, after: after) }
+            }
+        case let .ended(session, message):
+            if conversation?.session == session { conversation?.markEnded(message) }
+        default:
+            break
+        }
+    }
+
+    // MARK: Sessions and the conversation
+
+    /// Whether a fresh list came.
+    @discardableResult
+    func loadSessions() async -> Bool {
+        guard let conn = connection else { return false }
+        do {
+            let list = try await conn.request(Requests.Sessions()).sessions
+            guard connection === conn else { return false }
+            sessions = list
+            sessionsError = nil
+            return true
+        } catch {
+            // A lost connection says so itself, and loads the list when it's back.
+            if connection === conn, sessions == nil { sessionsError = Self.sentence(error) }
+            return false
+        }
+    }
+
+    func open(_ session: String) {
+        if conversation?.session == session { return }
+        let store = ConversationStore(session: session)
+        conversation = store
+        composerError = nil
+        rewatching = false
+        Task { await watch(store) }
+    }
+
+    func close(_ session: String) {
+        guard conversation?.session == session else { return }
+        conversation = nil
+        let conn = connection
+        Task { _ = try? await conn?.request(Requests.Unwatch()) }
+    }
+
+    private func watch(_ store: ConversationStore) async {
+        await watch(store, epoch: store.epoch, after: store.isLoaded ? store.seq : nil)
+    }
+
+    private func watch(_ store: ConversationStore, epoch: String?, after: Int?) async {
+        guard let conn = connection else { return }
+        do {
+            _ = try await conn.request(Requests.Watch(session: store.session, epoch: epoch, after: after))
+            guard connection === conn, conversation === store else { return }
+            store.problem = nil
+            store.olderProblem = nil
+            await confirm(store)
+        } catch {
+            guard connection === conn, conversation === store else { return }
+            let closed = await closedIfGone(store, error)
+            guard !closed, connection === conn, conversation === store else { return }
+            rewatching = false
+            store.problem = Self.sentence(error)
+        }
+    }
+
+    /// Try again, after the computer couldn't open the session.
+    func watchAgain() {
+        guard let store = conversation else { return }
+        store.problem = nil
+        Task { await watch(store) }
+    }
+
+    private static func sentence(_ error: Error) -> String {
+        (error as? RemoteError ?? .disconnected).message
+    }
+
+    /// The computer doesn't know the session any more (its ids are new on every run of OPM Desktop): back to the list,
+    /// which says so and keeps what was typed. `not-found` alone doesn't mean that: the session's folder may be gone, or
+    /// its Pi just stopped. The session is closed only when a fresh list no longer has it; otherwise the computer's
+    /// sentence is what to show.
+    private func closedIfGone(_ store: ConversationStore, _ error: Error) async -> Bool {
+        guard case RemoteError.server(.notFound, _) = error else { return false }
+        let session = store.session
+        let title = store.state?.title ?? sessions?.first { $0.id == session }?.title
+        guard await loadSessions(), conversation === store, sessions?.contains(where: { $0.id == session }) == false else { return false }
+        addClosed(session, title: title)
+        conversation = nil
+        composerError = nil
+        return true
+    }
+
+    private func addClosed(_ session: String, title: String?) {
+        let draft = drafts.removeValue(forKey: session) ?? ""
+        let maybeSent = unconfirmed.removeValue(forKey: session)?.draft == draft
+        let blank = draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        closed.removeAll { $0.session == session }
+        closed.insert(ClosedSession(session: session, title: title, unsent: blank ? nil : draft, maybeSent: !blank && maybeSent), at: 0)
+    }
+
+    /// Messages typed in sessions that `before` listed and the computer no longer has.
+    private func keepDrafts(of before: [RemoteSession]?) {
+        guard let before, let sessions else { return }
+        let there = Set(sessions.map(\.id))
+        for s in before where !there.contains(s.id) && s.id != conversation?.session {
+            guard !(drafts[s.id] ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { continue }
+            addClosed(s.id, title: s.title)
+        }
+    }
+
+    func dismissClosed(_ id: ClosedSession.ID) {
+        closed.removeAll { $0.id == id }
+    }
+
+    /// Older items, when the top of the conversation comes into view.
+    func loadOlder() async {
+        guard let store = conversation, store.more, !loadingOlder, let first = store.rows.first?.id else { return }
+        guard let conn = connection else {
+            store.olderProblem = RemoteError.disconnected.message
+            return
+        }
+        loadingOlder = true
+        store.olderProblem = nil
+        defer { loadingOlder = false }
+        do {
+            let reply = try await conn.request(Requests.History(session: store.session, before: first))
+            unconfirmed[store.session]?.ignore(reply.items)
+            store.prepend(reply.items, more: reply.more)
+        } catch {
+            // Whatever the reason, `not-found` included: only the older messages are missing, the session stays open.
+            store.olderProblem = Self.sentence(error)
+        }
+    }
+
+    // MARK: Sending
+
+    enum BusyMode: Sendable { case steer, queue }
+
+    /// Sends the session's draft: a new message when idle; while it works, steers (default) or queues.
+    func send(_ busyMode: BusyMode = .steer) async {
+        guard let store = conversation else { return }
+        let session = store.session
+        let draft = drafts[session] ?? ""
+        let text = draft.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty, !sending, !confirming else { return }
+        guard text.count <= Remote.Limits.text else {
+            composerError = String(localized: "That message is too long to send.")
+            return
+        }
+        guard let conn = connection, isConnected else {
+            composerError = String(localized: "Not connected. Your message stays here until you can send it.")
+            return
+        }
+        let mode: Requests.Send.Mode = (store.state?.status.isBusy ?? false) ? (busyMode == .steer ? .steer : .followUp) : .prompt
+        let sentIn = era
+        let outgoing = Unconfirmed(draft: draft, text: text, store: store)
+        unconfirmed[session] = nil
+        sending = true
+        defer { sending = false }
+        do {
+            _ = try await conn.request(Requests.Send(session: session, text: text, mode: mode))
+            guard era == sentIn else { return }
+            composerError = nil
+            // Keep anything typed while it was sending.
+            if drafts[session] == draft { drafts[session] = "" }
+        } catch let error as RemoteError {
+            guard era == sentIn else { return }
+            if case .server(_, let message) = error {
+                if await !closedIfGone(store, error), era == sentIn, conversation?.session == session { composerError = message }
+                return
+            }
+            // No answer: it may have arrived. Look once caught up, and never send it a second time unasked.
+            unconfirmed[session] = outgoing
+            guard let shown = conversation, shown.session == session else { return }
+            composerError = String(localized: "Your computer didn’t confirm your message. Checking whether it arrived…")
+            checkUnconfirmed(shown)
+            if connection === conn { await confirm(store) }
+        } catch {
+            composerError = RemoteError.disconnected.message
+        }
+    }
+
+    /// Whether this session's last message is still being looked for; sending waits for that.
+    var confirming: Bool {
+        guard let session = conversation?.session, let u = unconfirmed[session] else { return false }
+        return !u.settled
+    }
+
+    /// The message turned up in the conversation or the queue: it was sent after all.
+    private func checkUnconfirmed(_ store: ConversationStore) {
+        guard let u = unconfirmed[store.session], u.arrived(in: store) else { return }
+        unconfirmed[store.session] = nil
+        if drafts[store.session] == u.draft { drafts[store.session] = "" }
+        composerError = nil
+    }
+
+    /// After watching again: everything missed comes before the answer to one more request. Then a moment for the
+    /// message to show, and if it hasn't, say so. It is still looked for after that, in case it's late.
+    private func confirm(_ store: ConversationStore) async {
+        guard unconfirmed[store.session]?.settled == false, let conn = connection else { return }
+        do {
+            _ = try await conn.request(Requests.Sessions())
+        } catch RemoteError.disconnected {
+            return
+        } catch {}
+        try? await Task.sleep(for: settings.confirmGrace)
+        guard connection === conn, conversation === store, store.isLoaded else { return }
+        checkUnconfirmed(store)
+        guard unconfirmed[store.session] != nil else { return }
+        unconfirmed[store.session]?.settled = true
+        composerError = String(localized: "Your message may not have been sent. Check before you send it again.")
+    }
+
+    func stop() async {
+        guard let store = conversation, let conn = connection else { return }
+        do {
+            _ = try await conn.request(Requests.Stop(session: store.session))
+        } catch {
+            if await !closedIfGone(store, error), conversation === store { composerError = Self.sentence(error) }
+        }
+    }
+
+    // MARK: Pairing
+
+    /// Pairs with the computer in `text`, a scanned or pasted pairing code.
+    func pair(with text: String) async {
+        guard let code = PairingCode.parse(text) else {
+            pairing = .failed(.init(kind: .invalidCode, title: String(localized: "That isn’t a pairing code"),
+                                    message: String(localized: "Copy the whole code from Settings > Remote control in OPM Desktop, or scan it.")))
+            return
+        }
+        if code.v > Remote.protocolVersion {
+            pairing = .failed(.init(kind: .updatePhone, title: String(localized: "Update OPM Remote"),
+                                    message: String(localized: "OPM Desktop on \(code.name) is newer than this app. Update OPM Remote from the App Store, then scan again.")))
+            return
+        }
+        if code.v < Remote.protocolVersion {
+            pairing = .failed(.init(kind: .updateComputer, title: String(localized: "Update OPM Desktop"),
+                                    message: String(localized: "OPM Desktop on \(code.name) is older than this app. Update OPM Desktop there, then show a new code.")))
+            return
+        }
+        pairingConnection?.close()
+        pairing = .connecting(name: code.name)
+        Log.info("pairing with", address: "\(code.host):\(code.port)")
+        let conn = RemoteConnection(transport: realFactory.make(host: code.host, port: code.port))
+        pairingConnection = conn
+        do {
+            try await conn.open()
+        } catch {
+            guard pairingConnection === conn else { return }
+            Log.info("pairing: unreachable")
+            pairing = .failed(.init(kind: .unreachable, title: String(localized: "Can’t reach \(code.name)"),
+                                    message: String(localized: "Check that Tailscale is connected on this phone and on the computer, and that OPM Desktop is open with Remote control on.")))
+            return
+        }
+        guard pairingConnection === conn else { conn.close(); return }
+        pairing = .waitingForAllow(name: code.name)
+        do {
+            let reply = try await conn.request(Requests.Pair(app: settings.appVersion, code: code.code, phone: settings.phoneName),
+                                               timeout: settings.pairTimeout)
+            guard pairingConnection === conn else { conn.close(); return }
+            try tokens.save(reply.token, for: reply.computer.id)
+            pairingConnection = nil
+            Log.info("paired")
+            adopt(conn, computer: PairedComputer(id: reply.computer.id, name: reply.computer.name, host: code.host,
+                                                 port: code.port, platform: reply.computer.platform, lastConnected: Date()),
+                  remote: reply.computer)
+        } catch {
+            guard pairingConnection === conn else { return }
+            pairingConnection = nil
+            conn.close()
+            pairing = .failed(Self.failure(error, name: code.name))
+            Log.info("pairing failed")
+        }
+    }
+
+    private static func failure(_ error: Error, name: String) -> PairingFailure {
+        switch error {
+        case RemoteError.server(.codeExpired, let message):
+            .init(kind: .expired, title: String(localized: "That code has expired"), message: message)
+        case RemoteError.server(.denied, let message):
+            .init(kind: .denied, title: String(localized: "Not allowed on \(name)"), message: message)
+        case RemoteError.server(.updatePhone, let message):
+            .init(kind: .updatePhone, title: String(localized: "Update OPM Remote"), message: message)
+        case RemoteError.server(.updateComputer, let message):
+            .init(kind: .updateComputer, title: String(localized: "Update OPM Desktop"), message: message)
+        case is KeychainError:
+            .init(kind: .other, title: String(localized: "This phone couldn’t keep the pairing"),
+                  message: String(localized: "\(name) allowed it, but the key couldn’t be saved in this phone’s Keychain. Show a new code and try again. If it happens again, restart the phone."))
+        case RemoteError.timeout:
+            .init(kind: .denied, title: String(localized: "Nobody answered on \(name)"),
+                  message: String(localized: "Choose Allow in OPM Desktop when it asks. Show a new code and try again."))
+        case RemoteError.server(_, let message):
+            .init(kind: .other, title: String(localized: "Pairing didn’t work"), message: message)
+        default:
+            .init(kind: .unreachable, title: String(localized: "Lost \(name)"),
+                  message: String(localized: "The connection dropped while pairing. Check Tailscale on both devices and try again."))
+        }
+    }
+
+    /// The pairing connection is already signed in: keep it as the live one.
+    private func adopt(_ conn: RemoteConnection, computer: PairedComputer, remote: RemoteComputer) {
+        leaveComputer()
+        update(computer)
+        current = computer
+        paired.currentID = computer.id
+        notice = nil
+        pairing = .idle
+        generation += 1
+        let gen = generation
+        conn.onPush = { [weak self] in self?.push($0) }
+        conn.onEnd = { [weak self] in self?.lost($0, gen: gen) }
+        connection = conn
+        connected(remote)
+        conn.startHeartbeat(every: settings.heartbeat)
+        Task { await loadSessions() }
+    }
+
+    func cancelPairing() {
+        pairingConnection?.close()
+        pairingConnection = nil
+        pairing = .idle
+    }
+
+    func clearPairingFailure() {
+        if case .failed = pairing { pairing = .idle }
+    }
+
+    // MARK: Computers
+
+    private func update(_ computer: PairedComputer) {
+        if let i = computers.firstIndex(where: { $0.id == computer.id }) { computers[i] = computer } else { computers.append(computer) }
+        if current?.id == computer.id { current = computer }
+        paired.save(computers)
+    }
+
+    func switchTo(_ id: String) {
+        guard let c = computers.first(where: { $0.id == id }), c.id != current?.id || isDemo else { return }
+        leaveComputer()
+        current = c
+        paired.currentID = c.id
+        lastConnected = c.lastConnected
+        attempt = 0
+        connect()
+    }
+
+    /// Forgets a computer and its token on this phone.
+    func remove(_ id: String) {
+        tokens.remove(for: id)
+        computers.removeAll { $0.id == id }
+        paired.save(computers)
+        guard current?.id == id else { return }
+        leaveComputer()
+        current = computers.first
+        paired.currentID = current?.id
+        lastConnected = current?.lastConnected
+        if current != nil { connect() }
+    }
+
+    private func forget(_ computer: PairedComputer, because message: String) {
+        remove(computer.id)
+        notice = message
+    }
+
+    /// Drops the connection and what came from it. Out of the demo, that is all of it, whatever was typed included.
+    private func leaveComputer() {
+        if isDemo {
+            isDemo = false
+            savedBeforeDemo = nil
+            drafts = [:]
+            lastConnected = nil
+        }
+        era += 1
+        unconfirmed = [:]
+        closed = []
+        retryTask?.cancel()
+        retryTask = nil
+        generation += 1
+        connection?.close()
+        connection = nil
+        link = .idle
+        linkNote = nil
+        sessions = nil
+        sessionsError = nil
+        conversation = nil
+        composerError = nil
+        attempt = 0
+        firstFailure = nil
+        rewatching = false
+    }
+
+    // MARK: Demo
+
+    func startDemo() {
+        guard !isDemo else { return }
+        let before = current
+        leaveComputer()
+        savedBeforeDemo = before
+        isDemo = true
+        current = PairedComputer(id: "demo", name: String(localized: "Demo Mac"), host: "demo", port: 0, platform: "mac")
+        connect()
+    }
+
+    func exitDemo() {
+        let before = savedBeforeDemo
+        leaveComputer()
+        // The one from before, unless it was removed meanwhile.
+        current = computers.first { $0.id == before?.id } ?? computers.first
+        lastConnected = current?.lastConnected
+        if current != nil { connect() }
+    }
+
+    /// Back to the start: no computers, no tokens. For UI tests.
+    func resetEverything() {
+        leaveComputer()
+        tokens.removeAll()
+        paired.clear()
+        computers = []
+        current = nil
+    }
+}

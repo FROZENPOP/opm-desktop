@@ -1,0 +1,174 @@
+import SwiftUI
+
+/// The message box: sends when idle; while the model works, steers (the default) or queues, and Stop stops.
+struct ComposerView: View {
+    @Environment(AppModel.self) private var model
+    @Environment(\.dynamicTypeSize) private var typeSize
+    let store: ConversationStore
+    /// Called as a message goes out, so the conversation shows it and its answer.
+    var onSend: () -> Void = {}
+    @State private var mode: AppModel.BusyMode = .steer
+    @FocusState private var focused: Bool
+
+    private var busy: Bool { store.state?.status.isBusy ?? false }
+
+    private var draft: Binding<String> {
+        Binding(get: { model.drafts[store.session] ?? "" }, set: { model.drafts[store.session] = $0 })
+    }
+
+    private var hasText: Bool { !draft.wrappedValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            queued
+            if let error = model.composerError {
+                HStack(alignment: .top, spacing: 8) {
+                    Image(systemName: "exclamationmark.circle").accessibilityHidden(true)
+                    Text(error)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        // The whole sentence: the transcript gives way, not this.
+                        .fixedSize(horizontal: false, vertical: true)
+                    Button { model.composerError = nil } label: {
+                        Image(systemName: "xmark")
+                            .frame(width: Metrics.target, height: Metrics.target)
+                            .contentShape(Rectangle())
+                    }
+                        .accessibilityLabel("Dismiss")
+                }
+                .font(.subheadline)
+                .dynamicTypeSize(...DynamicTypeSize.accessibility2) // leaves room for the box and the keyboard
+                .foregroundStyle(Palette.danger)
+                .accessibilityElement(children: .combine)
+                .accessibilityIdentifier("composerError")
+            }
+            VStack(alignment: .leading, spacing: 4) {
+                TextField(placeholder, text: draft, axis: .vertical)
+                    .font(.body)
+                    .foregroundStyle(Palette.text)
+                    .lineLimit(1...(typeSize.isAccessibilitySize ? 4 : 6))
+                    .focused($focused)
+                    .accessibilityLabel("Message")
+                    .accessibilityIdentifier("messageField")
+                    .padding(.top, 2)
+                controls
+            }
+            .padding(.leading, 16)
+            .padding(.trailing, 8)
+            .padding(.top, 12)
+            .padding(.bottom, 6)
+            .background(Palette.raised, in: RoundedRectangle(cornerRadius: Metrics.composerRadius))
+            .overlay(RoundedRectangle(cornerRadius: Metrics.composerRadius).strokeBorder(Palette.border))
+        }
+        .padding(.horizontal, 12)
+        .padding(.bottom, 8)
+        .padding(.top, 4)
+        .background(Palette.bg)
+    }
+
+    private var placeholder: String {
+        guard busy else { return String(localized: "Message") }
+        return mode == .steer ? String(localized: "Steer this run…") : String(localized: "Queue a message…")
+    }
+
+    @ViewBuilder
+    private var controls: some View {
+        let layout = typeSize.isAccessibilitySize
+            ? AnyLayout(VStackLayout(alignment: .trailing, spacing: 4))
+            : AnyLayout(HStackLayout(spacing: 4))
+        layout {
+            if busy {
+                Picker("When to send", selection: $mode) {
+                    Text("Steer").tag(AppModel.BusyMode.steer)
+                    Text("Queue").tag(AppModel.BusyMode.queue)
+                }
+                .pickerStyle(.menu)
+                .tint(Palette.muted)
+                .fixedSize()
+                .frame(minHeight: Metrics.target)
+                .accessibilityIdentifier("sendMode")
+            }
+            if !typeSize.isAccessibilitySize { Spacer(minLength: 4) }
+            if let modelName = store.state?.model?.name {
+                Text(meta(modelName))
+                    .font(.footnote)
+                    .foregroundStyle(Palette.muted)
+                    .lineLimit(1)
+            }
+            HStack(spacing: 8) {
+                if busy {
+                    Button { Task { await model.stop() } } label: {
+                        RoundedRectangle(cornerRadius: 3)
+                            .fill(Palette.stopGlyph)
+                            .frame(width: 14, height: 14)
+                            .frame(width: Metrics.target, height: Metrics.target)
+                            .background(Palette.stopFill, in: Circle())
+                    }
+                    .accessibilityLabel("Stop")
+                    .accessibilityIdentifier("stop")
+                }
+                if hasText || !busy {
+                    Button {
+                        onSend()
+                        Task { await model.send(mode) }
+                    } label: {
+                        SendArrow()
+                            .frame(width: Metrics.target, height: Metrics.target)
+                            .background(Palette.accent, in: Circle())
+                    }
+                    .disabled(!hasText || model.sending || model.confirming || !model.isConnected)
+                    .opacity(!hasText || model.confirming || !model.isConnected ? 0.45 : 1)
+                    .accessibilityLabel(sendLabel)
+                    .accessibilityHint(model.isConnected ? "" : String(localized: "Not connected"))
+                    .accessibilityIdentifier("send")
+                }
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .trailing)
+    }
+
+    private var sendLabel: String {
+        guard busy else { return String(localized: "Send") }
+        return mode == .steer ? String(localized: "Steer") : String(localized: "Queue")
+    }
+
+    private func meta(_ name: String) -> String {
+        if let tps = store.state?.tokensPerSecond, busy { return "\(name) · \(Int(tps.rounded())) tok/s" }
+        return name
+    }
+
+    /// Messages waiting to steer or follow the run.
+    @ViewBuilder
+    private var queued: some View {
+        let q = store.state?.queue ?? .empty
+        if !q.steering.isEmpty || !q.followUp.isEmpty {
+            VStack(alignment: .leading, spacing: 6) {
+                ForEach(Array(q.steering.enumerated()), id: \.offset) { _, text in chip(String(localized: "Steering"), text) }
+                ForEach(Array(q.followUp.enumerated()), id: \.offset) { _, text in chip(String(localized: "Queued"), text) }
+            }
+            .accessibilityIdentifier("queue")
+        }
+    }
+
+    private func chip(_ kind: String, _ text: String) -> some View {
+        HStack(spacing: 6) {
+            Text(kind).fontWeight(.semibold).foregroundStyle(Palette.accent)
+            Text(text).foregroundStyle(Palette.text).lineLimit(2)
+        }
+        .font(.footnote)
+        .padding(.horizontal, 12)
+        .padding(.vertical, 8)
+        .background(Palette.raised, in: Capsule())
+        .overlay(Capsule().strokeBorder(Palette.border))
+        .accessibilityElement(children: .combine)
+    }
+}
+
+/// Sized to its 44-point circle: past xxxLarge it would spill out.
+struct SendArrow: View {
+    var body: some View {
+        Image(systemName: "arrow.up")
+            .font(.body.weight(.semibold))
+            .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
+            .foregroundStyle(Palette.onAccent)
+    }
+}

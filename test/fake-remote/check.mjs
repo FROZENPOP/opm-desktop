@@ -1,0 +1,209 @@
+// Self-check for the fake remote-control server: `node test/fake-remote/check.mjs` exits 0 or throws.
+// Also checks that live.jsonl applied to snapshot-live.json gives fixtures/expected-live.json, the conversation the
+// iPhone app's own test expects too.
+import assert from 'node:assert/strict'
+import { spawn } from 'node:child_process'
+import { readFileSync } from 'node:fs'
+import { fileURLToPath } from 'node:url'
+import WebSocket from 'ws'
+
+const fixture = (name) => JSON.parse(readFileSync(new URL(`./fixtures/${name}`, import.meta.url), 'utf8'))
+const port = 47700 + Math.floor(Math.random() * 200)
+const controlPort = port + 300
+const p = spawn(process.execPath, [fileURLToPath(new URL('./fake-remote.mjs', import.meta.url))], {
+  env: { ...process.env, FAKE_REMOTE_PORT: String(port), FAKE_REMOTE_CONTROL_PORT: String(controlPort), FAKE_REMOTE_SPEED: '0.05', FAKE_REMOTE_ALLOW_MS: '50' },
+  stdio: ['ignore', 'pipe', 'inherit']
+})
+const ready = await new Promise((resolve) => p.stdout.once('data', (d) => resolve(JSON.parse(String(d).split('\n')[0]))))
+assert.equal(ready.ready, true)
+const code = JSON.parse(ready.code)
+assert.deepEqual(Object.keys(code).sort(), ['code', 'host', 'name', 'port', 'v'])
+
+const control = (path) => fetch(`http://127.0.0.1:${controlPort}${path}`, { method: 'POST' }).then((r) => r.json())
+
+function connect(headers = {}) {
+  const ws = new WebSocket(`ws://127.0.0.1:${port}`, { headers })
+  const inbox = []
+  const waiters = []
+  ws.on('message', (d) => {
+    const m = JSON.parse(String(d))
+    inbox.push(m)
+    for (const w of [...waiters]) if (w.test(m)) waiters.splice(waiters.indexOf(w), 1) && w.resolve(m)
+  })
+  let n = 0
+  const next = (test) => {
+    const found = inbox.find(test)
+    if (found) return Promise.resolve(found)
+    return new Promise((resolve) => waiters.push({ test, resolve }))
+  }
+  const request = async (t, body = {}) => {
+    const id = `r${++n}`
+    ws.send(JSON.stringify({ t, id, ...body }))
+    return next((m) => m.id === id)
+  }
+  const closed = new Promise((resolve) => ws.on('close', (c) => resolve(c)))
+  return new Promise((resolve, reject) => {
+    ws.on('open', () => resolve({ ws, inbox, next, request, closed }))
+    ws.on('error', reject)
+  })
+}
+
+function apply(conv, ops) {
+  for (const op of ops) {
+    if (op.op === 'put') {
+      const i = conv.items.findIndex((it) => it.id === op.item.id)
+      if (i >= 0) conv.items[i] = op.item
+      else conv.items.push(op.item)
+    } else if (op.op === 'append') {
+      const it = conv.items.find((x) => x.id === op.id)
+      if (it.kind === 'text') it.markdown += op.text
+      else if (it.kind === 'thinking') it.text += op.text
+      else it.output = (it.output ?? '') + op.text
+    } else if (op.op === 'drop') conv.items = conv.items.filter((it) => it.id !== op.id)
+    else if (op.op === 'state') conv.state = op.state
+  }
+}
+
+try {
+  // A browser can't connect.
+  await assert.rejects(connect({ Origin: 'https://example.com' }))
+
+  // Anything but hello or pair first closes with 4001.
+  const rude = await connect()
+  rude.ws.send(JSON.stringify({ t: 'sessions', id: 'x' }))
+  assert.equal(await rude.closed, 4001)
+
+  // Pairing: the three codes.
+  const a = await connect()
+  const expired = await a.request('pair', { protocol: 1, app: '1.0', code: 'expired-code', phone: 'Test' })
+  assert.equal(expired.code, 'code-expired')
+  const b = await connect()
+  assert.equal((await b.request('pair', { protocol: 1, app: '1.0', code: 'denied-code', phone: 'Test' })).code, 'denied')
+  const c = await connect()
+  const paired = await c.request('pair', { protocol: 1, app: '1.0', code: code.code, phone: 'Test' })
+  assert.equal(paired.t, 'ok')
+  assert.equal(paired.data.token, fixture('replies.json').pair.token)
+  for (const x of [a, b, c]) x.ws.close()
+
+  // A wrong token, then a version mismatch either way.
+  const bad = await connect()
+  assert.equal((await bad.request('hello', { protocol: 1, app: '1.0', token: 'nope' })).code, 'unauthorized')
+  assert.equal(await bad.closed, 4001)
+  const old = await connect()
+  assert.equal((await old.request('hello', { protocol: 0, app: '1.0', token: paired.data.token })).code, 'update-phone')
+  const ahead = await connect()
+  assert.equal((await ahead.request('hello', { protocol: 2, app: '1.0', token: paired.data.token })).code, 'update-computer')
+
+  // Hello, sessions, watch s-1: the snapshot, then all of live.jsonl in order, giving the expected conversation.
+  const phone = await connect()
+  assert.equal((await phone.request('hello', { protocol: 1, app: '1.0', token: paired.data.token })).data.computer.name, 'Studio Mac')
+  assert.equal((await phone.request('sessions')).data.sessions.length, 6)
+  assert.equal((await phone.request('watch', { session: 's-1' })).t, 'ok')
+  const snap = await phone.next((m) => m.t === 'snapshot')
+  assert.deepEqual(snap, fixture('snapshot-live.json'))
+  await phone.next((m) => m.t === 'update' && m.seq === 10)
+  const conv = { state: snap.state, items: structuredClone(snap.items) }
+  const updates = phone.inbox.filter((m) => m.t === 'update')
+  assert.deepEqual(updates.map((u) => u.seq), [1, 2, 3, 4, 5, 6, 7, 8, 9, 10])
+  for (const u of updates) apply(conv, u.ops)
+  assert.deepEqual(conv, fixture('expected-live.json'))
+
+  // Watching again with the epoch and a seq sends only what was missed.
+  const again = await connect()
+  await again.request('hello', { protocol: 1, app: '1.0', token: paired.data.token })
+  await again.request('watch', { session: 's-1', epoch: 'e-1', after: 7 })
+  await again.next((m) => m.t === 'update' && m.seq === 10)
+  assert.deepEqual(again.inbox.filter((m) => m.t === 'update').map((u) => u.seq), [8, 9, 10])
+  assert.equal(again.inbox.some((m) => m.t === 'snapshot'), false)
+  // Replaying from before the put of i-6 gives it empty again, so its appends don't double.
+  const early = await connect()
+  await early.request('hello', { protocol: 1, app: '1.0', token: paired.data.token })
+  await early.request('watch', { session: 's-1', epoch: 'e-1', after: 3 })
+  await early.next((m) => m.t === 'update' && m.seq === 10)
+  const replayed = early.inbox.filter((m) => m.t === 'update')
+  assert.equal(replayed[0].ops[0].item.markdown, '')
+  const conv2 = { state: snap.state, items: structuredClone(snap.items) }
+  for (const u of updates.slice(0, 3)) apply(conv2, u.ops)
+  for (const u of replayed) apply(conv2, u.ops)
+  assert.deepEqual(conv2, fixture('expected-live.json'))
+  early.ws.close()
+  // A stale epoch gets a snapshot.
+  await again.request('watch', { session: 's-1', epoch: 'e-old', after: 3 })
+  await again.next((m) => m.t === 'snapshot')
+
+  // Sending: a prompt streams an answer; a slash command is refused with its sentence.
+  const refused = await phone.request('send', { session: 's-1', text: '\u200b /opm-permissions full', mode: 'prompt' })
+  assert.equal(refused.code, 'invalid')
+  assert.equal(refused.message, 'Commands can’t be run from the phone.')
+  assert.equal((await phone.request('send', { session: 's-1', text: 'a/b is fine', mode: 'prompt' })).t, 'ok')
+  await phone.next((m) => m.t === 'update' && m.ops.some((o) => o.op === 'state' && o.state.status === 'idle') && m.seq > 10)
+
+  // Stop while running.
+  await phone.request('send', { session: 's-1', text: 'Another one', mode: 'prompt' })
+  await phone.next((m) => m.t === 'update' && m.ops.some((o) => o.op === 'append'))
+  assert.equal((await phone.request('stop', { session: 's-1' })).t, 'ok')
+  await phone.next((m) => m.t === 'update' && m.ops.some((o) => o.op === 'put' && o.item.kind === 'note'))
+
+  // An unknown request still gets one reply.
+  assert.equal((await phone.request('frobnicate')).t, 'error')
+
+  // A request that fails once, and an answer lost with the connection, after doing the work or without it.
+  const signIn = async () => {
+    const x = await connect()
+    await x.request('hello', { protocol: 1, app: '1.0', token: paired.data.token })
+    return x
+  }
+  const users = async (x, session) => {
+    await x.request('watch', { session })
+    return (await x.next((m) => m.t === 'snapshot')).items.filter((i) => i.kind === 'user').map((i) => i.text)
+  }
+  await control('/fail?t=watch')
+  assert.equal((await phone.request('watch', { session: 's-3' })).code, 'failed')
+  assert.equal((await phone.request('watch', { session: 's-3' })).t, 'ok')
+  await control('/fail?t=watch&code=not-found&message=That%20folder%20is%20gone.')
+  const told = await phone.request('watch', { session: 's-3' })
+  assert.deepEqual([told.code, told.message], ['not-found', 'That folder is gone.'])
+  await control('/remove?session=s-6')
+  assert.equal((await phone.request('watch', { session: 's-6' })).code, 'not-found')
+  assert.equal((await phone.request('sessions')).data.sessions.some((s) => s.id === 's-6'), false)
+  for (const done of [1, 0]) {
+    await control(`/lose?t=send&done=${done}`)
+    const x = await signIn()
+    x.ws.send(JSON.stringify({ t: 'send', id: 'lost', session: 's-3', text: `Lost ${done}`, mode: 'prompt' }))
+    assert.notEqual(await x.closed, 1000)
+    assert.equal(x.inbox.some((m) => m.id === 'lost'), false)
+    const y = await signIn()
+    assert.equal((await users(y, 's-3')).includes(`Lost ${done}`), done === 1)
+    y.ws.close()
+  }
+
+  // Started over under the same id: a new epoch.
+  const same = await signIn()
+  await same.request('watch', { session: 's-1' })
+  const first = await same.next((m) => m.t === 'snapshot')
+  await control('/renumber?session=s-1')
+  await same.closed
+  const renumbered = await signIn()
+  await renumbered.request('watch', { session: 's-1', epoch: first.epoch, after: first.seq })
+  assert.notEqual((await renumbered.next((m) => m.t === 'snapshot')).epoch, first.epoch)
+
+  // Restarted: every id is new, and an old one reaches nothing.
+  await control('/restart')
+  await renumbered.closed
+  const after = await signIn()
+  const list = (await after.request('sessions')).data.sessions
+  assert.ok(list.length === 5 && list.every((s) => s.id.endsWith('-r1')))
+  assert.ok((await after.request('folders')).data.folders.every((f) => f.id.endsWith('-r1')))
+  for (const t of ['watch', 'history', 'send', 'stop', 'answer', 'setModel', 'changes'])
+    assert.equal((await after.request(t, { session: 's-2', dialog: 'd-1', before: 'x', text: 'x', mode: 'prompt' })).code, 'not-found')
+  assert.equal((await after.request('start', { folder: 'f-1' })).code, 'not-found')
+  await after.request('watch', { session: 's-2-r1' })
+  assert.equal((await after.next((m) => m.t === 'snapshot')).dialogs[0].id, 'd-1-r1')
+
+  // Lost connection.
+  await control('/drop')
+  assert.notEqual(await after.closed, 1000)
+  process.stdout.write('fake-remote: all checks passed\n')
+} finally {
+  p.kill()
+}

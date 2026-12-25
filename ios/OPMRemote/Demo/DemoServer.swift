@@ -1,0 +1,379 @@
+import Foundation
+
+// The demo: a canned computer that lives inside the app, so "Try the demo" works with no network (App Review needs a
+// way in). It speaks the same protocol as OPM Desktop, so the demo runs the app's real code from the transport up.
+
+struct DemoTransportFactory: TransportFactory {
+    func make(host: String, port: Int) -> RemoteTransport { DemoTransport() }
+}
+
+/// Frames waiting for the reader, in order.
+actor Inbox {
+    private var buffer: [String] = []
+    private var waiter: CheckedContinuation<String, Error>?
+    private var closed: Int??
+
+    func push(_ frame: String) {
+        guard closed == nil else { return }
+        if let w = waiter {
+            waiter = nil
+            w.resume(returning: frame)
+        } else {
+            buffer.append(frame)
+        }
+    }
+
+    func next() async throws -> String {
+        if !buffer.isEmpty { return buffer.removeFirst() }
+        if let code = closed { throw TransportError.closed(code: code) }
+        return try await withCheckedThrowingContinuation { waiter = $0 }
+    }
+
+    func finish(code: Int?) {
+        guard closed == nil else { return }
+        closed = .some(code)
+        waiter?.resume(throwing: TransportError.closed(code: code))
+        waiter = nil
+    }
+}
+
+final class DemoTransport: RemoteTransport, @unchecked Sendable {
+    private let inbox = Inbox()
+    private let server: DemoServer
+
+    init() {
+        server = DemoServer(inbox: inbox)
+    }
+
+    func open() async throws {}
+    func send(_ text: String) async throws { await server.handle(text) }
+    func receive() async throws -> String { try await inbox.next() }
+    func ping(timeout: Duration) async throws {}
+    func close(code: Int) {
+        Task { [server, inbox] in
+            await server.stopAll()
+            await inbox.finish(code: code)
+        }
+    }
+}
+
+actor DemoServer {
+    private let inbox: Inbox
+    private var sessions = DemoData.sessions
+    private var sims: [String: Sim] = [:]
+    private var watching: String?
+    private var tasks: [String: Task<Void, Never>] = [:]
+
+    struct Sim {
+        var epoch: String
+        var seq = 0
+        var state: RemoteState
+        var items: [RemoteItem]
+        var dialogs: [RemoteDialog]
+        var started = false
+    }
+
+    init(inbox: Inbox) {
+        self.inbox = inbox
+    }
+
+    func stopAll() {
+        for t in tasks.values { t.cancel() }
+        tasks = [:]
+    }
+
+    // MARK: Requests
+
+    private struct Head: Decodable {
+        var t: String
+        var id: String
+        var session: String?
+        var text: String?
+        var mode: String?
+        var before: String?
+    }
+
+    func handle(_ text: String) async {
+        guard let head = try? JSONDecoder().decode(Head.self, from: Data(text.utf8)) else { return }
+        switch head.t {
+        case "hello":
+            await reply(head.id, DemoData.hello)
+        case "sessions":
+            await reply(head.id, ["sessions": sessions])
+        case "watch":
+            guard let id = head.session, sessions.contains(where: { $0.id == id }) else {
+                return await fail(head.id, "not-found", "That session is gone.")
+            }
+            watching = id
+            await reply(head.id, Empty())
+            let s = sim(id)
+            await emitFrame(SnapshotOut(session: id, epoch: s.epoch, seq: s.seq, state: s.state, items: s.items, more: false,
+                                        dialogs: s.dialogs))
+            if !s.started {
+                sims[id]?.started = true
+                if id == DemoData.liveID { play(id) }
+            }
+        case "unwatch":
+            watching = nil
+            await reply(head.id, Empty())
+        case "history":
+            await reply(head.id, HistoryOut(items: [], more: false))
+        case "send":
+            guard let id = head.session, let message = head.text else { return await fail(head.id, "invalid", "That message can’t be sent.") }
+            let busy = sim(id).state.status.isBusy
+            if head.mode == "prompt" && busy { return await fail(head.id, "invalid", "It’s working on something: steer or queue instead.") }
+            await reply(head.id, Empty())
+            if head.mode == "prompt" {
+                answer(id, message)
+            } else {
+                var state = sim(id).state
+                if head.mode == "steer" { state.queue.steering.append(message) } else { state.queue.followUp.append(message) }
+                await emit(id, [.state(state)])
+            }
+        case "stop":
+            await reply(head.id, Empty())
+            guard let id = head.session, sim(id).state.status.isBusy else { return }
+            tasks[id]?.cancel()
+            tasks[id] = nil
+            var state = sim(id).state
+            state.status = .idle
+            state.queue = .empty
+            await emit(id, [.put(.note(id: "stop-\(sim(id).seq)", text: "Stopped.", tone: "info")), .state(state)])
+        default:
+            await fail(head.id, "invalid", "The demo can’t do that.")
+        }
+    }
+
+    // MARK: Simulations
+
+    private func sim(_ id: String) -> Sim {
+        if let s = sims[id] { return s }
+        let s = DemoData.sim(for: id, sessions: sessions)
+        sims[id] = s
+        return s
+    }
+
+    private func play(_ id: String) {
+        tasks[id] = Task { [weak self] in
+            for (delay, ops) in DemoData.liveScript {
+                try? await Task.sleep(for: .milliseconds(delay))
+                if Task.isCancelled { return }
+                await self?.emit(id, ops)
+            }
+            await self?.settle(id)
+        }
+    }
+
+    private func answer(_ id: String, _ message: String) {
+        tasks[id] = Task { [weak self] in
+            guard let self else { return }
+            let seq = await self.sim(id).seq
+            var state = await self.sim(id).state
+            state.status = .running
+            let reply = "reply-\(seq)"
+            await self.emit(id, [.put(.user(id: "user-\(seq)", text: message, images: [])), .state(state),
+                                 .put(.text(id: reply, markdown: ""))])
+            for word in DemoData.answer(to: message).split(separator: " ", omittingEmptySubsequences: false) {
+                try? await Task.sleep(for: .milliseconds(45))
+                if Task.isCancelled { return }
+                await self.emit(id, [.append(id: reply, text: word + " ")])
+            }
+            await self.settle(id)
+        }
+    }
+
+    /// The run ends: a queued message starts the next, otherwise it goes idle.
+    private func settle(_ id: String) async {
+        var state = sim(id).state
+        if let next = state.queue.steering.first ?? state.queue.followUp.first {
+            if !state.queue.steering.isEmpty { state.queue.steering.removeFirst() } else { state.queue.followUp.removeFirst() }
+            await emit(id, [.state(state)])
+            answer(id, next)
+            return
+        }
+        state.status = .idle
+        await emit(id, [.state(state)])
+    }
+
+    private func emit(_ id: String, _ ops: [RemoteOp]) async {
+        var s = sim(id)
+        for op in ops {
+            switch op {
+            case .put(let item):
+                if let i = s.items.firstIndex(where: { $0.id == item.id }) { s.items[i] = item } else { s.items.append(item) }
+            case let .append(itemID, text):
+                if let i = s.items.firstIndex(where: { $0.id == itemID }), case let .text(tid, md) = s.items[i] {
+                    s.items[i] = .text(id: tid, markdown: md + text)
+                }
+            case .state(let state):
+                s.state = state
+            default:
+                break
+            }
+        }
+        s.seq += 1
+        sims[id] = s
+        if let i = sessions.firstIndex(where: { $0.id == id }) {
+            let before = sessions[i]
+            sessions[i].status = s.state.status
+            sessions[i].open = true
+            sessions[i].updatedAt = Date().timeIntervalSince1970 * 1000
+            if !s.state.status.isBusy { sessions[i].activity = nil }
+            if before.status != sessions[i].status { await emitFrame(SessionsOut(sessions: sessions)) }
+        }
+        if watching == id { await emitFrame(UpdateOut(session: id, epoch: s.epoch, seq: s.seq, ops: ops)) }
+    }
+
+    // MARK: Frames
+
+    private struct OkOut<T: Encodable>: Encodable {
+        var t = "ok"
+        var id: String
+        var data: T
+    }
+
+    private struct ErrorOut: Encodable {
+        var t = "error"
+        var id: String
+        var code: String
+        var message: String
+    }
+
+    private struct SessionsOut: Encodable {
+        var t = "sessions"
+        var sessions: [RemoteSession]
+    }
+
+    private struct SnapshotOut: Encodable {
+        var t = "snapshot"
+        var session: String
+        var epoch: String
+        var seq: Int
+        var state: RemoteState
+        var items: [RemoteItem]
+        var more: Bool
+        var dialogs: [RemoteDialog]
+    }
+
+    private struct UpdateOut: Encodable {
+        var t = "update"
+        var session: String
+        var epoch: String
+        var seq: Int
+        var ops: [RemoteOp]
+    }
+
+    private struct HistoryOut: Encodable {
+        var items: [RemoteItem]
+        var more: Bool
+    }
+
+    private func reply<T: Encodable>(_ id: String, _ data: T) async {
+        await emitFrame(OkOut(id: id, data: data))
+    }
+
+    private func fail(_ id: String, _ code: String, _ message: String) async {
+        await emitFrame(ErrorOut(id: id, code: code, message: message))
+    }
+
+    private func emitFrame<T: Encodable>(_ value: T) async {
+        guard let data = try? JSONEncoder().encode(value) else { return }
+        await inbox.push(String(decoding: data, as: UTF8.self))
+    }
+}
+
+/// What the demo shows: the same weather-cli sessions as the approved screens.
+enum DemoData {
+    static let liveID = "demo-1"
+    static let model = RemoteModel(id: "m-1", name: "qwen3:8b", provider: "Ollama", images: false)
+
+    static var hello: HelloOut {
+        HelloOut(protocolVersion: Remote.protocolVersion,
+                 computer: RemoteComputer(id: "demo", name: String(localized: "Demo Mac"), platform: "mac", app: "demo"))
+    }
+
+    struct HelloOut: Encodable {
+        var protocolVersion: Int
+        var computer: RemoteComputer
+        private enum CodingKeys: String, CodingKey { case protocolVersion = "protocol", computer }
+    }
+
+    static var sessions: [RemoteSession] {
+        let now = Date().timeIntervalSince1970 * 1000
+        return [
+            RemoteSession(id: "demo-2", title: "Add a five-day forecast", folder: "weather-cli", updatedAt: now, open: true,
+                          status: .running, waiting: 1, activity: "wants to run npm test"),
+            RemoteSession(id: liveID, title: "Fix the wind chill formula", folder: "weather-cli", updatedAt: now - 60_000,
+                          open: true, status: .running, waiting: 0, activity: "editing src/chill.ts"),
+            RemoteSession(id: "demo-3", title: "Write the README", folder: "weather-cli", updatedAt: now - 7_200_000,
+                          open: false, status: .idle, waiting: 0),
+            RemoteSession(id: "demo-4", title: "Group photos by month", folder: "photo-sorter", updatedAt: now - 86_400_000,
+                          open: false, status: .idle, waiting: 0),
+            RemoteSession(id: "demo-5", title: "Dark theme for code blocks", folder: "notes-site", updatedAt: now - 300_000_000,
+                          open: false, status: .idle, waiting: 0)
+        ]
+    }
+
+    static func sim(for id: String, sessions: [RemoteSession]) -> DemoServer.Sim {
+        let meta = sessions.first { $0.id == id }
+        let title = meta?.title ?? "Session"
+        let folder = meta?.folder ?? "weather-cli"
+        switch id {
+        case liveID:
+            return .init(epoch: "demo", state: RemoteState(title: title, folder: folder, status: .running, model: model,
+                                                           contextUsed: 0.12, tokensPerSecond: 41),
+                         items: [
+                            .user(id: "i-1", text: "Wind chill is wrong below 5 km/h. It should just show the air temperature.", images: []),
+                            .thinking(id: "i-2", text: "The formula is only defined from 5 km/h.", seconds: 6),
+                            .tool(.init(id: "i-3", name: "read", title: "src/chill.ts", state: "done", seconds: 0.1,
+                                        output: "export function windChill(\n  tempC: number,\n  windKmh: number\n): number {")),
+                            .tool(.init(id: "i-4", name: "edit", title: "src/chill.ts", state: "done", seconds: 0.1,
+                                        change: .init(path: "src/chill.ts", added: 4, removed: 1)))
+                         ], dialogs: [])
+        case "demo-2":
+            return .init(epoch: "demo", state: RemoteState(title: title, folder: folder, status: .running, model: model),
+                         items: [
+                            .user(id: "j-1", text: "Add a five-day forecast command, with tests.", images: []),
+                            .tool(.init(id: "j-2", name: "write", title: "src/forecast.ts", state: "done",
+                                        change: .init(path: "src/forecast.ts", added: 62, removed: 0))),
+                            .tool(.init(id: "j-3", name: "write", title: "src/forecast.test.ts", state: "done",
+                                        change: .init(path: "src/forecast.test.ts", added: 38, removed: 0))),
+                            .text(id: "j-4", markdown: "The command and its tests are written. I’d like to run them.")
+                         ],
+                         dialogs: [.select(id: "d-1", title: "Allow bash: npm test -- --run src/forecast.test.ts",
+                                           options: ["Allow once", "Allow bash for this session", "Deny"])])
+        default:
+            return .init(epoch: "demo", state: RemoteState(title: title, folder: folder, status: .idle, model: model),
+                         items: [
+                            .user(id: "\(id)-u", text: title + ".", images: []),
+                            .text(id: "\(id)-t", markdown: "Done. Here is what changed:\n\n- The new code is in place\n- Its tests pass\n\nTry it with `npm start`.")
+                         ], dialogs: [])
+        }
+    }
+
+    /// The rest of the wind chill run: a test run, then the answer streamed in pieces.
+    static var liveScript: [(Int, [RemoteOp])] {
+        var state = RemoteState(title: "Fix the wind chill formula", folder: "weather-cli", status: .running, model: model,
+                                contextUsed: 0.13, tokensPerSecond: 42)
+        state.status = .running
+        let pieces = ["The formula only holds from 5 km/h up, ", "so `windChill()` now returns ", "the air temperature below that.\n\n",
+                      "I added a test for 0, 4.9 and 5 km/h, ", "and **all three pass**."]
+        var script: [(Int, [RemoteOp])] = [
+            (700, [.put(.tool(.init(id: "i-5", name: "bash", title: "npm test", state: "running")))]),
+            (500, [.append(id: "i-5", text: "✓ src/chill.test.ts (3 tests)\n")]),
+            (1200, [.put(.tool(.init(id: "i-5", name: "bash", title: "npm test", state: "done", seconds: 1.2,
+                                     output: "✓ src/chill.test.ts (3 tests)\n")))]),
+            (200, [.put(.text(id: "i-6", markdown: ""))])
+        ]
+        for p in pieces { script.append((180, [.append(id: "i-6", text: p)])) }
+        state.tokensPerSecond = 43
+        state.contextUsed = 0.14
+        script.append((100, [.state(state)]))
+        return script
+    }
+
+    static func answer(to message: String) -> String {
+        let short = message.count > 60 ? String(message.prefix(60)) + "…" : message
+        return "This is the demo, so nothing runs on a real computer. With OPM Desktop on your own computer, the model would now work on “\(short)” and you would watch it here as it goes.\n\nTo use your own computer, leave the demo and pair with it."
+    }
+}

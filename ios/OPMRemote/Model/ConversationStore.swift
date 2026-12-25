@@ -1,0 +1,138 @@
+import Foundation
+import Observation
+
+/// One row of the conversation. A class, so a streaming append redraws only its own row.
+@MainActor @Observable
+final class Row: Identifiable {
+    let id: String
+    var item: RemoteItem
+
+    init(_ item: RemoteItem) {
+        id = item.id
+        self.item = item
+    }
+}
+
+/// The watched session as the phone shows it: a snapshot, then updates applied in `seq` order.
+@MainActor @Observable
+final class ConversationStore {
+    let session: String
+    private(set) var epoch: String?
+    private(set) var seq = 0
+    private(set) var state: RemoteState?
+    private(set) var rows: [Row] = []
+    /// Older items exist (`history`).
+    private(set) var more = false
+    private(set) var dialogs: [RemoteDialog] = []
+    /// Set when the computer says the session ended.
+    private(set) var ended: String?
+    /// The computer couldn't open or continue this session: its sentence. Watching again clears it.
+    var problem: String?
+    /// The same for older items.
+    var olderProblem: String?
+    /// Goes up on every change, so the view can follow the end.
+    private(set) var revision = 0
+
+    @ObservationIgnored private var index: [String: Int] = [:]
+
+    enum Outcome: Equatable {
+        case applied
+        /// Already seen, or for another session: nothing to do.
+        case ignored
+        /// Watch again: with the epoch and last seq for a gap, with neither when the numbering started again.
+        case rewatch(epoch: String?, after: Int?)
+    }
+
+    init(session: String) {
+        self.session = session
+    }
+
+    var isLoaded: Bool { epoch != nil }
+
+    /// A snapshot replaces everything, whatever came before.
+    func apply(_ snap: Snapshot) {
+        guard snap.session == session else { return }
+        epoch = snap.epoch
+        seq = snap.seq
+        state = snap.state
+        rows = snap.items.map(Row.init)
+        more = snap.more
+        dialogs = snap.dialogs
+        ended = nil
+        problem = nil
+        olderProblem = nil
+        reindex()
+        revision += 1
+    }
+
+    @discardableResult
+    func apply(_ update: Update) -> Outcome {
+        guard update.session == session, let epoch else { return .ignored }
+        // A stale epoch: the computer numbered again, so what we have may not match. Start over.
+        guard update.epoch == epoch else { return .rewatch(epoch: nil, after: nil) }
+        if update.seq <= seq { return .ignored }
+        if update.seq > seq + 1 { return .rewatch(epoch: epoch, after: seq) }
+        seq = update.seq
+        for op in update.ops { apply(op) }
+        revision += 1
+        return .applied
+    }
+
+    func markEnded(_ message: String?) {
+        ended = message ?? "This session ended on the computer."
+        if var s = state {
+            s.status = .exited
+            state = s
+        }
+        revision += 1
+    }
+
+    /// Older items from `history`, oldest first, go before what we have.
+    func prepend(_ items: [RemoteItem], more: Bool) {
+        let fresh = items.filter { index[$0.id] == nil }
+        rows.insert(contentsOf: fresh.map(Row.init), at: 0)
+        self.more = more
+        reindex()
+    }
+
+    private func apply(_ op: RemoteOp) {
+        switch op {
+        case .put(let item):
+            if let i = index[item.id] {
+                rows[i].item = item
+            } else {
+                index[item.id] = rows.count
+                rows.append(Row(item))
+            }
+        case let .append(id, text):
+            guard let i = index[id] else { return }
+            let row = rows[i]
+            switch row.item {
+            case let .text(id, markdown): row.item = .text(id: id, markdown: markdown + text)
+            case let .thinking(id, old, seconds): row.item = .thinking(id: id, text: old + text, seconds: seconds)
+            case var .tool(tool):
+                let joined = (tool.output ?? "") + text
+                tool.output = joined.count > Remote.Limits.outputChars ? String(joined.suffix(Remote.Limits.outputChars)) : joined
+                row.item = .tool(tool)
+            case .user, .note: break
+            }
+        case .drop(let id):
+            guard let i = index[id] else { return }
+            rows.remove(at: i)
+            reindex()
+        case .state(let s):
+            state = s
+        case .dialog(let d):
+            if let i = dialogs.firstIndex(where: { $0.id == d.id }) { dialogs[i] = d } else { dialogs.append(d) }
+        case .dialogGone(let id):
+            dialogs.removeAll { $0.id == id }
+        }
+    }
+
+    private func reindex() {
+        index = Dictionary(rows.enumerated().map { ($1.id, $0) }, uniquingKeysWith: { _, last in last })
+    }
+
+    /// The items as plain values, for tests and the demo.
+    var items: [RemoteItem] { rows.map(\.item) }
+}

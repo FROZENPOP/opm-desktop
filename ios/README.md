@@ -1,0 +1,52 @@
+# OPM Remote
+
+The iPhone app that controls OPM Desktop over the owner's Tailscale network. SwiftUI, iOS 26 and later, iPhone only, no third-party packages. The design is `ARCHITECTURE.md` (v13); the messages are `src/shared/remote.ts`, mirrored by hand in `OPMRemote/Model/Protocol.swift` and `Messages.swift`.
+
+## Build and test
+
+You need Xcode 27 with an iOS simulator, and Node (the tests start the fake server; `npm ci` in the repository first).
+
+```bash
+cd ios && xcodebuild test -project OPMRemote.xcodeproj -scheme OPMRemote -destination 'platform=iOS Simulator,name=iPhone 17'
+```
+
+If `xcode-select -p` points at the command line tools, put `DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer` in front.
+
+The scheme starts the fake server on ports 47625 and 47626 before the tests and stops it after them. Two kinds of tests skip unless you ask for them (`TEST_RUNNER_` hands a variable to the tests):
+
+- `ScreenshotTests`: `TEST_RUNNER_SHOTS_DIR=<folder>` writes a picture of every screen, light, dark and at the largest text size.
+- `RealHostTests`: `TEST_RUNNER_REMOTE_CODE_FILE=<file>` runs the app against OPM Desktop itself (below).
+
+`TEST_RUNNER_FAKE_REMOTE_PORT=<port>` uses a fake server you started yourself, with its control port one higher, so suites can run side by side on several simulators.
+
+There is no development team in the project. To run on a phone, pick yours under Signing & Capabilities, and don't commit it.
+
+## Run it against the fake server
+
+```bash
+node test/fake-remote/fake-remote.mjs
+```
+
+It prints a pairing code. In the simulator choose **Paste code** and paste it. The header of `fake-remote.mjs` lists its switches: cutting the network, losing the answer to a request, refusing a code, ending a session, restarting the computer's app (new ids for everything), a 400-item session that streams without end. `node test/fake-remote/check.mjs` checks the server itself.
+
+## Run it against OPM Desktop
+
+From the repository, with a build (`npx electron-vite build`) and a folder `$DIR` that holds `sessions/`:
+
+```bash
+OPM_HEADLESS=1 OPM_REMOTE=1 OPM_REMOTE_ALLOW=1 OPM_REMOTE_HOST=127.0.0.1 OPM_REMOTE_CODE_FILE=$DIR/code.json OPM_PI_BIN="node $PWD/test/fake-pi/fake-pi.mjs" PI_CODING_AGENT_SESSION_DIR=$DIR/sessions npx electron out/main/index.js --user-data-dir=$DIR/profile
+```
+
+`code.json` then holds a pairing code, renewed every minute. `RealHostTests` expects one saved session of 240 messages, in turn "Real question 1" to "Real question 120" and an answer to each. It adds to that session, so restart OPM Desktop with a fresh one before each run.
+
+## Where things are
+
+| Folder | What |
+|---|---|
+| `OPMRemote/Connection` | The WebSocket (Network.framework), reconnecting, the Keychain, paired computers |
+| `OPMRemote/Model` | The protocol's types, the conversation built from snapshots and updates, the app's state |
+| `OPMRemote/Demo` | The demo: a pretend computer inside the app, no network |
+| `OPMRemote/Features` | The screens |
+| `OPMRemote/Design` | Colours, sizes, shared styles |
+
+The token of a paired computer lives only in the Keychain, readable on this device alone; `UserDefaults` holds the computer's name and address.

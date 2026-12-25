@@ -1,0 +1,123 @@
+import SwiftUI
+import UIKit
+
+/// The desktop's identity on the phone (ARCHITECTURE.md, UI tokens; the approved screens' values where they differ).
+/// Every colour has a dark and a light value and follows the system.
+enum Palette {
+    static let bg = dynamic(dark: 0x1f1e1d, light: 0xfaf9f5)
+    static let bgSunken = dynamic(dark: 0x191817, light: 0xf0eee6)
+    static let raised = dynamic(dark: 0x2a2927, light: 0xffffff)
+    static let border = dynamic(dark: 0x3a3835, light: 0xe3e0d5)
+    static let text = dynamic(dark: 0xebe9e2, light: 0x1f1e1d)
+    static let muted = dynamic(dark: 0xa9a69d, light: 0x65625a)
+    static let accent = dynamic(dark: 0x5b9bd5, light: 0x2f6fad)
+    /// Text on an accent fill.
+    static let onAccent = dynamic(dark: 0x10161c, light: 0xffffff)
+    static let danger = dynamic(dark: 0xe06c5c, light: 0xb3402f)
+    /// "Needs approval".
+    static let attention = dynamic(dark: 0xee8475, light: 0xb3402f)
+    static let connected = dynamic(dark: 0x7fc08f, light: 0x2f7a45)
+    static let stopFill = dynamic(dark: 0xebe9e2, light: 0x1f1e1d)
+    static let stopGlyph = dynamic(dark: 0x1f1e1d, light: 0xfaf9f5)
+
+    private static func dynamic(dark: UInt32, light: UInt32) -> Color {
+        Color(UIColor { $0.userInterfaceStyle == .dark ? UIColor(hex: dark) : UIColor(hex: light) })
+    }
+}
+
+extension UIColor {
+    convenience init(hex: UInt32) {
+        self.init(red: CGFloat((hex >> 16) & 0xff) / 255, green: CGFloat((hex >> 8) & 0xff) / 255,
+                  blue: CGFloat(hex & 0xff) / 255, alpha: 1)
+    }
+}
+
+enum Metrics {
+    static let target: CGFloat = 44
+    static let radius: CGFloat = 8
+    static let bubbleRadius: CGFloat = 18
+    static let buttonRadius: CGFloat = 14
+    static let composerRadius: CGFloat = 24
+}
+
+/// The desktop's prompt mark: a chevron and an underscore.
+struct PromptMark: Shape {
+    func path(in rect: CGRect) -> Path {
+        let s = min(rect.width, rect.height) / 24
+        let o = CGPoint(x: rect.midX - 12 * s, y: rect.midY - 12 * s)
+        func p(_ x: CGFloat, _ y: CGFloat) -> CGPoint { CGPoint(x: o.x + x * s, y: o.y + y * s) }
+        var path = Path()
+        path.move(to: p(5, 7))
+        path.addLine(to: p(10, 12))
+        path.addLine(to: p(5, 17))
+        path.move(to: p(12, 17))
+        path.addLine(to: p(19, 17))
+        return path
+    }
+}
+
+/// The full-width buttons of the Pair and Offline screens.
+struct WideButtonStyle: ButtonStyle {
+    var primary: Bool
+
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .font(.body.weight(.semibold))
+            .frame(maxWidth: .infinity, minHeight: 50)
+            .padding(.horizontal, 16)
+            .foregroundStyle(primary ? Palette.onAccent : Palette.text)
+            .background(primary ? Palette.accent : Palette.raised, in: RoundedRectangle(cornerRadius: Metrics.buttonRadius))
+            .overlay(RoundedRectangle(cornerRadius: Metrics.buttonRadius).strokeBorder(primary ? Palette.accent : Palette.border))
+            .opacity(configuration.isPressed ? 0.75 : 1)
+            .contentShape(RoundedRectangle(cornerRadius: Metrics.buttonRadius))
+    }
+}
+
+/// The round icon buttons of the screens' headers.
+struct CircleButtonStyle: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .font(.body)
+            .dynamicTypeSize(...DynamicTypeSize.xxxLarge) // an icon in a circle of fixed size, as in system bars
+            .foregroundStyle(Palette.text)
+            .frame(width: Metrics.target, height: Metrics.target)
+            .background(Palette.raised, in: Circle())
+            .overlay(Circle().strokeBorder(Palette.border))
+            .opacity(configuration.isPressed ? 0.75 : 1)
+            .contentShape(Circle())
+    }
+}
+
+extension View {
+    /// A button's label that is only words: they take taps in their whole 44 points of height, not just on the letters.
+    func textTarget() -> some View {
+        font(.subheadline.weight(.semibold))
+            .foregroundStyle(Palette.accent)
+            .frame(minWidth: Metrics.target, minHeight: Metrics.target, alignment: .leading)
+            .contentShape(Rectangle())
+    }
+}
+
+extension Font {
+    static let code = Font.system(.footnote, design: .monospaced)
+}
+
+/// "now", "4m", "2h", "Yesterday", "Mon", "3 Dec": how long ago a session changed.
+enum RelativeTime {
+    static func short(_ date: Date, now: Date = Date(), calendar: Calendar = .current) -> String {
+        let seconds = now.timeIntervalSince(date)
+        if seconds < 60 { return String(localized: "now") }
+        if seconds < 3600 { return String(localized: "\(Int(seconds / 60))m") }
+        if calendar.isDate(date, inSameDayAs: now) { return String(localized: "\(Int(seconds / 3600))h") }
+        if calendar.isDateInYesterday(date) || calendar.isDate(date, inSameDayAs: now.addingTimeInterval(-86_400)) {
+            return String(localized: "Yesterday")
+        }
+        if seconds < 6 * 86_400 { return date.formatted(.dateTime.weekday(.abbreviated)) }
+        return date.formatted(.dateTime.day().month(.abbreviated))
+    }
+
+    /// "20 minutes ago", for the Offline screen.
+    static func long(_ date: Date, now: Date = Date()) -> String {
+        date.formatted(.relative(presentation: .named, unitsStyle: .wide))
+    }
+}

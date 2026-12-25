@@ -1,0 +1,60 @@
+import XCTest
+
+/// The app against OPM Desktop's own server instead of the fake one. Skipped unless `TEST_RUNNER_REMOTE_CODE_FILE` names
+/// the file it writes its pairing code to; ios/README.md says how to start it and what session it needs.
+@MainActor
+final class RealHostTests: XCTestCase {
+    func testPairListOpenStreamSendSteerStopAndApprove() throws {
+        guard let path = ProcessInfo.processInfo.environment["REMOTE_CODE_FILE"] else {
+            throw XCTSkip("Set TEST_RUNNER_REMOTE_CODE_FILE to run against OPM Desktop")
+        }
+        continueAfterFailure = false
+        let app = XCUIApplication.fresh()
+        app.launch()
+        app.pair(code: try String(contentsOfFile: path, encoding: .utf8).trimmingCharacters(in: .whitespacesAndNewlines))
+        app.waitForSessions()
+        XCTAssertTrue(text(containing: "Connected to", in: app).waitForExistence(timeout: 5))
+
+        // A saved session opens at its end.
+        let row = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'session-' AND label CONTAINS 'Real question'")).firstMatch
+        XCTAssertTrue(row.waitForExistence(timeout: 10), "the seeded session")
+        row.tap()
+        XCTAssertTrue(app.scrollViews["transcript"].waitForExistence(timeout: 20))
+        XCTAssertTrue(text(containing: "Real question 120", in: app).waitForExistence(timeout: 10))
+
+        // Older history.
+        app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.01)).tap()
+        let first = app.descendants(matching: .any).matching(NSPredicate(format: "label ENDSWITH 'Real question 1'")).firstMatch
+        for _ in 0..<6 where !first.waitForExistence(timeout: 1.5) {
+            app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.01)).tap()
+        }
+        XCTAssertTrue(first.exists, "the first message, from history")
+        app.buttons["jumpToLatest"].tap()
+
+        // A message and its answer, with a tool.
+        say("hello there", app)
+        XCTAssertTrue(text(containing: "README and a src directory", in: app).waitForExistence(timeout: 20))
+        XCTAssertTrue(text(containing: "Ready", in: app).waitForExistence(timeout: 10))
+
+        // A long answer: steer it, then stop it.
+        say("slow: count", app)
+        XCTAssertTrue(app.buttons["stop"].waitForExistence(timeout: 10))
+        XCTAssertTrue(text(containing: "word20", in: app).waitForExistence(timeout: 15))
+        say("and be brief", app)
+        XCTAssertTrue(app.descendants(matching: .any)["queue"].waitForExistence(timeout: 5)
+            || text(containing: "Steering", in: app).waitForExistence(timeout: 5), "the queued steering message")
+        app.buttons["stop"].tap()
+        XCTAssertTrue(waitGone(app.buttons["stop"], 15), "stopped")
+
+        // A question for the computer shows as waiting.
+        say("select: x", app)
+        XCTAssertTrue(app.descendants(matching: .any)["waitingApproval"].waitForExistence(timeout: 15))
+    }
+
+    private func say(_ text: String, _ app: XCUIApplication) {
+        let field = app.textFields["messageField"].firstMatch.exists ? app.textFields["messageField"] : app.textViews["messageField"]
+        field.tap()
+        field.typeText(text)
+        app.buttons["send"].tap()
+    }
+}
