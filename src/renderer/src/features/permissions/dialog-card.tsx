@@ -1,5 +1,6 @@
 import { useEffect, useId, useLayoutEffect, useRef, useState, type KeyboardEvent } from 'react'
 import { errorMessage, UNKNOWN_FOLDER } from '../../store'
+import { VisiblePath } from '../../visible-path'
 import { visibleLines, visibleText } from '../../visible-text'
 import { respondExtensionUi, type ExtensionUiResponse } from './api'
 import { usePending, type DialogRequest } from './pending'
@@ -222,7 +223,13 @@ export function DialogCard({ sessionKey, dialog }: { sessionKey: string; dialog:
       </div>
       {approval && (
         <p id={folderId} className={`${styles.message} ${styles.folder}`}>
-          {dialog.cwd ? `In ${visibleText(dialog.cwd)}` : UNKNOWN_FOLDER}
+          {dialog.cwd ? (
+            <>
+              In <VisiblePath path={dialog.cwd} />
+            </>
+          ) : (
+            UNKNOWN_FOLDER
+          )}
         </p>
       )}
       {body}

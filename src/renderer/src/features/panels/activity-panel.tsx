@@ -2,7 +2,8 @@ import { Circle, CircleCheck } from 'lucide-react'
 import { useEffect, useMemo, useState } from 'react'
 import type { SessionKey } from '../../../../shared/ipc'
 import { UNKNOWN_FOLDER, usePiStore, type SessionState, type ToolRun } from '../../store'
-import { visibleText } from '../../visible-text'
+import { VisiblePath } from '../../visible-path'
+import { visiblePath } from '../../visible-text'
 import { elapsed, isBusy, runStart, toolStart } from './started'
 import styles from './panels.module.css'
 
@@ -163,8 +164,8 @@ function Session({ sessionKey, approvals, now }: { sessionKey: SessionKey; appro
           {STATUS[s.status] ?? s.status}
           {isBusy(s.status) && start !== undefined && ` · ${elapsed(now - start)}`}
         </span>
-        <span className={styles.path} title={s.cwd && visibleText(s.cwd)}>
-          {s.cwd === undefined ? UNKNOWN_FOLDER : visibleText(s.cwd)}
+        <span className={styles.path} title={s.cwd && visiblePath(s.cwd)}>
+          {s.cwd === undefined ? UNKNOWN_FOLDER : <VisiblePath path={s.cwd} />}
         </span>
       </button>
       {todos.length > 0 && <Tasks todos={todos} />}

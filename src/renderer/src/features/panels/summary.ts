@@ -3,7 +3,7 @@
 import { create } from 'zustand'
 import type { SessionKey } from '../../../../shared/ipc'
 import { UNKNOWN_FOLDER, usePiStore } from '../../store'
-import { visibleText } from '../../visible-text'
+import { visiblePath } from '../../visible-text'
 import { isBusy } from './started'
 
 /** The git branch of the folder a session was in when that was asked. */
@@ -34,7 +34,7 @@ export function useEnvironmentSummary(): string {
   const cwd = usePiStore((st) => (st.activeKey ? st.sessions[st.activeKey]?.cwd : undefined))
   const branch = useFetched((f) => (key ? f.branch[key] : undefined))
   if (!key) return ''
-  const folder = cwd ? visibleText(cwd.replace(/[\\/]+$/, '').split(/[\\/]/).pop() || cwd) : UNKNOWN_FOLDER
+  const folder = cwd ? visiblePath(cwd.replace(/[\\/]+$/, '').split(/[\\/]/).pop() || cwd) : UNKNOWN_FOLDER
   return [folder, branch?.cwd === cwd ? branch?.name : undefined].filter(Boolean).join(' · ')
 }
 

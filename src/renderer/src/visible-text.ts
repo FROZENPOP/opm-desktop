@@ -37,3 +37,26 @@ export const visibleLines = (text: string, crlf: boolean): string =>
     .split(crlf ? /\r?\n/ : '\n')
     .map(visibleText)
     .join('↵\n')
+
+/** The blocks whose letters are read from right to left: Hebrew, Arabic and the like. */
+const RIGHT_TO_LEFT = /[\u0590-\u08ff\ufb1d-\ufdff\ufe70-\ufefe\u{10800}-\u{10fff}\u{1e800}-\u{1efff}]/u
+
+/** A path in pieces, for drawing: a separator is a string, a name a list of its text and, at the odd places, what is
+ * spelled out in it. One string when nothing in it is read from right to left. */
+export function partsOf(path: string): string | (string | string[])[] {
+  const text = visibleText(path)
+  if (!RIGHT_TO_LEFT.test(text)) return text
+  return text
+    .split(/([\\/])/)
+    .map((part, i) => (i % 2 ? part : part.split(/(⟨[^⟩]*⟩)/)))
+    .filter((part) => part[0] !== '' || part.length > 1)
+}
+
+/** VisiblePath for where only a string can go (a tooltip, a menu): Unicode's own isolates do what <bdi> does. */
+export function visiblePath(path: string): string {
+  const parts = partsOf(path)
+  if (typeof parts === 'string') return parts
+  const [LTR, AUTO, END] = ['\u2066', '\u2068', '\u2069']
+  const name = (p: string[]): string => AUTO + p.map((s, i) => (i % 2 ? LTR + s + END : s)).join('') + END
+  return LTR + parts.map((p) => (typeof p === 'string' ? p : name(p))).join('') + END
+}

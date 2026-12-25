@@ -1,5 +1,5 @@
 import { expect, it } from 'vitest'
-import { visibleLines, visibleText } from './visible-text'
+import { visibleLines, visiblePath, visibleText } from './visible-text'
 
 const s = String.fromCodePoint
 
@@ -25,4 +25,15 @@ it.each(['C:\\Users\\Some One\\my  app', '/Users/zoë/Büro', `/e${s(0x301)}te${
 it("a command's lines stay lines, and show where they end; bash takes the \\r of Windows' as part of it", () => {
   expect(visibleLines('ls\r\nrm x\n', true)).toBe('ls↵\nrm x↵\n')
   expect(visibleLines('ls\r\nrm x', false)).toBe('ls⟨U+000D⟩↵\nrm x')
+})
+
+it.each([
+  ['/a/b', '/a/b'],
+  [`C:\\w\\${s(0x202e)}ppa`, 'C:\\w\\⟨U+202E⟩ppa'],
+  ['/w/שלום/x', '{/[w}/[שלום}/[x}}'],
+  ['C:\\مرحبا\\שלום', '{[C:}\\[مرحبا}\\[שלום}}'],
+  [`/ש${s(0x202e)}ם`, '{/[ש{⟨U+202E⟩}ם}}']
+])('%j: its parts stay apart when one is read from right to left', (path, seen) => {
+  const marks = visiblePath(path).replaceAll('\u2066', '{').replaceAll('\u2068', '[').replaceAll('\u2069', '}')
+  expect(marks).toBe(seen)
 })

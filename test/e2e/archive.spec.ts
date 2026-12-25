@@ -552,11 +552,11 @@ test('an approval at 360x480, at any zoom: a long command and folder can be read
   const { app, win } = r
   await open(win, 'shop one')
   const card = win.getByRole('dialog', { name: /^Allow bash/ })
-  const command = `Allow bash: ${Array.from({ length: 30 }, (_, i) => `echo ${i} >> notes.txt`).join(' && ')}`
+  const command = `Allow bash: echo אבג; ${Array.from({ length: 30 }, (_, i) => `echo ${i} >> notes.txt`).join(' && ')}`
   const folders = [
     `/${'x'.repeat(249)}`,
     `/C:\\Users\\Some One\\${'My Documents\\'.repeat(20)}`.slice(0, 250),
-    `/אבג/דהו/bidi\u202egnp.exe\n/ok`
+    `/home/אבג/مرحبا\\דהו/\u202eppa/efas\u202c/evil\n/ok`
   ]
   await win.setViewportSize({ width: 360, height: 480 })
   for (const [n, zoom] of [1, 1.5, 2].entries())
@@ -582,20 +582,35 @@ test('an approval at 360x480, at any zoom: a long command and folder can be read
       expect(await seen('title', 'start'), `${where}: it starts at its beginning`).toBe(true)
       expect(await card.locator('p').evaluate((p) => p.scrollWidth <= p.clientWidth), where).toBe(true)
       for (const b of await card.getByRole('button').all()) expect(await b.evaluate((e) => e.scrollHeight <= e.clientHeight), `${where}: its text is in the button`).toBe(true)
-      expect(await card.locator('p').textContent()).toBe(`In ${m === 2 ? '/אבג/דהו/bidi⟨U+202E⟩gnp.exe⟨U+000A⟩/ok' : cwd}`)
-      if (m === 2)
-        for (const place of [card.locator('p'), win.getByTestId('session-folder')])
-          expect(await place.evaluate((el) => {
-            const text = el.firstChild!
-            const x = (letter: string): number => {
+      expect(await card.locator('p').textContent()).toBe(`In ${m === 2 ? '/home/אבג/مرحبا\\דהו/⟨U+202E⟩ppa/efas⟨U+202C⟩/evil⟨U+000A⟩/ok' : cwd}`)
+      if (m === 2) {
+        /** Where the first letter of each is drawn. */
+        const drawn = (place: Locator, words: string[]): Promise<{ x: number; y: number }[]> =>
+          place.evaluate((el, words) => {
+            const letters: { node: Node; i: number }[] = []
+            const all = document.createTreeWalker(el, NodeFilter.SHOW_TEXT)
+            while (all.nextNode()) for (let i = 0; i < all.currentNode.textContent!.length; i++) letters.push({ node: all.currentNode, i })
+            return words.map((w) => {
+              const { node, i } = letters[el.textContent!.indexOf(w)]
               const at = document.createRange()
-              const i = [...el.childNodes].map((c) => c.textContent).join('').indexOf(letter)
-              at.setStart(text, i)
-              at.setEnd(text, i + 1)
-              return at.getBoundingClientRect().left
-            }
-            return x('א') < x('ג') && x('ג') < x('ד')
-          }), `${where}: letters stay in their order`).toBe(true)
+              at.setStart(node, i)
+              at.setEnd(node, i + 1)
+              const b = at.getBoundingClientRect()
+              return { x: b.left, y: b.top + b.height / 2 }
+            })
+          }, words)
+        const parts = ['home', 'אבג', 'مرحبا', 'דהו', 'U+202E', 'ppa', 'efas', 'U+202C', 'evil', 'U+000A', 'ok']
+        for (const place of [card.locator('p'), win.getByTestId('session-folder')]) {
+          const at = await drawn(place, parts)
+          const wrong = parts.filter((_, i) => i > 0 && !(at[i].y > at[i - 1].y + 8 || at[i].x > at[i - 1].x))
+          expect(wrong, `${where}: the parts stay in their order`).toEqual([])
+          const [a, g, m1, m2] = await drawn(place, ['א', 'ג', 'م', 'ا'])
+          expect([a.x > g.x, m1.x > m2.x], `${where}: a name is read as it was written`).toEqual([true, true])
+        }
+        const [a, g] = await drawn(card.locator(':scope > :first-child'), ['א', 'ג'])
+        expect(a.x < g.x, `${where}: a command's letters stay in their order`).toBe(true)
+        if (zoom === 1) await win.screenshot({ path: 'test-results/screens/card-right-to-left.png' })
+      }
       // By the wheel, as a person does; over the long command first, which scrolls too.
       const wheelTo = async (part: string, end: 'start' | 'end' | 'middle'): Promise<void> => {
         const b = (await card.boundingBox())!

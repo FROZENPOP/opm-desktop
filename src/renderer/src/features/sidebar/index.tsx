@@ -6,7 +6,8 @@ import { keyLabel, TRASH } from '../../platform'
 import { errorMessage, usePiStore, type PiStore, type SessionState } from '../../store'
 import { moveDraft } from '../chat/drafts'
 import { usePending } from '../permissions/pending'
-import { visibleText } from '../../visible-text'
+import { VisiblePath } from '../../visible-path'
+import { visiblePath } from '../../visible-text'
 import { archiveSession, asOwn, deleteSession, unarchiveSession, useArchive, whileDoing, type Doing } from './archive'
 import { Late } from './late'
 import { SessionRow } from './session-row'
@@ -430,7 +431,7 @@ export function Sidebar(): React.JSX.Element {
           })
           return (
             <section key={k} aria-label={g.label} className={styles.group}>
-              <h2 className={styles.groupLabel} title={g.cwd && visibleText(g.cwd)}>
+              <h2 className={styles.groupLabel} title={g.cwd && visiblePath(g.cwd)}>
                 <button
                   type="button"
                   className={styles.groupHeader}
@@ -439,7 +440,9 @@ export function Sidebar(): React.JSX.Element {
                   aria-controls={id}
                   onClick={toggle}
                 >
-                  <span className={styles.groupName}>{g.label}</span>
+                  <span className={styles.groupName}>
+                    <VisiblePath path={g.label} />
+                  </span>
                   {isOpen ? <ChevronDown size={12} aria-hidden /> : <ChevronRight size={12} aria-hidden />}
                   {(!isOpen || g.cwd === undefined) &&
                     (!isOpen && rows.some((r) => r.running) ? (

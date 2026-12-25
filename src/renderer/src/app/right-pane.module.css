@@ -14,6 +14,12 @@
   border-left: 0;
 }
 
+@media (max-width: 700px) {
+  :global([data-layout]:not([data-layout='narrow'])) .pane {
+    display: none;
+  }
+}
+
 .pane[hidden],
 .body[hidden] {
   display: none;

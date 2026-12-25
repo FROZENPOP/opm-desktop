@@ -72,7 +72,6 @@
   overflow: hidden;
   white-space: pre;
   direction: ltr;
-  unicode-bidi: bidi-override;
   text-overflow: ellipsis;
   color: var(--text-muted);
 }

@@ -33,9 +33,9 @@
   white-space: pre-wrap;
 }
 
-/* Left to right whatever the letters: Hebrew or Arabic ones can't reorder a command or a path. */
-.card[data-approval] .title,
-.folder {
+/* Left to right whatever the letters, one by one: in a command their exact order matters. A folder keeps the order of
+   its parts, and its names are read as they were written (VisiblePath). */
+.card[data-approval] .title {
   direction: ltr;
   unicode-bidi: bidi-override;
 }
@@ -43,6 +43,7 @@
 /* Whole too, and as high as the command at most. */
 .folder {
   flex: none;
+  direction: ltr;
   max-height: calc(11.5 * 1.5em);
   overflow: auto;
   line-height: 1.5;

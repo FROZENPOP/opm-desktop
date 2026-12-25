@@ -450,6 +450,14 @@ test('360 px wide before the app has heard of it: the conversation has the width
   await expect(win.locator('[data-layout]')).toHaveAttribute('data-layout', 'wide') // it still hasn't
   expect((await card.boundingBox())!.width).toBeGreaterThan(300)
   for (const name of ['Allow once', 'Allow for session', 'Deny']) await expect(card.getByRole('button', { name })).toBeInViewport({ ratio: 1 })
+  // The same with the right pane open. Its button is in the rail, which isn't there at this size.
+  await win.setViewportSize({ width: 1200, height: 480 })
+  await win.getByRole('button', { name: 'Show right pane' }).click()
+  await expect(win.locator('[data-pane="open"]')).toHaveCount(1)
+  await win.setViewportSize({ width: 360, height: 480 })
+  const { x, width } = (await card.boundingBox())!
+  expect(width).toBeGreaterThan(300)
+  expect(x + width).toBeLessThanOrEqual(360)
 })
 
 test('the phone answers one approval while the owner clicks on it: the click does not approve the next one', async () => {
