@@ -147,7 +147,10 @@ describe('Sidebar', () => {
     ['fails', { ok: false, error: 'Pi refused the name' }, 'Pi refused the name']
   ])('renames an open session through the store (set_session_name), never the file: RPC %s', async (_, reply, shown) => {
     openOne('idle')
-    pi.send.mockResolvedValue(reply)
+    pi.send.mockImplementation(async () => {
+      if (reply.ok) usePiStore.getState().applyEvent('k1', { type: 'session_info_changed', name: 'Beta' }) // Pi says it, then answers
+      return reply
+    })
     const user = userEvent.setup()
     render(<Sidebar />)
     await user.pointer({ keys: '[MouseRight]', target: (await rows())[2] })

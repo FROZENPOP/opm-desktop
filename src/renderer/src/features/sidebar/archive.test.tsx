@@ -521,6 +521,7 @@ describe('from the phone', () => {
     await show(true)
     list = list.map((s) => (s.file === C ? { ...s, name: 'Closed, renamed' } : s))
     act(() => {
+      usePiStore.getState().applyEvent('k', { type: 'session_info_changed', name: 'Open, renamed' }) // its Pi, before main
       tell({ file: B, key: 'k', what: 'renamed', name: 'Open, renamed' })
       tell({ file: C, what: 'renamed', name: 'Closed, renamed' })
     })

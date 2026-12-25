@@ -331,6 +331,54 @@ test('a message sent while a slow archive waits, its run over in time: the sessi
   expect(r.errors).toEqual([])
 })
 
+test('a new name stays when the answer to an older rename, or the news of a phone\'s, comes after it', async () => {
+  const r = await launch()
+  const { app, win } = r
+  // Main's answer to "Older", and its news of the phone's name, wait until the test lets them go.
+  await app.evaluate(({ ipcMain, BrowserWindow }) => {
+    const late: (() => void)[] = []
+    Object.assign(globalThis, { late })
+    const handlers = (ipcMain as unknown as { _invokeHandlers: Map<string, (...a: unknown[]) => Promise<unknown>> })._invokeHandlers
+    const send = handlers.get('pi:send')!
+    handlers.set('pi:send', async (...a) => {
+      const answer = await send(...a)
+      if ((a[2] as { name?: string }).name === 'Older') await new Promise<void>((go) => late.push(go))
+      return answer
+    })
+    const web = BrowserWindow.getAllWindows()[0].webContents
+    const tell = web.send.bind(web)
+    web.send = (channel, ...a) => (channel === 'sessions:changed' ? void late.push(() => tell(channel, ...a)) : tell(channel, ...a))
+  })
+  const letGo = async (): Promise<void> => {
+    await expect.poll(() => app.evaluate(() => (globalThis as unknown as { late: unknown[] }).late.length)).toBe(1)
+    await app.evaluate(() => (globalThis as unknown as { late: (() => void)[] }).late.splice(0).forEach((go) => go()))
+    await win.waitForTimeout(300) // nothing should change, so there is nothing to wait for
+  }
+  const title = win.getByRole('main').getByRole('textbox', { name: 'Session name' })
+  const rename = async (name: string): Promise<void> => {
+    await title.fill(name)
+    await title.press('Enter')
+    await expect(title).toHaveValue(name)
+    await expect(row(win, name)).toBeVisible()
+  }
+  await open(win, 'shop one')
+  await rename('Older')
+  await rename('Newer')
+  await letGo()
+  await expect(title).toHaveValue('Newer')
+  await expect(row(win, 'Newer')).toBeVisible()
+
+  const phone = await Phone.pair(r)
+  const { id } = await phone.row('Newer')
+  await phone.ask('rename', { session: id, name: 'From the phone' })
+  await expect(title).toHaveValue('From the phone')
+  await rename('Newest')
+  await letGo()
+  await expect(title).toHaveValue('Newest')
+  await expect(row(win, 'Newest')).toBeVisible()
+  expect(r.errors).toEqual([])
+})
+
 test('what a phone does shows at once: renamed, archived, brought back, deleted; one in front says what happened', async () => {
   const r = await launch()
   const { win } = r

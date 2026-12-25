@@ -81,7 +81,7 @@ export interface PiStore {
   adoptSession(s: RemoteOpenedSession): Promise<void>
   /** The phone chose this session's model; `model` is Pi's set_model answer. */
   adoptModel(key: SessionKey, model: unknown): void
-  /** The phone renamed this session. */
+  /** The phone renamed this session. Only for an exited one: a running Pi has said so itself, in its place among newer names. */
   adoptName(key: SessionKey, name: string): void
   /** Resolves false when Pi rejected the prompt (the error is in the session). */
   prompt(key: SessionKey, text: string, images?: ImageContent[]): Promise<boolean>
@@ -102,7 +102,10 @@ export interface PiStore {
   setThinkingLevel(key: SessionKey, level: string): Promise<RpcResult<unknown>>
   listModels(key: SessionKey): Promise<RpcResult<{ models: PiModel[] }>>
   listThinkingLevels(key: SessionKey): Promise<RpcResult<{ levels: string[] }>>
-  /** Through Pi (set_session_name) while it runs; once it has exited, straight to the session file. */
+  /**
+   * Through Pi (set_session_name) while it runs, and then the new name comes with Pi's session_info_changed; once it has
+   * exited, straight to the session file.
+   */
   renameSession(key: SessionKey, name: string): Promise<RpcResult<unknown>>
   refreshState(key: SessionKey, withMessages?: boolean): Promise<void>
   /** Pi's compact, with `customInstructions` when given; the result line comes from compaction_end (see reduce). */
@@ -168,6 +171,10 @@ const moveTarget = (event: PiEvent): string | undefined => {
  * tries again first.
  */
 const unlevelled = new Map<SessionKey, Promise<boolean>>()
+// Which name is the newest: when each session's shown name was asked for, or told by Pi or the phone, on a clock that
+// counts both. An answer to something asked before that is out of date.
+const nameAt = new Map<SessionKey, number>()
+let clock = 0
 // The open in progress; opened() waits on it.
 let pending: Promise<unknown> = Promise.resolve()
 
@@ -207,12 +214,20 @@ export const usePiStore = create<PiStore>()((set, get) => {
     return r
   }
 
+  /** Whether a name asked for (or told) at `at` is the newest so far. If so it must be shown: older ones are refused. */
+  const isNewestName = (key: SessionKey, at: number): boolean => {
+    if (!get().sessions[key] || at < (nameAt.get(key) ?? 0)) return false
+    nameAt.set(key, at)
+    return true
+  }
+
   /** Take the session out of the window. */
   const forget = (key: SessionKey): void => {
     fresh.delete(key)
     drafted.delete(key)
     moves.delete(key)
     unlevelled.delete(key)
+    nameAt.delete(key)
     set((st) => {
       const sessions = { ...st.sessions }
       delete sessions[key]
@@ -420,7 +435,7 @@ export const usePiStore = create<PiStore>()((set, get) => {
       if (get().sessions[key]) void get().refreshState(key) // its context window, and a thinking level Pi clamped
     },
     adoptName(key, name) {
-      patch(key, (s) => ({ ...s, name }))
+      if (get().sessions[key]?.status === 'exited' && isNewestName(key, ++clock)) patch(key, (s) => ({ ...s, name }))
     },
 
     async prompt(key, text, images) {
@@ -487,29 +502,38 @@ export const usePiStore = create<PiStore>()((set, get) => {
       const s = get().sessions[key]
       // A dead Pi can't rename; with nothing running on the file, write the name to it directly.
       if (s?.status === 'exited' && s.sessionFile) {
+        const file = norm(s.sessionFile)
+        const at = ++clock
         try {
           await api().renameSession(s.sessionFile, name)
         } catch (e) {
           return { ok: false, error: errorMessage(e) }
         }
-        patch(key, (s) => ({ ...s, name }))
+        if (isNewestName(key, at)) patch(key, (s) => ({ ...s, name }))
+        else {
+          // Another name came meanwhile, maybe the phone's. Which one was written last, only the file knows.
+          const read = ++clock
+          const row = await api().listSessions().then((l) => l.sessions.find((x) => norm(x.file) === file), () => undefined)
+          if (row && isNewestName(key, read)) patch(key, (s) => ({ ...s, name: row.name }))
+        }
         return { ok: true, data: undefined }
       }
-      const r = await send(key, { type: 'set_session_name', name })
-      if (r.ok) patch(key, (s) => ({ ...s, name }))
-      return r
+      // Pi says the new name in an event, in order with every other one. This answer can come after a newer name's.
+      return send(key, { type: 'set_session_name', name })
     },
 
     async refreshState(key, withMessages = false) {
+      const at = ++clock
       const r = await send<RpcSessionState>(key, { type: 'get_state' })
       if (r.ok) {
         const d = r.data
+        const named = isNewestName(key, at)
         patch(key, (s) => ({
           ...s,
           // A fork or clone moves Pi to another file: the transcript is reloaded, so per-message extras go.
           ...(withMessages && d.sessionFile !== s.sessionFile ? { tools: {}, thinkingTimes: undefined, compaction: undefined } : {}),
           sessionFile: d.sessionFile ?? s.sessionFile,
-          name: d.sessionName,
+          name: named ? d.sessionName : s.name,
           thinkingLevel: d.thinkingLevel,
           model: d.model ? { provider: d.model.provider, id: d.model.id, input: modelInput(d.model) } : undefined,
           usage: { input: s.usage?.input ?? 0, output: s.usage?.output ?? 0, contextWindow: d.model?.contextWindow },
@@ -573,6 +597,7 @@ export const usePiStore = create<PiStore>()((set, get) => {
         return sessions === st.sessions ? st : { sessions }
       })
       for (const { key, event } of batch) {
+        if (event.type === 'session_info_changed') isNewestName(key, ++clock) // the reducer has shown it
         const to = moveTarget(event)
         if (to) moves.set(key, to)
         // agent_settled: the run and anything queued after it are done.

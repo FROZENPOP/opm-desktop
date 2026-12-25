@@ -222,7 +222,11 @@ describe('store actions', () => {
 
   it('renameSession, listModels and listThinkingLevels send their commands and return the result', async () => {
     await usePiStore.getState().openSession({ cwd: 'C:/w' })
-    vi.mocked(pi.send).mockImplementation(async (_k, cmd) => ({ ok: true as const, data: { echo: cmd.type } as never }))
+    const off = connectPi(pi)
+    vi.mocked(pi.send).mockImplementation(async (k, cmd) => {
+      if (cmd.type === 'set_session_name') pi.emit(k, { type: 'session_info_changed', name: String(cmd.name) }) // Pi says it, then answers
+      return { ok: true as const, data: { echo: cmd.type } as never }
+    })
     expect(await usePiStore.getState().renameSession('k1', 'New name')).toEqual({ ok: true, data: { echo: 'set_session_name' } })
     expect(usePiStore.getState().sessions.k1.name).toBe('New name')
     expect(pi.send).toHaveBeenCalledWith('k1', { type: 'set_session_name', name: 'New name' }) // live: through Pi
@@ -232,6 +236,7 @@ describe('store actions', () => {
       data: { echo: 'get_available_thinking_levels' }
     })
     expect((await usePiStore.getState().setThinkingLevel('k1', 'high')).ok).toBe(true)
+    off()
   })
 
   it('refuses a second openSession while one is pending: exactly one open call', async () => {
