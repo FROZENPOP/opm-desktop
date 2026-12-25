@@ -1,0 +1,993 @@
+// Renaming, archiving and deleting through the real registerIpc, sessions folder and remote host, with Electron and Pi
+// faked: from two phones and the window, on open and closed sessions, and at the same moment as a message.
+import { EventEmitter } from 'node:events'
+import { appendFileSync, chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { basename, dirname, join } from 'node:path'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { Channels, type SessionChange, type SessionKey, type SessionList, type PiEvent } from '../../shared/ipc'
+import type { RemotePush, RemoteRequest, RemoteSession } from '../../shared/remote'
+import { RemoteHost } from './host'
+import { parseRequest } from './requests'
+import type { Connection } from './server'
+
+const h = vi.hoisted(() => ({
+  handlers: new Map<string, (...args: unknown[]) => unknown>(),
+  startPi: vi.fn(),
+  userData: '',
+  /** Runs just before a file is saved, and between a listing and its use. */
+  saving: undefined as (() => void) | undefined,
+  listed: undefined as (() => Promise<void>) | undefined,
+  toWindow: [] as [string, ...unknown[]][]
+}))
+vi.mock('electron', () => ({
+  app: { getPath: () => h.userData, quit: vi.fn() },
+  BrowserWindow: class {},
+  Notification: class {
+    on = vi.fn()
+    show = vi.fn()
+    close = vi.fn()
+  },
+  clipboard: {},
+  shell: { trashItem: () => Promise.reject(new Error('a test reached the real Trash')) },
+  dialog: {},
+  ipcMain: { handle: (channel: string, fn: (...args: unknown[]) => unknown) => h.handlers.set(channel, fn) }
+}))
+vi.mock('../atomic', async (original) => {
+  const real = await original<typeof import('../atomic')>()
+  return { writeAtomic: (path: string, data: string) => (h.saving?.(), real.writeAtomic(path, data)) }
+})
+vi.mock('../voice', () => ({ voiceStatus: vi.fn(), transcribe: vi.fn() }))
+vi.mock('../env', () => ({ getEnvironment: vi.fn() }))
+vi.mock('../pi/pi-process', () => ({ startPi: h.startPi }))
+
+interface FakePi extends EventEmitter {
+  file: string
+  sent: { type: string; message?: string; name?: string }[]
+  /** How long each kind of reply takes; a prompt's run lasts until `end`. */
+  slow: Record<string, number>
+  closed: boolean
+  /** What clear_queue answers, and whether Pi dies on an abort. */
+  queue?: unknown
+  dies?: boolean
+  /** An event right behind the next get_state's answer. */
+  behind?: PiEvent
+  /** Doesn't say which file it is on. */
+  mute?: boolean
+  exit?: object
+  emitPi(e: { type: string; [k: string]: unknown }): void
+  end(): void
+}
+let pis: FakePi[] = []
+let dir: string
+let root: string
+let trash: (path: string) => Promise<void>
+let archiveFile: string
+const cwd = process.cwd()
+
+const { registerIpc, closeAll } = await import('../ipc')
+const window = { isDestroyed: () => false, isFocused: () => true, webContents: { send: (...a: [string, ...unknown[]]) => h.toWindow.push(a) } }
+// Each test is an app of its own: the archive is read again, as after a restart.
+const boot = (): ReturnType<typeof registerIpc> => {
+  // The app registers once: what an earlier test registered would act on this one's sessions too.
+  access?.hub.removeAllListeners()
+  return registerIpc(() => window as never, undefined, undefined, undefined, (p) => trash(p))
+}
+let access: ReturnType<typeof registerIpc>
+const ipc = <T>(channel: string, ...args: unknown[]): Promise<T> => Promise.resolve(h.handlers.get(channel)!({}, ...args)) as Promise<T>
+/** Opens it and sends the permission level, as the window does. */
+const windowOpens = async (sessionFile?: string): Promise<SessionKey> => {
+  const { key } = await ipc<{ key: SessionKey }>(Channels.open, { cwd, sessionFile })
+  await windowSends(key, '/opm-permissions ask')
+  return key
+}
+const windowSends = (key: SessionKey, message: string, type = 'prompt'): Promise<{ ok: boolean }> => ipc(Channels.send, key, { type, message })
+const listed = async (): Promise<Record<string, boolean>> =>
+  Object.fromEntries((await ipc<SessionList>(Channels.listSessions)).sessions.map((s) => [basename(s.file), s.archived === true]))
+const changes = (): SessionChange[] => h.toWindow.filter(([c]) => c === Channels.sessionChanged).map(([, c]) => c as SessionChange)
+
+function session(name: string, folder = 'proj'): string {
+  mkdirSync(join(root, folder), { recursive: true })
+  const file = join(root, folder, name)
+  const lines = [{ type: 'session', version: 3, id: name, cwd }, { type: 'message', id: 'u1', parentId: null, message: { role: 'user', content: `About ${name}` } }]
+  writeFileSync(file, lines.map((l) => JSON.stringify(l) + '\n').join(''))
+  return file
+}
+
+const messagesIn = (file: string): unknown[] =>
+  !existsSync(file) ? [] : readFileSync(file, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l) as { message?: unknown }).flatMap((e) => (e.message ? [e.message] : []))
+
+type Phone = Connection & { pushes: RemotePush[] }
+type Ask = RemoteRequest extends infer R ? (R extends { id: string } ? Omit<R, 'id'> : never) : never
+interface Remote {
+  host: RemoteHost
+  phones: Phone[]
+  ask<T = unknown>(req: Ask, phone?: number): Promise<T>
+  /** The error code, or 'ok'. */
+  code(req: Ask, phone?: number): Promise<string>
+  id(file: string): Promise<string>
+}
+const hosts: RemoteHost[] = []
+function remote(): Remote {
+  const phones = [1, 2].map((n): Phone => {
+    const pushes: RemotePush[] = []
+    return { id: n, phone: { id: `p${n}`, name: 'p', tokenHash: '', pairedAt: 0 }, wantsSessions: false, lagging: false, pushes, push: (j) => pushes.push(JSON.parse(j) as RemotePush) > 0 }
+  })
+  const host = new RemoteHost({
+    ...access,
+    listSessions: async () => {
+      const list = await access.manage.list()
+      await h.listed?.()
+      return list
+    },
+    isFolder: () => true,
+    fallbackModels: async () => [],
+    home: '/home',
+    connections: () => phones,
+    window: { opened: () => {}, dialogSettled: () => {}, model: () => {} }
+  })
+  host.start()
+  host.setLevel('ask')
+  hosts.push(host)
+  // In the app the host is there before any session, and hears each one take its level.
+  for (const key of access.keys()) void windowSends(key, '/opm-permissions ask')
+  let n = 0
+  const ask = async <T>(req: Ask, phone = 0): Promise<T> => {
+    const parsed = parseRequest(JSON.stringify({ ...req, id: `r${n++}` }))
+    if (!parsed.ok) throw Object.assign(new Error(parsed.message), { code: 'invalid' })
+    return (await host.handle(phones[phone], parsed.req)) as T
+  }
+  return {
+    host,
+    phones,
+    ask,
+    code: (req, phone) => ask(req, phone).then(() => 'ok', (e: { code?: string }) => e.code ?? String(e)),
+    async id(file) {
+      const { sessions } = await ask<{ sessions: RemoteSession[] }>({ t: 'sessions' })
+      const s = sessions.find((x) => x.title.includes(basename(file)))
+      if (!s) throw new Error(`${file} isn't listed`)
+      return s.id
+    }
+  }
+}
+/** The last list this phone was sent. */
+const lastList = (p: Phone): RemoteSession[] | undefined => p.pushes.flatMap((x) => (x.t === 'sessions' ? [x.sessions] : [])).at(-1)
+const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms))
+
+beforeEach(async () => {
+  await closeAll()
+  dir = mkdtempSync(join(tmpdir(), 'opm-manage-'))
+  root = join(dir, 'sessions')
+  h.userData = dir
+  h.saving = h.listed = undefined
+  archiveFile = join(dir, 'opm-archive.json')
+  mkdirSync(root)
+  mkdirSync(join(dir, 'trash'))
+  vi.stubEnv('PI_CODING_AGENT_SESSION_DIR', root)
+  trash = async (p) => renameSync(p, join(dir, 'trash', basename(p)))
+  h.toWindow = []
+  pis = []
+  h.startPi.mockReset().mockImplementation(async (_cwd: string, file: string | undefined, opts: { onSpawn?: (p: unknown) => void }) => {
+    const pi = new EventEmitter() as FakePi
+    pis.push(pi)
+    let ending: (() => void) | undefined
+    Object.assign(pi, {
+      file: file ?? join(root, 'proj', `new-${pis.length}.jsonl`),
+      sent: [],
+      slow: {},
+      closed: false,
+      exit: undefined,
+      respondExtensionUi: vi.fn(),
+      emitPi: (e: object) => pi.emit('event', e),
+      end: () => ending?.(),
+      close: async () => {
+        pi.closed = true
+        await sleep(1)
+        if (pi.exit) return
+        pi.exit = { code: 0, signal: null, stderrTail: '' }
+        pi.emit('exit', pi.exit)
+      },
+      send: async (cmd: { type: string; message?: string; name?: string }, mark?: () => void) => {
+        if (pi.closed) return { ok: false, error: 'Pi has exited.' }
+        const level = cmd.message?.startsWith('/opm-permissions ')
+        if (!level && !cmd.type.startsWith('get_')) pi.sent.push(cmd)
+        await sleep(pi.slow[level ? 'level' : cmd.type] ?? 0)
+        switch (cmd.type) {
+          case 'get_state':
+            mark?.()
+            if (pi.behind) {
+              const news = pi.behind
+              pi.behind = undefined
+              pi.emitPi(news)
+            }
+            return pi.mute ? { ok: false, error: 'no' } : { ok: true, data: { sessionFile: pi.file } }
+          case 'steer':
+          case 'follow_up': {
+            // As in Pi: the news of the queue before the answer. Here nothing takes it from the queue by itself.
+            const held = (pi.queue ??= { steering: [], followUp: [] }) as Record<string, string[]>
+            held[cmd.type === 'steer' ? 'steering' : 'followUp'].push(cmd.message!)
+            pi.emitPi({ type: 'queue_update', ...held })
+            return { ok: true, data: { disposition: 'queued' } }
+          }
+          case 'get_messages':
+            return { ok: true, data: { messages: messagesIn(pi.file) } }
+          case 'clear_queue': {
+            const held = pi.queue
+            pi.queue = undefined
+            pi.emitPi({ type: 'queue_update', steering: [], followUp: [] })
+            return { ok: true, data: held }
+          }
+          case 'abort':
+            return pi.dies ? Promise.reject(new Error('Pi has exited.')) : { ok: true }
+          case 'set_session_name':
+            if (existsSync(pi.file)) appendFileSync(pi.file, JSON.stringify({ type: 'session_info', id: 'n', name: cmd.name }) + '\n')
+            pi.emitPi({ type: 'session_info_changed', name: cmd.name })
+            return { ok: true }
+          case 'prompt': {
+            if (level || cmd.message?.startsWith('/quiet')) return { ok: true, data: { disposition: 'handled' } }
+            mkdirSync(dirname(pi.file), { recursive: true })
+            appendFileSync(pi.file, JSON.stringify({ type: 'message', id: 'm', message: { role: 'user', content: cmd.message } }) + '\n')
+            // As in Pi: the answer first, then the run.
+            setTimeout(() => {
+              pi.emitPi({ type: 'agent_start' })
+              ending = () => pi.emitPi({ type: 'agent_settled' })
+              if (cmd.message === 'short') ending()
+            }, 1)
+            return { ok: true, data: { disposition: 'started' } }
+          }
+          default:
+            return { ok: true }
+        }
+      }
+    })
+    opts.onSpawn?.(pi)
+    await sleep(1)
+    return pi
+  })
+  access = boot()
+})
+afterEach(() => {
+  for (const x of hosts.splice(0)) x.stop()
+  vi.unstubAllEnvs()
+  rmSync(dir, { recursive: true, force: true })
+})
+
+describe('from the phone', () => {
+  it('archives and brings back a closed session; the other phone and the window hear at once, and asking twice does no harm', async () => {
+    const [a, b] = [session('a.jsonl'), session('b.jsonl')]
+    const r = remote()
+    const id = await r.id(a)
+    await r.ask({ t: 'sessions' }, 1)
+    expect(await Promise.all([r.code({ t: 'archive', session: id }), r.code({ t: 'archive', session: id }, 1)])).toEqual(['ok', 'ok'])
+    expect(changes()).toEqual([{ file: a, key: undefined, what: 'archived' }])
+    // Within the pause that collects changes, and not only after the 3 s the list is kept for.
+    await vi.waitFor(() => expect(r.phones.map((p) => lastList(p)?.find((s) => s.id === id)?.archived)).toEqual([true, true]), { timeout: 1000 })
+    expect(await listed()).toEqual({ 'a.jsonl': true, 'b.jsonl': false })
+    expect(existsSync(b)).toBe(true)
+
+    expect([await r.code({ t: 'unarchive', session: id }), await r.code({ t: 'unarchive', session: id })]).toEqual(['ok', 'ok'])
+    expect(changes().slice(1)).toEqual([{ file: a, key: undefined, what: 'unarchived' }])
+    await vi.waitFor(() => expect(r.phones.map((p) => lastList(p)?.find((s) => s.id === id)?.archived)).toEqual([undefined, undefined]), { timeout: 1000 })
+  })
+
+  it('deletes a closed session to the Trash; asked again it answers the same, and a restored one can be deleted again', async () => {
+    const a = session('a.jsonl')
+    const r = remote()
+    const id = await r.id(a)
+    await r.ask({ t: 'sessions' }, 1)
+    expect(await Promise.all([r.code({ t: 'delete', session: id }), r.code({ t: 'delete', session: id }), r.code({ t: 'delete', session: id })])).toEqual(['ok', 'ok', 'ok'])
+    expect([existsSync(a), readdirSync(join(dir, 'trash'))]).toEqual([false, ['a.jsonl']])
+    expect(changes()).toEqual([{ file: a, key: undefined, what: 'deleted' }])
+    await vi.waitFor(() => expect(r.phones.map((p) => lastList(p)?.length)).toEqual([0, 0]), { timeout: 1000 })
+    expect(await r.code({ t: 'delete', session: id })).toBe('ok')
+    expect(await r.code({ t: 'archive', session: id })).toBe('not-found')
+    renameSync(join(dir, 'trash', 'a.jsonl'), a)
+    expect(await r.code({ t: 'delete', session: id })).toBe('ok')
+    expect(existsSync(a)).toBe(false)
+  })
+
+  it.each(['archive', 'delete'] as const)('%s closes an open quiet session; both watching phones and the window hear it', async (t) => {
+    const a = session('a.jsonl')
+    const key = await windowOpens(a)
+    const r = remote()
+    const id = await r.id(a)
+    for (const p of [0, 1]) await r.ask({ t: 'watch', session: id }, p)
+    for (const p of r.phones) p.watching = id
+    expect(await r.code({ t, session: id })).toBe('ok')
+    expect(access.keys()).toEqual([])
+    expect(pis[0].closed).toBe(true)
+    for (const p of r.phones) expect(p.pushes.filter((x) => x.t === 'ended')).toEqual([{ t: 'ended', session: id, message: t === 'archive' ? 'This session was archived.' : 'This session is being deleted.' }])
+    expect(changes()).toEqual([{ file: a, key, what: t === 'archive' ? 'archived' : 'deleted' }])
+    // The window drops it: it isn't also told that Pi stopped.
+    await sleep(10)
+    expect(h.toWindow.filter(([c]) => c === Channels.exit)).toEqual([])
+    expect([existsSync(a), (await listed())['a.jsonl']]).toEqual(t === 'archive' ? [true, true] : [false, undefined])
+    if (t === 'archive') expect(await r.id(a)).toBe(id)
+  })
+
+  it('renames a closed session in its file, and an open one through its Pi', async () => {
+    const [a, b] = [session('a.jsonl'), session('b.jsonl')]
+    const r = remote()
+    const [ia, ib] = [await r.id(a), await r.id(b)]
+    const key = await windowOpens(b)
+    await r.ask({ t: 'rename', session: ia, name: '  First\r\nname\t ' })
+    await r.ask({ t: 'rename', session: ib, name: 'Second' })
+    expect(readFileSync(a, 'utf8')).toContain('"name":"First name"')
+    expect(pis[0].sent).toEqual([{ type: 'set_session_name', name: 'Second' }])
+    expect(changes()).toEqual([
+      { file: a, key: undefined, what: 'renamed', name: 'First name' },
+      { file: b, key, what: 'renamed', name: 'Second' }
+    ])
+    await vi.waitFor(() => expect(lastList(r.phones[0])?.map((s) => s.title).sort()).toEqual(['First name', 'Second']), { timeout: 1000 })
+    expect(await r.code({ t: 'rename', session: ia, name: 'First name' })).toBe('ok')
+  })
+
+  it('a name is one line of 1 to 200 characters', async () => {
+    const r = remote()
+    const id = await r.id(session('a.jsonl'))
+    const rename = (name: unknown): Promise<string> => r.code({ t: 'rename', session: id, name } as Ask)
+    expect([await rename(''), await rename(' \n '), await rename('é'.repeat(201)), await rename(7), await rename(undefined)]).toEqual(Array(5).fill('invalid'))
+    expect([await rename('🙂'.repeat(200)), await rename(`  ${'x'.repeat(200)}  `)]).toEqual(['ok', 'ok'])
+  })
+
+  it('a session with nothing said in it has no file: delete closes it, archive says so and leaves it open', async () => {
+    const key = await windowOpens()
+    const r = remote()
+    await vi.waitFor(() => expect(r.host.remoteIdOf(key)).toBeDefined())
+    const id = r.host.remoteIdOf(key)!
+    await expect(r.ask({ t: 'archive', session: id })).rejects.toMatchObject({ code: 'failed', message: 'Send a message first.' })
+    expect(access.keys()).toEqual([key])
+    expect(await r.code({ t: 'delete', session: id })).toBe('ok')
+    expect(access.keys()).toEqual([])
+    expect(changes()).toMatchObject([{ key, what: 'deleted' }])
+    expect(await r.code({ t: 'delete', session: id })).toBe('ok')
+  })
+
+  it('an id it never had, and a file that is no session of this folder, are refused', async () => {
+    const r = remote()
+    for (const t of ['archive', 'unarchive', 'delete'] as const) expect(await r.code({ t, session: '../../etc/passwd' })).toBe('not-found')
+    // An extension took Pi to a file outside the sessions folder.
+    const key = await windowOpens()
+    const outside = join(dir, 'notes.jsonl')
+    writeFileSync(outside, 'mine')
+    await vi.waitFor(() => expect(pis[0].file).toBeDefined())
+    pis[0].file = outside
+    await access.manage.learn(key)
+    for (const t of ['archive', 'delete'] as const) expect(await r.code({ t, session: r.host.remoteIdOf(key)! })).toBe('failed')
+    expect([existsSync(outside), access.keys(), readdirSync(join(dir, 'trash'))]).toEqual([true, [key], []])
+  })
+
+  it('nothing takes effect once remote control is off or the phone removed', async () => {
+    for (const end of ['stop', 'removed'] as const) {
+      const a = session(`${end}.jsonl`)
+      await windowOpens(a)
+      const r = remote()
+      const id = await r.id(a)
+      const asked = [r.code({ t: 'delete', session: id }), r.code({ t: 'archive', session: id }), r.code({ t: 'rename', session: id, name: 'x' })]
+      if (end === 'stop') r.host.stop()
+      else r.host.removed('p1')
+      expect(await Promise.all(asked)).toEqual(['failed', 'failed', 'failed'])
+      expect([existsSync(a), pis.at(-1)!.closed, pis.at(-1)!.sent, (await listed())[`${end}.jsonl`]]).toEqual([true, false, [], false])
+    }
+  })
+})
+
+describe('busy', () => {
+  /** What keeps a session busy, and what ends it. */
+  const reasons: [string, (key: SessionKey, r: Remote, id: string) => Promise<() => void> | (() => void)][] = [
+    ['a run', async (key) => (await windowSends(key, 'work'), await sleep(5), () => pis[0].end())],
+    ['a prompt Pi has taken, before its run begins', async (key) => (await windowSends(key, 'work'), () => void setTimeout(() => pis[0].end(), 5))],
+    ['a run waiting for a retry', () => (pis[0].emitPi({ type: 'agent_start' }), pis[0].emitPi({ type: 'agent_end', messages: [], willRetry: true }), pis[0].emitPi({ type: 'auto_retry_start', attempt: 1 }), () => pis[0].emitPi({ type: 'agent_settled' }))],
+    ['compaction by itself', () => (pis[0].emitPi({ type: 'compaction_start' }), () => pis[0].emitPi({ type: 'compaction_end' }))],
+    ['a question', () => (pis[0].emitPi({ type: 'extension_ui_request', id: 'q', method: 'confirm', title: 'Sure?' }), () => void ipc(Channels.respondExtensionUi, access.keys()[0], { id: 'q', confirmed: true }))],
+    ['a question that times out', () => (pis[0].emitPi({ type: 'extension_ui_request', id: 'q', method: 'input', title: 'Name?', timeout: 40 }), () => {})],
+    ['a message of the window on its way', (key) => ((pis[0].slow.prompt = 30), void windowSends(key, 'short'), () => {})],
+    ['a command of the window on its way', (key) => ((pis[0].slow.compact = 30), void ipc(Channels.send, key, { type: 'compact' }), () => {})],
+    ['a message of a phone that waits for the level', (_key, r, id) => ((pis[0].slow.level = 30), void r.ask({ t: 'send', session: id, text: 'short', mode: 'prompt' }, 1), () => {})],
+    ['a message of a phone on its way', async (_key, r, id) => ((pis[0].slow.prompt = 300), void r.ask({ t: 'send', session: id, text: 'short', mode: 'prompt' }, 1), await vi.waitFor(() => expect(pis[0].sent).toHaveLength(1)), () => {})]
+  ]
+  it.each(reasons)('%s', async (_what, begin) => {
+    const a = session('a.jsonl')
+    const key = await windowOpens(a)
+    const r = remote()
+    const id = await r.id(a)
+    await r.ask({ t: 'watch', session: id }, 1)
+    const end = await begin(key, r, id)
+    expect([await r.code({ t: 'archive', session: id }), await r.code({ t: 'delete', session: id })]).toEqual(['busy', 'busy'])
+    expect([access.keys(), pis[0].closed, existsSync(a), (await listed())['a.jsonl'], changes()]).toEqual([[key], false, true, false, []])
+    end()
+    await vi.waitFor(async () => expect(await r.code({ t: 'archive', session: id })).toBe('ok'))
+    expect(access.keys()).toEqual([])
+  })
+
+  // Not a message, which would bring it back by itself.
+  it('work that begins while the archive is being saved: it stays open and is not put away', async () => {
+    const a = session('a.jsonl')
+    const key = await windowOpens(a)
+    const r = remote()
+    const id = await r.id(a)
+    h.saving = () => {
+      h.saving = undefined
+      pis[0].emitPi({ type: 'compaction_start' })
+    }
+    expect(await r.code({ t: 'archive', session: id })).toBe('busy')
+    expect([h.saving, access.keys(), pis[0].closed, await listed(), changes()]).toEqual([undefined, [key], false, { 'a.jsonl': false }, []])
+  })
+
+  it('a rename is taken while it works', async () => {
+    const a = session('a.jsonl')
+    const key = await windowOpens(a)
+    const r = remote()
+    const id = await r.id(a)
+    await windowSends(key, 'work')
+    expect(await r.code({ t: 'rename', session: id, name: 'N' })).toBe('ok')
+  })
+
+  // Both sides of the race, at every distance: the message goes and the session stays, or the session goes and the
+  // message was refused.
+  it.each(['archive', 'delete'] as const)('a message at the same moment as %s: never both', async (t) => {
+    const r = remote()
+    const seen = new Set<string>()
+    for (let n = 0; n < 60; n++) {
+      const a = session(`s${n}.jsonl`)
+      const key = await windowOpens(a)
+      const pi = pis.at(-1)!
+      const id = await r.id(a)
+      await r.ask({ t: 'watch', session: id }, 1)
+      const byPhone = n % 2 === 0
+      const say = async (): Promise<boolean> => (byPhone ? (await r.code({ t: 'send', session: id, text: 'work', mode: 'prompt' }, 1)) === 'ok' : (await windowSends(key, 'work')).ok)
+      const go = (): Promise<string> => r.code({ t, session: id })
+      const gap = [0, 1, 3, 8, 15][n % 5]
+      const later = async <T>(f: () => Promise<T>): Promise<T> => (gap ? sleep(gap) : Promise.resolve()).then(f)
+      const [said, went] = n % 4 < 2 ? await Promise.all([say(), later(go)]) : await Promise.all([later(say), go()])
+      await sleep(5)
+      const ran = pi.sent.some((c) => c.type === 'prompt')
+      expect({ n, said, went, ran, open: access.keys().includes(key), file: existsSync(a), away: (await listed())[`s${n}.jsonl`] ?? false }).toEqual(
+        went === 'ok'
+          ? { n, said: false, went, ran: false, open: false, file: t === 'archive', away: t === 'archive' }
+          : { n, said: true, went: 'busy', ran: true, open: true, file: true, away: false }
+      )
+      seen.add(went)
+      if (access.get(key)) await ipc(Channels.close, key)
+    }
+    expect([...seen].sort()).toEqual(['busy', 'ok']) // both happened, or this tested nothing
+  }, 30_000)
+})
+
+// An extension can take Pi to another session at any time, and Pi says nothing of it.
+describe('Pi went to another session unseen', () => {
+  const setUp = async (): Promise<{ a: string; b: string; key: SessionKey; r: Remote; id: string; pi: FakePi; message(req: Ask): Promise<string> }> => {
+    const [a, b] = [session('a.jsonl'), session('b.jsonl')]
+    const key = await windowOpens(a)
+    const r = remote()
+    const id = await r.id(a)
+    await r.ask({ t: 'watch', session: id })
+    return { a, b, key, r, id, pi: pis[0], message: (req) => r.ask(req).then(() => 'ok', (e: Error) => e.message) }
+  }
+  const trashed = (): string[] => readdirSync(join(dir, 'trash'))
+  const names = (file: string): boolean => readFileSync(file, 'utf8').includes('session_info')
+
+  it.each(['archive', 'delete', 'rename'] as const)('%s changes nothing while the row shows the old one, and the row then shows the new one', async (t) => {
+    const { a, b, key, r, id, pi, message } = await setUp()
+    pi.file = b
+    expect(await message({ t, session: id, name: 'N' } as Ask)).toBe('This session went on in another conversation, so nothing was changed. Look at it again first.')
+    expect([existsSync(a), existsSync(b), names(a), names(b), trashed(), pi.closed, access.keys(), await listed()]).toEqual([true, true, false, false, [], false, [key], { 'a.jsonl': false, 'b.jsonl': false }])
+    expect(access.get(key)?.sessionFile).toBe(b)
+    expect((await r.ask<{ sessions: RemoteSession[] }>({ t: 'sessions' })).sessions.filter((s) => s.open).map((s) => s.id)).toEqual([id])
+  })
+
+  it.each(['archive', 'delete', 'rename'] as const)('%s acts on the new one once a run of it has shown there', async (t) => {
+    const { a, b, r, id, pi } = await setUp()
+    pi.file = b
+    pi.emitPi({ type: 'agent_start' })
+    pi.emitPi({ type: 'agent_settled' })
+    await sleep(20)
+    expect(await r.code({ t, session: id, name: 'N' } as Ask)).toBe('ok')
+    expect([existsSync(a), names(a), trashed(), (await listed())['a.jsonl']]).toEqual([true, false, t === 'delete' ? ['b.jsonl'] : [], false])
+    if (t === 'archive') expect((await listed())['b.jsonl']).toBe(true)
+    if (t === 'rename') expect(names(b)).toBe(true)
+  })
+
+  it('a move in the middle of a run shows when the run ends', async () => {
+    const { a, b, r, id, pi } = await setUp()
+    pi.emitPi({ type: 'agent_start' })
+    await sleep(10)
+    pi.file = b
+    pi.emitPi({ type: 'agent_settled' })
+    await sleep(20)
+    expect(await r.code({ t: 'delete', session: id })).toBe('ok')
+    expect([existsSync(a), trashed()]).toEqual([true, ['b.jsonl']])
+  })
+
+  it('while the archive is being saved: the mark comes off again and it stays open', async () => {
+    const { b, key, r, id, pi } = await setUp()
+    h.saving = () => {
+      h.saving = undefined
+      pi.file = b
+    }
+    expect(await r.code({ t: 'archive', session: id })).toBe('failed')
+    expect([await listed(), access.keys(), pi.closed]).toEqual([{ 'a.jsonl': false, 'b.jsonl': false }, [key], false])
+  })
+
+  it.each(['archive', 'delete', 'rename'] as const)('%s changes nothing when Pi does not say where it is', async (t) => {
+    const { a, key, id, pi, message } = await setUp()
+    pi.mute = true
+    expect(await message({ t, session: id, name: 'N' } as Ask)).toBe("Pi didn't say which session it is on, so nothing was changed. Try again.")
+    expect([existsSync(a), names(a), pi.closed, access.keys(), (await listed())['a.jsonl']]).toEqual([true, false, false, [key], false])
+  })
+
+  it('a Pi that never answers is waited for only so long', async () => {
+    const { a, r, id, pi } = await setUp()
+    pi.slow.get_state = 8000
+    expect(await r.code({ t: 'delete', session: id })).toBe('failed')
+    expect([existsSync(a), pi.closed]).toEqual([true, false])
+  }, 12_000)
+
+  it("the window's delete, archive and move look for it too: on that file, it is closed first, or refused", async () => {
+    const { a, b, key, pi } = await setUp()
+    pi.file = b
+    await expect(ipc(Channels.moveSession, b, dir)).rejects.toThrow('This session is open.')
+    expect(pi.closed).toBe(false)
+    // The old one isn't open any more.
+    await ipc(Channels.archiveSession, a, true)
+    expect([await listed(), access.keys(), pi.closed]).toEqual([{ 'a.jsonl': true, 'b.jsonl': false }, [key], false])
+    await ipc(Channels.deleteSession, a)
+    expect([trashed(), access.keys()]).toEqual([['a.jsonl'], [key]])
+    const another = session('c.jsonl')
+    pi.file = another
+    pi.emitPi({ type: 'agent_start' })
+    await expect(ipc(Channels.deleteSession, another)).rejects.toThrow('This session is working')
+    pi.emitPi({ type: 'agent_settled' })
+    await ipc(Channels.deleteSession, another)
+    expect([trashed().sort(), pi.closed, access.keys()]).toEqual([['a.jsonl', 'c.jsonl'], true, []])
+  })
+
+  it('a message brings back the session it went to, not the old one', async () => {
+    const { a, b, key, pi } = await setUp()
+    await ipc(Channels.close, key)
+    await ipc(Channels.archiveSession, a, true)
+    await ipc(Channels.archiveSession, b, true)
+    const again = await windowOpens(a)
+    const now = pis.at(-1)!
+    expect(now).not.toBe(pi)
+    now.file = b
+    await windowSends(again, 'short')
+    await vi.waitFor(async () => expect(await listed()).toEqual({ 'a.jsonl': true, 'b.jsonl': false }))
+  })
+
+  it('to one that is open already: neither is closed under the other', async () => {
+    const { b, r, id, pi } = await setUp()
+    await windowOpens(b)
+    pi.file = b
+    await access.manage.learn(access.keys()[0])
+    expect(await r.code({ t: 'delete', session: id })).toBe('failed')
+    expect([existsSync(b), pis.map((p) => p.closed)]).toEqual([true, [false, false]])
+  })
+
+  it('takes its queue and its compaction along', async () => {
+    const { b, key, r, id, pi } = await setUp()
+    pi.emitPi({ type: 'queue_update', steering: ['x'], followUp: [] })
+    pi.emitPi({ type: 'compaction_start' })
+    pi.file = b
+    pi.emitPi({ type: 'agent_settled' })
+    await vi.waitFor(() => expect(access.get(key)?.sessionFile).toBe(b))
+    expect(await r.code({ t: 'archive', session: id })).toBe('ok')
+  })
+
+  it('news of the new session right behind the answer does not leave the old compaction standing', async () => {
+    const { b, r, id, pi } = await setUp()
+    pi.emitPi({ type: 'compaction_start' })
+    pi.file = b
+    // Read in one go with the answer, so before anyone acts on it.
+    pi.behind = { type: 'queue_update', steering: [], followUp: [] }
+    pi.emitPi({ type: 'agent_settled' })
+    await sleep(50)
+    expect(await r.code({ t: 'archive', session: id })).toBe('ok')
+  })
+})
+
+describe("a message in Pi's queue with no run to take it", () => {
+  it.each(['steer', 'followUp'] as const)('%s: the session is busy until Stop gives it back', async (mode) => {
+    const a = session('a.jsonl')
+    await windowOpens(a)
+    const r = remote()
+    const id = await r.id(a)
+    await r.ask({ t: 'watch', session: id })
+    expect(await r.code({ t: 'send', session: id, text: 'too late', mode })).toBe('ok')
+    for (const t of ['archive', 'delete'] as const) await expect(r.ask({ t, session: id })).rejects.toMatchObject({ code: 'busy', message: expect.stringContaining('still waiting') })
+    expect([existsSync(a), pis[0].closed, await listed()]).toEqual([true, false, { 'a.jsonl': false }])
+    expect(await r.ask({ t: 'stop', session: id })).toEqual({ queued: ['too late'] })
+    expect(await r.code({ t: 'delete', session: id })).toBe('ok')
+  })
+
+  it.each(['archive', 'delete'] as const)('sent as a run ends, at the same moment as %s: never both', async (t) => {
+    const r = remote()
+    const seen = new Set<string>()
+    for (let n = 0; n < 60; n++) {
+      const a = session(`s${n}.jsonl`)
+      const key = await windowOpens(a)
+      const pi = pis.at(-1)!
+      const id = await r.id(a)
+      await r.ask({ t: 'watch', session: id }, 1)
+      await windowSends(key, 'work')
+      await sleep(3)
+      pi.end()
+      const mode = n % 2 ? ('steer' as const) : ('followUp' as const)
+      const say = (): Promise<string> => (n % 4 < 2 ? r.code({ t: 'send', session: id, text: 'x', mode }, 1) : windowSends(key, 'x', 'steer').then((x) => (x.ok ? 'ok' : 'failed')))
+      const gap = [0, 1, 4, 12][n % 4]
+      const [said, went] = n % 3 === 0 ? await Promise.all([say(), sleep(gap).then(() => r.code({ t, session: id }))]) : await Promise.all([sleep(gap).then(say), r.code({ t, session: id })])
+      expect({ n, said, went }).toEqual(went === 'ok' ? { n, said: expect.not.stringMatching(/^ok$/), went } : { n, said: 'ok', went: 'busy' })
+      expect(pi.closed).toBe(went === 'ok')
+      seen.add(went)
+      if (access.get(key)) await ipc(Channels.close, key)
+    }
+    expect([...seen].sort()).toEqual(['busy', 'ok'])
+  }, 30_000)
+})
+
+it('a listed session that became a link, or whose folder did, is left alone, and so is the one it leads to', async () => {
+  const [a, b] = [session('a.jsonl'), session('b.jsonl')]
+  const [c, other] = [session('c.jsonl', 'one'), join(root, 'two', 'c.jsonl')]
+  renameSync(session('d.jsonl', 'two'), other)
+  const r = remote()
+  const ids = [await r.id(c)]
+  // Windows lets only some accounts make links to files; links to folders it lets everyone.
+  if (process.platform !== 'win32') {
+    ids.push(await r.id(a))
+    rmSync(a)
+    symlinkSync(b, a)
+  }
+  rmSync(join(root, 'one'), { recursive: true })
+  symlinkSync(join(root, 'two'), join(root, 'one'), 'junction')
+  for (const session of ids) for (const t of ['delete', 'archive', 'rename'] as const) expect(await r.code({ t, session, name: 'N' } as Ask)).toBe('failed')
+  expect([existsSync(b), existsSync(other), readdirSync(join(dir, 'trash')), readFileSync(b, 'utf8').includes('"N"'), existsSync(c)]).toEqual([true, true, [], false, true])
+})
+
+it('what went wrong is told without the path', async () => {
+  const a = session('a.jsonl')
+  const r = remote()
+  const id = await r.id(a)
+  const why = (req: Ask): Promise<string> => r.ask(req).then(() => 'ok', (e: Error) => e.message)
+  for (const [error, told] of [
+    [`EACCES: permission denied, rename '${a}' -> '/x/y.jsonl'`, 'permission denied (EACCES)'],
+    ['“a.jsonl” couldn’t be moved to the trash because you don’t have permission to access it.', 'the file couldn’t be moved to the trash because you don’t have permission to access it.'],
+    [`Failed to move ${a} to trash`, 'Failed to move the file to trash']
+  ]) {
+    trash = () => Promise.reject(new Error(error))
+    expect((await why({ t: 'delete', session: id })).replace('Recycle Bin', 'Trash')).toBe(`The session couldn't be moved to the Trash: ${told}`)
+  }
+  if (process.platform !== 'win32' && process.getuid?.() !== 0) {
+    chmodSync(a, 0o444)
+    expect(await why({ t: 'rename', session: id, name: 'N' })).toBe('permission denied (EACCES)')
+    chmodSync(a, 0)
+    expect(await why({ t: 'rename', session: id, name: 'N' })).toBe('permission denied (EACCES)')
+    chmodSync(a, 0o644)
+  }
+})
+
+describe('the Trash', () => {
+  it('that fails leaves the file, tells the phone why, and tells the window its Pi stopped', async () => {
+    const a = session('a.jsonl')
+    const before = readFileSync(a, 'utf8')
+    const r = remote()
+    const id = await r.id(a)
+    trash = () => Promise.reject(new Error('Failed to move item to trash'))
+    for (const open of [false, true]) {
+      const key = open ? await windowOpens(a) : undefined
+      await expect(r.ask({ t: 'delete', session: id })).rejects.toMatchObject({ code: 'failed', message: expect.stringMatching(/couldn't be moved to the (Trash|Recycle Bin): Failed to move item to trash/) })
+      expect(readFileSync(a, 'utf8')).toBe(before)
+      expect(changes()).toEqual([])
+      if (open) expect(h.toWindow.filter(([c]) => c === Channels.exit).map(([, k]) => k)).toEqual([key])
+    }
+    trash = async (p) => renameSync(p, join(dir, 'trash', basename(p)))
+    expect(await r.code({ t: 'delete', session: id })).toBe('ok')
+  })
+})
+
+describe('from the window', () => {
+  it('works with remote control off, and tells nobody it needn’t', async () => {
+    const a = session('a.jsonl')
+    await ipc(Channels.archiveSession, a, true)
+    await ipc(Channels.archiveSession, a, true)
+    expect([await listed(), changes()]).toEqual([{ 'a.jsonl': true }, []])
+    access = boot() // a restart
+    expect(await listed()).toEqual({ 'a.jsonl': true })
+    await ipc(Channels.archiveSession, a, false)
+    expect(await listed()).toEqual({ 'a.jsonl': false })
+    await expect(ipc(Channels.archiveSession, join(root, 'proj', 'none.jsonl'), true)).rejects.toThrow('Session file not found.')
+    expect(() => h.handlers.get(Channels.archiveSession)!({}, a, 'yes')).toThrow('archived must be true or false.')
+  })
+
+  it.each([
+    ['archive', (f: string) => ipc(Channels.archiveSession, f, true)],
+    ['delete', (f: string) => ipc(Channels.deleteSession, f)],
+    ['rename', (f: string) => ipc(Channels.renameSession, f, 'New name')],
+    ['move', (f: string) => ipc(Channels.moveSession, f, cwd)]
+  ])('%s reaches both phones at once, though the list was just read', async (what, act) => {
+    const a = session('a.jsonl')
+    const r = remote()
+    const id = await r.id(a)
+    await r.ask({ t: 'sessions' }, 1)
+    await act(a)
+    await vi.waitFor(() => {
+      for (const p of r.phones) {
+        const row = lastList(p)?.find((s) => s.id === id)
+        expect(what === 'archive' ? row?.archived : what === 'rename' ? row?.title === 'New name' : row === undefined && lastList(p) !== undefined).toBe(true)
+      }
+    }, { timeout: 1000 })
+  })
+
+  // The window doesn't close it first: refused, it keeps the session and what is typed there.
+  describe('archives a session it still has open', () => {
+    const exits = (): unknown[] => h.toWindow.filter(([c]) => c === Channels.exit)
+
+    it('closes it, and hears that it is archived, not that Pi stopped', async () => {
+      const a = session('a.jsonl')
+      const key = await windowOpens(a)
+      await ipc(Channels.archiveSession, a, true)
+      await sleep(10)
+      expect([access.keys(), pis[0].closed, await listed(), exits(), changes()]).toEqual([[], true, { 'a.jsonl': true }, [], [{ file: a, key, what: 'archived' }]])
+    })
+
+    it.each<[string, (key: SessionKey) => unknown, string]>([
+      ['it works', (key) => windowSends(key, 'work'), 'This session is working'],
+      ['a message waits in it', (key) => windowSends(key, 'x', 'steer'), 'still waiting'],
+      ['it begins to work while the mark is saved', () => (h.saving = () => ((h.saving = undefined), pis[0].emitPi({ type: 'agent_start' }))), 'This session is working'],
+      ['the mark cannot be saved', () => (h.saving = () => { throw new Error('no space left') }), 'no space left']
+    ])('refused, it stays open and is not archived: %s', async (_what, before, why) => {
+      const a = session('a.jsonl')
+      const key = await windowOpens(a)
+      await before(key)
+      await sleep(5)
+      await expect(ipc(Channels.archiveSession, a, true)).rejects.toThrow(why)
+      h.saving = undefined
+      // A run that begins then takes the mark off as well, and may say so.
+      expect([access.keys(), pis[0].closed, await listed(), exits(), changes().filter((c) => c.what !== 'unarchived')]).toEqual([[key], false, { 'a.jsonl': false }, [], []])
+      expect(await windowSends(key, 'still here', 'follow_up')).toMatchObject({ ok: true })
+    })
+  })
+
+  it('a session a phone has opened meanwhile is closed first, and the window hears its key', async () => {
+    const a = session('a.jsonl')
+    const { key } = await access.open({ cwd, sessionFile: a }, () => {})
+    await ipc(Channels.deleteSession, a)
+    expect([access.keys(), existsSync(a), changes()]).toEqual([[], false, [{ file: a, key, what: 'deleted' }]])
+  })
+
+  it('opening waits while the file is being archived or deleted, and never opens one that went', async () => {
+    const [a, b] = [session('a.jsonl'), session('b.jsonl')]
+    const slow = trash
+    trash = async (p) => (await sleep(20), slow(p))
+    const going = ipc(Channels.deleteSession, a)
+    await expect(windowOpens(a)).rejects.toThrow('This session was moved or deleted.')
+    await going
+    const archiving = ipc(Channels.archiveSession, b, true)
+    const key = await windowOpens(b)
+    await archiving
+    expect([access.keys(), h.startPi.mock.calls.length]).toEqual([[key], 1])
+    expect(await listed()).toEqual({ 'b.jsonl': true })
+  })
+})
+
+describe('the archive file', () => {
+  it('follows a move to another folder, and a session deleted from there loses its mark', async () => {
+    const a = session('a.jsonl')
+    await ipc(Channels.archiveSession, a, true)
+    const other = join(dir, 'other')
+    mkdirSync(other)
+    const moved = await ipc<{ file: string }>(Channels.moveSession, a, other)
+    expect(moved.file).not.toBe(a)
+    expect(JSON.parse(readFileSync(archiveFile, 'utf8'))).toEqual({ files: [moved.file] })
+    expect(await listed()).toEqual({ 'a.jsonl': true })
+    await ipc(Channels.deleteSession, moved.file)
+    expect(JSON.parse(readFileSync(archiveFile, 'utf8'))).toEqual({ files: [] })
+  })
+
+  it('drops files that are gone, but none in a folder that could not be read', async () => {
+    const [a, b, c, d] = [session('a.jsonl', 'one'), session('b.jsonl', 'two'), session('c.jsonl', 'three'), session('d.jsonl', 'one')]
+    for (const f of [a, b, c, d]) await ipc(Channels.archiveSession, f, true)
+    const files = (): string[] => (JSON.parse(readFileSync(archiveFile, 'utf8')) as { files: string[] }).files
+    rmSync(a)
+    rmSync(dirname(c), { recursive: true }) // its whole folder is gone, and the one above could be read
+    if (process.platform !== 'win32') chmodSync(dirname(b), 0)
+    try {
+      await listed()
+      expect(files()).toEqual([b, d])
+    } finally {
+      chmodSync(dirname(b), 0o755)
+    }
+    // The whole sessions folder is away, say on a drive that isn't connected.
+    renameSync(root, `${root}-away`)
+    expect(await listed()).toEqual({})
+    expect(files()).toEqual([b, d])
+    renameSync(`${root}-away`, root)
+    expect(await listed()).toEqual({ 'b.jsonl': true, 'd.jsonl': true })
+  })
+
+  it('that is damaged: the list still shows, messages still go, and archiving says why without closing the session', async () => {
+    writeFileSync(archiveFile, '{"files":[')
+    const a = session('a.jsonl')
+    const key = await windowOpens(a)
+    const r = remote()
+    const id = await r.id(a)
+    await expect(r.ask({ t: 'archive', session: id })).rejects.toMatchObject({ code: 'failed', message: expect.stringContaining('is damaged') })
+    await expect(ipc(Channels.archiveSession, a, true)).rejects.toThrow('is damaged')
+    expect([access.keys(), pis[0].closed]).toEqual([[key], false])
+    expect((await windowSends(key, 'short')).ok).toBe(true)
+    await sleep(5)
+    expect(await r.code({ t: 'delete', session: id })).toBe('ok')
+    expect(readFileSync(archiveFile, 'utf8')).toBe('{"files":[')
+  })
+})
+
+describe('Stop', () => {
+  const opened = async (): Promise<{ r: Remote; id: string; pi: FakePi; key: SessionKey }> => {
+    const a = session('a.jsonl')
+    const key = await windowOpens(a)
+    const r = remote()
+    const id = await r.id(a)
+    for (const p of [0, 1]) await r.ask({ t: 'watch', session: id }, p)
+    return { r, id, pi: pis[0], key }
+  }
+
+  it('gives back what Pi still held, steering first', async () => {
+    const { r, id, pi } = await opened()
+    pi.queue = { steering: ['one', 'two'], followUp: ['three', '  ', 7] }
+    expect(await r.ask({ t: 'stop', session: id })).toEqual({ queued: ['one', 'two', 'three'] })
+    pi.queue = { steering: [], followUp: [] }
+    expect(await r.ask({ t: 'stop', session: id })).toEqual({})
+    pi.queue = undefined
+    expect(await r.ask({ t: 'stop', session: id })).toEqual({})
+  })
+
+  it('gives them back also when Pi dies before it stops; with nothing to give back it says it failed', async () => {
+    const { r, id, pi } = await opened()
+    pi.dies = true
+    pi.queue = { steering: ['one'], followUp: [] }
+    expect(await r.ask({ t: 'stop', session: id })).toEqual({ queued: ['one'] })
+    pi.queue = { steering: [], followUp: [] }
+    expect(await r.code({ t: 'stop', session: id })).toBe('failed')
+  })
+
+  it('a message still waiting here is answered failed and is not among them; the other phone gets none', async () => {
+    const { r, id, pi } = await opened()
+    pi.slow.level = 40
+    const waiting = r.code({ t: 'send', session: id, text: 'late', mode: 'steer' }, 1)
+    await sleep(5)
+    pi.queue = { steering: ['one'], followUp: [] }
+    const stop = r.ask({ t: 'stop', session: id })
+    expect(await waiting).toBe('failed')
+    expect(await stop).toEqual({ queued: ['one'] })
+    expect(pi.sent.map((c) => c.message ?? c.type)).toEqual(['clear_queue', 'abort'])
+    expect(JSON.stringify(r.phones.map((p) => p.pushes))).not.toContain('"queued"')
+  })
+
+  it('of the window gives its texts to the window only', async () => {
+    const { r, key, pi } = await opened()
+    pi.queue = { steering: ['one'], followUp: [] }
+    expect(await ipc(Channels.send, key, { type: 'clear_queue' })).toEqual({ ok: true, data: { steering: ['one'], followUp: [] } })
+    await ipc(Channels.send, key, { type: 'abort' })
+    await sleep(20)
+    expect(JSON.stringify(r.phones.map((p) => p.pushes))).not.toContain('one')
+  })
+})
+
+describe('the list', () => {
+  const rows = async (r: Remote): Promise<RemoteSession[]> => (await r.ask<{ sessions: RemoteSession[] }>({ t: 'sessions' })).sessions
+
+  it('says what a session waits for, and how its last run ended, open and after a restart', async () => {
+    const a = session('a.jsonl')
+    const key = await windowOpens(a)
+    const r = remote()
+    const id = await r.id(a)
+    await r.ask({ t: 'watch', session: id })
+    const pi = pis[0]
+    const row = async (): Promise<RemoteSession> => (await rows(r))[0]
+    pi.emitPi({ type: 'agent_start' })
+    pi.emitPi({ type: 'extension_ui_request', id: 'q', method: 'select', title: 'Allow powershell: npm test', options: ['Allow once', 'Allow powershell for this session', 'Deny'] })
+    expect(await row()).toMatchObject({ status: 'running', waiting: 1, waitingFor: 'approval', activity: 'wants to run npm test' })
+    await ipc(Channels.respondExtensionUi, key, { id: 'q', value: 'Deny' })
+    pi.emitPi({ type: 'extension_ui_request', id: 'q2', method: 'confirm', title: 'Move this session?', message: '' })
+    expect(await row()).toMatchObject({ waiting: 1, waitingFor: 'question', activity: 'Move this session?' })
+    const last = { role: 'assistant', content: [], stopReason: 'aborted', timestamp: 1 }
+    pi.emitPi({ type: 'message_end', message: last })
+    pi.emitPi({ type: 'agent_settled', aborted: true })
+    const stopped = await row()
+    expect(stopped).toMatchObject({ status: 'idle', waiting: 0, ended: 'stopped' })
+    expect(stopped).not.toHaveProperty('waitingFor')
+
+    const entry = (message: object): void => appendFileSync(a, JSON.stringify({ type: 'message', id: 'e', message }) + '\n')
+    entry(last)
+    await ipc(Channels.close, key)
+    await vi.waitFor(async () => expect(await row()).toMatchObject({ open: false, ended: 'stopped' }))
+    const ended = async (): Promise<string | undefined> => (await ipc<SessionList>(Channels.listSessions)).sessions[0].ended
+    entry({ ...last, stopReason: 'error', errorMessage: 'no' })
+    expect(await ended()).toBe('failed')
+    entry({ role: 'user', content: 'say "stopReason":"aborted"' }) // nobody answered: how it ended isn't known
+    expect(await ended()).toBeUndefined()
+    entry({ ...last, content: [{ type: 'text', text: '"user" "aborted"' }], stopReason: 'stop' })
+    expect(await ended()).toBeUndefined()
+  })
+
+  it('read before a change and finished after it is read again', async () => {
+    const a = session('a.jsonl')
+    const r = remote()
+    const id = await r.id(a)
+    let go = (): void => {}
+    h.listed = () => {
+      h.listed = undefined
+      return new Promise((done) => (go = done))
+    }
+    await ipc(Channels.renameSession, a, 'x') // so the list is read afresh
+    const slow = rows(r)
+    await vi.waitFor(() => expect(h.listed).toBeUndefined())
+    await sleep(20)
+    await ipc(Channels.archiveSession, a, true)
+    go()
+    expect((await slow).find((s) => s.id === id)?.archived).toBe(true)
+    expect((await rows(r)).find((s) => s.id === id)?.archived).toBe(true)
+  })
+
+  it('caps archived sessions and the others apart', async () => {
+    const files = Array.from({ length: 1005 }, (_, i) => session(`n${i}.jsonl`))
+    const away = Array.from({ length: 1003 }, (_, i) => session(`x${i}.jsonl`))
+    writeFileSync(archiveFile, JSON.stringify({ files: away }))
+    const all = await rows(remote())
+    expect([all.filter((s) => !s.archived).length, all.filter((s) => s.archived).length]).toEqual([1000, 1000])
+    expect(files).toHaveLength(1005)
+    expect([...all].sort((x, y) => y.updatedAt - x.updatedAt)).toEqual(all)
+  }, 20_000)
+
+  it('a session whose Pi died and that has no file is not listed any more', async () => {
+    const key = await windowOpens()
+    const r = remote()
+    await vi.waitFor(async () => expect(await rows(r)).toHaveLength(1))
+    pis[0].exit = { code: 1, signal: null, stderrTail: '' }
+    pis[0].emit('exit', pis[0].exit)
+    expect([await rows(r), access.keys().includes(key)]).toEqual([[], false])
+  })
+})
+
+it('a snapshot says what time it is on the computer, and a helper is asked for on its own', async () => {
+  const a = session('a.jsonl')
+  await windowOpens(a)
+  const r = remote()
+  const id = await r.id(a)
+  const before = Date.now()
+  await (await r.ask<{ after(): void }>({ t: 'watch', session: id })).after()
+  const snap = r.phones[0].pushes.find((p) => p.t === 'snapshot')!
+  expect(snap.now).toBeGreaterThanOrEqual(before)
+  expect(snap.now).toBeLessThanOrEqual(Date.now())
+  const helper = { agent: 'scout', task: 'look\nhard' }
+  pis[0].emitPi({ type: 'tool_execution_start', toolCallId: 'c', toolName: 'subagent', args: { tasks: [helper, helper] } })
+  const item = r.phones[0].pushes.flatMap((p) => (p.t === 'update' ? p.ops : [])).flatMap((o) => (o.op === 'put' ? [o.item.id] : [])).at(-1)!
+  expect(await r.ask({ t: 'subagent', session: id, item, index: 1 })).toEqual({ kind: 'scout', task: 'look\nhard', state: 'running', steps: [] })
+  expect(await Promise.all([2, -1, 1.5, '1'].map((index) => r.code({ t: 'subagent', session: id, item, index } as Ask)))).toEqual(['not-found', 'invalid', 'invalid', 'invalid'])
+  expect([await r.code({ t: 'subagent', session: id, item: 'i-999', index: 0 }), await r.code({ t: 'subagent', session: 's-x', item, index: 0 })]).toEqual(['not-found', 'not-found'])
+})
+
+describe('coming back', () => {
+  const cases: [string, (key: SessionKey, r: Remote, id: string) => unknown, boolean][] = [
+    ['a prompt of the window', (key) => windowSends(key, 'short'), true],
+    ['a steering message of the window', (key) => windowSends(key, 'x', 'steer'), true],
+    ['a follow-up of the window', (key) => windowSends(key, 'x', 'follow_up'), true],
+    ['a prompt of a phone', (_k, r, id) => r.ask({ t: 'send', session: id, text: 'short', mode: 'prompt' }), true],
+    ['a run an extension or a skill starts', () => pis[0].emitPi({ type: 'agent_start' }), true],
+    ['reading it, and the level the window sends', (key) => Promise.all([ipc(Channels.send, key, { type: 'get_messages' }), windowSends(key, '/opm-permissions ask')]), false],
+    ['a phone watching it', (_k, r, id) => r.ask({ t: 'watch', session: id }), false],
+    ['a command that starts no run', (key) => windowSends(key, '/quiet'), false]
+  ]
+  it.each(cases)('%s', async (_what, act, back) => {
+    const a = session('a.jsonl')
+    await ipc(Channels.archiveSession, a, true)
+    const key = await windowOpens(a)
+    const r = remote()
+    const id = await r.id(a)
+    expect((await r.ask<{ sessions: RemoteSession[] }>({ t: 'sessions' })).sessions[0]).toMatchObject({ archived: true, open: true })
+    await act(key, r, id)
+    await sleep(10)
+    expect(await listed()).toEqual({ 'a.jsonl': !back })
+    expect(changes()).toEqual(back ? [{ file: a, key, what: 'unarchived' }] : [])
+    if (back) await vi.waitFor(() => expect(lastList(r.phones[0])?.[0].archived).toBeUndefined(), { timeout: 1000 })
+  })
+})

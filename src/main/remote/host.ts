@@ -17,8 +17,10 @@ import {
 } from '../../shared/ipc'
 import { MOVES } from '../pi/moves'
 import { type RemoteFolder, type RemoteModel, type RemotePush, type RemoteRequest, type RemoteSession } from '../../shared/remote'
+import { MissingFile } from '../sessions'
 import { fileKey } from '../sessions/file-key'
-import { reasonOf } from './errors'
+import { SessionBusy, type ByPhone, type SessionManager, type Target } from '../sessions/manage'
+import { reasonOf, withoutPaths } from './errors'
 import { Feed } from './feed'
 import { IdMap, isPiModel, ModelRegistry, randomId, type PiModel } from './ids'
 import { DIALOG_METHODS, displayPath, Projection, scrub } from './projection'
@@ -35,10 +37,11 @@ export interface HubEvents {
   opened: [SessionKey]
   event: [SessionKey, PiEvent]
   exit: [SessionKey, ExitInfo]
-  closed: [SessionKey]
+  closed: [SessionKey, ('archived' | 'deleted')?]
   sending: [SessionKey, RpcCommandInput]
   sent: [SessionKey, RpcCommandInput, RpcResult<unknown>]
   answered: [SessionKey, string]
+  file: [SessionKey, string | undefined]
 }
 
 export interface HostDeps {
@@ -48,10 +51,12 @@ export interface HostDeps {
   /** The window's open path. `onOpened` isn't called when a session on that file is open or opening already: its key
    * is returned, and one Pi runs on the file. */
   open(opts: OpenOptions, onOpened: (key: SessionKey) => void): Promise<{ key: SessionKey }>
-  /** Closes a session the phone was opening, unless the window uses it too. The only way to close one from here. */
+  /** Closes a session the phone was opening, unless the window uses it too. Only `manage` closes any other. */
   abandon(key: SessionKey): Promise<void>
   claimAnswer(key: SessionKey, id: string): boolean
   listSessions(): Promise<SessionList>
+  /** Renames, archives and deletes, for the window too, and hears of every command that goes to Pi. */
+  manage: Pick<SessionManager, 'rename' | 'archive' | 'unarchive' | 'remove' | 'sending' | 'alsoBusy' | 'onChanged'>
   /** An existing local folder that can host Pi. */
   isFolder(path: string): boolean
   /** Models from Pi's models.json, for when no Pi is open to ask. */
@@ -88,8 +93,9 @@ interface Live {
   cwd: string
   pi: PiLike
   remoteId: string
-  /** The key of the file Pi writes to (fileKey), once known. */
+  /** The key of the file Pi writes to (fileKey), once known, and its path. The list shows the session in this file. */
   file?: string
+  path?: string
   /** Events that came while the projection is being built. */
   buffer?: PiEvent[]
   projection?: Projection
@@ -124,6 +130,7 @@ const handled = (r: RpcResult<unknown>): boolean => r.ok && isObj(r.data) && r.d
 const DISK_MS = 3000
 const SESSIONS_MS = 250
 const MAX_SESSIONS = 1000
+const MAX_ARCHIVED = 1000
 const LEVEL_MS = 10_000
 const FILES_MS = 3000
 /** Saved sessions one phone may be opening at the same time: each starts a Pi. */
@@ -156,6 +163,7 @@ const shut = (l: { gate: Gate }): void => {
   if (l.gate.state !== 'shut') l.gate = makeGate()
 }
 
+const GONE = (): RemoteError => new RemoteError('not-found', 'This session is no longer on the computer.')
 const ENDED = (): RemoteError => new RemoteError('not-found', 'This session has ended.')
 const STOPPED = (): RemoteError => new RemoteError('failed', 'Remote control was turned off on the computer, or this phone was removed.')
 const NO_LEVEL_YET = "This session hasn't taken the computer's permission level, so the phone can't use it yet."
@@ -183,6 +191,10 @@ export class RemoteHost {
   private folderIds = new IdMap<string>('f-')
   readonly models = new ModelRegistry()
   private disk?: { at: number; list: SessionSummary[] }
+  /** Counts what made the list on disk out of date: one read before that is never kept or pushed. */
+  private changes = 0
+  /** Sessions a phone deleted: asking again is answered the same. */
+  private deleted = new Set<string>()
   /** The last list that could be read. */
   private lastList: SessionSummary[] = []
   private diskById = new Map<string, SessionSummary>()
@@ -260,6 +272,11 @@ export class RemoteHost {
     }
     deps.hub.on('exit', gone)
     deps.hub.on('closed', gone)
+    deps.manage.alsoBusy((key) => [...this.waiting].some((w) => w.key === key))
+    deps.manage.onChanged(() => {
+      this.stale()
+      if (this.on) this.sessionsChanged()
+    })
   }
 
   private followDialogs(key: SessionKey, e: PiEvent): void {
@@ -324,9 +341,10 @@ export class RemoteHost {
     on('opened', (key) => this.attach(key))
     on('event', (key, e) => this.onEvent(key, e))
     on('exit', (key, info) => this.onExit(key, info))
-    on('closed', (key) => this.onClosed(key))
+    on('closed', (key, why) => this.onClosed(key, why))
     on('sent', (key, cmd, r) => this.onSent(key, cmd, r))
     on('answered', (key, id) => this.settled(key, id))
+    on('file', (key, path) => this.onFile(key, path))
     for (const key of this.deps.keys()) this.attach(key)
   }
 
@@ -444,12 +462,14 @@ export class RemoteHost {
    */
   private linkFile(l: Live, path: string | undefined): void {
     const file = path && fileKey(path)
-    if (!file || l.file === file) return
+    if (!file) return
+    l.path = path
+    if (l.file === file) return
     const known = this.sessionIds.idOf(`file:${file}`)
     if (l.file !== undefined) {
       this.sessionIds.unbind(`file:${l.file}`)
       this.diskById.delete(l.remoteId)
-      this.disk = undefined
+      this.stale()
     }
     if (known && !l.feed && l.file === undefined) {
       l.remoteId = known
@@ -524,21 +544,17 @@ export class RemoteHost {
     // The list orders by activity, but a token streaming in is not a change of the list.
     if (e.type === 'message_end' || e.type === 'agent_start' || e.type === 'agent_settled') l.updatedAt = this.now()
     l.feed.push(p.apply(e, this.now()))
-    if (e.type === 'agent_settled') {
-      this.disk = undefined
-      void l.pi.send<{ sessionFile?: string }>({ type: 'get_state' }).then(
-        (r) => {
-          const file = r.ok ? r.data?.sessionFile : undefined
-          if (typeof file === 'string' && this.live.get(l.key) === l) {
-            // Another file: a command of an extension moved Pi, which the window's own commands don't show.
-            if (l.file !== undefined && l.file !== fileKey(file) && !this.moving.has(l.key)) this.movedUnseen(l)
-            else this.linkFile(l, file)
-          }
-          this.sessionsChanged()
-        },
-        () => {}
-      )
-    }
+    if (e.type === 'agent_settled') this.stale()
+    this.sessionsChanged()
+  }
+
+  /** Pi said which file it is on: `manage` asks when a run begins and ends, after commands, and before it acts. */
+  private onFile(key: SessionKey, path: string | undefined): void {
+    const l = this.live.get(key)
+    if (!l || l.exit || path === undefined) return
+    if (l.file === undefined || l.file === fileKey(path)) this.linkFile(l, path)
+    // A Fork of the window's is seen to when it ends (onSent). Any other move is an extension's.
+    else if (!this.moving.has(key)) this.movedUnseen(l)
     this.sessionsChanged()
   }
 
@@ -573,13 +589,13 @@ export class RemoteHost {
     this.sessionsChanged()
   }
 
-  private onClosed(key: SessionKey): void {
+  private onClosed(key: SessionKey, why?: 'archived' | 'deleted'): void {
     const l = this.live.get(key)
     if (!l) return
     this.live.delete(key)
     this.forget(l)
-    if (!l.exit) this.ended(l, 'The session was closed on the computer.')
-    this.disk = undefined
+    if (!l.exit) this.ended(l, why === 'archived' ? 'This session was archived.' : why ? 'This session is being deleted.' : 'The session was closed on the computer.')
+    this.stale()
     this.sessionsChanged()
   }
 
@@ -606,9 +622,6 @@ export class RemoteHost {
       return
     }
     if (!r.ok) return
-    // Another file after a command ran: an extension moved Pi. Only then has ipc.ts just asked which file it is.
-    const file = cmd.type === 'prompt' && handled(r) ? this.deps.get(key)?.sessionFile : undefined
-    if (l?.file !== undefined && file !== undefined && l.file !== fileKey(file) && !this.moving.has(key)) return this.movedUnseen(l)
     if (cmd.type === 'set_model') {
       if (l?.projection && l.feed) l.feed.push(l.projection.modelChanged(r.data))
     }
@@ -628,14 +641,21 @@ export class RemoteHost {
 
   // ---- The sessions list
 
+  private stale(): void {
+    this.disk = undefined
+    this.changes++
+  }
+
   private async diskList(fresh = false): Promise<SessionSummary[]> {
     if (!fresh && this.disk && this.now() - this.disk.at < DISK_MS) return this.disk.list
     let r: SessionList
+    const { changes } = this
     try {
       r = await this.deps.listSessions()
     } catch (e) {
       throw new RemoteError('failed', `The computer couldn't read its sessions folder: ${reasonOf(e, this.deps.home)}.`)
     }
+    if (this.changes !== changes) return this.diskList(true)
     this.disk = { at: this.now(), list: r.sessions }
     this.lastList = r.sessions
     this.diskById = new Map(r.sessions.map((s) => [this.sessionIds.id(`file:${fileKey(s.file)}`, true), s]))
@@ -646,12 +666,16 @@ export class RemoteHost {
     const out = new Map<string, RemoteSession>()
     for (const s of disk) {
       const id = this.sessionIds.id(`file:${fileKey(s.file)}`, true)
-      out.set(id, { id, title: s.name || s.firstPrompt || 'New session', folder: basename(s.cwd) || s.cwd, updatedAt: Math.round(s.updatedAt), open: false, status: 'idle', waiting: 0 })
+      const row: RemoteSession = { id, title: s.name || s.firstPrompt || 'New session', folder: basename(s.cwd) || s.cwd, updatedAt: Math.round(s.updatedAt), open: false, status: 'idle', waiting: 0 }
+      if (s.archived) row.archived = true
+      if (s.ended) row.ended = s.ended
+      out.set(id, row)
     }
     for (const l of this.live.values()) {
       const p = l.projection
       const prev = out.get(l.remoteId)
       const open = !l.exit
+      if (!open && !prev) continue // its Pi stopped, and its file is gone or was never written
       const sum = p?.summary()
       const s: RemoteSession = {
         id: l.remoteId,
@@ -663,9 +687,17 @@ export class RemoteHost {
         waiting: open ? (sum?.waiting ?? 0) : 0
       }
       if (open && sum?.activity) s.activity = sum.activity
+      if (open && sum?.waitingFor) s.waitingFor = sum.waitingFor
+      const ended = sum ? sum.ended : prev?.ended
+      if (ended) s.ended = ended
+      if (prev?.archived) s.archived = true
       out.set(l.remoteId, s)
     }
-    return [...out.values()].sort((a, b) => b.updatedAt - a.updatedAt).slice(0, MAX_SESSIONS)
+    const sorted = [...out.values()].sort((a, b) => b.updatedAt - a.updatedAt)
+    // Neither kind pushes the other out.
+    const rest = new Set(sorted.filter((s) => !s.archived).slice(0, MAX_SESSIONS))
+    const away = new Set(sorted.filter((s) => s.archived).slice(0, MAX_ARCHIVED))
+    return sorted.filter((s) => rest.has(s) || away.has(s))
   }
 
   /** Pushes the list to every connection that asked for it, when it differs from what that connection has. */
@@ -705,7 +737,7 @@ export class RemoteHost {
     if (!l.projection || !l.feed) return
     this.flushWithout(c, l.feed)
     const snap = l.projection.snapshot()
-    const push: RemotePush = { t: 'snapshot', session: l.remoteId, epoch: l.feed.epoch, seq: l.feed.seq, ...snap }
+    const push: RemotePush = { t: 'snapshot', session: l.remoteId, epoch: l.feed.epoch, seq: l.feed.seq, now: Math.round(this.now()), ...snap }
     c.push(JSON.stringify(push))
   }
 
@@ -730,7 +762,7 @@ export class RemoteHost {
       check(job)
       l = this.byRemote(id)
       const s = this.diskById.get(id)
-      if (!l && !s) throw new RemoteError('not-found', 'This session is no longer on the computer.')
+      if (!l && !s) throw GONE()
       if (!l && s) l = await this.openForPhone(fileKey(s.file), { cwd: s.cwd, sessionFile: s.file }, job)
     }
     if (!l) throw ENDED()
@@ -870,7 +902,8 @@ export class RemoteHost {
         const l = await this.ready(req.session, job)
         const m = this.models.pi(req.model)
         if (!m) throw new RemoteError('not-found', 'That model is not on the computer.')
-        const r = await l.pi.send({ type: 'set_model', provider: m.provider, modelId: m.id })
+        const cmd = { type: 'set_model', provider: m.provider, modelId: m.id }
+        const r = await this.deps.manage.sending(l.key, cmd, () => l.pi.send(cmd))
         if (!r.ok) throw new RemoteError('failed', scrub(r.error, this.deps.home))
         if (l.projection && l.feed) l.feed.push(l.projection.modelChanged(isPiModel(r.data) ? r.data : m))
         this.deps.window.model(l.key, r.data ?? m)
@@ -878,6 +911,18 @@ export class RemoteHost {
       }
       case 'answer':
         return this.answer(req, job)
+      case 'rename':
+        await this.managed(req.session, job, (t, by) => this.deps.manage.rename(t, req.name, by))
+        return {}
+      case 'archive':
+        await this.managed(req.session, job, (t, by) => this.deps.manage.archive(t, by))
+        return {}
+      case 'unarchive':
+        await this.managed(req.session, job, (t, by) => this.deps.manage.unarchive(t, by))
+        return {}
+      case 'delete':
+        await this.remove(req.session, job)
+        return {}
       case 'changes': {
         const l = this.openOnly(req.session)
         await this.built(l)
@@ -890,8 +935,44 @@ export class RemoteHost {
         if (!img) throw new RemoteError('not-found', 'That image is not in this session.')
         return img
       }
+      case 'subagent': {
+        const l = this.openOnly(req.session)
+        await this.built(l)
+        const one = l.projection?.subagent(req.item, req.index)
+        if (!one) throw new RemoteError('not-found', 'That subagent is not in this session.')
+        return one
+      }
       default:
         throw new RemoteError('invalid', 'This computer does not know that request.')
+    }
+  }
+
+  /** Hands an open or closed session to `manage`, and says what went wrong the way the phone hears it. */
+  private async managed(id: string, job: Job, act: (t: Target, by: ByPhone) => Promise<void>): Promise<void> {
+    if (!this.byRemote(id) && !this.diskById.has(id)) await this.diskList(true)
+    const l = this.byRemote(id)
+    // Which file a session that just opened is on shows once it is read.
+    if (l && l.path === undefined) await this.built(l).catch(() => {})
+    // The file whose session the phone's row shows. `manage` does nothing when Pi turns out to be on another.
+    const file = l ? l.path : this.diskById.get(id)?.file
+    if (!l && file === undefined) throw GONE()
+    try {
+      await act({ key: l?.key, file }, { check: () => check(job) })
+    } catch (e) {
+      if (e instanceof RemoteError) throw e
+      if (e instanceof SessionBusy) throw new RemoteError('busy', e.message)
+      if (e instanceof MissingFile) throw GONE()
+      throw new RemoteError('failed', scrub(withoutPaths(e instanceof Error ? e.message : String(e), file), this.deps.home))
+    }
+  }
+
+  private async remove(id: string, job: Job): Promise<void> {
+    try {
+      await this.managed(id, job, (t, by) => this.deps.manage.remove(t, by))
+      this.deleted.add(id)
+    } catch (e) {
+      // Deleted already, and not back from the Trash since.
+      if (!(e instanceof RemoteError && e.code === 'not-found' && this.deleted.has(id))) throw e
     }
   }
 
@@ -1005,7 +1086,7 @@ export class RemoteHost {
     const r = await this.inTurn(req.session, job, async (l) => {
       if (images.length && l.projection?.state().model?.images === false) throw new RemoteError('invalid', "This model doesn't take images.")
       this.queued.add(l.key)
-      return { answer: l.pi.send(cmd) }
+      return { answer: this.deps.manage.sending(l.key, cmd, () => l.pi.send(cmd)) }
     }).then((x) => x.answer)
     if (!r.ok) throw new RemoteError('failed', scrub(r.error, this.deps.home))
     return {}
@@ -1052,7 +1133,7 @@ export class RemoteHost {
   }
 
   /** Stop: no message that came before it goes to Pi any more, from any phone, and one that comes after goes after it. */
-  private async stopRun(id: string, job: Job): Promise<object> {
+  private async stopRun(id: string, job: Job): Promise<{ queued?: string[] }> {
     const { key } = this.openOnly(id)
     this.unsend(UNSENT.stop, (w) => w.key === key)
     let sent: () => void = () => {}
@@ -1062,18 +1143,22 @@ export class RemoteHost {
       if (this.stops.get(key) === all) this.stops.delete(key)
     })
     let abort: Promise<RpcResult<unknown>>
+    let queued: string[] = []
     try {
       const l = await this.ready(id, job)
-      await l.pi.send({ type: 'clear_queue' })
+      const cleared = await l.pi.send<{ steering?: unknown; followUp?: unknown }>({ type: 'clear_queue' })
+      if (cleared.ok) queued = [cleared.data?.steering, cleared.data?.followUp].flatMap((q) => (Array.isArray(q) ? q.filter((t): t is string => typeof t === 'string' && t.trim() !== '') : []))
       check(job)
       this.queued.delete(key)
-      abort = l.pi.send({ type: 'abort' })
+      const cmd = { type: 'abort' }
+      abort = this.deps.manage.sending(key, cmd, () => l.pi.send(cmd))
     } finally {
       sent()
     }
-    const r = await abort
-    if (!r.ok) throw new RemoteError('failed', scrub(r.error, this.deps.home))
-    return {}
+    const r = await abort.catch((e: unknown) => ({ ok: false as const, error: e instanceof Error ? e.message : String(e) }))
+    // Only this answer still holds those texts: they go back also when Pi died before it stopped.
+    if (!r.ok && !queued.length) throw new RemoteError('failed', scrub(r.error, this.deps.home))
+    return queued.length ? { queued } : {}
   }
 
   private async answer(req: Extract<RemoteRequest, { t: 'answer' }>, job: Job): Promise<object> {

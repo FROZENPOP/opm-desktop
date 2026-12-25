@@ -35,6 +35,8 @@ function userText(entry: Record<string, unknown>): string | undefined {
 /** Header, latest session_info name and first user prompt; null for a malformed or empty file. I/O errors throw. */
 async function summarize(file: string): Promise<Summary | null> {
   let header: Summary | null = null
+  /** The last line that can say how a run ended; read once, at the end. */
+  let last = ''
   const onLine = (raw: string): boolean => {
     const line = raw.endsWith('\r') ? raw.slice(0, -1) : raw
     if (!line.trim()) return true
@@ -44,6 +46,7 @@ async function summarize(file: string): Promise<Summary | null> {
       header = { file, id: h.id, cwd: h.cwd }
       return true
     }
+    if (line.includes('"stopReason"') || line.includes('"user"')) last = line
     if (line.includes('"session_info"')) {
       const e = parse(line)
       if (e?.type === 'session_info') header.name = typeof e.name === 'string' ? e.name.trim() || undefined : undefined
@@ -73,7 +76,16 @@ async function summarize(file: string): Promise<Summary | null> {
   } finally {
     stream.destroy()
   }
+  const ended = endOf(last)
+  if (header && ended) (header as Summary).ended = ended
   return header
+}
+
+/** How the run ended whose last message this is: Pi writes an assistant message for a stop and for an error too. */
+function endOf(line: string): Summary['ended'] {
+  const m = parse(line)?.message as { role?: unknown; stopReason?: unknown } | undefined
+  if (m?.role !== 'assistant') return undefined
+  return m.stopReason === 'aborted' ? 'stopped' : m.stopReason === 'error' ? 'failed' : undefined
 }
 
 /** Run `fn` over `items` with at most `limit` in flight (an unbounded fan-out runs out of file handles). */
@@ -91,11 +103,24 @@ async function pool<T, R>(items: T[], limit: number, fn: (item: T) => Promise<R>
 }
 
 
+/** What a scan of the sessions folder found, for telling a file that is gone from one that couldn't be read. */
+export interface Scan extends SessionList {
+  /** Every session file seen, readable or not. */
+  files: Set<string>
+  /** Folders that couldn't be read; the root itself when it isn't there. */
+  closed: string[]
+}
+
 /**
  * Every session under `root` (one folder per cwd, or directly in the root), newest first. A missing root is empty; a malformed or empty file
  * is skipped quietly; a file or folder that can't be read is counted in `unreadable` and never cached.
  */
 export async function listSessions(root = sessionsRoot()): Promise<SessionList> {
+  const { sessions, unreadable } = await scanSessions(root)
+  return { sessions, unreadable }
+}
+
+export async function scanSessions(root = sessionsRoot()): Promise<Scan> {
   let dirs: string[]
   let flat: string[] // PI_CODING_AGENT_SESSION_DIR: Pi writes the files straight into the root, no per-cwd folder
   try {
@@ -103,10 +128,11 @@ export async function listSessions(root = sessionsRoot()): Promise<SessionList> 
     dirs = entries.filter((d) => d.isDirectory()).map((d) => join(root, d.name))
     flat = entries.filter((f) => f.isFile() && f.name.endsWith('.jsonl')).map((f) => join(root, f.name))
   } catch (e) {
-    if ((e as NodeJS.ErrnoException).code === 'ENOENT') return { sessions: [], unreadable: 0 }
+    if ((e as NodeJS.ErrnoException).code === 'ENOENT') return { sessions: [], unreadable: 0, files: new Set(), closed: [root] }
     throw new Error(`Could not read the sessions folder ${root}: ${(e as Error).message}`, { cause: e })
   }
   let unreadable = 0
+  const closed: string[] = []
   const files = (
     await pool(dirs, 16, async (d) => {
       try {
@@ -115,6 +141,7 @@ export async function listSessions(root = sessionsRoot()): Promise<SessionList> 
           .map((f) => join(d, f.name))
       } catch {
         unreadable++
+        closed.push(d)
         return []
       }
     })
@@ -140,20 +167,33 @@ export async function listSessions(root = sessionsRoot()): Promise<SessionList> 
     }
   })
   const sessions = out.filter((s): s is SessionSummary => s !== null).sort((a, b) => b.updatedAt - a.updatedAt)
-  return { sessions, unreadable }
+  return { sessions, unreadable, files: seen, closed }
+}
+
+/** The file is really gone, not only unreadable. */
+export class MissingFile extends Error {
+  constructor() {
+    super('Session file not found.')
+  }
 }
 
 /** Resolve `file` and refuse anything that isn't a `.jsonl` inside `root` (traversal, other drives, links out). */
-async function checked(file: string, root: string): Promise<string> {
+export async function checked(file: string, root = sessionsRoot()): Promise<string> {
   if (!isAbsolute(file) || !file.toLowerCase().endsWith('.jsonl')) throw new Error('Not a session file.')
   let real: string
   let realRoot: string
   try {
     ;[real, realRoot] = await Promise.all([realpath(file), realpath(root)])
-  } catch {
-    throw new Error('Session file not found.')
+  } catch (e) {
+    const code = (e as NodeJS.ErrnoException).code
+    if (code === 'ENOENT' || code === 'ENOTDIR') throw new MissingFile()
+    throw new Error(`The session file couldn't be read (${code}).`, { cause: e })
   }
   const rel = relative(realRoot, real)
+  // A listed file that has since become a link, or whose folder has, leads to another session.
+  const fold = (p: string): string => (process.platform === 'win32' || process.platform === 'darwin' ? p.normalize('NFC').toLowerCase() : p)
+  const under = (dir: string): string => relative(fold(resolve(dir)), fold(resolve(file)))
+  if (![root, realRoot].some((dir) => under(dir) === fold(rel))) throw new Error('Not a session file.')
   if (!(await stat(real)).isFile()) throw new Error('Not a session file.')
   if (!rel || rel === '..' || rel.startsWith('..' + sep) || isAbsolute(rel) || !real.toLowerCase().endsWith('.jsonl')) {
     throw new Error('Not a session file.')
