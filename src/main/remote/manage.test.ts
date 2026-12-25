@@ -5,7 +5,7 @@ import { appendFileSync, chmodSync, existsSync, mkdirSync, mkdtempSync, readFile
 import { tmpdir } from 'node:os'
 import { basename, dirname, join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { Channels, type SessionChange, type SessionKey, type SessionList } from '../../shared/ipc'
+import { Channels, type SessionChange, type SessionKey, type SessionList, type PiEvent } from '../../shared/ipc'
 import type { RemotePush, RemoteRequest, RemoteSession } from '../../shared/remote'
 import { RemoteHost } from './host'
 import { parseRequest } from './requests'
@@ -50,6 +50,8 @@ interface FakePi extends EventEmitter {
   /** What clear_queue answers, and whether Pi dies on an abort. */
   queue?: unknown
   dies?: boolean
+  /** An event right behind the next get_state's answer. */
+  behind?: PiEvent
   /** Doesn't say which file it is on. */
   mute?: boolean
   exit?: object
@@ -193,6 +195,11 @@ beforeEach(async () => {
         switch (cmd.type) {
           case 'get_state':
             mark?.()
+            if (pi.behind) {
+              const news = pi.behind
+              pi.behind = undefined
+              pi.emitPi(news)
+            }
             return pi.mute ? { ok: false, error: 'no' } : { ok: true, data: { sessionFile: pi.file } }
           case 'steer':
           case 'follow_up': {
@@ -558,12 +565,23 @@ describe('Pi went to another session unseen', () => {
   })
 
   it('takes its queue and its compaction along', async () => {
-    const { b, r, id, pi } = await setUp()
+    const { b, key, r, id, pi } = await setUp()
     pi.emitPi({ type: 'queue_update', steering: ['x'], followUp: [] })
     pi.emitPi({ type: 'compaction_start' })
     pi.file = b
     pi.emitPi({ type: 'agent_settled' })
-    await sleep(20)
+    await vi.waitFor(() => expect(access.get(key)?.sessionFile).toBe(b))
+    expect(await r.code({ t: 'archive', session: id })).toBe('ok')
+  })
+
+  it('news of the new session right behind the answer does not leave the old compaction standing', async () => {
+    const { b, r, id, pi } = await setUp()
+    pi.emitPi({ type: 'compaction_start' })
+    pi.file = b
+    // Read in one go with the answer, so before anyone acts on it.
+    pi.behind = { type: 'queue_update', steering: [], followUp: [] }
+    pi.emitPi({ type: 'agent_settled' })
+    await sleep(50)
     expect(await r.code({ t: 'archive', session: id })).toBe('ok')
   })
 })

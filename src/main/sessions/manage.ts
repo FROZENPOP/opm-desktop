@@ -107,6 +107,8 @@ interface Doing {
   queued: boolean
   /** Counts the news of `compacting` and `queued`. */
   heard: number
+  /** The file, by fileKey, of the session those two are about ('' for none); undefined before Pi first said. */
+  about?: string
   /** Pi took a prompt; its agent_start is still to come. */
   due: boolean
   runs: number
@@ -179,11 +181,14 @@ export function createSessionManager(deps: ManageDeps): SessionManager {
     if (!r?.ok || deps.get(key) !== s) return undefined
     const state = r.data ?? {}
     const file = typeof state.sessionFile === 'string' ? state.sessionFile : undefined
-    const before = s.sessionFile
+    const d = of(key)
+    const now = file === undefined ? '' : fileKey(file)
+    d.about ??= s.sessionFile === undefined ? now : fileKey(s.sessionFile)
     s.sessionFile = file
-    const d = doing.get(key)
-    if (d && d.heard === at && before !== undefined && (file === undefined || fileKey(file) !== fileKey(before))) {
-      // The session it left took its queue and its compaction along, and Pi says no more of them.
+    // The session it left took its queue and its compaction along, and Pi says no more of them. News since this answer
+    // may be of the new session: then the next answer settles it.
+    if (d.about !== now && d.heard === at) {
+      d.about = now
       d.queued = typeof state.pendingMessageCount === 'number' && state.pendingMessageCount > 0
       d.compacting = state.isCompacting === true
     }
