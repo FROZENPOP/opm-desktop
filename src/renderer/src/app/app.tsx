@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { PanelLeft, PanelLeftClose, PanelLeftOpen, PanelRightClose, PanelRightOpen, Settings } from 'lucide-react'
 import { connectPi, usePiStore } from '../store'
 import { Sidebar } from '../features/sidebar'
+import { connectChanges, isArchiving } from '../features/sidebar/archive'
 import { Conversation, type AppActions } from '../features/chat'
 import { Controls } from '../features/controls'
 import { openModelMenu } from '../features/controls/open-request'
@@ -137,6 +138,7 @@ export function App(): React.JSX.Element {
   }, [pane.open])
 
   useEffect(() => connectPi(), [])
+  useEffect(() => connectChanges(), [])
 
   // A clicked done notification brings its session forward (main has already shown and focused the window).
   useEffect(
@@ -148,10 +150,12 @@ export function App(): React.JSX.Element {
     []
   )
 
-  // The overlay closes once a session is picked or a new one starts opening (sidebar rows and "New session").
+  // The overlay closes once a session is picked or a new one starts opening (sidebar rows and "New session"). It stays
+  // when the owner archives the session in front: the line with Undo is in it.
   useEffect(
     () =>
       usePiStore.subscribe((st, prev) => {
+        if (st.activeKey === undefined && isArchiving()) return
         if (st.activeKey !== prev.activeKey || (st.opening && !prev.opening)) setLayout((l) => ({ ...l, narrowOpen: false }))
       }),
     []

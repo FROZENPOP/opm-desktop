@@ -1,0 +1,421 @@
+// @vitest-environment jsdom
+// Archive, Undo, the Archived group, and what a phone does to sessions, against a stand-in for main that keeps the list
+// (rc-manage's rules: src/main/sessions/manage.ts).
+import '@testing-library/jest-dom/vitest'
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import userEvent, { type UserEvent } from '@testing-library/user-event'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import type { PiApi, SessionChange, SessionSummary } from '../../../../shared/ipc'
+import { emptySession, usePiStore, type SessionState } from '../../store'
+import { Conversation } from '../chat'
+import { drafts, takeDraft } from '../chat/drafts'
+import { useGone } from '../chat/gone'
+import { usePending } from '../permissions/pending'
+import { connectChanges, forgetUndo, isArchiving, UNDO_MS, useArchive } from './archive'
+import { Sidebar } from '.'
+
+vi.mock('../../platform', async (original) => ({ ...(await original<typeof import('../../platform')>()), TRASH: 'Recycle Bin' }))
+
+const now = Date.now()
+const A = 'C:\\s\\--a--\\1.jsonl'
+const B = 'C:\\s\\--a--\\2.jsonl'
+const C = 'C:\\s\\--b--\\3.jsonl'
+const initial = usePiStore.getState()
+let list: SessionSummary[]
+let refuse: string | undefined
+let listeners: Set<(c: SessionChange) => void>
+let archiveSession: ReturnType<typeof vi.fn<NonNullable<PiApi['archiveSession']>>>
+let send: ReturnType<typeof vi.fn>
+let close: ReturnType<typeof vi.fn>
+let copied: string[]
+let stop: () => void
+let user: UserEvent
+
+/** Main's news, as it reaches the window. */
+const tell = (c: SessionChange): void => listeners.forEach((f) => f(c))
+const mark = (file: string, archived: boolean): void => {
+  list = list.map((s) => (s.file === file ? { ...s, archived: archived || undefined } : s) as SessionSummary)
+}
+
+beforeEach(() => {
+  list = [
+    { file: A, id: '1', cwd: 'C:\\work\\alpha', name: 'Newest', updatedAt: now - 60_000 },
+    { file: B, id: '2', cwd: 'C:\\work\\alpha', firstPrompt: 'middle one', updatedAt: now - 3_600_000 },
+    { file: C, id: '3', cwd: 'C:\\work\\beta', firstPrompt: 'oldest', updatedAt: now - 86_400_000 }
+  ]
+  refuse = undefined
+  copied = []
+  listeners = new Set()
+  archiveSession = vi.fn(async (file, archived) => {
+    if (refuse) throw new Error(`Error invoking remote method 'sessions:archive': Error: ${refuse}`)
+    mark(file, archived)
+    // Main closes it, and says so.
+    const open = Object.values(usePiStore.getState().sessions).find((s) => s.sessionFile?.toLowerCase().replaceAll('/', '\\') === file.toLowerCase())
+    if (archived && open) tell({ file, key: open.key, what: 'archived' })
+  })
+  send = vi.fn(async (_k: string, c: { type: string }) => ({ ok: true, data: c.type === 'get_messages' ? { messages: [] } : c.type === 'get_commands' ? { commands: [] } : {} }))
+  close = vi.fn(async () => {})
+  window.pi = {
+    open: vi.fn(async () => ({ key: 'again' })),
+    close,
+    send,
+    listSessions: async () => ({ sessions: list, unreadable: 0 }),
+    archiveSession,
+    onSessionChanged: (cb: (c: SessionChange) => void) => (listeners.add(cb), () => void listeners.delete(cb)),
+    deleteSession: vi.fn(async (file: string) => void (list = list.filter((s) => s.file !== file))),
+    copyText: async (t: string) => void copied.push(t)
+  } as unknown as PiApi
+  usePiStore.setState({ ...initial, sessions: {}, activeKey: undefined }, true)
+  usePending.setState({ dialogs: {}, toasts: [] })
+  useGone.setState({ gone: [] })
+  useArchive.setState({ open: false })
+  forgetUndo()
+  drafts.clear()
+  for (const file of [A, B, C]) takeDraft(undefined, file)
+  localStorage.clear()
+  stop = connectChanges()
+  user = userEvent.setup()
+})
+afterEach(() => {
+  cleanup()
+  stop()
+  vi.useRealTimers()
+})
+
+/** Opens B (path written another way, as Pi may) and, with `front`, shows it. */
+const hold = (patch: Partial<SessionState> = {}, front = true): void => {
+  const s = { ...emptySession('k', 'C:\\work\\alpha', 'c:/s/--a--/2.jsonl'), name: 'middle one', ...patch }
+  act(() => void usePiStore.setState({ sessions: { k: s }, activeKey: front ? 'k' : undefined }))
+}
+const ask = (): void =>
+  act(() => usePending.getState().add('k', { type: 'extension_ui_request', id: 'q', method: 'confirm', title: 'Sure?', message: '' }))
+const show = async (conversation = false): Promise<void> => {
+  render(
+    <>
+      <Sidebar />
+      {conversation && <Conversation controls={null} />}
+    </>
+  )
+  await screen.findByRole('button', { name: /^Newest/ })
+}
+const groups = (): string[] =>
+  screen.getAllByRole('region').map((g) => `${g.getAttribute('aria-label')}: ${[...g.querySelectorAll('[data-row]')].map((r) => r.firstChild?.textContent).join(', ')}`)
+const row = (name: RegExp): HTMLElement => screen.getByRole('button', { name })
+const menu = async (name: RegExp): Promise<HTMLElement> => {
+  fireEvent.contextMenu(row(name))
+  return screen.getByRole('menu')
+}
+const pick = async (name: RegExp, item: string): Promise<void> => user.click(within(await menu(name)).getByRole('menuitem', { name: item }))
+const archivedHeader = (): HTMLElement => screen.getByRole('button', { name: /^Archived/ })
+
+describe('Archive', () => {
+  it('is in the row menu, second; archiving moves the row to the closed Archived group, last, with a count', async () => {
+    await show()
+    expect(within(await menu(/^middle/)).getAllByRole('menuitem').map((i) => i.textContent)).toEqual(['Rename', 'Archive', 'Move to folder…', 'Delete'])
+    expect(screen.queryByRole('region', { name: 'Archived' })).toBeNull()
+    await user.click(screen.getByRole('menuitem', { name: 'Archive' }))
+    await waitFor(() => expect(groups()).toEqual(['alpha: Newest', 'beta: oldest', 'Archived: ']))
+    expect(archiveSession).toHaveBeenCalledExactlyOnceWith(B, true)
+    expect(archivedHeader()).toHaveAttribute('aria-expanded', 'false')
+    expect(archivedHeader()).toHaveTextContent('Archived1')
+    await pick(/^oldest/, 'Archive')
+    await user.click(archivedHeader())
+    expect(groups()).toEqual(['alpha: Newest', 'Archived: middle one, oldest']) // one flat list
+    expect(archivedHeader()).toHaveTextContent('Archived2')
+  })
+
+  it('in front: the window goes to its empty state, says nothing of a phone, and closes nothing by itself', async () => {
+    hold()
+    await show(true)
+    act(() => void drafts.set('k', { text: 'half a thought', attachments: [] }))
+    await pick(/^middle/, 'Archive')
+    await waitFor(() => expect(screen.getByRole('heading', { name: 'What should we work on?' })).toBeInTheDocument())
+    expect(usePiStore.getState()).toMatchObject({ sessions: {}, activeKey: undefined })
+    expect(close).not.toHaveBeenCalled()
+    expect(screen.queryByText(/from your phone/)).toBeNull()
+    expect(isArchiving()).toBe(false)
+    await user.click(archivedHeader())
+    await user.click(row(/^middle/))
+    await waitFor(() => expect(screen.getByRole('combobox', { name: 'Message' })).toHaveValue('half a thought'))
+  })
+
+  it.each<[string, () => void]>([
+    ['running', () => hold({ status: 'running' }, false)],
+    ['compacting', () => hold({ status: 'compacting' }, false)],
+    ['retrying', () => hold({ status: 'retrying' }, false)],
+    ['waiting for an answer', () => (hold({}, false), ask())]
+  ])('of a session that is %s is off and says "Stop it first"', async (_what, busy) => {
+    busy()
+    await show()
+    const item = within(await menu(/^middle/)).getByRole('menuitem', { name: /^Archive/ })
+    expect(item).toHaveTextContent('ArchiveStop it first')
+    expect(item).toHaveAttribute('aria-disabled', 'true')
+    await user.click(item)
+    await user.keyboard('{Enter}')
+    expect(archiveSession).not.toHaveBeenCalled()
+    act(() => void usePending.setState({ dialogs: {} }))
+    hold({ status: 'idle' }, false) // it ended: now it can be
+    await user.click(within(screen.getByRole('menu')).getByRole('menuitem', { name: 'Archive' }))
+    expect(archiveSession).toHaveBeenCalledOnce()
+  })
+
+  it('refused: says why, and the session stays open, in front, with its row and its draft', async () => {
+    hold()
+    refuse = "The archive list couldn't be saved: no space left on device"
+    await show(true)
+    await user.type(screen.getByRole('combobox', { name: 'Message' }), 'half')
+    await pick(/^middle/, 'Archive')
+    expect(await screen.findByRole('alert')).toHaveTextContent("Couldn't archive “middle one”: The archive list couldn't be saved: no space left on device")
+    expect(usePiStore.getState().activeKey).toBe('k')
+    expect(groups()).toEqual(['alpha: Newest, middle one', 'beta: oldest'])
+    expect(screen.getByRole('combobox', { name: 'Message' })).toHaveValue('half')
+    expect(screen.queryByRole('button', { name: /^Undo/ })).toBeNull()
+  })
+
+  it('is not offered by a build whose main has no archive', async () => {
+    delete window.pi.archiveSession
+    await show()
+    expect(within(await menu(/^middle/)).queryByRole('menuitem', { name: 'Archive' })).toBeNull()
+  })
+})
+
+describe('Undo', () => {
+  const undo = (): HTMLElement | null => screen.queryByRole('button', { name: /^Undo/ })
+
+  it('has the focus after Archive by keyboard, and puts the row back in its place, focused', async () => {
+    await show()
+    row(/^middle/).focus()
+    await user.keyboard('{Shift>}{F10}{/Shift}{ArrowDown}{Enter}')
+    await waitFor(() => expect(undo()).toHaveFocus())
+    expect(screen.getByText('Archived “middle one”')).toHaveAttribute('role', 'status')
+    await user.keyboard('{Enter}')
+    await waitFor(() => expect(groups()).toEqual(['alpha: Newest, middle one', 'beta: oldest']))
+    expect(archiveSession).toHaveBeenLastCalledWith(B, false)
+    expect(undo()).toBeNull()
+    expect(row(/^middle/)).toHaveFocus()
+  })
+
+  it('does not take the focus from where the owner has gone meanwhile', async () => {
+    let done = (): void => {}
+    archiveSession.mockImplementationOnce(async (file) => {
+      await new Promise<void>((r) => (done = r))
+      mark(file, true)
+    })
+    await show()
+    await pick(/^middle/, 'Archive')
+    screen.getByRole('searchbox').focus()
+    await act(async () => done())
+    await waitFor(() => expect(undo()).toBeInTheDocument())
+    expect(screen.getByRole('searchbox')).toHaveFocus()
+  })
+
+  it('stays 6 s, also when the sidebar is hidden for a moment; another archive starts them again', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime })
+    await show()
+    await pick(/^middle/, 'Archive')
+    await waitFor(() => expect(undo()).toBeInTheDocument())
+    act(() => void vi.advanceTimersByTime(UNDO_MS - 2000))
+    cleanup()
+    await show()
+    expect(undo()).toBeInTheDocument()
+    await pick(/^oldest/, 'Archive')
+    await waitFor(() => expect(undo()).toHaveAccessibleName('Undo archiving “oldest”'))
+    act(() => void vi.advanceTimersByTime(UNDO_MS - 1500))
+    expect(undo()).toBeInTheDocument()
+    act(() => void vi.advanceTimersByTime(1500))
+    expect(undo()).toBeNull()
+    expect(archiveSession.mock.calls.map((c) => c[1])).toEqual([true, true])
+  })
+
+  it('refused: says why, and it stays archived', async () => {
+    await show()
+    await pick(/^middle/, 'Archive')
+    await waitFor(() => expect(undo()).toBeInTheDocument())
+    refuse = 'EACCES'
+    await user.click(undo()!)
+    expect(await screen.findByRole('alert')).toHaveTextContent("Couldn't bring back “middle one”: EACCES")
+    expect(archivedHeader()).toBeInTheDocument()
+  })
+
+  it("main's news of the window's own archive may come after its answer: Undo stays, and nothing is said of a phone", async () => {
+    hold()
+    archiveSession.mockImplementationOnce(async (file) => mark(file, true))
+    await show(true)
+    await pick(/^middle/, 'Archive')
+    await waitFor(() => expect(undo()).toHaveFocus())
+    act(() => tell({ file: B, key: 'k', what: 'archived' }))
+    expect(undo()).toHaveFocus()
+    expect(usePiStore.getState().sessions).toEqual({})
+    expect(screen.queryByText(/from your phone/)).toBeNull()
+  })
+
+  it('goes when the phone brings that session back or deletes it', async () => {
+    await show()
+    await pick(/^middle/, 'Archive')
+    await waitFor(() => expect(undo()).toBeInTheDocument())
+    mark(B, false)
+    act(() => tell({ file: B, what: 'unarchived' }))
+    expect(undo()).toBeNull()
+    await waitFor(() => expect(groups()).toEqual(['alpha: Newest, middle one', 'beta: oldest']))
+  })
+})
+
+describe('the Archived group', () => {
+  beforeEach(() => {
+    mark(B, true)
+    mark(C, true)
+  })
+
+  it('offers Unarchive, Rename and Delete; Unarchive puts the row in its folder, opens that and keeps the focus on it', async () => {
+    localStorage.setItem('opm.sidebar.collapsed', JSON.stringify(['c:\\work\\alpha']))
+    render(<Sidebar />)
+    await user.click(await screen.findByRole('button', { name: /^Archived/ }))
+    expect(within(await menu(/^middle/)).getAllByRole('menuitem').map((i) => i.textContent)).toEqual(['Rename', 'Unarchive', 'Delete'])
+    await user.click(screen.getByRole('menuitem', { name: 'Unarchive' }))
+    await waitFor(() => expect(groups()).toEqual(['alpha: Newest, middle one', 'Archived: oldest']))
+    expect(archiveSession).toHaveBeenCalledExactlyOnceWith(B, false)
+    expect(row(/^middle/)).toHaveFocus()
+    expect(screen.queryByRole('button', { name: /^Undo/ })).toBeNull()
+  })
+
+  it('renames and deletes like any other row', async () => {
+    await show()
+    await user.click(archivedHeader())
+    window.pi.renameSession = vi.fn(async () => {})
+    await pick(/^middle/, 'Rename')
+    await user.keyboard('New name{Enter}')
+    expect(window.pi.renameSession).toHaveBeenCalledWith(B, 'New name')
+    await pick(/^middle/, 'Delete')
+    expect(screen.getByRole('alertdialog')).toHaveTextContent('It moves to the Recycle Bin.')
+    await user.click(within(screen.getByRole('alertdialog')).getByRole('button', { name: 'Delete' }))
+    await waitFor(() => expect(groups()).toEqual(['alpha: Newest', 'Archived: oldest']))
+  })
+
+  it('search finds archived sessions there, open, and Enter opens the first match even when it is archived', async () => {
+    await show()
+    await user.type(screen.getByRole('searchbox'), 'work')
+    expect(groups()).toEqual(['alpha: Newest', 'Archived: middle one, oldest'])
+    await user.clear(screen.getByRole('searchbox'))
+    await user.type(screen.getByRole('searchbox'), 'oldest{Enter}')
+    expect(groups()).toEqual(['Archived: oldest'])
+    await waitFor(() => expect(window.pi.open).toHaveBeenCalledWith({ cwd: 'C:\\work\\beta', sessionFile: C }))
+    await user.clear(screen.getByRole('searchbox'))
+    await user.type(screen.getByRole('searchbox'), 'nothing like it')
+    expect(screen.getByText('No sessions match')).toBeInTheDocument()
+  })
+
+  it('reading one shows it there and leaves its folder as it was; the message that brings it back moves it', async () => {
+    localStorage.setItem('opm.sidebar.collapsed', JSON.stringify(['c:\\work\\alpha']))
+    render(<Sidebar />)
+    await user.click(await screen.findByRole('button', { name: /^Archived/ }))
+    await user.click(row(/^middle/))
+    await waitFor(() => expect(row(/^middle/)).toHaveAttribute('aria-current', 'true'))
+    expect(groups()).toEqual(['alpha: ', 'Archived: middle one, oldest'])
+    expect(archiveSession).not.toHaveBeenCalled()
+    mark(B, false) // main, as the message goes to Pi
+    act(() => tell({ file: B, key: 'again', what: 'unarchived' }))
+    await waitFor(() => expect(groups()).toEqual(['alpha: Newest, middle one', 'Archived: oldest']))
+    expect(row(/^middle/)).toHaveAttribute('aria-current', 'true')
+  })
+
+  it('nothing but archived sessions: only the group shows', async () => {
+    mark(A, true)
+    render(<Sidebar />)
+    await waitFor(() => expect(groups()).toEqual(['Archived: ']))
+    expect(screen.queryByText(/^No sessions/)).toBeNull()
+  })
+})
+
+describe('from the phone', () => {
+  const box = (): HTMLElement => screen.getByRole('combobox', { name: 'Message' })
+
+  it('a new name shows at once, in the row and over the conversation; no focus or reload needed', async () => {
+    hold()
+    await show(true)
+    list = list.map((s) => (s.file === C ? { ...s, name: 'Closed, renamed' } : s))
+    act(() => {
+      tell({ file: B, key: 'k', what: 'renamed', name: 'Open, renamed' })
+      tell({ file: C, what: 'renamed', name: 'Closed, renamed' })
+    })
+    await waitFor(() => expect(groups()).toEqual(['alpha: Newest, Open, renamed', 'beta: Closed, renamed']))
+    expect(screen.getByRole('textbox', { name: 'Session name' })).toHaveValue('Open, renamed')
+  })
+
+  it('archived in front: the empty state says what happened, and the draft is there when it is opened again', async () => {
+    hold()
+    await show(true)
+    await user.type(box(), 'half a thought')
+    mark(B, true)
+    act(() => tell({ file: B, key: 'k', what: 'archived' }))
+    expect(screen.getByRole('heading', { name: 'What should we work on?' })).toBeInTheDocument()
+    expect(screen.getByRole('status')).toHaveTextContent("“middle one” was archived from your phone. It's under Archived in the sidebar, with the message you hadn't sent.")
+    expect(close).not.toHaveBeenCalled()
+    await waitFor(() => expect(groups()).toEqual(['alpha: Newest', 'beta: oldest', 'Archived: ']))
+    expect(screen.queryByRole('button', { name: /^Undo/ })).toBeNull()
+    await user.click(archivedHeader())
+    await user.click(row(/^middle/))
+    await waitFor(() => expect(box()).toHaveValue('half a thought'))
+    expect(screen.queryByText(/from your phone/)).toBeNull() // seen
+  })
+
+  it('deleted in front: says where it went, and gives back the message that was never sent', async () => {
+    hold()
+    await show(true)
+    await user.type(box(), 'line one{Shift>}{Enter}{/Shift}line two')
+    list = list.filter((s) => s.file !== B)
+    act(() => tell({ file: B, key: 'k', what: 'deleted' }))
+    const line = screen.getByRole('status')
+    expect(line).toHaveTextContent("“middle one” was deleted from your phone. It's in the Recycle Bin.")
+    expect(within(line).getByText(/line one\s+line two/)).toBeInTheDocument()
+    await user.click(within(line).getByRole('button', { name: 'Copy message' }))
+    expect(copied).toEqual(['line one\nline two'])
+    // It stays until the owner has done with it, also over another session.
+    await user.click(row(/^Newest/))
+    await waitFor(() => expect(usePiStore.getState().activeKey).toBe('again'))
+    await user.click(screen.getByRole('button', { name: 'Dismiss' }))
+    expect(screen.queryByText(/from your phone/)).toBeNull()
+  })
+
+  it('behind another session: nothing is said, unless a message is lost', async () => {
+    hold({}, false)
+    await show(true)
+    act(() => tell({ file: B, key: 'k', what: 'archived' }))
+    expect(useGone.getState().gone).toEqual([])
+    hold({}, false)
+    drafts.set('k', { text: '', attachments: [{ id: 1, name: 'notes.txt', size: 1, kind: 'text', text: 'x' }] })
+    act(() => tell({ file: B, key: 'k', what: 'deleted' }))
+    expect(screen.getByRole('status')).toHaveTextContent('Attached: notes.txt')
+  })
+
+  it('archived with a draft, then deleted: the draft is given back, under its title', async () => {
+    hold()
+    drafts.set('k', { text: 'keep me', attachments: [] })
+    act(() => tell({ file: B, key: 'k', what: 'archived' }))
+    act(() => tell({ file: B, what: 'deleted' }))
+    expect(useGone.getState().gone.at(-1)).toMatchObject({ title: 'middle one', what: 'deleted', lost: { text: 'keep me', files: [] } })
+  })
+
+  it('a session whose Pi had ended here, and one with no file yet, leave the window too', () => {
+    hold({ status: 'exited' })
+    act(() => tell({ file: B, what: 'deleted' })) // main holds no key for it
+    expect(usePiStore.getState().sessions).toEqual({})
+    hold({ sessionFile: undefined })
+    act(() => tell({ file: '', key: 'k', what: 'deleted' }))
+    expect(usePiStore.getState().sessions).toEqual({})
+  })
+
+  it('an answer to an older question never replaces a newer list', async () => {
+    await show()
+    const answers: ((l: SessionSummary[]) => void)[] = []
+    window.pi.listSessions = () => new Promise((r) => answers.push((sessions) => r({ sessions, unreadable: 0 })))
+    const before = list
+    act(() => {
+      tell({ file: B, what: 'archived' })
+      tell({ file: C, what: 'deleted' })
+    })
+    await act(async () => answers[1]([list[0]]))
+    await act(async () => answers[0](before))
+    expect(groups()).toEqual(['alpha: Newest'])
+  })
+})

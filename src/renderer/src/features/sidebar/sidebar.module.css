@@ -1,4 +1,5 @@
 .sidebar {
+  min-height: 100%;
   display: flex;
   flex-direction: column;
   gap: var(--space-2);
@@ -272,4 +273,57 @@
 .groupList {
   display: flex;
   flex-direction: column;
+}
+
+.menu .archiveItem {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: var(--space-2);
+}
+
+.menu .archiveItem[aria-disabled] {
+  color: var(--text-muted);
+  cursor: default;
+}
+
+.why {
+  font-size: 12px;
+}
+
+/* The last archived session, with Undo: at the foot of the sidebar, however long the list. */
+.foot {
+  position: sticky;
+  bottom: var(--space-2);
+  z-index: 5;
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  margin-top: auto;
+  padding: var(--space-1) var(--space-1) var(--space-1) var(--space-3);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--bg-raised);
+}
+
+.foot p {
+  flex: 1;
+  min-width: 0;
+  margin: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.sidebar .foot button {
+  flex: none;
+  padding: var(--space-1) var(--space-2);
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--accent);
+}
+
+.sidebar .foot button:hover {
+  background: color-mix(in srgb, var(--text) 6%, transparent);
 }

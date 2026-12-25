@@ -61,6 +61,8 @@ export interface PiStore {
   openSession(opts: OpenOptions): Promise<SessionKey | undefined>
   /** Closing an empty session also deletes the session file its Pi may have written. */
   closeSession(key: SessionKey): Promise<void>
+  /** Main has closed this session's Pi already (it was archived, or deleted from the phone): it only leaves the window. */
+  dropSession(key: SessionKey): void
   /** Switching away from an empty session closes it. */
   setActive(key: SessionKey | undefined): void
   /**
@@ -79,6 +81,8 @@ export interface PiStore {
   adoptSession(s: RemoteOpenedSession): Promise<void>
   /** The phone chose this session's model; `model` is Pi's set_model answer. */
   adoptModel(key: SessionKey, model: unknown): void
+  /** The phone renamed this session. */
+  adoptName(key: SessionKey, name: string): void
   /** Resolves false when Pi rejected the prompt (the error is in the session). */
   prompt(key: SessionKey, text: string, images?: ImageContent[]): Promise<boolean>
   /** Resolves false when Pi rejected it (the error is in the session). */
@@ -201,6 +205,19 @@ export const usePiStore = create<PiStore>()((set, get) => {
     }
     if (!r.ok) fail(key, r.error)
     return r
+  }
+
+  /** Take the session out of the window. */
+  const forget = (key: SessionKey): void => {
+    fresh.delete(key)
+    drafted.delete(key)
+    moves.delete(key)
+    unlevelled.delete(key)
+    set((st) => {
+      const sessions = { ...st.sessions }
+      delete sessions[key]
+      return { sessions, activeKey: st.activeKey === key ? undefined : st.activeKey }
+    })
   }
 
   /** Give the session the saved level; false when it didn't take it (why is in the session). */
@@ -365,15 +382,7 @@ export const usePiStore = create<PiStore>()((set, get) => {
     async closeSession(key) {
       const s = get().sessions[key]
       const leftover = s && isEmpty(s) ? s.sessionFile : undefined
-      fresh.delete(key)
-      drafted.delete(key)
-      moves.delete(key)
-      unlevelled.delete(key)
-      set((st) => {
-        const sessions = { ...st.sessions }
-        delete sessions[key]
-        return { sessions, activeKey: st.activeKey === key ? undefined : st.activeKey }
-      })
+      forget(key)
       try {
         await api().close(key)
         // Pi may have written a header for a session nobody used: it must not stay behind or reach the sidebar.
@@ -385,6 +394,8 @@ export const usePiStore = create<PiStore>()((set, get) => {
         earlyExits.delete(key) // main sends the exit before close resolves
       }
     },
+
+    dropSession: forget,
 
     setActive(key) {
       const { activeKey, sessions } = get()
@@ -407,6 +418,9 @@ export const usePiStore = create<PiStore>()((set, get) => {
       if (typeof provider !== 'string' || typeof id !== 'string') return
       patch(key, (s) => ({ ...s, model: { provider, id, input: modelInput(model) } }))
       if (get().sessions[key]) void get().refreshState(key) // its context window, and a thinking level Pi clamped
+    },
+    adoptName(key, name) {
+      patch(key, (s) => ({ ...s, name }))
     },
 
     async prompt(key, text, images) {
