@@ -374,6 +374,17 @@ describe('the shell commands', () => {
     expect(drafts.get('k2')).toEqual({ text: '', attachments: [note] })
   })
 
+  it('/reload keeps what is typed while it waits', async () => {
+    let started: () => void = () => {}
+    actions.reload.mockImplementationOnce(
+      (_key, onKey) => new Promise((r) => (started = () => ((onKey as (k: string) => void)('k3'), r('k3'))))
+    )
+    await run('/reload')
+    await userEvent.type(box(), 'next thought')
+    await act(async () => started())
+    expect(drafts.get('k3')).toEqual({ text: 'next thought', attachments: [] })
+  })
+
   it('/reload is refused with the inline note while another session is opening; nothing closes', async () => {
     act(() => usePiStore.setState({ opening: { cwd: 'C:/other' } }))
     await run('/reload')

@@ -29,7 +29,8 @@ export type SessionStatus = 'idle' | 'running' | 'compacting' | 'retrying' | 'ex
 
 export interface SessionState {
   key: SessionKey
-  cwd: string
+  /** The folder Pi runs in; undefined while that isn't known (see UNKNOWN_FOLDER). */
+  cwd?: string
   sessionFile?: string
   /** How many times its Pi went on in another conversation by itself. What is typed belongs to one of them. */
   switches?: number
@@ -56,9 +57,12 @@ export interface SessionState {
   thinkingTimes?: Record<string, { start: number; end?: number }>
 }
 
+/** In place of a folder's name. Never the last one known: a command could be running somewhere else. */
+export const UNKNOWN_FOLDER = 'Folder not known'
+
 export const thinkingKey = (timestamp: number, contentIndex: number): string => `${timestamp}:${contentIndex}`
 
-export function emptySession(key: SessionKey, cwd: string, sessionFile?: string): SessionState {
+export function emptySession(key: SessionKey, cwd: string | undefined, sessionFile?: string): SessionState {
   return {
     key,
     cwd,

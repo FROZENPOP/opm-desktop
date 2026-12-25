@@ -73,7 +73,9 @@ const slowBy = (dir: string, ms: number): void => writeFileSync(join(dir, 'slow'
 // Own profile, own sessions folder, the fake Pi and a stand-in for the Trash: nothing of the owner's is touched.
 // With `slow`, Pi says which file it is on only after the milliseconds in <dir>/slow (see `slowBy`), and one named
 // "Landed elsewhere" is on "blog one" from then on, whose messages come after `messagesMs`. One named
-// "Slipped away" doesn't have that name when it is asked. A new session has a file then.
+// "Slipped away" doesn't have that name when it is asked. A new session has a file then. A message with "on the blog"
+// has it on "blog one" too, before it asks anything; while <dir>/refuse is there, Pi refuses messages, 2.5 s late.
+// With <dir>/told, a question comes with the `cwd` in it, as opm-permissions says it, and with the `title` in it.
 async function launch(dir = temp(), slow = false, messagesMs = 0): Promise<Rig> {
   if (!existsSync(join(dir, 'sessions'))) seed(dir)
   const trash = join(dir, 'trash')
@@ -82,11 +84,22 @@ async function launch(dir = temp(), slow = false, messagesMs = 0): Promise<Rig> 
   let pi = resolve('test/fake-pi/fake-pi.mjs')
   if (slow) {
     slowBy(dir, 0)
-    const slowPi = `import { readFileSync } from 'node:fs'
+    const slowPi = `import { existsSync, readFileSync } from 'node:fs'
 const write = process.stdout.write.bind(process.stdout)
 let moved = false
 process.stdout.write = (line, ...rest) => {
   if (line.includes('session_info_changed') && line.includes('Landed elsewhere')) moved = true
+  if (line.includes('"message_start"') && line.includes('on the blog')) moved = true
+  if (line.includes('"disposition":"started"') && existsSync(${JSON.stringify(join(dir, 'refuse'))})) {
+    const { id, type, command } = JSON.parse(line)
+    return void setTimeout(() => write(JSON.stringify({ id, type, command, success: false, error: 'Not now.' }) + '\\n'), 2500)
+  }
+  if (line.includes('"extension_ui_request"') && existsSync(${JSON.stringify(join(dir, 'told'))})) {
+    const { cwd, title } = JSON.parse(readFileSync(${JSON.stringify(join(dir, 'told'))}, 'utf8'))
+    const statusText = JSON.stringify({ cwd })
+    write(JSON.stringify({ type: 'extension_ui_request', id: 'told', method: 'setStatus', statusKey: 'opm-approval', statusText }) + '\\n')
+    if (title) line = JSON.stringify({ ...JSON.parse(line), title }) + '\\n'
+  }
   if (moved && line.includes('"command":"get_state"')) {
     const m = JSON.parse(line)
     m.data.sessionFile = ${JSON.stringify(join(dir, 'sessions', 'Session-2.jsonl'))}
@@ -143,6 +156,8 @@ await import(${JSON.stringify(pathToFileURL(pi).href)})`
 const sidebar = (win: Page): Locator => win.getByRole('complementary', { name: 'Sessions' })
 const row = (win: Page, name: string): Locator => sidebar(win).locator('[data-row]', { hasText: name })
 const group = (win: Page, name: string): Locator => sidebar(win).getByRole('region', { name })
+/** Scroll bars that take up width, as on Windows; this Mac's lie over the text. */
+const WIDE_BARS = '::-webkit-scrollbar { width: 15px; height: 15px }'
 const box = (win: Page): Locator => win.getByRole('combobox', { name: 'Message' })
 const empty = (win: Page): Locator => win.getByRole('heading', { name: 'What should we work on?' })
 const undo = (win: Page): Locator => sidebar(win).getByRole('button', { name: /^Undo/ })
@@ -454,8 +469,271 @@ test('a delete refused because another open session stays silent names that one,
   slowBy(r.dir, 0)
   expect(readdirSync(r.trash)).toEqual([])
   expect(await inside(win, 'shop')).toEqual(['shop one', 'shop two'])
-  await open(win, 'shop two')
+  await expect(win.getByRole('main').getByRole('textbox', { name: 'Session name' })).toHaveValue('shop two') // not closed
+  await expect(box(win)).toBeEnabled()
   await expect(box(win)).toHaveValue('half a thought')
+  await choose(win, 'shop two', 'Delete')
+  await sidebar(win).getByRole('button', { name: 'Delete', exact: true }).click()
+  await expect(empty(win)).toBeVisible()
+  await expect.poll(() => inside(win, 'shop')).toEqual(['shop one'])
+  expect(readdirSync(r.trash)).toEqual(['Session-1.jsonl'])
+  expect(r.errors).toEqual([])
+})
+
+test('an approval names the folder its command runs in: the new one after Pi went on elsewhere, and none that is not known', async () => {
+  const r = await launch(temp(), true)
+  const { win } = r
+  const folder = win.getByTestId('session-folder')
+  const [shop, blog] = ['shop', 'blog'].map((f) => join(r.dir, 'work', f))
+  const card = win.getByRole('dialog', { name: /^Allow bash/ })
+  const pictures = async (name: string): Promise<void> => {
+    for (const source of ['light', 'dark'] as const) {
+      await theme(r, source)
+      await win.setViewportSize({ width: 1100, height: 800 })
+      await win.screenshot({ path: `test-results/screens/folder-${name}-${source}.png` })
+      await win.setViewportSize({ width: 360, height: 640 })
+      await win.screenshot({ path: `test-results/screens/folder-${name}-phone-${source}.png` })
+    }
+    await win.setViewportSize({ width: 1100, height: 800 })
+  }
+  await open(win, 'shop one')
+  await expect(folder).toHaveText(shop)
+  await box(win).fill('select: here')
+  await box(win).press('Enter')
+  await expect(card).toContainText(`In ${shop}`)
+  await pictures('known')
+  await win.waitForTimeout(600) // the card's buttons do nothing at first
+  await card.getByRole('button', { name: 'Allow once' }).click()
+  await expect(card).toHaveCount(0)
+  await expect(win.getByRole('button', { name: 'Stop', exact: true })).toHaveCount(0)
+
+  // Whatever the card has said since it came up.
+  await win.evaluate(() => {
+    const seen: string[] = ((window as unknown as { seen: string[] }).seen = [])
+    new MutationObserver(() => {
+      const text = document.querySelector('[role=dialog]')?.textContent
+      if (text && seen.at(-1) !== text) seen.push(text)
+    }).observe(document.body, { subtree: true, childList: true, characterData: true })
+  })
+  await box(win).fill('select: on the blog')
+  await box(win).press('Enter')
+  await expect(card).toContainText(`In ${blog}`)
+  await expect(folder).toHaveText(blog)
+  await expect(win.getByRole('log')).toContainText('An old question')
+  expect((await win.evaluate(() => (window as unknown as { seen: string[] }).seen)).filter((t) => t.includes(shop))).toEqual([])
+  await win.waitForTimeout(600)
+  await card.getByRole('button', { name: 'Allow once' }).click()
+  await expect(win.getByRole('button', { name: 'Stop', exact: true })).toHaveCount(0)
+
+  // Pi doesn't say where it is for 12 s; main asks for 5.
+  slowBy(r.dir, 12_000)
+  await box(win).fill('select: again')
+  await box(win).press('Enter')
+  await expect(card).toContainText('Folder not known', { timeout: 9000 })
+  await expect(folder).toHaveText('Folder not known')
+  expect(await card.innerText()).not.toContain(blog)
+  slowBy(r.dir, 0)
+  await pictures('unknown')
+  await expect(folder).toHaveText(blog, { timeout: 12_000 }) // once it is known again
+  await expect(card).toContainText('Folder not known') // it wasn't when this was asked
+  await card.getByRole('button', { name: 'Allow once' }).click()
+  await expect(win.getByRole('button', { name: 'Stop', exact: true })).toHaveCount(0)
+
+  // Pi itself says where the command runs: another folder than the session's file names.
+  const told = join(r.dir, 'work', 'told')
+  writeFileSync(join(r.dir, 'told'), JSON.stringify({ cwd: told }))
+  await box(win).fill('select: there')
+  await box(win).press('Enter')
+  await expect(card).toContainText(`In ${told}`)
+  await expect(folder).toHaveText(told)
+  expect(r.errors).toEqual([])
+})
+
+for (const zoom of [1, 1.5, 2])
+test(`an approval at 360x480, zoom ${zoom}: a long command and folder can be read whole, and every button reached and clicked`, async () => {
+  const r = await launch(temp(), true)
+  const { app, win } = r
+  await open(win, 'shop one')
+  const card = win.getByRole('dialog', { name: /^Allow bash/ })
+  const command = `Allow bash: echo אבג; ${Array.from({ length: 30 }, (_, i) => `echo ${i} >> notes.txt`).join(' && ')}`
+  const folders = [
+    `/${'x'.repeat(249)}`,
+    `/C:\\Users\\Some One\\${'My Documents\\'.repeat(20)}`.slice(0, 250),
+    `/home/אבג/مرحبا\\דהו/\u202eppa/efas\u202c/evil\n/ok`
+  ]
+  await win.addStyleTag({ content: WIDE_BARS })
+  await win.setViewportSize({ width: 360, height: 480 })
+  await app.evaluate(({ BrowserWindow }, z) => BrowserWindow.getAllWindows()[0].webContents.setZoomFactor(z), zoom)
+  for (const [m, cwd] of folders.entries()) {
+    writeFileSync(join(r.dir, 'told'), JSON.stringify({ cwd, title: command }))
+    await box(win).fill(`select: ${m}`)
+    await box(win).press('Enter')
+    await expect(card).toBeVisible()
+    const where = `zoom ${zoom}, folder ${m}`
+    if (m === 1) await win.screenshot({ path: `test-results/screens/card-long-${zoom}.png` })
+    const lines = await card.locator(':scope > :first-child').evaluate((t) => t.clientHeight / parseFloat(getComputedStyle(t).lineHeight))
+    expect(Math.abs((lines % 1) - 0.5), `${where}: the command ends on half a line`).toBeLessThan(0.1)
+    /** Is this point of the card's `part` on screen, with nothing over it? */
+    const look = (part: string, end: 'start' | 'end' | 'middle'): Promise<{ seen: boolean; at: { x: number; y: number }; far: number; is: string }> =>
+      card.evaluate((c, [part, end]) => {
+        const el = part === 'title' ? c.firstElementChild! : part === 'folder' ? c.querySelector('p')! : [...c.querySelectorAll('button')].find((b) => b.textContent === part)!
+        const b = el.getBoundingClientRect()
+        const y = end === 'start' ? b.top + 5 : end === 'end' ? b.bottom - 5 : (b.top + b.bottom) / 2
+        const more = part === 'folder' && end === 'end' && el.scrollTop + el.clientHeight < el.scrollHeight - 2 // it scrolls too
+        const on = document.elementFromPoint(b.left + 5, y)
+        // Where a person would point to scroll to it, and how far: the folder itself when it goes on, else the card's edge.
+        const card = c.getBoundingClientRect()
+        const at = more && b.top < innerHeight - 10 && b.bottom > 60 ? { x: b.left + 30, y: (Math.max(b.top, 50) + Math.min(b.bottom, innerHeight)) / 2 } : { x: card.left + 7, y: (Math.max(card.top, 50) + Math.min(card.bottom, innerHeight)) / 2 }
+        const inside = at.x > b.left && more
+        const far = inside ? el.scrollHeight - el.clientHeight - el.scrollTop : y < 50 ? y - 60 : Math.max(20, y - innerHeight + 10)
+        const is = JSON.stringify({ at, far, y, innerHeight, top: b.top, bottom: b.bottom, scroll: [el.scrollTop, el.clientHeight, el.scrollHeight], on: on?.className })
+        return { seen: !more && el.contains(on), at, far, is }
+      }, [part, end])
+    const seen = async (part: string, end: 'start' | 'end' | 'middle'): Promise<boolean> => (await look(part, end)).seen
+    expect(await seen('title', 'start'), `${where}: it starts at its beginning`).toBe(true)
+    expect(await card.locator('p').evaluate((p) => p.scrollWidth <= p.clientWidth), where).toBe(true)
+    for (const b of await card.getByRole('button').all()) expect(await b.evaluate((e) => e.scrollHeight <= e.clientHeight), `${where}: its text is in the button`).toBe(true)
+    expect(await card.locator('p').textContent()).toBe(`In ${m === 2 ? '/home/אבג/مرحبا\\דהו/⟨U+202E⟩ppa/efas⟨U+202C⟩/evil⟨U+000A⟩/ok' : cwd}`)
+    if (m === 2) {
+      /** Where the first letter of each is drawn. */
+      const drawn = (place: Locator, words: string[]): Promise<{ x: number; y: number }[]> =>
+        place.evaluate((el, words) => {
+          const letters: { node: Node; i: number }[] = []
+          const all = document.createTreeWalker(el, NodeFilter.SHOW_TEXT)
+          while (all.nextNode()) for (let i = 0; i < all.currentNode.textContent!.length; i++) letters.push({ node: all.currentNode, i })
+          return words.map((w) => {
+            const { node, i } = letters[el.textContent!.indexOf(w)]
+            const at = document.createRange()
+            at.setStart(node, i)
+            at.setEnd(node, i + 1)
+            const b = at.getBoundingClientRect()
+            return { x: b.left, y: b.top + b.height / 2 }
+          })
+        }, words)
+      const parts = ['home', 'אבג', 'مرحبا', 'דהו', 'U+202E', 'ppa', 'efas', 'U+202C', 'evil', 'U+000A', 'ok']
+      for (const place of [card.locator('p'), win.getByTestId('session-folder')]) {
+        const at = await drawn(place, parts)
+        const wrong = parts.filter((_, i) => i > 0 && !(at[i].y > at[i - 1].y + 8 || at[i].x > at[i - 1].x))
+        expect(wrong, `${where}: the parts stay in their order`).toEqual([])
+        const [a, g, m1, m2] = await drawn(place, ['א', 'ג', 'م', 'ا'])
+        expect([a.x > g.x, m1.x > m2.x], `${where}: a name is read as it was written`).toEqual([true, true])
+      }
+      const [a, g] = await drawn(card.locator(':scope > :first-child'), ['א', 'ג'])
+      expect(a.x < g.x, `${where}: a command's letters stay in their order`).toBe(true)
+      if (zoom === 1) await win.screenshot({ path: 'test-results/screens/card-right-to-left.png' })
+    }
+    // By the wheel, as a person does; the folder itself too when it goes on.
+    const wheelTo = async (part: string, end: 'start' | 'end' | 'middle'): Promise<void> => {
+      let steps = 0
+      await expect(async () => {
+        const { seen, at, far, is } = await look(part, end)
+        if (!seen) {
+          await win.mouse.move(at.x, at.y)
+          await win.mouse.wheel(0, far * zoom)
+          steps++
+        }
+        expect(seen, `${where}: ${part} ${end}, ${steps} turns of the wheel ${is}`).toBe(true)
+      }).toPass({ timeout: 10_000, intervals: [100] })
+    }
+    for (const end of ['start', 'end'] as const) await wheelTo('folder', end)
+    for (const name of ['Allow once', 'Allow for session', 'Deny']) await wheelTo(name, 'middle')
+    if (m === 1) await win.screenshot({ path: `test-results/screens/card-long-${zoom}-buttons.png` })
+    await win.waitForTimeout(600) // the card's buttons do nothing at first
+    await card.getByRole('button', { name: 'Deny' }).click()
+    await expect(card).toHaveCount(0)
+    await expect(win.getByRole('button', { name: 'Stop', exact: true })).toHaveCount(0)
+  }
+  expect(r.errors).toEqual([])
+})
+
+test('an approval at 360x640: the longest path leaves the buttons of a short command in view', async () => {
+  const r = await launch(temp(), true)
+  const { win } = r
+  await open(win, 'shop one')
+  const card = win.getByRole('dialog', { name: /^Allow bash/ })
+  // The longest path of a Mac leaves the buttons of a short command where they are seen at once.
+  await win.setViewportSize({ width: 360, height: 640 })
+  writeFileSync(join(r.dir, 'told'), JSON.stringify({ cwd: `/${'LONG NAME/'.repeat(102)}` }))
+  await box(win).fill('select: at last')
+  await box(win).press('Enter')
+  for (const name of ['Allow once', 'Allow for session', 'Deny']) await expect(card.getByRole('button', { name })).toBeInViewport({ ratio: 1 })
+  // Half a line at the end shows that there is more.
+  const lines = await card.locator('p').evaluate((p) => p.clientHeight / parseFloat(getComputedStyle(p).lineHeight))
+  expect(Math.abs((lines % 1) - 0.5)).toBeLessThan(0.1)
+  await win.screenshot({ path: 'test-results/screens/card-1000.png' })
+  expect(r.errors).toEqual([])
+})
+
+test('a command and a folder of any length: what is too long for its box scrolls with the wheel', async () => {
+  const r = await launch(temp(), true)
+  const { app, win } = r
+  await open(win, 'shop one')
+  await win.addStyleTag({ content: WIDE_BARS })
+  await win.setViewportSize({ width: 360, height: 480 })
+  await box(win).fill('select: go')
+  await box(win).press('Enter')
+  const card = win.locator('[data-card]')
+  await expect(card).toBeVisible()
+  for (const zoom of [1, 1.5]) {
+    await app.evaluate(({ BrowserWindow }, z) => BrowserWindow.getAllWindows()[0].webContents.setZoomFactor(z), zoom)
+    await expect.poll(() => win.evaluate(() => innerWidth)).toBe(360 / zoom)
+    for (const which of ['command', 'folder'] as const) {
+      const stuck: number[] = []
+      let long = 0
+      // The first that are too long are the ones that can go wrong.
+      for (let n = 200; n < 1200 && long < 5; n += 6) {
+        // The card comes anew with this text, for the layout of the moment it appears.
+        const over = await card.evaluate((c, [which, n]) => {
+          const [command, folder] = [c.firstElementChild!, c.querySelector('p')!]
+          c.style.display = 'none'
+          void c.parentElement!.offsetWidth
+          command.textContent = which === 'command' ? 'x'.repeat(n) : 'x '.repeat(300)
+          folder.textContent = which === 'folder' ? 'x'.repeat(n) : 'x'.repeat(100)
+          c.style.display = ''
+          const el = which === 'folder' ? folder : command
+          return el.scrollHeight - el.clientHeight
+        }, [which, n] as const)
+        if (over < 2) continue
+        long++
+        // A turn that comes while a slow window still draws the card can be lost; a box that is stuck never moves.
+        let moved = false
+        for (let turn = 0; turn < 3 && !moved; turn++) {
+          const { x, y } = await card.evaluate((c, which) => {
+            const el = which === 'folder' ? c.querySelector('p')! : c.firstElementChild!
+            el.scrollIntoView({ block: 'start' })
+            const b = el.getBoundingClientRect()
+            return { x: b.left + 20, y: b.top + 30 }
+          }, which)
+          await win.mouse.move(x, y)
+          await win.mouse.wheel(0, 8)
+          moved = await card.evaluate(async (c, which) => {
+            const el = which === 'folder' ? c.querySelector('p')! : c.firstElementChild!
+            for (let i = 0; i < 50 && !el.scrollTop; i++) await new Promise((r) => setTimeout(r, 30))
+            return el.scrollTop > 0
+          }, which)
+        }
+        if (!moved) stuck.push(n)
+      }
+      expect(long).toBe(5)
+      expect(stuck, `zoom ${zoom}: a ${which} of so many letters doesn't scroll`).toEqual([])
+    }
+  }
+})
+
+test('a message refused after Pi went on elsewhere is back with the conversation it was written in', async () => {
+  const r = await launch(temp(), true)
+  const { win } = r
+  await open(win, 'shop one')
+  writeFileSync(join(r.dir, 'refuse'), '')
+  await box(win).fill('select: on the blog')
+  await box(win).press('Enter')
+  await expect(win.getByRole('log')).toContainText('An old question')
+  await expect(box(win)).toHaveValue('')
+  await expect(win.getByText("The message you sent last wasn't delivered. It's back with the one before.")).toBeVisible()
+  await expect(box(win)).toHaveValue('')
+  await win.screenshot({ path: 'test-results/screens/refused-elsewhere.png' })
+  await open(win, 'shop one')
+  await expect(box(win)).toHaveValue('select: on the blog')
   expect(r.errors).toEqual([])
 })
 

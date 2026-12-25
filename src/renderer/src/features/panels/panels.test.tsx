@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { PiApi, RpcCommandInput } from '../../../../shared/ipc'
 import { emptySession, usePiStore, type SessionState, type ToolRun } from '../../store'
 import { ActivityPanel, ContextPanel, EnvironmentPanel } from '.'
+import { useEnvironmentSummary } from './summary'
 
 const STATS = {
   sessionId: 's',
@@ -167,7 +168,54 @@ describe('ContextPanel', () => {
   })
 })
 
+it('hidden characters in the name of a folder are spelled out in the panels, and copied as they are', async () => {
+  const rlo = String.fromCodePoint(0x202e)
+  open('a', session('a', { status: 'running', cwd: `/w/bidi${rlo}gnp.exe` }))
+  const Summary = (): React.JSX.Element => <output>{useEnvironmentSummary()}</output>
+  render(
+    <>
+      <EnvironmentPanel />
+      <ActivityPanel pendingApprovals={{}} />
+      <Summary />
+    </>
+  )
+  expect(screen.getAllByText('/w/bidi⟨U+202E⟩gnp.exe')).toHaveLength(2)
+  expect(screen.getByRole('status')).toHaveTextContent('bidi⟨U+202E⟩gnp.exe')
+  expect(document.body.textContent).not.toContain(rlo)
+  await userEvent.setup().click(screen.getByRole('button', { name: 'Copy folder path' })) // its own clipboard, not the owner's
+  expect(await navigator.clipboard.readText()).toBe(`/w/bidi${rlo}gnp.exe`)
+})
+
 describe('EnvironmentPanel', () => {
+  it("another folder: asked again, and the old one's branch never stands under the new name; not known: it says so", async () => {
+    open('a', session('a', { cwd: 'C:\\code\\app' }))
+    const Summary = (): React.JSX.Element => <output>{useEnvironmentSummary()}</output>
+    render(
+      <>
+        <EnvironmentPanel />
+        <Summary />
+      </>
+    )
+    expect(await screen.findByText('main · 3 changed')).toBeInTheDocument()
+    expect(screen.getByRole('status')).toHaveTextContent('app · main')
+    let say: (env: unknown) => void = () => {}
+    pi.getEnvironment.mockImplementation(() => new Promise((r) => (say = r)))
+    act(() => usePiStore.getState().setFolder('a', 'D:\\blog'))
+    expect(screen.getByText('D:\\blog')).toBeInTheDocument()
+    expect(screen.queryByText('main · 3 changed')).toBeNull()
+    expect(screen.getByRole('status')).toHaveTextContent(/^blog$/)
+    await act(async () => say({ ...ENV, cwd: 'D:\\blog', git: { branch: 'draft', changedFiles: 1 } }))
+    expect(await screen.findByText('draft · 1 changed')).toBeInTheDocument()
+    expect(screen.getByRole('status')).toHaveTextContent('blog · draft')
+    act(() => usePiStore.getState().setFolder('a', null))
+    await act(async () => say({ error: "The folder this session runs in isn't known right now. Try again." }))
+    expect(within(screen.getByRole('region', { name: 'Environment' })).getByText('Folder not known')).toBeInTheDocument()
+    expect(screen.getByText('Not known')).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Copy folder path' })).toBeNull()
+    expect(screen.getByRole('status')).toHaveTextContent(/^Folder not known$/)
+    expect(screen.queryByText(/blog/)).toBeNull()
+  })
+
   it('renders folder, git, Pi version, model and endpoint, permission level and extensions', async () => {
     localStorage.setItem('opm.permissionLevel', 'auto-edit')
     open('a', session('a', { cwd: ENV.cwd, model: { provider: 'ollama', id: 'qwen3:8b' } }))
@@ -224,6 +272,12 @@ describe('ActivityPanel', () => {
     args: {},
     state: 'running',
     ...patch
+  })
+
+  it('says so when the folder of a running session is not known', () => {
+    open('a', session('a', { status: 'running', cwd: undefined }))
+    render(<ActivityPanel pendingApprovals={{}} />)
+    expect(screen.getByText('Folder not known')).toBeInTheDocument()
   })
 
   it('lists running sessions with running tools and elapsed time, subagent progress, queued messages and approvals', () => {

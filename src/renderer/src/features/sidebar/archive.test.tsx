@@ -5,17 +5,24 @@ import '@testing-library/jest-dom/vitest'
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent, { type UserEvent } from '@testing-library/user-event'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import type { PiApi, SessionChange, SessionSummary } from '../../../../shared/ipc'
+import type { PiApi, PiEvent, SessionChange, SessionSummary } from '../../../../shared/ipc'
 import { emptySession, usePiStore, type SessionState } from '../../store'
 import { Conversation } from '../chat'
 import { drafts, takeDraft } from '../chat/drafts'
+import { sendFrom } from '../chat/returns'
 import { useGone } from '../chat/gone'
 import { useNotices } from '../chat/notices'
+import { ExtensionUiCard, ExtensionUiHost } from '../permissions'
 import { usePending } from '../permissions/pending'
 import { connectChanges, forgetUndo, isArchiving, UNDO_MS, useArchive } from './archive'
 import { READ_MS, Sidebar } from '.'
 
 vi.mock('../../platform', async (original) => ({ ...(await original<typeof import('../../platform')>()), TRASH: 'Recycle Bin' }))
+
+// jsdom has no object URLs, and doesn't scroll.
+Element.prototype.scrollIntoView = () => {}
+URL.createObjectURL = () => 'blob:x'
+URL.revokeObjectURL = () => {}
 
 const now = Date.now()
 const A = 'C:\\s\\--a--\\1.jsonl'
@@ -29,6 +36,7 @@ let archiveSession: ReturnType<typeof vi.fn<NonNullable<PiApi['archiveSession']>
 let send: ReturnType<typeof vi.fn>
 let close: ReturnType<typeof vi.fn>
 let copied: string[]
+let events: Set<(key: string, e: PiEvent) => void>
 let stop: () => void
 let user: UserEvent
 
@@ -47,6 +55,7 @@ beforeEach(() => {
   refuse = undefined
   copied = []
   listeners = new Set()
+  events = new Set()
   archiveSession = vi.fn(async (file, archived) => {
     if (refuse) throw new Error(`Error invoking remote method 'sessions:archive': Error: ${refuse}`)
     mark(file, archived)
@@ -62,6 +71,7 @@ beforeEach(() => {
     send,
     listSessions: async () => ({ sessions: list, unreadable: 0 }),
     archiveSession,
+    onEvent: (cb: (key: string, e: PiEvent) => void) => (events.add(cb), () => void events.delete(cb)),
     onSessionChanged: (cb: (c: SessionChange) => void) => (listeners.add(cb), () => void listeners.delete(cb)),
     deleteSession: vi.fn(async (file: string) => void (list = list.filter((s) => s.file !== file))),
     copyText: async (t: string) => void copied.push(t)
@@ -611,7 +621,7 @@ describe('from the phone', () => {
     expect(box()).toHaveValue('')
     await screen.findByText('the other one')
     const line = screen.getByRole('status')
-    expect(line).toHaveTextContent(`${says}You hadn't sent this:my first words`)
+    expect(line).toHaveTextContent(`${says}This wasn't sent:my first words`)
     await user.click(within(line).getByRole('button', { name: 'Copy message' }))
     expect(copied).toEqual(['my first words'])
   })
@@ -652,8 +662,184 @@ describe('from the phone', () => {
     expect(await screen.findByText("Couldn't rename: Why not.")).toBeInTheDocument()
   })
 
-  it('a refused delete says why, and the session has its unsent message when it is opened again', async () => {
+  /** Holds the answer to what the composer sends; resolves the function that gives it. */
+  const slowSend = (): ((r: unknown) => Promise<void>) => {
+    let say: (r: unknown) => void = () => {}
+    const before = send.getMockImplementation() as (k: string, c: object) => Promise<unknown>
+    send.mockImplementation((k: string, c: { type: string; message?: string }) =>
+      c.message !== undefined && !c.message.startsWith('/opm-') ? new Promise((r) => (say = r)) : before(k, c)
+    )
+    return async (r) => void (await act(async () => say(r)))
+  }
+  const NO = { ok: false, error: 'Pi is busy.' }
+  const attach = async (name: string, type: string): Promise<void> => {
+    await user.upload(screen.getByLabelText('Attach files'), new File([new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])], name, { type }))
+    await screen.findByRole('list', { name: 'Attachments' })
+  }
+  const attached = (): string[] => screen.queryAllByRole('listitem').flatMap((li) => li.getAttribute('title') ?? [])
+
+  it('a message on its way when Pi goes on elsewhere, then refused: it is back with its own conversation, photo and all, once', async () => {
     hold()
+    await show(true)
+    await attach('shot.png', 'image/png')
+    await user.type(box(), 'look at this')
+    const answer = slowSend()
+    await user.type(box(), '{Enter}')
+    goOn()
+    await user.type(box(), 'for the second')
+    expect(attached()).toEqual([])
+    await answer(NO)
+    expect(box()).toHaveValue('for the second')
+    expect(attached()).toEqual([])
+    expect(screen.getByRole('status')).toHaveTextContent(`${says} The message you sent last wasn't delivered. It's back with the one before.`)
+    act(() => tell({ file: B, key: 'k', what: 'renamed', name: 'One' }))
+    expect(box()).toHaveValue('look at this')
+    expect(attached()).toEqual(['shot.png, 8 B'])
+    act(() => tell({ file: C, key: 'k', what: 'renamed', name: 'Two' }))
+    act(() => tell({ file: B, key: 'k', what: 'renamed', name: 'One' }))
+    expect(box()).toHaveValue('look at this')
+    expect(attached()).toEqual(['shot.png, 8 B'])
+    expect(send.mock.calls.filter(([, c]) => (c as { message?: string }).message === 'look at this')).toHaveLength(1)
+  })
+
+  it('Pi goes on before the window has drawn the sent message as gone: it is still back only once', async () => {
+    hold()
+    const s = usePiStore.getState().sessions.k
+    const draft = { text: 'look at this', attachments: [] }
+    drafts.set('k', draft)
+    let say: (ok: boolean) => void = () => {}
+    const done = sendFrom(s, draft, () => new Promise((r) => (say = r)))
+    goOn()
+    say(false)
+    await done
+    expect(takeDraft(undefined, B).draft?.text).toBe('look at this')
+  })
+
+  it("Pi goes on while its commands are asked for: the message isn't sent to the other one, and stays with its own", async () => {
+    hold({ status: 'running' })
+    const before = send.getMockImplementation() as (k: string, c: object) => Promise<unknown>
+    let say: () => void = () => {}
+    send.mockImplementation((k: string, c: { type: string }) =>
+      c.type === 'get_commands' ? new Promise((r) => (say = () => r({ ok: false, error: 'x' }))) : before(k, c)
+    )
+    await show(true)
+    await user.type(box(), '/review this{Enter}')
+    goOn()
+    await act(async () => say())
+    expect(send.mock.calls.filter(([, c]) => (c as { message?: string }).message === '/review this')).toEqual([])
+    act(() => tell({ file: B, key: 'k', what: 'renamed', name: 'One' }))
+    expect(box()).toHaveValue('/review this')
+  })
+
+  it('the same, but Pi took it: nothing of it stays behind', async () => {
+    hold()
+    await show(true)
+    await attach('shot.png', 'image/png')
+    await user.type(box(), 'look at this')
+    const answer = slowSend()
+    await user.type(box(), '{Enter}')
+    goOn()
+    await answer({ ok: true, data: { disposition: 'started' } })
+    act(() => tell({ file: B, key: 'k', what: 'renamed', name: 'One' }))
+    expect(box()).toHaveValue('')
+    expect(attached()).toEqual([])
+  })
+
+  it('refused while the owner looks at another session: it is in its box again when they come back', async () => {
+    hold()
+    await show(true)
+    await user.type(box(), 'look at this')
+    const answer = slowSend()
+    await user.type(box(), '{Enter}')
+    act(() => usePiStore.setState((s) => ({ sessions: { ...s.sessions, two: emptySession('two', 'C:\\work\\beta', C) }, activeKey: 'two' })))
+    await answer(NO)
+    expect(box()).toHaveValue('')
+    act(() => usePiStore.setState({ activeKey: 'k' }))
+    expect(box()).toHaveValue('look at this')
+  })
+
+  it('come back while it is still on its way: the box waits, and has it again when it is refused', async () => {
+    hold()
+    await show(true)
+    await user.type(box(), 'look at this')
+    const answer = slowSend()
+    await user.type(box(), '{Enter}')
+    const go = (activeKey: string): void => act(() => usePiStore.setState((s) => ({ sessions: { ...s.sessions, two: emptySession('two', 'C:\\work\\beta', C) }, activeKey })))
+    go('two')
+    go('k')
+    expect(box()).toHaveValue('')
+    await user.type(box(), 'and more')
+    expect(screen.getByRole('button', { name: 'Send' })).toBeDisabled()
+    await answer(NO)
+    expect(box()).toHaveValue('and more\nlook at this')
+    expect(screen.getByRole('button', { name: 'Send' })).toBeEnabled()
+  })
+
+  it('refused, and its conversation is open again in another Pi: it goes in that box', async () => {
+    hold()
+    await show(true)
+    await user.type(box(), 'look at this')
+    const answer = slowSend()
+    await user.type(box(), '{Enter}')
+    goOn()
+    act(() => usePiStore.setState((s) => ({ sessions: { ...s.sessions, two: { ...emptySession('two', 'C:\\work\\alpha', B), name: 'middle one' } }, activeKey: 'two' })))
+    expect(box()).toHaveValue('')
+    await answer(NO)
+    expect(box()).toHaveValue('look at this')
+  })
+
+  it("a new session that was never saved: the refused message is offered, and its photo goes in the box only at the owner's click", async () => {
+    window.pi.open = vi.fn(async () => ({ key: 'k' }))
+    send.mockImplementation(async (_k: string, c: { type: string }) => ({ ok: true, data: c.type === 'get_commands' ? { commands: [] } : { sessionFile: 'C:\\s\\--a--\\new.jsonl', messageCount: 0 } }))
+    await act(async () => void (await usePiStore.getState().openSession({ cwd: 'C:\\work\\alpha' })))
+    await show(true)
+    await attach('shot.png', 'image/png')
+    await user.type(box(), 'my first words')
+    const answer = slowSend()
+    await user.type(box(), '{Enter}')
+    goOn()
+    await answer(NO)
+    expect(screen.getByRole('status')).toHaveTextContent(`${says}This wasn't sent:my first wordsAttached: shot.png`)
+    expect(box()).toHaveValue('')
+    await user.click(screen.getByRole('button', { name: 'Put it in the message box' }))
+    expect(box()).toHaveValue('my first words')
+    expect(attached()).toEqual(['shot.png, 8 B'])
+    expect(screen.queryByRole('status')).toBeNull()
+  })
+
+  it("Pi went on elsewhere with messages queued: they are back with their conversation, under what was being typed, and it says so", async () => {
+    hold({ status: 'running', queue: { steering: ['stop that'], followUp: ['then test it'] } })
+    await show(true)
+    await user.type(box(), 'half a thought')
+    goOn()
+    await screen.findByText('the other one')
+    expect(screen.getByRole('status')).toHaveTextContent(
+      `${says} The message you hadn't sent is still with the one before. 2 messages that were still queued weren't delivered. They're back with the one before.`
+    )
+    expect(box()).toHaveValue('')
+    act(() => tell({ file: B, key: 'k', what: 'renamed', name: 'One' }))
+    expect(box()).toHaveValue('half a thought\nstop that\nthen test it')
+  })
+
+  it.each([
+    [['look'], 1, "A message that was still queued wasn't delivered. It's back with the one before. The photo that was queued isn't back: attach it again.", 'look'],
+    [['look', 'and here'], 2, "2 messages that were still queued weren't delivered. They're back with the one before. The 2 photos that were queued aren't back: attach them again.", 'look\nand here'],
+    [[''], 1, "The photo that was queued isn't back: attach it again.", '']
+  ] as const)('queued with photos (%j): the text is back, and it says that the photos are not', async (queue, n, says2, back) => {
+    hold({ status: 'running' })
+    await show(true)
+    for (const text of queue) await act(async () => void (await usePiStore.getState().steer('k', text, [{ type: 'image', data: 'x', mimeType: 'image/png' }])))
+    act(() => usePiStore.setState((s) => ({ sessions: { k: { ...s.sessions.k, queue: { steering: [...queue], followUp: [] } } } })))
+    goOn()
+    await screen.findByText('the other one')
+    await waitFor(() => expect(screen.getByRole('status')).toHaveTextContent(`${says} ${says2}`))
+    expect(n).toBe(queue.length)
+    act(() => tell({ file: B, key: 'k', what: 'renamed', name: 'One' }))
+    expect(box()).toHaveValue(back)
+  })
+
+  it('a refused delete says why, and leaves the session open, in front, with its run and its unsent message', async () => {
+    hold({ status: 'running' })
     await show(true)
     await user.type(box(), 'half a thought')
     const why = "Nothing was changed: “About beta” doesn't answer."
@@ -662,8 +848,95 @@ describe('from the phone', () => {
     const dialog = screen.queryByRole('alertdialog')
     if (dialog) await user.click(within(dialog).getByRole('button', { name: /Delete/ }))
     expect(await screen.findByRole('alert')).toHaveTextContent(why)
-    hold()
+    expect(usePiStore.getState()).toMatchObject({ activeKey: 'k', sessions: { k: { status: 'running' } } })
+    expect(close).not.toHaveBeenCalled()
     expect(box()).toHaveValue('half a thought')
+  })
+
+  it.each([
+    ['main closes it, and says so first', true, 'idle'],
+    ['main says so later', false, 'idle'],
+    ['its Pi had ended', false, 'exited']
+  ] as const)('deleted here while it is open (%s): it leaves the window, and nothing is said of it', async (_, first, status) => {
+    hold({ status })
+    await show(true)
+    await user.type(status === 'exited' ? document.body : box(), 'x')
+    window.pi.deleteSession = vi.fn(async () => {
+      list = list.filter((s) => s.file !== B)
+      send.mockResolvedValue({ ok: false, error: 'Pi is not running.' })
+      if (first) tell({ file: B, key: 'k', what: 'deleted' })
+    })
+    await pick(/^middle one/, 'Delete')
+    await user.click(within(screen.getByRole('alertdialog')).getByRole('button', { name: 'Delete' }))
+    await waitFor(() => expect(usePiStore.getState()).toMatchObject({ activeKey: undefined, sessions: {} }))
+    if (!first) act(() => tell({ file: B, key: 'k', what: 'deleted' }))
+    expect(screen.queryByText(/deleted from your phone/)).toBeNull()
+    expect(drafts.size).toBe(0)
+    expect(close).not.toHaveBeenCalled()
+  })
+
+  it('deleted here, but its Pi had gone on elsewhere unseen: that conversation is shown, not lost with it', async () => {
+    hold()
+    await show(true)
+    window.pi.deleteSession = vi.fn(async () => {
+      list = list.filter((s) => s.file !== B)
+      send.mockImplementation(async (_k: string, c: { type: string }) => ({ ok: true, data: c.type === 'get_messages' ? { messages: [{ role: 'user', content: 'the other one', timestamp: 1 }] } : c.type === 'get_commands' ? { commands: [] } : { sessionFile: C, sessionName: 'Two' } }))
+    })
+    await pick(/^middle one/, 'Delete')
+    await user.click(within(screen.getByRole('alertdialog')).getByRole('button', { name: 'Delete' }))
+    expect(await screen.findByText('the other one')).toBeInTheDocument()
+    expect(usePiStore.getState().sessions.k.sessionFile).toBe(C)
+  })
+
+  it('the folder follows Pi in the header; an approval names the one it came with; a question from the folder Pi left goes at once', async () => {
+    hold()
+    render(
+      <>
+        <ExtensionUiHost />
+        <Conversation controls={null} dialog={<ExtensionUiCard />} />
+      </>
+    )
+    const asks = (id: string, method: 'select' | 'confirm', title: string, cwd?: string | null): void =>
+      events.forEach((f) => f('k', { type: 'extension_ui_request', id, method, title, cwd, message: '', options: ['Allow once', 'Allow bash for this session', 'Deny'] } as PiEvent))
+    const card = (): HTMLElement | null => screen.queryByRole('dialog')
+    act(() => asks('old', 'confirm', 'Go on in alpha?', 'C:\\work\\alpha'))
+    expect(card()).toHaveTextContent('Go on in alpha?')
+    // All in one go, as main sends them.
+    act(() => {
+      tell({ file: C, key: 'k', what: 'renamed', cwd: 'C:\\work\\beta' })
+      expect(usePending.getState().dialogs.k).toBeUndefined() // before main withdraws it
+    })
+    expect(card()).toBeNull()
+    act(() => asks('new', 'select', 'Allow bash: rm -rf build', 'C:\\work\\beta'))
+    expect(card()).toHaveTextContent(/^Allow bash: rm -rf buildIn C:\\work\\beta/)
+    expect(card()).toHaveAccessibleDescription('In C:\\work\\beta')
+    expect(screen.getByTestId('session-folder')).toHaveTextContent('C:\\work\\beta')
+    act(() => tell({ file: C, key: 'k', what: 'renamed', cwd: null }))
+    expect(screen.getByTestId('session-folder')).toHaveTextContent('Folder not known')
+    expect(card()).toHaveTextContent('In C:\\work\\beta') // its own, still
+    act(() => tell({ file: C, key: 'k', what: 'renamed', cwd: 'C:/work/beta/' })) // written another way
+    expect(card()).toHaveTextContent('In C:\\work\\beta')
+    expect(usePiStore.getState().sessions.k.name).not.toBe('')
+    const rlo = String.fromCodePoint(0x202e)
+    act(() => tell({ file: C, key: 'k', what: 'renamed', cwd: `C:\\work\\beta${rlo}x\n` }))
+    expect(screen.getByTestId('session-folder').textContent).toBe('C:\\work\\beta⟨U+202E⟩x⟨U+000A⟩')
+    expect(screen.getByTestId('session-folder').title).toBe('C:\\work\\beta⟨U+202E⟩x⟨U+000A⟩')
+    act(() => usePending.getState().remove('k', 'new'))
+    // Without a folder of its own the session's never stands in for it, now or later.
+    for (const [id, cwd] of [['a', null], ['b', undefined]] as const) {
+      act(() => asks(id, 'select', 'Allow bash: ls', cwd))
+      expect(card()).toHaveTextContent(/^Allow bash: lsFolder not known/)
+      expect(card()).toHaveAccessibleDescription('Folder not known')
+      act(() => tell({ file: C, key: 'k', what: 'renamed', cwd: `C:\\work\\${id}` }))
+      expect(card()).toHaveTextContent('Folder not known')
+      act(() => usePending.getState().remove('k', id))
+    }
+  })
+
+  it("the folder of a session the window doesn't have yet is not given to another one on the same file", () => {
+    hold({ status: 'exited' })
+    act(() => tell({ file: B, key: 'later', what: 'renamed', cwd: 'C:\\work\\beta' }))
+    expect(usePiStore.getState().sessions.k.cwd).toBe('C:\\work\\alpha')
   })
 
   it('archived in front: the empty state says what happened, and the draft is there when it is opened again', async () => {

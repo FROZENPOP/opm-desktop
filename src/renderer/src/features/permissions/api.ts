@@ -1,10 +1,9 @@
 // The window.pi calls this feature makes. respondExtensionUi lands with skeleton's v2 IPC; until then it is typed
 // here from Pi's own RPC types. ponytail: swap these local types for shared/ipc's once skeleton-v2 merges.
-import type { RpcExtensionUIRequest } from '@earendil-works/pi-coding-agent'
-import type { PermissionLevel, PiEvent, RpcResult, SessionKey } from '../../../../shared/ipc'
+import type { ExtensionUiRequest, PermissionLevel, PiEvent, RpcResult, SessionKey } from '../../../../shared/ipc'
 import { levelCommand } from '../../store/permission-level'
 
-export type ExtensionUiRequest = RpcExtensionUIRequest
+export type { ExtensionUiRequest }
 export type ExtensionUiResponse =
   | { id: string; value: string }
   | { id: string; confirmed: boolean }

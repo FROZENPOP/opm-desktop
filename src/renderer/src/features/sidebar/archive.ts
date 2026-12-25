@@ -1,10 +1,11 @@
 // Putting sessions away and bringing them back, and what a phone does to sessions while the window is open.
 import { create } from 'zustand'
 import type { SessionChange, SessionKey, SessionSummary } from '../../../../shared/ipc'
-import { onSwitch, usePiStore, type SessionState } from '../../store'
+import { onDropped, onSwitch, usePiStore, type SessionState } from '../../store'
 import { sessionTitle } from '../chat/builtins'
-import { keepDraft, takeDraft, type Draft } from '../chat/drafts'
-import { sayGone, seenGone, unsayGone, type Gone } from '../chat/gone'
+import { keepDraft, takeDraft } from '../chat/drafts'
+import { lostOf, sayGone, sayLeft, seenGone, unsayGone } from '../chat/gone'
+import { giveBack, leave, placeOf } from '../chat/returns'
 import { rowTitle, samePath } from './sessions'
 
 /** How long the line with Undo stays. */
@@ -94,9 +95,22 @@ export async function archiveSession(s: SessionSummary): Promise<void> {
   setUndo(s)
 }
 
-/** The owner deletes the session here: there is nothing left to undo, or to say of it. */
+/**
+ * The owner deletes the session here, or it throws with the reason and leaves everything as it was: like Archive, main
+ * refuses a working session and closes the Pi of an open one. Then there is nothing left to undo, or to say of it.
+ */
 export async function deleteSession(file: string): Promise<void> {
   await window.pi.deleteSession(file)
+  const key = held({ file })
+  if (key !== undefined) {
+    const st = usePiStore.getState()
+    // Its Pi has ended. Or main found that Pi in another conversation: that one is shown instead.
+    if (st.sessions[key].status !== 'exited') await st.refreshState(key)
+    if (held({ file }) === key) {
+      takeDraft(key, file)
+      st.dropSession(key)
+    }
+  }
   takeDraft(undefined, file) // one it was archived with
   if (isUndo(file)) forgetUndo()
   unsayGone(file)
@@ -121,13 +135,14 @@ function archived(key: SessionKey | undefined, file: string): boolean {
   return kept
 }
 
-const lostOf = (d: Draft): Gone['lost'] => ({ text: d.text, files: d.attachments.map((a) => a.name) })
-
 function onChange(c: SessionChange): void {
   // Not for 'archived': main tells of the window's own one too when the session was open, sometimes after it has answered.
   if ((c.what === 'unarchived' || c.what === 'deleted') && isUndo(c.file)) forgetUndo()
   const st = usePiStore.getState()
   const key = held(c)
+  // Not by the file: only this very session's Pi is there, and it may not be in the store yet. Together with what follows
+  // from the other file it shows at once, before any question asked from there.
+  if (c.key !== undefined && c.cwd !== undefined) st.setFolder(c.key, c.cwd)
   if (c.what === 'renamed' && key !== undefined) {
     // With a key its Pi took the name, and has said so in its place among newer names. The file is another one when Pi went
     // on in another conversation just as it was renamed.
@@ -167,7 +182,8 @@ function onSwitched(s: SessionState, saved: boolean): void {
   const title = sessionTitle({ ...s, name: undefined }) // the name may be the other one's already
   const kept = saved && keepDraft(s.key, from, title)
   const { draft } = saved ? {} : takeDraft(s.key, from)
-  if (front || draft) sayGone({ file: from, title, what: 'left', kept, lost: draft && lostOf(draft) })
+  leave(s, title, saved) // a message on its way may still be refused
+  if (front || draft) sayLeft({ file: from, title, behind: !front, kept, lost: draft && lostOf(draft) })
 }
 
 /** Follows what a phone, or Pi by itself, does to sessions. Call once; returns how to stop. */
@@ -177,8 +193,13 @@ export function connectChanges(): () => void {
     if (st.activeKey && st.activeKey !== prev.activeKey) seenGone()
   })
   const offSwitch = onSwitch(onSwitched)
+  const offDropped = onDropped((s, texts, photos) => {
+    const back = texts.filter(Boolean) // one that was only a photo has nothing to give back
+    giveBack(placeOf(s), { text: back.join('\n'), attachments: [] }, 'waiting', back.length, { photos })
+  })
   return () => {
     offSwitch()
+    offDropped()
     offChange?.()
     offStore()
   }

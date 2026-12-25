@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef, useState, type ReactNode } from 'react'
+import { useCallback, useEffect, useId, useRef, useState, type ReactNode } from 'react'
 import { flushSync } from 'react-dom'
 import { ArrowUp, Paperclip, Square, X } from 'lucide-react'
 import { keyLabel } from '../../platform'
@@ -15,6 +15,7 @@ import { QuitDialog } from './quit-dialog'
 import { TreeDialog } from './tree-dialog'
 import { inlineFiles, limitImages, readAttachments, toImages, type Attachment } from './attachments'
 import { draftFor, drafts } from './drafts'
+import { giveBack, onReturn, placeOf, sendFrom, sending as onItsWay } from './returns'
 import { Stats } from './stats'
 import styles from './composer.module.css'
 
@@ -59,16 +60,19 @@ export function Composer({
   const [saved] = useState(() => session && draftFor(session.key, usePiStore.getState().sessions[session.key]?.sessionFile))
   const [draft, setDraft] = useState(saved?.text ?? '')
   const [input, setInput] = useState<HTMLTextAreaElement | null>(null)
+  const typed = useRef(draft) // the latest, for what runs after this box is gone
+  useEffect(() => void (typed.current = draft), [draft])
   const [attachments, setAttachments] = useState<Attachment[]>(saved?.attachments ?? [])
   // The latest attachments for async adds; changed only through update(), in event handlers.
   const current = useRef<Attachment[]>(saved?.attachments ?? [])
-  const update = (fn: (cur: Attachment[]) => Attachment[]): void => {
+  const update = useCallback((fn: (cur: Attachment[]) => Attachment[]): void => {
     current.current = fn(current.current)
     setAttachments(current.current)
-  }
+  }, [])
   const [refused, setRefused] = useState<string[]>([])
   const [dragging, setDragging] = useState(false)
-  const [sending, setSending] = useState(false)
+  const place = session && placeOf(session) // the same as long as this composer lives
+  const [sending, setSending] = useState(() => place !== undefined && onItsWay(place) !== undefined)
   // The slash list: Pi's commands for this session, the highlighted row (for the query it was set on), the text
   // Escape closed it on, and the note shown when an extension command is typed during a run.
   const [commands, setCommands] = useState<{ key: string; list?: PiCommand[]; error?: string }>()
@@ -102,13 +106,29 @@ export function Composer({
   // Keep the draft for this session, and tell the store: a session with a draft is never closed as empty.
   const draftKey = session?.key
   useEffect(() => {
-    if (!draftKey) return
-    const kept = draft !== '' || attachments.length > 0
-    if (kept) drafts.set(draftKey, { text: draft, attachments })
+    if (!draftKey || !place) return
+    // What is on its way stays in the box until Pi has it, but it is no draft any more.
+    const gone = onItsWay(place)?.attachments
+    const rest = gone ? attachments.filter((a) => !gone.includes(a)) : attachments
+    const kept = draft !== '' || rest.length > 0
+    if (kept) drafts.set(draftKey, { text: draft, attachments: rest })
     else drafts.delete(draftKey)
     // While a send is on its way the box is already empty, but the session isn't: its first message is in flight.
     usePiStore.getState().setDraft(draftKey, kept || sending)
-  }, [draftKey, draft, attachments, sending])
+  }, [draftKey, place, draft, attachments, sending])
+  // Pi's answer to a message, and text that comes back. When this composer is gone by then, it goes to its conversation.
+  useEffect(() => {
+    if (!place) return
+    return onReturn(place, (d, how) => {
+      if (how !== 'waiting') setSending(false)
+      if (how === 'sent') {
+        setRefused([])
+        return update((cur) => cur.filter((a) => !d.attachments.includes(a)))
+      }
+      setDraft((t) => appendLines(t, [d.text]))
+      update((cur) => [...cur, ...d.attachments.filter((a) => !cur.includes(a))])
+    })
+  }, [place, update])
   // A closed session's draft goes with it.
   useEffect(
     () => () => {
@@ -168,17 +188,20 @@ export function Composer({
   }
 
   /** Put texts that never reached Pi (or came back out of its queue) back into the draft, one per line. */
-  const restore = (texts: string[]): void => setDraft((d) => appendLines(d, texts))
+  const restore = useCallback(
+    (texts: string[]): void => (place === undefined ? undefined : giveBack(place, { text: appendLines('', texts), attachments: [] }, 'waiting', texts.length)),
+    [place]
+  )
   const stop = (k: string): void => void abort(k).then(restore)
 
   useEffect(() => {
     if (!busy || !key) return
     const onKey = (e: KeyboardEvent): void => {
-      if (e.key === 'Escape' && !e.defaultPrevented) void abort(key).then((t) => setDraft((d) => appendLines(d, t)))
+      if (e.key === 'Escape' && !e.defaultPrevented) void abort(key).then(restore)
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
-  }, [busy, key, abort])
+  }, [busy, key, abort, restore])
 
   /** Put text in the box with the caret at its end. */
   const setBox = (text: string): void => {
@@ -210,6 +233,7 @@ export function Composer({
     if (name === 'theme' && arg && !(THEMES as readonly string[]).includes(arg.toLowerCase()))
       return setNote(`There's no theme "${arg}". Use system, light or dark.`)
     setDraft('')
+    typed.current = ''
     const st = usePiStore.getState()
     try {
       switch (name) {
@@ -266,9 +290,8 @@ export function Composer({
           if (!arg) return app?.openSettings()
           return await app?.setTheme(arg.toLowerCase() as ThemeName)
         case 'reload': {
-          // The new session's composer starts with this box's attachments (the old key's draft closes with it).
-          const kept = current.current
-          const k = await st.reload(key, (next) => kept.length > 0 && drafts.set(next, { text: '', attachments: kept }))
+          // The new session's composer starts with what is in this box by then (the old key's draft closes with it).
+          const k = await st.reload(key, (next) => (typed.current || current.current.length > 0) && drafts.set(next, { text: typed.current, attachments: current.current }))
           if (k) notify('Pi restarted') // otherwise the store's error shows in the conversation
           return
         }
@@ -308,7 +331,9 @@ export function Composer({
         return
       }
     }
-    const running = isBusy(usePiStore.getState().sessions[key]) // the run may have ended while Pi's list came
+    const live = usePiStore.getState().sessions[key]
+    if (!live || placeOf(live) !== place) return // Pi went on elsewhere while its list came: the text stayed behind
+    const running = isBusy(live) // the run may have ended meanwhile
     const sent = attachments
     const message = inlineFiles(
       text,
@@ -317,12 +342,7 @@ export function Composer({
     setDraft('')
     setSending(true)
     const send = !running ? prompt : asFollowUp ? followUp : steer
-    void send(key, message, toImages(sent)).then((ok) => {
-      setSending(false)
-      if (!ok) return restore([text])
-      update((cur) => cur.filter((a) => !sent.includes(a)))
-      setRefused([])
-    })
+    void sendFrom(live, { text, attachments: sent }, () => send(key, message, toImages(sent)))
   }
 
   const chips = session

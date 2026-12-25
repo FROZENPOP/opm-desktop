@@ -5,6 +5,15 @@
   flex-direction: column;
 }
 
+/* A card that asks something, with the composer under it, can be taller than a small or enlarged window: then all of
+   this scrolls, so that its buttons can be reached. Only then: it would cut off the composer's menus. */
+.conversation:has([data-card]) {
+  overflow: hidden auto;
+  /* Where bars take up width: this one, coming in the same layout, would make a command or folder on the card a line
+     longer after Chromium had settled that it needs no bar, and then the wheel doesn't scroll it. */
+  scrollbar-gutter: stable;
+}
+
 .top {
   flex: none;
   display: flex;
@@ -64,7 +73,8 @@
 .folder {
   min-width: 0;
   overflow: hidden;
-  white-space: nowrap;
+  white-space: pre;
+  direction: ltr;
   text-overflow: ellipsis;
   color: var(--text-muted);
 }

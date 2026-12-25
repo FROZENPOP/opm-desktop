@@ -9,7 +9,7 @@ import styles from './toasts.module.css'
 
 /**
  * Mounted once at the shell root. Collects extension UI requests per session, drops a session's dialogs when its run
- * settles, it exits or closes, sends the saved permission level to every session as it opens, and shows the active
+ * settles, it exits or closes, and those from a folder its Pi has left; sends the saved permission level to every session as it opens, and shows the active
  * session's toasts. The dialog card itself is ExtensionUiCard, rendered by chat above the composer.
  */
 export function ExtensionUiHost(): React.JSX.Element | null {
@@ -20,9 +20,10 @@ export function ExtensionUiHost(): React.JSX.Element | null {
   useEffect(
     () =>
       usePiStore.subscribe((st, prev) => {
-        const { dropSession, add } = usePending.getState()
+        const { dropSession, movedTo, add } = usePending.getState()
         for (const [key, s] of Object.entries(st.sessions)) {
           const before = prev.sessions[key]
+          if (before && s.cwd !== undefined && s.cwd !== before.cwd) movedTo(key, s.cwd)
           if (!before) {
             if (s.status !== 'exited') void applyLevel(key, add)
           } else if (before.status !== s.status && (s.status === 'idle' || s.status === 'exited')) {

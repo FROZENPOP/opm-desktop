@@ -432,6 +432,34 @@ test('the request ends by itself at 360x480: a click meant for it does not reach
   await expect(card).toHaveCount(0)
 })
 
+test('360 px wide before the app has heard of it: the conversation has the width, not the sidebar', async () => {
+  const r = await launch()
+  const { win } = r
+  // As on a slow computer that draws nothing: a page hears of a new size only with its next frame.
+  await win.addInitScript(() => {
+    const add = window.addEventListener.bind(window) as (...a: unknown[]) => void
+    window.addEventListener = (type: string, ...rest: unknown[]) => (type === 'resize' ? undefined : add(type, ...rest))
+    MediaQueryList.prototype.addEventListener = () => {}
+  })
+  await win.reload()
+  await openInWindow(r)
+  await win.setViewportSize({ width: 360, height: 480 })
+  await send(win, 'select: go')
+  const card = win.getByRole('dialog', { name: 'Allow bash: rm -rf build?' })
+  await expect(card).toBeVisible()
+  await expect(win.locator('[data-layout]')).toHaveAttribute('data-layout', 'wide') // it still hasn't
+  expect((await card.boundingBox())!.width).toBeGreaterThan(300)
+  for (const name of ['Allow once', 'Allow for session', 'Deny']) await expect(card.getByRole('button', { name })).toBeInViewport({ ratio: 1 })
+  // The same with the right pane open. Its button is in the rail, which isn't there at this size.
+  await win.setViewportSize({ width: 1200, height: 480 })
+  await win.getByRole('button', { name: 'Show right pane' }).click()
+  await expect(win.locator('[data-pane="open"]')).toHaveCount(1)
+  await win.setViewportSize({ width: 360, height: 480 })
+  const { x, width } = (await card.boundingBox())!
+  expect(width).toBeGreaterThan(300)
+  expect(x + width).toBeLessThanOrEqual(360)
+})
+
 test('the phone answers one approval while the owner clicks on it: the click does not approve the next one', async () => {
   const r = await launch({ twice: true })
   const { win } = r
