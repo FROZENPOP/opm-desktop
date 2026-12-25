@@ -1,5 +1,5 @@
 // The open path the window and the phone share (src/main/ipc.ts), with Electron and Pi faked: one Pi per session file
-// whichever side asks first (review 17), and what remote control hears of the window's commands.
+// whichever side asks first (review 17), whatever file it has got to, and what remote control hears of the window's commands.
 import { EventEmitter } from 'node:events'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { Channels, type SessionKey, type SessionSummary } from '../../shared/ipc'
@@ -10,6 +10,8 @@ const h = vi.hoisted(() => ({
   handlers: new Map<string, (...args: unknown[]) => unknown>(),
   startPi: vi.fn(),
   release: [] as (() => void)[],
+  /** Each Pi: where it writes, and what a command does to it. */
+  pis: [] as { file: string; run?: (cmd: { type: string }) => Promise<unknown> }[],
   order: [] as string[]
 }))
 vi.mock('electron', () => ({
@@ -30,14 +32,18 @@ const access = registerIpc(() => null)
 const cwd = process.cwd()
 const FILE = '/sessions/a.jsonl'
 const windowOpens = (sessionFile?: string): Promise<{ key: SessionKey }> => h.handlers.get(Channels.open)!({}, { cwd, sessionFile }) as Promise<{ key: SessionKey }>
+const windowSends = (key: SessionKey, cmd: { type: string; [k: string]: unknown }): Promise<unknown> => h.handlers.get(Channels.send)!({}, key, cmd) as Promise<unknown>
 const letPiStart = (): void => h.release.splice(0).forEach((f) => f())
 
 beforeEach(async () => {
   await closeAll()
   h.release = []
   h.order = []
+  h.pis = []
   h.startPi.mockReset().mockImplementation(async (_cwd: string, file: string | undefined) => {
     await new Promise<void>((r) => h.release.push(r))
+    const state: (typeof h.pis)[number] = { file: file ?? `/sessions/new-${h.pis.length}.jsonl` }
+    h.pis.push(state)
     return Object.assign(new EventEmitter(), {
       exit: undefined,
       close: vi.fn(async () => {}),
@@ -45,8 +51,8 @@ beforeEach(async () => {
       send: vi.fn(async (cmd: { type: string }) => {
         h.order.push(cmd.type)
         if (cmd.type === 'get_messages') return { ok: true, data: { messages: [] } }
-        if (cmd.type === 'get_state') return { ok: true, data: { sessionFile: file } }
-        return { ok: true, data: { disposition: 'handled', cancelled: false } }
+        if (cmd.type === 'get_state') return { ok: true, data: { sessionFile: state.file } }
+        return { ok: true, data: await state.run?.(cmd) }
       })
     })
   })
@@ -118,9 +124,52 @@ describe('one Pi per session file', () => {
     const heard = (_k: SessionKey, cmd: { type: string }): void => void h.order.push(`sending ${cmd.type}`)
     access.hub.on('sending', heard)
     h.order = []
-    await h.handlers.get(Channels.send)!({}, key, { type: 'clone' })
+    h.pis[0].run = async () => ((h.pis[0].file = '/sessions/clone.jsonl'), { cancelled: false })
+    await windowSends(key, { type: 'clone' })
     access.hub.off('sending', heard)
-    expect(h.order).toEqual(['sending clone', 'clone'])
+    expect(h.order).toEqual(['sending clone', 'clone', 'get_state'])
+    const second = windowOpens(FILE)
+    letPiStart()
+    expect((await second).key).not.toBe(key)
+    expect(await windowOpens('/sessions/clone.jsonl')).toEqual({ key })
+    expect(h.startPi).toHaveBeenCalledTimes(2)
+  })
+
+  it('a new session is known by the file Pi gave it', async () => {
+    const run = windowOpens()
+    letPiStart()
+    const { key } = await run
+    await vi.waitFor(() => expect(access.get(key)?.sessionFile).toBe('/sessions/new-0.jsonl'))
+    expect(await access.open({ cwd, sessionFile: '/sessions/new-0.jsonl' }, () => {})).toEqual({ key })
+    expect(h.startPi).toHaveBeenCalledTimes(1)
+  })
+
+  it('a cancelled or failed fork stays on its file; one still being decided is waited for', async () => {
+    const run = windowOpens(FILE)
+    letPiStart()
+    const { key } = await run
+    for (const end of [{ cancelled: true }, new Error('no entry')]) {
+      let decide: () => void = () => {}
+      h.pis[0].run = () => new Promise((res, rej) => (decide = () => (end instanceof Error ? rej(end) : res(end))))
+      const fork = windowSends(key, { type: 'fork', entryId: 'e' })
+      const during = access.open({ cwd, sessionFile: FILE }, () => {})
+      await new Promise((r) => setTimeout(r, 5))
+      expect(h.startPi).toHaveBeenCalledTimes(1)
+      decide()
+      await fork
+      expect(await during).toEqual({ key })
+      expect(await windowOpens(FILE)).toEqual({ key })
+    }
+    expect(h.startPi).toHaveBeenCalledTimes(1)
+  })
+
+  it("a fork by an extension's command is noticed when the command ends", async () => {
+    const run = windowOpens(FILE)
+    letPiStart()
+    const { key } = await run
+    h.pis[0].run = async () => ((h.pis[0].file = '/sessions/ext.jsonl'), { disposition: 'handled' })
+    await windowSends(key, { type: 'prompt', message: '/their-fork' })
+    expect(await windowOpens('/sessions/ext.jsonl')).toEqual({ key })
     const second = windowOpens(FILE)
     letPiStart()
     expect((await second).key).not.toBe(key)

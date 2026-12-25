@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import { EventEmitter } from 'node:events'
 import { existsSync, realpathSync, statSync } from 'node:fs'
-import { isAbsolute, join } from 'node:path'
+import { isAbsolute, join, resolve } from 'node:path'
 import { app, BrowserWindow, clipboard, dialog, ipcMain, Notification, shell, type WebContents } from 'electron'
 import {
   Channels,
@@ -14,6 +14,7 @@ import {
   type RpcResult,
   type SessionKey
 } from '../shared/ipc'
+import { MOVES } from './pi/moves'
 import { startPi, type PiProcess } from './pi/pi-process'
 import { createNotifier, type Notifier, type ShowNotification } from './pi/notifications'
 import { isHeadless } from './web-preferences'
@@ -27,8 +28,10 @@ import type { Theme } from './theme/theme'
 export interface Open {
   pi: PiProcess
   cwd: string
-  /** The file it was opened on; unknown for a new session, and after Fork or Clone. */
+  /** The file Pi writes to, as far as known: the one it was opened on, then what get_state says. */
   sessionFile?: string
+  /** A Fork or Clone under way: when it ends, `sessionFile` is right again. */
+  moving?: Promise<void>
   /** The window asked for it (the phone may have too). */
   window?: boolean
 }
@@ -211,12 +214,17 @@ export function registerIpc(
     } finally {
       if (child) starting.delete(child)
     }
-    open.set(key, { pi, cwd: opts.cwd, sessionFile, window: !onOpened })
+    const s: Open = { pi, cwd: opts.cwd, sessionFile: sessionFile && resolve(sessionFile), window: !onOpened }
+    open.set(key, s)
     sessionHub.emit('opened', key)
-    // The name for notifications; later renames arrive as session_info_changed.
+    // The name for notifications (later renames arrive as session_info_changed), and a new session's file.
     // A Pi that dies before answering rejects this; its exit is reported through onExit.
-    void pi.send<{ sessionName?: string }>({ type: 'get_state' }).then(
-      (r) => r.ok && notifier.setName(key, r.data?.sessionName),
+    void pi.send<{ sessionName?: string; sessionFile?: string }>({ type: 'get_state' }).then(
+      (r) => {
+        if (!r.ok) return
+        notifier.setName(key, r.data?.sessionName)
+        if (typeof r.data?.sessionFile === 'string') s.sessionFile ??= resolve(r.data.sessionFile)
+      },
       () => {}
     )
     setImmediate(() => {
@@ -242,9 +250,12 @@ export function registerIpc(
   // `onOpened` is the phone's; without it the window asks, and then the session is the window's to close.
   const starts = new Map<string, { run: Promise<{ key: SessionKey }>; window: boolean }>()
   const openOnce = async (opts: OpenOptions, onOpened?: (key: SessionKey) => void): Promise<{ key: SessionKey }> => {
-    const file = opts?.sessionFile
-    if (typeof file !== 'string') return openPath(opts, onOpened)
-    const running = [...open].find(([, s]) => s.sessionFile === file)?.[0]
+    if (typeof opts?.sessionFile !== 'string') return openPath(opts, onOpened)
+    const file = resolve(opts.sessionFile)
+    const onFile = (): [SessionKey, Open] | undefined => [...open].find(([, s]) => s.sessionFile === file)
+    // Whether a Fork under way leaves this file shows when it ends: an extension can cancel it.
+    for (let s = onFile()?.[1]; s?.moving; s = onFile()?.[1]) await s.moving
+    const running = onFile()?.[0]
     const start = starts.get(file) ?? { run: running ? Promise.resolve({ key: running }) : openPath(opts, onOpened), window: false }
     if (!onOpened) start.window = true
     if (!running) starts.set(file, start)
@@ -258,6 +269,14 @@ export function registerIpc(
     }
   }
   ipcMain.handle(Channels.open, (_e, opts: OpenOptions) => openOnce(opts))
+
+  /** Pi ran a prompt as a command instead of giving it to the model. */
+  const ranCommand = (r: RpcResult<unknown>): boolean => r.ok && (r.data as { disposition?: unknown } | undefined)?.disposition === 'handled'
+  const learnFile = async (s: Open): Promise<void> => {
+    const r = await s.pi.send<{ sessionFile?: string }>({ type: 'get_state' }).catch(() => undefined) // Pi died: its exit is reported
+    const file = r?.ok ? r.data?.sessionFile : undefined
+    s.sessionFile = typeof file === 'string' ? resolve(file) : undefined
+  }
 
   const closePath = async (key: SessionKey): Promise<void> => {
     const s = open.get(key)
@@ -277,14 +296,25 @@ export function registerIpc(
     if (!s) return { ok: false, error: 'This session is not running.' }
     if (typeof command?.type !== 'string') return { ok: false, error: 'Command needs a type.' }
     sessionHub.emit('sending', key, command)
-    // Pi goes on in another file; get_state says which.
-    if (command.type === 'fork' || command.type === 'clone') s.sessionFile = undefined
-    let r: RpcResult<unknown>
-    try {
-      r = await s.pi.send(command)
-    } catch (e) {
-      r = { ok: false, error: e instanceof Error ? e.message : String(e) }
+    const run = async (): Promise<RpcResult<unknown>> => {
+      let r: RpcResult<unknown>
+      try {
+        r = await s.pi.send(command)
+      } catch (e) {
+        r = { ok: false, error: e instanceof Error ? e.message : String(e) }
+      }
+      // An extension's command can fork too, and Pi says nothing of it.
+      if (MOVES.has(command.type) || ranCommand(r)) await learnFile(s)
+      return r
     }
+    const running = run()
+    if (MOVES.has(command.type)) {
+      const moving = running.then(() => {
+        if (s.moving === moving) s.moving = undefined
+      })
+      s.moving = moving
+    }
+    const r = await running
     sessionHub.emit('sent', key, command, r)
     return r
   })

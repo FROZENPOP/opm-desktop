@@ -15,6 +15,7 @@ import {
   type SessionList,
   type SessionSummary
 } from '../../shared/ipc'
+import { MOVES } from '../pi/moves'
 import { type RemoteFolder, type RemoteModel, type RemotePush, type RemoteRequest, type RemoteSession } from '../../shared/remote'
 import { reasonOf } from './errors'
 import { Feed } from './feed'
@@ -122,8 +123,6 @@ const LEVEL_MS = 10_000
 const FILES_MS = 3000
 /** Saved sessions one phone may be opening at the same time: each starts a Pi. */
 const MAX_OPENING = 4
-/** The commands that move a running Pi to another conversation and file; its extensions start again there. */
-const MOVES = new Set(['fork', 'clone', 'new_session', 'switch_session'])
 
 function makeGate(): Gate {
   let open: () => void = () => {}
@@ -255,7 +254,10 @@ export class RemoteHost {
   private tookLevel(key: SessionKey): void {
     this.levelled.add(key)
     this.lostLevel.delete(key)
-    if (!this.phoneOpening.has(key)) this.live.get(key)?.gate.open()
+    const l = this.live.get(key)
+    if (!l || this.phoneOpening.has(key)) return
+    shut(l) // one that failed can't open
+    l.gate.open()
   }
 
   /** The window's saved level, from the window itself; it wins over any level seen on its way to a session. */
@@ -413,14 +415,16 @@ export class RemoteHost {
     l.sessionFile = file
   }
 
-  /** Sends the computer's level to a session that lost it, before the phone can use the session again. */
+  /** Sends the computer's level to a session that lost it, or may have, before the phone can use the session again. */
   private async relevel(l: Live): Promise<void> {
     let applied: PermissionLevel | undefined
     while (applied !== this.phoneLevel()) {
       applied = this.phoneLevel()
       const r = await this.sendLevel(l.pi, applied)
       if (this.live.get(l.key) !== l || this.moving.has(l.key)) return
-      if (!handled(r)) return l.gate.fail(new RemoteError('failed', "This session couldn't take the computer's permission level, so the phone can't use it."))
+      if (handled(r)) continue
+      shut(l)
+      return l.gate.fail(new RemoteError('failed', "This session couldn't take the computer's permission level, so the phone can't use it."))
     }
     this.tookLevel(l.key)
   }
@@ -465,6 +469,7 @@ export class RemoteHost {
     if (this.levelled.delete(l.key)) this.lostLevel.add(l.key)
     shut(l)
     if (this.lostLevel.has(l.key)) void this.relevel(l)
+    this.linkFile(l, this.deps.get(l.key)?.sessionFile) // known already after a command of the window
     this.rebuild(l)
   }
 
@@ -512,6 +517,9 @@ export class RemoteHost {
       return
     }
     if (!r.ok) return
+    // Another file after a command ran: an extension moved Pi. Only then has ipc.ts just asked which file it is.
+    const file = cmd.type === 'prompt' && handled(r) ? this.deps.get(key)?.sessionFile : undefined
+    if (l?.sessionFile !== undefined && file !== undefined && l.sessionFile !== file && !this.moving.has(key)) return this.moved(l)
     if (cmd.type === 'set_model') {
       if (l?.projection && l.feed) l.feed.push(l.projection.modelChanged(r.data))
     }
@@ -903,6 +911,12 @@ export class RemoteHost {
     const images = req.images ?? []
     if (!req.text.trim() && !images.length) throw new RemoteError('invalid', 'The message is empty.')
     const l = await this.ready(req.session, job)
+    // An extension the owner installed can fork or reload Pi, and the level is Pi's own default again after either. A
+    // fork shows as another file in get_state, without an event; a reload shows nowhere (checked with Pi 1.8.0). So the
+    // level goes in again before every message. It then holds for the whole run: Pi refuses to reload during one, and a
+    // fork ends it.
+    await this.relevel(l)
+    await this.ready(req.session, job)
     if (images.length && l.projection?.state().model?.images === false) throw new RemoteError('invalid', "This model doesn't take images.")
     const type = req.mode === 'prompt' ? 'prompt' : req.mode === 'steer' ? 'steer' : 'follow_up'
     const cmd: RpcCommandInput = { type, message: req.text }
