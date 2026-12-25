@@ -19,7 +19,14 @@ type OpenSession = Pick<SessionState, 'key' | 'status' | 'sessionFile' | 'name' 
 // A string that changes only when what the sidebar shows changes (a run starts or settles, a session opens, closes,
 // moves or is renamed), so a streaming reply never re-renders the list.
 const openSignature = (st: PiStore): string =>
-  JSON.stringify(Object.values(st.sessions).map((s) => [s.key, s.status, s.sessionFile, s.name, s.cwd]))
+  JSON.stringify(
+    Object.values(st.sessions).map((s) => {
+      // Pi writes a new session's file with its first message. One a phone started isn't on screen, so it has to be
+      // listed as soon as there is a file, not only when its first run is over: it may be waiting for an approval.
+      const begun = s.fromPhone ? Math.min(s.messages.length, 2) : 0
+      return [s.key, s.status, s.sessionFile, s.name, s.cwd, begun]
+    })
+  )
 
 export function Sidebar(): React.JSX.Element {
   const signature = usePiStore(openSignature)

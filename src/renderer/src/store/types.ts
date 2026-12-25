@@ -31,6 +31,8 @@ export interface SessionState {
   key: SessionKey
   cwd: string
   sessionFile?: string
+  /** The phone opened it (remote control), so the window's defaults for a new session don't apply. */
+  fromPhone?: true
   name?: string
   status: SessionStatus
   messages: UiMessage[]

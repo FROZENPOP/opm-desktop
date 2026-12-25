@@ -20,11 +20,12 @@ import styles from './model-menu.module.css'
 
 // Sessions that get the remembered model: decided when the store first holds the session. openSession stores
 // a new session without a file and a resumed one with it; later get_state answers (which report a file for new
-// sessions too) and re-activating a session from the sidebar don't count. Each key is used up once applied.
+// sessions too) and re-activating a session from the sidebar don't count, and one the phone started keeps the phone's
+// choice. Each key is used up once applied.
 const awaitingModel = new Set<string>()
 usePiStore.subscribe((s, prev) => {
   for (const [key, session] of Object.entries(s.sessions))
-    if (!prev.sessions[key] && session.sessionFile === undefined) awaitingModel.add(key)
+    if (!prev.sessions[key] && session.sessionFile === undefined && !session.fromPhone) awaitingModel.add(key)
 })
 
 type Flyout = 'effort' | 'more' | undefined

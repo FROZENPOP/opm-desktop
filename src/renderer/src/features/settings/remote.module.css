@@ -1,0 +1,200 @@
+/* Settings > Remote control (the approved DesktopSettings screen, in the app's tokens). */
+.remote {
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+}
+
+/* Holders of a focus that lost its control, not controls themselves. */
+.remote:focus,
+.card:focus {
+  outline: none;
+}
+
+.top {
+  display: flex;
+  align-items: center;
+  gap: var(--space-4);
+}
+
+.topText {
+  flex: 1;
+  min-width: 0;
+}
+
+.title {
+  margin: 0;
+  font-size: 15px;
+  font-weight: 600;
+}
+
+.muted,
+.note {
+  color: var(--text-muted);
+  line-height: 1.5;
+}
+
+.note,
+p.muted {
+  margin: 0;
+}
+
+.error {
+  margin: 0;
+  color: var(--danger);
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+
+.switch {
+  flex: none;
+  display: flex;
+  width: 42px;
+  height: 24px;
+  padding: 2px;
+  border: 1px solid var(--text-muted);
+  border-radius: 12px;
+  background: transparent;
+  transition: background var(--ease);
+}
+
+.thumb {
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  background: var(--text-muted);
+  transition: transform var(--ease);
+}
+
+.switch[aria-checked='true'] {
+  border-color: var(--accent);
+  background: var(--accent);
+}
+
+.switch[aria-checked='true'] .thumb {
+  background: #ffffff;
+  transform: translateX(18px);
+}
+
+/* A Windows contrast theme paints every background the same: the thumb would be gone. */
+@media (forced-colors: active) {
+  .thumb,
+  .switch[aria-checked='true'] .thumb {
+    background: ButtonText;
+  }
+}
+
+.card {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 20px;
+  padding: var(--space-4);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: var(--bg-raised);
+}
+
+.cardText {
+  flex: 1 1 200px;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+
+.cardTitle {
+  font-size: 14px;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+/* White in both themes, margin included: scanners look for dark modules on a light, quiet edge (4 modules of 4 px). */
+.qr {
+  flex: none;
+  padding: 16px;
+  border-radius: 12px;
+  background: #ffffff;
+  forced-color-adjust: none;
+}
+
+.qr svg {
+  display: block;
+}
+
+.steps {
+  margin: 0;
+  padding-left: 20px;
+  line-height: 1.6;
+}
+
+.steps a {
+  color: var(--accent);
+}
+
+.buttons {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+}
+
+.button {
+  flex: none;
+  height: 32px;
+  padding: 0 14px;
+  background: transparent;
+  font-weight: 500;
+}
+
+.button:hover {
+  background: var(--bg-sidebar);
+}
+
+.danger {
+  color: var(--danger);
+}
+
+.subheading {
+  margin: 0;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text-muted);
+}
+
+.phones {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.phone {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  padding: 10px 0;
+}
+
+.phone + .phone {
+  border-top: 1px solid var(--border);
+}
+
+.phoneText {
+  flex: 1;
+  min-width: 0;
+}
+
+.phoneName {
+  font-size: 14px;
+  font-weight: 500;
+  overflow-wrap: anywhere;
+}
+
+.confirm {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.confirm p {
+  margin: 0 0 var(--space-2);
+}
