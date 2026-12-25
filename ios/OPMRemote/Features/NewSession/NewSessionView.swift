@@ -192,7 +192,7 @@ struct NewSessionView: View {
 
     private var composer: some View {
         VStack(alignment: .trailing, spacing: 4) {
-            TextField("What should we work on?", text: $message, axis: .vertical)
+            TextField("What should we work on?", text: $message, prompt: Text("What should we work on?").foregroundStyle(Palette.muted), axis: .vertical)
                 .font(.body)
                 .foregroundStyle(Palette.text)
                 .lineLimit(1...4)

@@ -112,7 +112,7 @@ struct SessionsView: View {
             Image(systemName: "magnifyingglass")
                 .foregroundStyle(Palette.muted)
                 .accessibilityHidden(true)
-            TextField("Search", text: $query)
+            TextField("Search", text: $query, prompt: Text("Search").foregroundStyle(Palette.muted))
                 .focused($typing)
                 .foregroundStyle(Palette.text)
                 .autocorrectionDisabled()

@@ -227,7 +227,7 @@ struct PasteSheet: View {
                 Text("In OPM Desktop, open Settings > Remote control and copy the code under the QR code. Paste it here.")
                     .font(.body)
                     .foregroundStyle(Palette.muted)
-                TextField("Pairing code", text: $text, axis: .vertical)
+                TextField("Pairing code", text: $text, prompt: Text("Pairing code").foregroundStyle(Palette.muted), axis: .vertical)
                     .font(.code)
                     .lineLimit(3...8)
                     .textInputAutocapitalization(.never)

@@ -94,7 +94,7 @@ final class ScreenshotTests: XCTestCase {
         sleep(3) // the tab's own hint has come and gone
         // The picture is taken from outside while the finger is down: `.claude/design.sh` waits for this file.
         FileManager.default.createFile(atPath: dir!.appendingPathComponent("SwipeIn-\(tag).now").path, contents: nil)
-        app.pullIn(190, y: app.frame.height * 0.52, hold: 5)
+        app.pullIn(262, y: app.frame.height * 0.52, hold: 5)
         XCTAssertTrue(app.transcript.waitForExistence(timeout: 10))
         app.navigationBars.buttons.firstMatch.tap()
         row("s-3")

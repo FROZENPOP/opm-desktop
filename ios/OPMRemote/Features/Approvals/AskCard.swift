@@ -324,7 +324,7 @@ struct AskCard: View {
     }
 
     private func field(_ title: String, placeholder: String, lines: ClosedRange<Int>) -> some View {
-        TextField(placeholder, text: draft, axis: .vertical)
+        TextField(placeholder, text: draft, prompt: Text(placeholder).foregroundStyle(Palette.muted), axis: .vertical)
             .font(.body)
             .foregroundStyle(Palette.text)
             .lineLimit(lines)

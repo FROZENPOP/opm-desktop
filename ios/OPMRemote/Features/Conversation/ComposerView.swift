@@ -43,7 +43,7 @@ struct ComposerView: View {
                 .accessibilityIdentifier("composerError")
             }
             VStack(alignment: .leading, spacing: 4) {
-                TextField(placeholder, text: draft, axis: .vertical)
+                TextField(placeholder, text: draft, prompt: Text(placeholder).foregroundStyle(Palette.muted), axis: .vertical)
                     .font(.body)
                     .foregroundStyle(Palette.text)
                     .lineLimit(1...(typeSize.isAccessibilitySize ? 4 : 6))
