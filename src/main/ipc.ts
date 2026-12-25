@@ -212,7 +212,9 @@ export function registerIpc(
       sessionHub.emit('event', key, event)
       deliver(() => toRenderer(Channels.event, key, event))
     }
-    notifier.add(key, opts.cwd)
+    // Pi runs in the folder the session's file names, whatever the caller had it down for.
+    const cwd = (sessionFile !== undefined && folderIn(sessionFile)) || opts.cwd
+    notifier.add(key, cwd)
     // Resolves only once Pi answers; a Pi that fails to start rejects here with the spawn error or stderr tail.
     let child: PiProcess | undefined
     let pi: PiProcess
@@ -231,13 +233,9 @@ export function registerIpc(
     } finally {
       if (child) starting.delete(child)
     }
-    // Pi runs in the folder the session's file names, whatever the caller had it down for.
-    const cwd = (sessionFile !== undefined && folderIn(sessionFile)) || opts.cwd
     const s: Open = { pi, cwd, sessionFile, window: !onOpened }
-    if (resolve(cwd) !== resolve(opts.cwd)) {
-      notifier.setFolder(key, cwd)
+    if (resolve(cwd) !== resolve(opts.cwd))
       early.unshift(() => toRenderer(Channels.sessionChanged, { file: sessionFile ?? '', key, what: 'renamed', cwd } satisfies SessionChange))
-    }
     open.set(key, s)
     sessionHub.emit('opened', key)
     void manage.learn(key) // a new session's file, and the name for notifications

@@ -7,7 +7,7 @@ import { join } from 'node:path'
 import { PassThrough } from 'node:stream'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { Channels, type SessionKey } from '../../shared/ipc'
-import type { RemoteDialog, RemotePush, RemoteRequest, RemoteSession } from '../../shared/remote'
+import type { RemotePush, RemoteRequest, RemoteSession } from '../../shared/remote'
 import { sessionDirFor } from '../sessions'
 import { RemoteHost } from './host'
 import { parseRequest } from './requests'
@@ -48,6 +48,8 @@ interface Script {
   dies(): void
 }
 let pis: Script[]
+/** What the next Pi says before it is open. */
+let early: object[]
 let dir: string
 let [A, B, sessions] = ['', '', '']
 let host: RemoteHost | undefined
@@ -154,11 +156,14 @@ beforeEach(async () => {
   h.toWindow = []
   h.shown = []
   pis = []
+  early = []
   vi.stubEnv('PI_CODING_AGENT_SESSION_DIR', sessions)
   h.startPi.mockReset().mockImplementation(async (_cwd: string, file: string | undefined, opts: { onSpawn(p: Pi): void }) => {
     const { pi, at } = script(file ?? join(sessions, `new-${pis.length}.jsonl`))
     pis.push(at)
     opts.onSpawn(pi)
+    at.says(...early.splice(0))
+    await sleep(5)
     return pi
   })
   access = registerIpc(() => window as never, undefined, show, undefined, () => Promise.reject(new Error('no Trash here')))
@@ -218,6 +223,12 @@ it.each([
   pi.says(approval('q1'))
   await sleep(40)
   expect(heard()).toEqual([null, 'q1'])
+  // Without a question too, as soon as Pi says where it is.
+  const other = await opens(saved('c.jsonl', A))
+  h.toWindow = []
+  other.pi.file = pi.file
+  await ipc(Channels.send, other.key, { type: 'prompt', message: '/hop' })
+  expect(heard()).toEqual([null])
 })
 
 it('a new conversation without a file keeps the folder, but an approval waits for certainty', async () => {
@@ -267,9 +278,7 @@ it('a question still open when Pi goes to another folder is cancelled and taken 
   expect(heard()).toEqual([B, 'old withdrawn', 'q1'])
   expect(pi.got.filter((c) => c.type === 'extension_ui_response')).toEqual([{ type: 'extension_ui_response', id: 'old', cancelled: true }])
   expect((await p.row()).waiting).toBe(1)
-  const watched = await p.watch()
-  const snapshot = p.pushes.findLast((x) => x.t === 'snapshot' && x.session === watched) as { dialogs: RemoteDialog[] }
-  expect(snapshot.dialogs.map((d) => d.title)).toEqual(['Allow bash: rm -rf build'])
+  expect((await p.row()).activity).toBe('wants to run rm -rf build')
 })
 
 it('files, pictures and the environment come from the folder Pi is in now, and from nowhere when that is not known', async () => {
@@ -291,11 +300,12 @@ it('files, pictures and the environment come from the folder Pi is in now, and f
 })
 
 it('a session whose file names another folder than it is opened with: the window hears that first', async () => {
+  early = [approval('q0')] // while it opens, when it can't be asked yet
   const { key, pi } = await opens(saved('b.jsonl', B), A)
-  expect(heard()).toEqual([B])
+  expect(heard()).toEqual([B, 'q0'])
   pi.name = 'Its name'
   await ipc(Channels.send, key, { type: 'prompt', message: '/x' })
   pi.says(approval('q1'))
   await sleep(40)
-  expect([heard(), h.shown]).toEqual([[B, 'q1'], ['Its name: needs your approval']])
+  expect([heard(), h.shown]).toEqual([[B, 'q0', 'q1'], ['other: needs your approval', 'Its name: needs your approval']])
 })
