@@ -46,9 +46,26 @@ final class RealHostTests: XCTestCase {
         app.buttons["stop"].tap()
         XCTAssertTrue(waitGone(app.buttons["stop"], 15), "stopped")
 
-        // A question for the computer shows as waiting.
+        // Pi asks, in the words of the permission extension; the phone answers, and Pi goes on with that answer.
         say("select: x", app)
-        XCTAssertTrue(app.descendants(matching: .any)["waitingApproval"].waitForExistence(timeout: 15))
+        XCTAssertTrue(app.askCard.waitForExistence(timeout: 15))
+        app.scrollCard(to: "allowOnce").tap()
+        XCTAssertTrue(waitGone(app.askCard, 10))
+        XCTAssertTrue(text(containing: "Allow once", in: app).waitForExistence(timeout: 10), "what Pi got")
+        XCTAssertTrue(text(containing: "Ready", in: app).waitForExistence(timeout: 10))
+
+        // A new session in that folder, with a first message.
+        app.navigationBars.buttons.firstMatch.tap()
+        app.buttons["newSession"].tap()
+        let folder = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'folder-'")).firstMatch
+        XCTAssertTrue(folder.waitForExistence(timeout: 15), "the computer's folders")
+        XCTAssertTrue(folder.isSelected)
+        let first1 = app.descendants(matching: .any)["firstMessage"].firstMatch
+        first1.tap()
+        first1.typeText("hello from a new session")
+        app.buttons["startSession"].tap()
+        XCTAssertTrue(text(containing: "You: hello from a new session", in: app).waitForExistence(timeout: 60), "it opened, and the message went out")
+        XCTAssertTrue(text(containing: "README and a src directory", in: app).waitForExistence(timeout: 20))
     }
 
     private func say(_ text: String, _ app: XCUIApplication) {

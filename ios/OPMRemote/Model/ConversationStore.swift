@@ -24,6 +24,11 @@ final class ConversationStore {
     /// Older items exist (`history`).
     private(set) var more = false
     private(set) var dialogs: [RemoteDialog] = []
+    /// Names what is asked right now. It changes whenever another question comes to the front, the same one comes with
+    /// other words, or the phone has been out of touch: an answer meant for an earlier turn is never sent.
+    private(set) var turn = ConversationStore.nextTurn()
+    /// Watched over the present connection with nothing missing, so `dialogs` is what the computer really asks.
+    private(set) var live = false
     /// Set when the computer says the session ended.
     private(set) var ended: String?
     /// The computer couldn't open or continue this session: its sentence. Watching again clears it.
@@ -49,6 +54,28 @@ final class ConversationStore {
 
     var isLoaded: Bool { epoch != nil }
 
+    /// Never the same twice, in this session or another.
+    private static func nextTurn() -> Int {
+        lastTurn += 1
+        return lastTurn
+    }
+    private static var lastTurn = 0
+
+    /// The question to answer: the oldest one waiting.
+    var asked: RemoteDialog? { ended == nil ? dialogs.first : nil }
+
+    /// The connection carries this session again, or no longer does.
+    func setLive(_ on: Bool) {
+        guard live != on else { return }
+        live = on
+        if on { turn = Self.nextTurn() }
+    }
+
+    /// The computer took the answer.
+    func answered(_ id: String) {
+        dropDialog(id)
+    }
+
     /// A snapshot replaces everything, whatever came before.
     func apply(_ snap: Snapshot) {
         guard snap.session == session else { return }
@@ -58,6 +85,7 @@ final class ConversationStore {
         rows = snap.items.map(Row.init)
         more = snap.more
         dialogs = snap.dialogs
+        turn = Self.nextTurn()
         ended = nil
         problem = nil
         olderProblem = nil
@@ -80,6 +108,8 @@ final class ConversationStore {
 
     func markEnded(_ message: String?) {
         ended = message ?? "This session ended on the computer."
+        dialogs = []
+        turn = Self.nextTurn()
         if var s = state {
             s.status = .exited
             state = s
@@ -123,10 +153,18 @@ final class ConversationStore {
         case .state(let s):
             state = s
         case .dialog(let d):
+            // A question that was there already may ask something else now.
             if let i = dialogs.firstIndex(where: { $0.id == d.id }) { dialogs[i] = d } else { dialogs.append(d) }
+            if dialogs.first?.id == d.id { turn = Self.nextTurn() }
         case .dialogGone(let id):
-            dialogs.removeAll { $0.id == id }
+            dropDialog(id)
         }
+    }
+
+    private func dropDialog(_ id: String) {
+        guard let i = dialogs.firstIndex(where: { $0.id == id }) else { return }
+        dialogs.remove(at: i)
+        if i == 0 { turn = Self.nextTurn() }
     }
 
     private func reindex() {

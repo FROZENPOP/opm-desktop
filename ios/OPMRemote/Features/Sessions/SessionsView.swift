@@ -4,14 +4,49 @@ import SwiftUI
 struct SessionsView: View {
     @Environment(AppModel.self) private var model
     @Binding var showSettings: Bool
+    @Binding var showNew: Bool
     @State private var query = ""
+    @State private var offset: CGFloat = 0
+    @State private var headerHeight: CGFloat = 0
+    @State private var searchHeight: CGFloat = 0
+
+    /// The header and the search field are out of sight, and the waiting sessions, first in the list, are about to be.
+    private var scrolled: Bool { offset > headerHeight + searchHeight + 24 }
 
     var body: some View {
+        VStack(spacing: 0) {
+            // Holds the list off the status bar, so that its margins are the same with and without the banner.
+            Palette.bg.frame(height: 1)
+            // Once the waiting sessions may be out of sight, this says so instead. Beside the list, not over it: VoiceOver
+            // would find the rows underneath.
+            if scrolled { WaitingBanner() }
+            list
+        }
+        .background(Palette.bg)
+        .navigationTitle("Sessions") // what the way back is called
+        .toolbar(.hidden, for: .navigationBar)
+        .safeAreaInset(edge: .bottom, spacing: 0) {
+            Button { showNew = true } label: { Label("New session", systemImage: "plus") }
+                .buttonStyle(WideButtonStyle(primary: true))
+                .disabled(!model.isConnected)
+                .opacity(model.isConnected ? 1 : 0.45)
+                .accessibilityIdentifier("newSession")
+                .padding(.horizontal, 20)
+                .padding(.vertical, 10)
+                .background(Palette.bg)
+        }
+    }
+
+    private var list: some View {
         List {
-            StatusLine()
-                .listRowSeparator(.hidden)
-                .listRowBackground(Palette.bg)
-                .listRowInsets(EdgeInsets(top: 0, leading: 20, bottom: 8, trailing: 20))
+            header
+                .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { headerHeight = $0 }
+                .plainRow(EdgeInsets(top: 3, leading: 20, bottom: 14, trailing: 20))
+            search
+                .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { searchHeight = $0 }
+                .plainRow(EdgeInsets(top: 0, leading: 20, bottom: 6, trailing: 20))
+            // A search may hide the waiting session.
+            if !query.isEmpty { WaitingBanner().plainRow(EdgeInsets()) }
             ForEach(model.closed) { closed in
                 ClosedSessionCard(closed: closed) { model.dismissClosed(closed.id) }
                     .listRowSeparator(.hidden)
@@ -25,19 +60,57 @@ struct SessionsView: View {
         .listStyle(.plain)
         .scrollContentBackground(.hidden)
         .background(Palette.bg)
-        .navigationTitle("Sessions")
-        .searchable(text: $query, prompt: "Search")
+        .environment(\.defaultMinListRowHeight, 1)
+        .scrollDismissesKeyboard(.immediately)
+        .onScrollGeometryChange(for: CGFloat.self) { $0.contentOffset.y + $0.contentInsets.top } action: { _, y in offset = y }
         .refreshable { await model.loadSessions() }
-        .toolbar {
-            ToolbarItem(placement: .topBarTrailing) {
-                Button { showSettings = true } label: {
-                    Image(systemName: "slider.horizontal.3")
-                        .foregroundStyle(Palette.text)
-                }
+    }
+
+    private var header: some View {
+        HStack(spacing: 12) {
+            VStack(alignment: .leading, spacing: 4) {
+                Text("Sessions")
+                    .font(.largeTitle.bold())
+                    .foregroundStyle(Palette.text)
+                    .accessibilityAddTraits(.isHeader)
+                StatusLine()
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            Button { showSettings = true } label: { LineIcon.sliders.drawn() }
+                .buttonStyle(CircleButtonStyle())
                 .accessibilityLabel("Settings")
                 .accessibilityIdentifier("settings")
+        }
+    }
+
+    private var search: some View {
+        HStack(spacing: 9) {
+            Image(systemName: "magnifyingglass")
+                .foregroundStyle(Palette.muted)
+                .accessibilityHidden(true)
+            TextField("Search", text: $query)
+                .foregroundStyle(Palette.text)
+                .autocorrectionDisabled()
+                .textInputAutocapitalization(.never)
+                .submitLabel(.search)
+                .accessibilityLabel("Search sessions")
+                .accessibilityIdentifier("searchSessions")
+            if !query.isEmpty {
+                Button { query = "" } label: {
+                    Image(systemName: "xmark.circle.fill")
+                        .foregroundStyle(Palette.muted)
+                        .frame(width: Metrics.target, height: Metrics.target)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.borderless)
+                .accessibilityLabel("Clear search")
+                .padding(.trailing, -14)
             }
         }
+        .font(.body)
+        .padding(.horizontal, 14)
+        .frame(minHeight: Metrics.target)
+        .background(Palette.raised, in: RoundedRectangle(cornerRadius: 13))
     }
 
     @ViewBuilder
@@ -46,25 +119,26 @@ struct SessionsView: View {
             let groups = Self.groups(sessions, matching: query)
             if sessions.isEmpty {
                 message(String(localized: "No sessions yet"),
-                        String(localized: "Start one in OPM Desktop on \(model.current?.name ?? "your computer") and it shows here."),
+                        String(localized: "Start one here, or in OPM Desktop on \(model.current?.name ?? "your computer")."),
                         icon: "text.bubble")
             } else if groups.isEmpty {
                 message(String(localized: "Nothing matches “\(query)”"), nil, icon: "magnifyingglass")
             } else {
                 ForEach(groups, id: \.folder) { group in
-                    Section {
-                        ForEach(group.sessions) { s in
-                            NavigationLink(value: s.id) { SessionRow(session: s) }
-                                .listRowBackground(Palette.bg)
-                                .listRowSeparator(.hidden)
-                                .listRowInsets(EdgeInsets(top: 0, leading: 20, bottom: 0, trailing: 16))
-                                .accessibilityIdentifier("session-\(s.id)")
-                        }
-                    } header: {
-                        Label(group.folder, systemImage: "folder")
-                            .font(.footnote.weight(.semibold))
-                            .foregroundStyle(Palette.muted)
-                            .textCase(nil)
+                    HStack(spacing: 8) {
+                        Image(systemName: "folder").accessibilityHidden(true)
+                        Text(group.folder)
+                    }
+                    .font(.footnote.weight(.semibold))
+                    .foregroundStyle(Palette.muted)
+                    .accessibilityElement(children: .combine)
+                    .accessibilityAddTraits(.isHeader)
+                    .plainRow(EdgeInsets(top: 16, leading: 20, bottom: 4, trailing: 20))
+                    ForEach(group.sessions) { s in
+                        NavigationLink(value: s.id) { SessionRow(session: s) }
+                            .navigationLinkIndicatorVisibility(.hidden)
+                            .plainRow(EdgeInsets(top: 0, leading: 20, bottom: 0, trailing: 20))
+                            .accessibilityIdentifier("session-\(s.id)")
                     }
                 }
             }
@@ -102,12 +176,12 @@ struct SessionsView: View {
         var sessions: [RemoteSession]
     }
 
-    /// Folders in the order of their newest session; sessions newest first.
+    /// Folders in the order of their newest session; sessions newest first. What waits for an answer comes before both.
     nonisolated static func groups(_ sessions: [RemoteSession], matching query: String) -> [Group] {
         let q = query.trimmingCharacters(in: .whitespaces)
         let matching = sessions
             .filter { q.isEmpty || $0.title.localizedCaseInsensitiveContains(q) || $0.folder.localizedCaseInsensitiveContains(q) }
-            .sorted { $0.updatedAt > $1.updatedAt }
+            .sorted { ($0.waiting > 0 ? 1 : 0, $0.updatedAt) > ($1.waiting > 0 ? 1 : 0, $1.updatedAt) }
         var order: [String] = []
         var by: [String: [RemoteSession]] = [:]
         for s in matching {
@@ -118,12 +192,20 @@ struct SessionsView: View {
     }
 }
 
+private extension View {
+    /// A row with these margins and nothing of the list's own.
+    func plainRow(_ insets: EdgeInsets) -> some View {
+        listRowInsets(insets).listRowSeparator(.hidden).listRowBackground(Palette.bg)
+    }
+}
+
 /// A session that went away on the computer while the phone showed it, with the message that was still in its box.
 struct ClosedSessionCard: View {
     var closed: ClosedSession
     var dismiss: () -> Void
 
     static func title(_ closed: ClosedSession) -> String {
+        if let said = closed.said { return said }
         guard let title = closed.title else { return String(localized: "The session was closed on the computer.") }
         return String(localized: "“\(title)” was closed on the computer.")
     }
@@ -159,7 +241,7 @@ struct ClosedSessionCard: View {
                     .accessibilityIdentifier("unsentMessage")
                 Button { UIPasteboard.general.string = unsent } label: { Text("Copy message").textTarget() }
                     .accessibilityIdentifier("copyUnsent")
-            } else {
+            } else if closed.said == nil {
                 Text("If it’s still in the list, open it again to go on.")
                     .font(.subheadline)
                     .foregroundStyle(Palette.muted)
@@ -227,11 +309,11 @@ struct SessionRow: View {
                 .frame(width: 9, height: 9)
                 .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 1) {
-                Text(session.title)
+                Text(session.title).withoutHyphens()
                     .font(.body.weight(.medium))
                     .foregroundStyle(Palette.text)
                     .lineLimit(lines)
-                subtitle
+                subtitle.withoutHyphens()
                     .font(.footnote)
                     .foregroundStyle(Palette.muted)
                     .lineLimit(lines)

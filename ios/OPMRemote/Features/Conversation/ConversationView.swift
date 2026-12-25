@@ -10,6 +10,11 @@ struct ConversationView: View {
     @State private var position = ScrollPosition(edge: .bottom)
     @State private var atEnd = true
     @State private var viewHeight: CGFloat = 0
+    @State private var height: CGFloat = 0
+    @State private var taps = TapGuard()
+    /// The computer waits for an answer to something this version can't show.
+    @State private var askedThere = false
+    @Environment(\.dynamicTypeSize) private var typeSize
 
     private var following: Bool { position.edge == .bottom }
 
@@ -23,14 +28,28 @@ struct ConversationView: View {
                 // The composer sits below the transcript, not in its safe area: a scroll view that holds on to its end
                 // overshoots by the height of a bottom inset.
                 VStack(spacing: 0) {
+                    // The card takes the room it needs and scrolls when that isn't enough; the transcript gets the rest.
                     transcript(store)
+                        .frame(minHeight: store.asked == nil ? nil : leastTranscript)
+                        .layoutPriority(store.asked == nil ? 0 : -1)
                     if let problem = store.problem {
                         ProblemView(message: problem) { model.watchAgain() }
                             .padding(.horizontal, 20)
                             .background(Palette.bg)
                     }
-                    if store.ended == nil { ComposerView(store: store, onSend: { position.scrollTo(edge: .bottom) }) }
+                    if store.asked == nil, let note = model.answerNote, note.session == sessionID { AnswerNoteView(note: note) }
+                    if let dialog = store.asked {
+                        // Another turn is another card: nothing of the last one, a finger on it included, carries over.
+                        AskCard(store: store, dialog: dialog, turn: store.turn, taps: taps)
+                            .id(store.turn)
+                    } else if store.ended == nil {
+                        ComposerView(store: store, onSend: { position.scrollTo(edge: .bottom) })
+                    }
                 }
+                // The room there is, whatever is in it.
+                .frame(minHeight: 0, maxHeight: .infinity, alignment: .bottom)
+                .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height = $0 }
+                .background(TouchWatch(taps: taps))
             } else if let ended = store?.ended {
                 ContentUnavailableView("Session ended", systemImage: "stop.circle", description: Text(ended))
             } else if let problem = store?.problem {
@@ -48,11 +67,36 @@ struct ConversationView: View {
         .toolbar {
             ToolbarItem(placement: .principal) { header }
         }
+        .toolbarBackground(Palette.bg, for: .navigationBar)
+        .toolbarBackgroundVisibility(.visible, for: .navigationBar)
+        .scrollEdgeEffectHidden(true, for: .top)
         .safeAreaInset(edge: .top, spacing: 0) {
-            ConnectionBanner()
+            VStack(spacing: 0) {
+                Rectangle().fill(Palette.border).frame(height: 1)
+                WaitingBanner()
+                ConnectionBanner()
+            }
         }
+        .task(id: waitsForSomethingElse) {
+            askedThere = false
+            // The list and the conversation don't change at the same moment.
+            guard waitsForSomethingElse, (try? await Task.sleep(for: .seconds(2))) != nil else { return }
+            askedThere = true
+        }
+        // Over a newer question, the line about the last one would read as if it were about this one.
+        .onChange(of: store?.asked?.id) { _, asked in if asked != nil { model.answerNote = nil } }
         .onAppear { model.open(sessionID) }
         .onDisappear { model.close(sessionID) }
+    }
+
+    /// Room for some of the conversation above the card, unless the text is so large that the card needs it all.
+    private var leastTranscript: CGFloat {
+        height > 420 && !typeSize.isAccessibilitySize ? 120 : 0
+    }
+
+    private var waitsForSomethingElse: Bool {
+        guard let store, store.isLoaded, store.dialogs.isEmpty, store.ended == nil else { return false }
+        return (model.sessions?.first { $0.id == sessionID }?.waiting ?? 0) > 0
     }
 
     private var title: String {
@@ -61,7 +105,7 @@ struct ConversationView: View {
 
     private var subtitle: String {
         guard let store, let state = store.state else { return "" }
-        let status = store.dialogs.isEmpty ? SessionWords.status(state.status) : String(localized: "Needs approval")
+        let status = store.asked == nil && !askedThere ? SessionWords.status(state.status) : String(localized: "Needs approval")
         return "\(state.folder) · \(status)"
     }
 
@@ -114,7 +158,7 @@ struct ConversationView: View {
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .padding(.horizontal, 20)
                 }
-                if !store.dialogs.isEmpty {
+                if askedThere {
                     Label("Waiting for approval on your computer", systemImage: "checkmark.shield")
                         .font(.subheadline)
                         .foregroundStyle(Palette.attention)
@@ -189,13 +233,15 @@ struct ConversationView: View {
     }
 
     private func isStreaming(_ store: ConversationStore, _ i: Int, _ count: Int) -> Bool {
-        i == count - 1 && (store.state?.status.isBusy ?? false)
+        // While Pi waits for an answer, nothing is being written.
+        i == count - 1 && (store.state?.status.isBusy ?? false) && store.asked == nil && !askedThere
     }
 
-    /// Consecutive tool rows share their hairlines, as in the design.
+    /// One line above and one below a run of tools, none between them, as in the design.
     private func toolEdges(_ rows: [Row], _ i: Int) -> ToolEdges {
         guard case .tool = rows[i].item else { return [] }
-        var edges: ToolEdges = [.bottom]
+        var edges: ToolEdges = []
+        if i == rows.count - 1 || !rows[i + 1].isTool { edges.insert(.bottom) }
         if i == 0 || !rows[i - 1].isTool { edges.insert(.top) }
         return edges
     }
@@ -243,9 +289,10 @@ struct RowView: View {
 }
 
 extension RemoteItem.Tool {
-    /// The output without the line breaks at its end, which would show as empty lines; nil when nothing is left.
+    /// The output without the line breaks at its end, which would show as empty lines; nil when nothing is left. Line
+    /// ends from Windows become plain ones: by code units, since Swift takes "\r\n" for one character.
     var shownOutput: String? {
-        guard let output, let last = output.lastIndex(where: { !$0.isNewline }) else { return nil }
+        guard let output = output?.replacingOccurrences(of: "\r+\n", with: "\n", options: .regularExpression), let last = output.lastIndex(where: { !$0.isNewline }) else { return nil }
         return String(output[...last])
     }
 }
@@ -284,7 +331,7 @@ struct UserBubble: View {
                         .font(.footnote)
                         .foregroundStyle(Palette.muted)
                 }
-                Text(text)
+                Text(text).withoutHyphens()
                     .font(.body)
                     .foregroundStyle(Palette.text)
                     .textSelection(.enabled)
@@ -308,22 +355,16 @@ struct ThinkingRow: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
             Button { open.toggle() } label: {
-                HStack(spacing: 6) {
-                    Text(label)
-                    Image(systemName: open ? "chevron.up" : "chevron.down")
-                        .font(.caption)
-                        .accessibilityHidden(true)
-                }
-                .font(.subheadline)
-                .foregroundStyle(Palette.muted)
-                .frame(minHeight: Metrics.target)
-                .contentShape(Rectangle())
-                .accessibilityElement(children: .ignore)
-                .accessibilityLabel(label)
+                Text(label)
+                    .font(.subheadline)
+                    .foregroundStyle(Palette.muted)
+                    .frame(minHeight: Metrics.target)
+                    .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
             .accessibilityValue(open ? String(localized: "Shown") : String(localized: "Hidden"))
             .accessibilityHint("Shows or hides the thinking")
+            .padding(.vertical, -12) // a full target, in the space a line of text takes
             if open {
                 Text(text)
                     .font(.subheadline)
@@ -345,26 +386,27 @@ struct ToolRow: View {
     var edges: ToolEdges
     @State private var open = false
     @State private var firstSeen = Date()
+    @Environment(\.dynamicTypeSize) private var typeSize
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             Button { if hasOutput { open.toggle() } } label: {
-                HStack(spacing: 10) {
-                    icon
-                        .frame(width: 18, height: 18)
-                        .foregroundStyle(tool.state == "error" ? Palette.danger : Palette.muted)
-                        .accessibilityHidden(true)
-                    Text(verb)
-                        .font(.subheadline.weight(.semibold))
-                        .foregroundStyle(tool.state == "error" ? Palette.danger : Palette.text)
-                    Text(tool.title)
-                        .font(.code)
-                        .foregroundStyle(Palette.muted)
-                        .lineLimit(1)
-                        .truncationMode(.middle)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                    trailing
-                        .font(.footnote)
+                // Beside the verb there is no room for the title at the accessibility sizes: a few characters of it.
+                VStack(alignment: .leading, spacing: 2) {
+                    HStack(spacing: 10) {
+                        icon
+                            .font(.system(size: 17)) // stays in its box at every text size, as the prompt mark does
+                            .frame(width: 18, height: 18)
+                            .foregroundStyle(tool.state == "error" ? Palette.danger : Palette.muted)
+                            .accessibilityHidden(true)
+                        Text(verb)
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(tool.state == "error" ? Palette.danger : Palette.text)
+                        if typeSize.isAccessibilitySize { Spacer(minLength: 0) } else { title(lines: 1) }
+                        trailing
+                            .font(.footnote)
+                    }
+                    if typeSize.isAccessibilitySize { title(lines: 3) }
                 }
                 .frame(minHeight: Metrics.target)
                 .contentShape(Rectangle())
@@ -397,6 +439,16 @@ struct ToolRow: View {
         Rectangle().fill(Palette.border).frame(height: 1)
     }
 
+    private func title(lines: Int) -> some View {
+        Text(tool.title).withoutHyphens()
+            .font(.code)
+            .foregroundStyle(Palette.muted)
+            .lineLimit(lines)
+            .truncationMode(.middle)
+            .multilineTextAlignment(.leading)
+            .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
     private var hasOutput: Bool { tool.shownOutput != nil }
 
     private var verb: String {
@@ -404,7 +456,7 @@ struct ToolRow: View {
         case "read": String(localized: "Read")
         case "edit": String(localized: "Edit")
         case "write": String(localized: "Write")
-        case "bash": String(localized: "Run")
+        case _ where ToolApproval.isShell(tool.name): String(localized: "Run")
         default: tool.name.prefix(1).uppercased() + tool.name.dropFirst()
         }
     }
@@ -414,7 +466,7 @@ struct ToolRow: View {
         switch tool.name {
         case "read": Image(systemName: "doc")
         case "edit", "write": Image(systemName: "pencil")
-        case "bash": PromptMark().stroke(style: StrokeStyle(lineWidth: 1.8, lineCap: .round, lineJoin: .round))
+        case _ where ToolApproval.isShell(tool.name): PromptMark().stroke(style: StrokeStyle(lineWidth: 1.8, lineCap: .round, lineJoin: .round))
         default: Image(systemName: "wrench.and.screwdriver")
         }
     }
@@ -469,7 +521,7 @@ struct ConnectionBanner: View {
             .padding(.horizontal, 20)
             .padding(.vertical, 8)
             .frame(maxWidth: .infinity)
-            .background(Palette.bgSunken)
+            .background(Palette.bgSunken, ignoresSafeAreaEdges: [])
             .overlay(alignment: .bottom) { Rectangle().fill(Palette.border).frame(height: 1) }
             .accessibilityElement(children: .combine)
             .accessibilityIdentifier("connectionBanner")

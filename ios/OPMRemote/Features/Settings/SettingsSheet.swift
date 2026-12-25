@@ -47,6 +47,7 @@ struct SettingsSheet: View {
             }
             .scrollContentBackground(.hidden)
             .background(Palette.bg)
+            .safeAreaInset(edge: .top, spacing: 0) { WaitingBanner() }
             .navigationTitle("Settings")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
