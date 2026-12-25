@@ -572,7 +572,8 @@ describe('how a run ended', () => {
     ['failed', [end(says('error')), { type: 'agent_settled', aborted: false }], 'failed'],
     ['stopped while it waited to try again', [end(says('error')), { type: 'auto_retry_start' }, { type: 'auto_retry_end', success: false }, { type: 'agent_settled', aborted: true }], 'stopped'],
     ['worked when tried again', [end(says('error')), { type: 'auto_retry_start' }, { type: 'auto_retry_end', success: true }, end(says('stop')), { type: 'agent_settled', aborted: false }], undefined],
-    ['going on after a failure', [end(says('error')), { type: 'agent_settled' }, { type: 'agent_start' }], undefined]
+    ['going on after a failure', [end(says('error')), { type: 'agent_settled' }, { type: 'agent_start' }], undefined],
+    ['a next run that ended before it said anything', [end(says('error')), { type: 'agent_settled' }, { type: 'agent_start' }, { type: 'agent_settled' }], undefined]
   ])('%s', (_what, events, ended) => {
     expect(run(events).summary().ended).toBe(ended)
   })

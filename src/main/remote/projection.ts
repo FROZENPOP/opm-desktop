@@ -363,9 +363,15 @@ export class Projection {
     return call && (t.state === 'running' || t.helpers?.length) && !this.odd(t, call) ? call : undefined
   }
 
+  /** What a result says beside its text. Pi gives a tool that throws `{}`, which says nothing. */
+  private detailsOf(t: ToolRec): unknown {
+    const details = isObj(t.result) ? t.result.details : undefined
+    return isObj(details) && Object.keys(details).length === 0 ? undefined : details
+  }
+
   /** Details in a shape this doesn't know. */
   private odd(t: ToolRec, call: SubagentCall): boolean {
-    const details = isObj(t.result) ? t.result.details : undefined
+    const details = this.detailsOf(t)
     return details !== undefined && readHelpers(details, call) === undefined
   }
 
@@ -381,8 +387,7 @@ export class Projection {
   /** Keeps what a new result says of the helpers. A call that is cut short ends with no details: the last ones stay. */
   private learnHelpers(t: ToolRec): void {
     const call = t.name === 'subagent' ? readCall(t.args) : undefined
-    const details = call && isObj(t.result) ? t.result.details : undefined
-    const helpers = call && readHelpers(details, call)
+    const helpers = call && readHelpers(this.detailsOf(t), call)
     if (helpers) t.helpers = helpers
   }
 

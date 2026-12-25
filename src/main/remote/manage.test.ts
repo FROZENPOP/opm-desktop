@@ -717,6 +717,36 @@ describe('from the window', () => {
     }, { timeout: 1000 })
   })
 
+  // The window doesn't close it first: refused, it keeps the session and what is typed there.
+  describe('archives a session it still has open', () => {
+    const exits = (): unknown[] => h.toWindow.filter(([c]) => c === Channels.exit)
+
+    it('closes it, and hears that it is archived, not that Pi stopped', async () => {
+      const a = session('a.jsonl')
+      const key = await windowOpens(a)
+      await ipc(Channels.archiveSession, a, true)
+      await sleep(10)
+      expect([access.keys(), pis[0].closed, await listed(), exits(), changes()]).toEqual([[], true, { 'a.jsonl': true }, [], [{ file: a, key, what: 'archived' }]])
+    })
+
+    it.each<[string, (key: SessionKey) => unknown, string]>([
+      ['it works', (key) => windowSends(key, 'work'), 'This session is working'],
+      ['a message waits in it', (key) => windowSends(key, 'x', 'steer'), 'still waiting'],
+      ['it begins to work while the mark is saved', () => (h.saving = () => ((h.saving = undefined), pis[0].emitPi({ type: 'agent_start' }))), 'This session is working'],
+      ['the mark cannot be saved', () => (h.saving = () => { throw new Error('no space left') }), 'no space left']
+    ])('refused, it stays open and is not archived: %s', async (_what, before, why) => {
+      const a = session('a.jsonl')
+      const key = await windowOpens(a)
+      await before(key)
+      await sleep(5)
+      await expect(ipc(Channels.archiveSession, a, true)).rejects.toThrow(why)
+      h.saving = undefined
+      // A run that begins then takes the mark off as well, and may say so.
+      expect([access.keys(), pis[0].closed, await listed(), exits(), changes().filter((c) => c.what !== 'unarchived')]).toEqual([[key], false, { 'a.jsonl': false }, [], []])
+      expect(await windowSends(key, 'still here', 'follow_up')).toMatchObject({ ok: true })
+    })
+  })
+
   it('a session a phone has opened meanwhile is closed first, and the window hears its key', async () => {
     const a = session('a.jsonl')
     const { key } = await access.open({ cwd, sessionFile: a }, () => {})

@@ -215,7 +215,8 @@ describe('what is not a call with helpers shows as an ordinary tool', () => {
     ['a status this does not know', one, { mode: 'single', results: [{ ...good, status: 'paused' }] }],
     ['a result with no messages', one, { mode: 'single', results: [{ ...good, messages: undefined }] }],
     ['a hole among the results', { tasks: [one, one] }, { mode: 'parallel', results: [null, good] }],
-    ['details that are no object', one, 'x']
+    ['details that are no object', one, 'x'],
+    ['empty details, before any helper began', one, {}]
   ])('%s', (_what, args, details) => {
     const item = ended(args, { ...text('its answer'), ...(details === undefined ? {} : { details }) }, true)
     expect(item).toMatchObject({ state: 'error', output: 'its answer' })
@@ -228,6 +229,16 @@ describe('what is not a call with helpers shows as an ordinary tool', () => {
     p.apply({ type: 'tool_execution_update', toolCallId: 'c', toolName: 'subagent', args: one, partialResult: { ...text('half'), details: { mode: 'odd' } } }, 2)
     expect(itemOf(p)).toMatchObject({ output: 'half', state: 'running' })
     expect(itemOf(p).subagents).toBeUndefined()
+  })
+
+  // Pi gives a tool that throws `details: {}`, whatever it said before.
+  it.each([['{}', { details: {} }], ['none', {}]])('a tool that throws once its helpers began keeps their lines; details: %s', (_what, more) => {
+    const p = fresh()
+    p.apply({ type: 'tool_execution_start', toolCallId: 'c', toolName: 'subagent', args: { tasks: [one, one] } }, 1)
+    p.apply({ type: 'tool_execution_update', toolCallId: 'c', toolName: 'subagent', partialResult: { content: [], details: { mode: 'parallel', results: [good, { ...good, status: 'running' }] } } }, 1)
+    p.apply({ type: 'tool_execution_end', toolCallId: 'c', toolName: 'subagent', result: { ...text('no space left'), ...more }, isError: true }, 2)
+    expect(itemOf(p)).toMatchObject({ state: 'error', output: 'no space left', subagents: { mode: 'parallel', list: [{ state: 'done' }, { state: 'stopped' }] } })
+    expect(detailOf(p)).toMatchObject({ state: 'done' })
   })
 
   it('messages inside the details that are odd are passed over', () => {
