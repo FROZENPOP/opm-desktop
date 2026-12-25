@@ -656,7 +656,7 @@ describe('from the phone', () => {
     hold()
     await show(true)
     await user.type(box(), 'half a thought')
-    const why = "Nothing was changed: “About beta” doesn't answer, and this session may be open there by now. Stop or close it first."
+    const why = "Nothing was changed: “About beta” doesn't answer."
     window.pi.deleteSession = vi.fn(async () => Promise.reject(new Error(`Error invoking remote method 'sessions:delete': Error: ${why}`)))
     await pick(/^middle one/, 'Delete')
     const dialog = screen.queryByRole('alertdialog')

@@ -72,7 +72,8 @@ const slowBy = (dir: string, ms: number): void => writeFileSync(join(dir, 'slow'
 
 // Own profile, own sessions folder, the fake Pi and a stand-in for the Trash: nothing of the owner's is touched.
 // With `slow`, Pi says which file it is on only after the milliseconds in <dir>/slow (see `slowBy`), and one named
-// "Landed elsewhere" is on "blog one" from then on, whose messages come after `messagesMs`. A new session has a file then.
+// "Landed elsewhere" is on "blog one" from then on, whose messages come after `messagesMs`. One named
+// "Slipped away" doesn't have that name when it is asked. A new session has a file then.
 async function launch(dir = temp(), slow = false, messagesMs = 0): Promise<Rig> {
   if (!existsSync(join(dir, 'sessions'))) seed(dir)
   const trash = join(dir, 'trash')
@@ -89,6 +90,11 @@ process.stdout.write = (line, ...rest) => {
   if (moved && line.includes('"command":"get_state"')) {
     const m = JSON.parse(line)
     m.data.sessionFile = ${JSON.stringify(join(dir, 'sessions', 'Session-2.jsonl'))}
+    line = JSON.stringify(m) + '\\n'
+  }
+  if (line.includes('"command":"get_state"') && line.includes('Slipped away')) {
+    const m = JSON.parse(line)
+    delete m.data.sessionName
     line = JSON.stringify(m) + '\\n'
   }
   if (moved && line.includes('"command":"get_messages"')) {
@@ -416,6 +422,40 @@ test("a rename that lands on another conversation says so, and the window shows 
   await open(win, 'shop one')
   await expect(box(win)).toHaveValue('only for shop one')
   await expect(win.getByRole('log')).toContainText('Read shop one.')
+  expect(r.errors).toEqual([])
+})
+
+test('a rename that did not stick says so, and the title and the row are as before', async () => {
+  const r = await launch(temp(), true)
+  const { win } = r
+  await open(win, 'shop one')
+  await box(win).fill('half a thought')
+  const title = win.getByRole('main').getByRole('textbox', { name: 'Session name' })
+  await title.fill('Slipped away')
+  await title.press('Enter')
+  await expect(win.getByText(/Couldn't rename: This session doesn't have the new name/)).toBeVisible()
+  await expect(title).toHaveValue('shop one')
+  await expect.poll(() => inside(win, 'shop')).toEqual(['shop one', 'shop two'])
+  await expect(box(win)).toHaveValue('half a thought')
+  await expect(win.getByText('Pi went on in another conversation')).toHaveCount(0)
+  expect(r.errors).toEqual([])
+})
+
+test('a delete refused because another open session stays silent names that one, and keeps the file and the unsent message', async () => {
+  const r = await launch(temp(), true)
+  const { win } = r
+  await open(win, 'shop one')
+  await open(win, 'shop two')
+  await box(win).fill('half a thought')
+  slowBy(r.dir, 20_000)
+  await choose(win, 'shop two', 'Delete')
+  await sidebar(win).getByRole('button', { name: 'Delete', exact: true }).click()
+  await expect(sidebar(win).getByRole('alert')).toHaveText(/Nothing was changed: “shop one” doesn't answer/, { timeout: 15_000 })
+  slowBy(r.dir, 0)
+  expect(readdirSync(r.trash)).toEqual([])
+  expect(await inside(win, 'shop')).toEqual(['shop one', 'shop two'])
+  await open(win, 'shop two')
+  await expect(box(win)).toHaveValue('half a thought')
   expect(r.errors).toEqual([])
 })
 
