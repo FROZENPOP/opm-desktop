@@ -1,6 +1,7 @@
 // The phone's view of one open session (ARCHITECTURE.md v13, Protocol: Projection). Built from Pi's `get_messages`
 // and `get_state` when it starts, then from Pi's events. No I/O, no clock and no randomness: time comes in as `now`
 // and ids from `newId`, so the same inputs always give the same items and ops, and tests can replay recorded runs step by step.
+import { posix, win32 } from 'node:path'
 import {
   REMOTE_LIMITS,
   type RemoteDialog,
@@ -10,10 +11,12 @@ import {
   type RemoteModel,
   type RemoteOp,
   type RemoteState,
-  type RemoteStatus
+  type RemoteStatus,
+  type RemoteSubagentDetail
 } from '../../shared/remote'
 import { countLines, editLines, editPath, groupChanges, type FileEdit } from './changes'
 import { isPiModel, type PiModel } from './ids'
+import { readCall, readHelpers, subagentActivity, subagentDetail, subagentRows, type CallState, type Helper, type SubagentCall } from './subagents'
 
 type Rec = Record<string, unknown>
 const isObj = (v: unknown): v is Rec => typeof v === 'object' && v !== null && !Array.isArray(v)
@@ -41,16 +44,28 @@ const oneLine = (s: string, max = 200): string => {
   return line.length > max ? `${line.slice(0, max - 1)}…` : line
 }
 
-/** A path as the phone shows it: relative inside the session folder, the home folder as ~, forward slashes. */
-export function displayPath(path: string, cwd: string, home: string): string {
-  const norm = (p: string): string => p.replace(/\\/g, '/').replace(/\/+$/, '')
+/**
+ * A path as the phone shows it: relative inside the session folder, the home folder as ~, and written as the computer
+ * writes it (`~\\Projects\\shop` on Windows). Compared the way the system does; Windows takes either slash.
+ */
+export function displayPath(path: string, cwd: string, home: string, platform: NodeJS.Platform = process.platform): string {
+  const win = platform === 'win32'
+  const sep = win ? '\\' : '/'
+  const norm = (p: string): string => {
+    const t = win ? p.replace(/\//g, '\\') : p
+    let end = t.length
+    while (end > 1 && t[end - 1] === sep) end--
+    // A drive's root keeps its slash: D: alone is the folder last used there.
+    return win && end === 2 && t[1] === ':' && t.length > 2 ? t.slice(0, 3) : t.slice(0, end)
+  }
+  const fold = (s: string): string => (win || platform === 'darwin' ? s.toLowerCase() : s)
+  const inside = (p: string, dir: string): boolean => fold(p).startsWith(fold(dir.endsWith(sep) ? dir : dir + sep))
   const p = norm(path)
-  const fold = (s: string): string => (process.platform === 'win32' || process.platform === 'darwin' ? s.toLowerCase() : s)
   const root = norm(cwd)
-  if (root && fold(p).startsWith(fold(root) + '/')) return p.slice(root.length + 1)
+  if (root && inside(p, root)) return p.slice(root.endsWith(sep) ? root.length : root.length + 1)
   const h = norm(home)
-  if (h && (fold(p) === fold(h) || fold(p).startsWith(fold(h) + '/'))) return `~${p.slice(h.length)}`
-  return p.replace(/^\.\//, '')
+  if (h && (fold(p) === fold(h) || inside(p, h))) return `~${p.slice(h.length)}`
+  return p.startsWith(`.${sep}`) ? p.slice(2) : p
 }
 
 /** One line for a tool row: the path, command, pattern, query or URL. */
@@ -67,6 +82,7 @@ export function toolTitle(name: string, args: unknown, cwd: string, home: string
       t = path()
       break
     case 'bash':
+    case 'powershell':
       t = s('command')
       break
     case 'grep':
@@ -91,15 +107,70 @@ export function toolTitle(name: string, args: unknown, cwd: string, home: string
   return oneLine(t ?? '')
 }
 
+/** What opm-permissions asks before a tool runs. */
+const ALLOW = /^Allow (\S+): ([\s\S]*)$/
+/** Why it asked, which it adds at the end. */
+const BECAUSE = [' (protected file: ', ' (this folder is too large to check', ' (an edit or write approved just before it', ' (a search approved just before it']
+function withoutReason(what: string): string {
+  if (!what.endsWith(')')) return what
+  const at = Math.max(...BECAUSE.map((b) => what.lastIndexOf(b)))
+  return at > what.lastIndexOf('\n') ? what.slice(0, at) : what
+}
+
+/** The sessions list's line for what a session waits for: a tool call to allow, or a question. */
+export function waitingLine(d: RemoteDialog, cwd: string, home: string): { waitingFor: 'approval' | 'question'; activity: string } {
+  const m = d.kind === 'select' && d.options.includes('Allow once') && d.options.includes('Deny') ? ALLOW.exec(d.title) : null
+  if (!m) return { waitingFor: 'question', activity: oneLine(d.title, 100) }
+  const [, tool] = m
+  const what = withoutReason(m[2])
+  const path = (): string => displayPath(what, cwd, home)
+  const wants = ((): string => {
+    switch (tool) {
+      case 'bash':
+      case 'powershell':
+        return `run ${what}`
+      case 'edit':
+      case 'write':
+        return `${tool} ${path()}`
+      case 'read':
+        return `read ${path()}`
+      case 'ls':
+        return `list ${path()}`
+      case 'grep':
+      case 'find':
+        return `search ${path()}`
+      case 'web_fetch':
+        return `open ${what.replace(/^https?:\/\//i, '').replace(/\/$/, '')}`
+      case 'web_search':
+        return `search the web for ${what}`
+      default:
+        return `use ${tool.replace(/_/g, ' ')}`
+    }
+  })()
+  return { waitingFor: 'approval', activity: oneLine(`wants to ${wants}`, 100) }
+}
+
+/** Pi's own words, at the end of a tool's error, for a call the owner stopped. */
+const STOPPED_LINE = /^(?:(?:Operation|Command|This operation was) aborted\.?$|Cancelled: )/
+/** Looks at the last line only: a tool's output can be long, and all blank. */
+function saysStopped(output: string): boolean {
+  const text = output.trimEnd()
+  return STOPPED_LINE.test(text.slice(text.lastIndexOf('\n') + 1))
+}
+
 interface ToolRec {
   key: string
   name: string
   args: unknown
-  /** `stopped`: it never got a result and never will. */
+  /** `stopped`: the run was stopped, or it never got a result and never will. */
   state: 'running' | 'done' | 'error' | 'stopped'
   /** What the tool reported so far, or its result. */
   result?: unknown
   seconds?: number
+  /** When it began, if this projection saw it. */
+  startedAt?: number
+  /** Of a `subagent` call: the last that was known of its helpers. */
+  helpers?: Helper[]
   /** The output as the phone has it. */
   shown: string
 }
@@ -152,6 +223,8 @@ export class Projection {
   private name?: string
   private firstPrompt?: string
   private status: RemoteStatus = 'idle'
+  /** How the last assistant message, and so the last run, ended when not normally. */
+  private ended?: 'stopped' | 'failed'
   private model?: RemoteModel
   private contextWindow?: number
   private contextUsed?: number
@@ -191,7 +264,7 @@ export class Projection {
   }
 
   folder(): string {
-    return this.cwd.replace(/\\/g, '/').replace(/\/+$/, '').split('/').pop() || this.cwd
+    return (process.platform === 'win32' ? win32 : posix).basename(this.cwd) || this.cwd
   }
 
   /** Everything the phone needs to show the session: the last `snapshotItems` items. */
@@ -254,15 +327,75 @@ export class Projection {
   }
 
   /** For the sessions list. */
-  summary(): { status: RemoteStatus; waiting: number; activity?: string } {
+  summary(): { status: RemoteStatus; waiting: number; activity?: string; waitingFor?: 'approval' | 'question'; ended?: 'stopped' | 'failed' } {
+    const { status } = this
     const first = this.dialogs.values().next().value
-    let activity: string | undefined = first ? oneLine(first.dialog.title, 100) : undefined
-    if (!activity) {
-      for (const t of this.tools.values()) {
-        if (t.state === 'running') activity = oneLine(toolTitle(t.name, t.args, this.cwd, this.home) || t.name, 100)
-      }
+    if (first) return { status, waiting: this.dialogs.size, ...waitingLine(first.dialog, this.cwd, this.home) }
+    let activity: string | undefined
+    for (const t of this.tools.values()) {
+      if (t.state !== 'running') continue
+      const rows = this.subagentsOf(t)
+      activity = rows ? subagentActivity(rows) : oneLine(toolTitle(t.name, t.args, this.cwd, this.home) || t.name, 100)
     }
-    return { status: this.status, waiting: this.dialogs.size, activity }
+    const s: ReturnType<Projection['summary']> = { status, waiting: 0, activity }
+    if (this.ended && (status === 'idle' || status === 'exited')) s.ended = this.ended
+    return s
+  }
+
+  /** One helper of a `subagent` call, in full; undefined when there is no such helper. */
+  subagent(item: string, index: number): RemoteSubagentDetail | undefined {
+    for (const t of this.tools.values()) {
+      if (this.keys.get(t.key) !== item) continue
+      const call = this.callOf(t)
+      if (!call) return undefined
+      return subagentDetail(call, t.helpers ?? [], index, this.callState(t), contentText(isObj(t.result) ? t.result.content : undefined), this.title)
+    }
+    return undefined
+  }
+
+  private title = (name: string, args: unknown): string => toolTitle(name, args, this.cwd, this.home)
+
+  /** The call when this is a `subagent` tool whose helpers can be shown. */
+  private callOf(t: ToolRec): SubagentCall | undefined {
+    if (t.name !== 'subagent') return undefined
+    const call = readCall(t.args)
+    // Refused, or ended before any helper began: its answer says why, as any tool's does.
+    return call && (t.state === 'running' || t.helpers?.length) && !this.odd(t, call) ? call : undefined
+  }
+
+  /** What a result says beside its text. Pi gives a tool that throws `{}`, which says nothing. */
+  private detailsOf(t: ToolRec): unknown {
+    const details = isObj(t.result) ? t.result.details : undefined
+    return isObj(details) && Object.keys(details).length === 0 ? undefined : details
+  }
+
+  /** Details in a shape this doesn't know. */
+  private odd(t: ToolRec, call: SubagentCall): boolean {
+    const details = this.detailsOf(t)
+    return details !== undefined && readHelpers(details, call) === undefined
+  }
+
+  private callState(t: ToolRec): CallState {
+    return t.state === 'running' ? 'running' : 'over'
+  }
+
+  private subagentsOf(t: ToolRec): ReturnType<typeof subagentRows> | undefined {
+    const call = this.callOf(t)
+    return call && subagentRows(call, t.helpers ?? [], this.callState(t), this.title)
+  }
+
+  /** Keeps what a new result says of the helpers. A call that is cut short ends with no details: the last ones stay. */
+  private learnHelpers(t: ToolRec): void {
+    const call = t.name === 'subagent' ? readCall(t.args) : undefined
+    const helpers = call && readHelpers(this.detailsOf(t), call)
+    if (helpers) t.helpers = helpers
+  }
+
+  /** How a call that has its result ended. One the owner stopped is no failure, and nor are helpers it cut short. */
+  private endOf(t: ToolRec, isError: boolean): ToolRec['state'] {
+    if (t.helpers?.some((h) => h.status === 'aborted')) return 'stopped'
+    if (!isError) return 'done'
+    return saysStopped(contentText(isObj(t.result) ? t.result.content : undefined)) ? 'stopped' : 'error'
   }
 
   // ---- Changing: each returns the ops the phone applies, state last.
@@ -282,6 +415,7 @@ export class Projection {
         this.putTool(t, `${t.shown}${t.shown ? '\n' : ''}${EXITED_MID_RUN}`)
       }
       this.dropDialogs()
+      if (this.status !== 'idle') this.ended = 'failed'
       const last = info.stderrTail.trim().split('\n').pop()?.trim()
       this.note(`Pi stopped (code ${info.code ?? 'none'}).${last ? ` ${scrub(last, this.home)}` : ''}`, 'error')
       this.status = 'exited'
@@ -373,9 +507,12 @@ export class Projection {
     switch (e.type) {
       case 'agent_start':
         this.status = live('running')
+        this.ended = undefined
         return
       case 'agent_settled':
         this.status = live('idle')
+        // Stopped while it waited to try again: the last message says only that it failed.
+        if (e.aborted === true) this.ended = 'stopped'
         this.stopTools()
         this.dropDialogs() // as the window does: a dialog left open when the run ends is not answered any more
         return
@@ -391,7 +528,7 @@ export class Projection {
       case 'tool_execution_start':
       case 'tool_execution_update':
       case 'tool_execution_end':
-        this.toolEvent(e)
+        this.toolEvent(e, now)
         return
       case 'queue_update':
         this.queue = {
@@ -447,6 +584,7 @@ export class Projection {
     const m = raw
     switch (m.role) {
       case 'user': {
+        this.ended = undefined
         const key = this.open?.role === 'user' ? this.open.key : `u:${this.nextItem}`
         this.open = undefined
         this.putUser(key, m)
@@ -461,7 +599,8 @@ export class Projection {
         const t = this.tool(id, str(m.toolName) ?? 'tool', undefined)
         if (t.state === 'running' || t.state === 'stopped' || t.result === undefined) {
           t.result = { content: m.content, details: m.details }
-          t.state = m.isError === true ? 'error' : 'done'
+          this.learnHelpers(t)
+          t.state = this.endOf(t, m.isError === true)
         }
         this.putTool(t)
         return
@@ -470,7 +609,7 @@ export class Projection {
         const ts = num(m.timestamp) ?? this.nextItem
         const t = this.tool(`bash:${ts}`, 'bash', { command: str(m.command) ?? '' })
         t.result = { content: [{ type: 'text', text: str(m.output) ?? '' }] }
-        t.state = m.cancelled === true || (num(m.exitCode) ?? 0) !== 0 ? 'error' : 'done'
+        t.state = m.cancelled === true ? 'stopped' : (num(m.exitCode) ?? 0) !== 0 ? 'error' : 'done'
         this.putTool(t)
         return
       }
@@ -603,6 +742,7 @@ export class Projection {
     this.streaming = undefined
     this.lastCalls = new Set(content.flatMap((b) => (isObj(b) && b.type === 'toolCall' && typeof b.id === 'string' ? [b.id] : [])))
     const stop = m.stopReason
+    this.ended = stop === 'error' ? 'failed' : stop === 'aborted' ? 'stopped' : undefined
     // Pi runs no call of a message that was stopped or failed; those that streamed end with it.
     if (stop === 'error' || stop === 'aborted') this.stopTools()
     if (stop === 'error') this.note(scrub(str(m.errorMessage) ?? 'The model returned an error.', this.home), 'error', `a:${tag}:end`)
@@ -656,25 +796,36 @@ export class Projection {
     }
   }
 
-  private toolEvent(e: Rec): void {
+  private toolEvent(e: Rec, now: number): void {
     const id = str(e.toolCallId)
     if (!id) return
     const t = this.tool(id, str(e.toolName) ?? 'tool', e.args)
     if (e.args !== undefined) t.args = e.args
     if (e.type === 'tool_execution_start') {
       t.state = 'running'
+      t.startedAt = Math.round(now)
       this.putTool(t)
     } else if (e.type === 'tool_execution_update') {
       if (t.state !== 'running') return
       t.result = e.partialResult
-      this.streamOutput(t)
+      this.learnHelpers(t)
+      if (this.callOf(t)) this.putChanged(t)
+      else this.streamOutput(t)
     } else {
       t.result = e.result
-      t.state = e.isError === true ? 'error' : 'done'
+      this.learnHelpers(t)
+      t.state = this.endOf(t, e.isError === true)
       const ms = num(e.durationMs)
       if (ms !== undefined) t.seconds = Math.round(ms / 100) / 10
       this.putTool(t)
     }
+  }
+
+  /** A `subagent` call's helpers, when a line of them changed: most news of a helper changes none. */
+  private putChanged(t: ToolRec): void {
+    const before = JSON.stringify(this.get(t.key))
+    const item = this.toolItem(t, '')
+    if (JSON.stringify(item) !== before) this.put(item)
   }
 
   /** New output of a running tool: appended when it extends what the phone has and still fits, else put whole. */
@@ -688,7 +839,7 @@ export class Projection {
       const add = full.slice(t.shown.length)
       const at = this.index.get(id)!
       const item = this.list[at]
-      if (item.kind === 'tool') {
+      if (item.kind === 'tool' && !item.subagents) {
         this.list[at] = { ...item, output: full }
         t.shown = full
         this.out.push({ op: 'append', id, text: add })
@@ -707,24 +858,34 @@ export class Projection {
     const fileTool = t.name === 'edit' || t.name === 'write'
     let output = outputOverride ?? this.outputOf(t)
     if (fileTool && t.state === 'done' && outputOverride === undefined) output = ''
-    // The protocol has no `stopped`: an error that says so, after the output so far.
-    if (t.state === 'stopped') output += `${output ? '\n' : ''}${STOPPED}`
+    // Its helpers' lines say it while it runs; every one of their messages would send all of it again.
+    if (t.state === 'running' && this.callOf(t)) output = ''
+    // A phone that doesn't know `stopped` shows an error: it says so, after the output so far.
+    if (t.state === 'stopped' && !saysStopped(output)) output += `${output ? '\n' : ''}${STOPPED}`
     output = lastChars(output, REMOTE_LIMITS.outputChars)
-    const item: RemoteItem = {
+    t.shown = output
+    this.put(this.toolItem(t, output))
+  }
+
+  private toolItem(t: ToolRec, output: string): Extract<RemoteItem, { kind: 'tool' }> {
+    const item: Extract<RemoteItem, { kind: 'tool' }> = {
       id: this.idFor(t.key),
       kind: 'tool',
       name: t.name,
-      title: toolTitle(t.name, t.args, this.cwd, this.home),
+      title: this.title(t.name, t.args),
       state: t.state === 'stopped' ? 'error' : t.state
     }
+    if (t.state === 'stopped') item.stopped = true
+    if (t.startedAt !== undefined) item.startedAt = t.startedAt
     if (t.seconds !== undefined) item.seconds = t.seconds
     if (output) item.output = output
+    const rows = this.subagentsOf(t)
+    if (rows) item.subagents = rows
     const path = editPath(t.args)
-    if (fileTool && t.state === 'done' && path) {
+    if ((t.name === 'edit' || t.name === 'write') && t.state === 'done' && path) {
       item.change = { path: displayPath(path, this.cwd, this.home), ...countLines(editLines({ tool: t.name, args: t.args, result: t.result })) }
     }
-    t.shown = output
-    this.put(item)
+    return item
   }
 
   private uiRequest(e: Rec): void {

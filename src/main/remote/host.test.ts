@@ -5,6 +5,7 @@ import { EventEmitter } from 'node:events'
 import { afterEach, describe, expect, it } from 'vitest'
 import type { ExitInfo, ExtensionUiResponse, OpenOptions, PiEvent, RpcCommandInput, RpcResult, SessionKey, SessionSummary } from '../../shared/ipc'
 import type { RemotePush, RemoteRequest } from '../../shared/remote'
+import type { Target } from '../sessions/manage'
 import { RemoteHost, type HostDeps, type HubEvents, type PiLike } from './host'
 import { RemoteError, ThenReply, type Connection } from './server'
 import { SLASH_REFUSED } from './slash'
@@ -92,6 +93,8 @@ interface Entry {
 }
 
 interface Harness {
+  /** What `manage` was asked to act on. */
+  managed: Target[]
   host: RemoteHost
   hub: EventEmitter<HubEvents>
   sessions: Map<SessionKey, Entry>
@@ -120,9 +123,13 @@ function setup(opts: SetupOptions = {}): Harness {
   const folders = new Set(opts.folders ?? ['/Users/owner/proj', '/Users/owner/other'])
   /** Sets up the next Pi the open path makes, before it is used. */
   let nextPi: (pi: ScriptedPi) => void = () => {}
+  const managed: Target[] = []
+  const note = async (t: Target): Promise<void> => void managed.push(t)
   const deps: HostDeps = {
     hub,
     get: (key) => sessions.get(key),
+    // What it does is in sessions/manage.test.ts, and through the real registerIpc in remote/manage.test.ts.
+    manage: { rename: note, archive: note, unarchive: note, remove: note, sending: (_key, _cmd, send) => send(), alsoBusy: () => {}, onChanged: () => {} },
     keys: () => [...sessions.keys()],
     async open(o: OpenOptions, onOpened) {
       if (opts.openFails) throw new Error(opts.openFails)
@@ -189,12 +196,25 @@ function setup(opts: SetupOptions = {}): Harness {
     }
     throw new Error(`${req.t} did not fail`)
   }
-  const emit = (key: string, e: PiEvent): void => void hub.emit('event', key, e)
+  const emit = (key: string, e: PiEvent): void => {
+    hub.emit('event', key, e)
+    // As sessions/manage.ts: Pi is asked which file it is on when a run ends.
+    const s = sessions.get(key)
+    if (e.type === 'agent_settled' && s)
+      void s.pi.send<{ sessionFile?: string }>({ type: 'get_state' }).then((r) => {
+        if (!r.ok) return
+        s.sessionFile = r.data?.sessionFile
+        hub.emit('file', key, s.sessionFile)
+      })
+  }
   const sentByWindow = (key: string, cmd: RpcCommandInput, r: RpcResult<unknown> = { ok: true, data: { disposition: 'handled' } }): void => {
     hub.emit('sending', key, cmd)
+    // As ipc.ts: Pi is asked after a command ran, before the window's answer.
+    const file = sessions.get(key)?.sessionFile
+    if (cmd.message !== undefined && r.ok && file !== undefined) hub.emit('file', key, file)
     hub.emit('sent', key, cmd, r)
   }
-  return { starting, host, hub, sessions, window, folders, conn, ask, fails, emit, sentByWindow, windowOpens, answered, onNextPi: (f) => void (nextPi = f) }
+  return { managed, starting, host, hub, sessions, window, folders, conn, ask, fails, emit, sentByWindow, windowOpens, answered, onNextPi: (f) => void (nextPi = f) }
 }
 
 const hosts: RemoteHost[] = []
@@ -520,8 +540,8 @@ describe('start, models, changes and images', () => {
     const c = t.conn()
     const { folders } = (await t.ask(c, { t: 'folders', id: '1' })) as { folders: { id: string; name: string; path: string }[] }
     expect(folders).toEqual([
-      { id: expect.stringMatching(/^f-[\w-]{16}$/), name: 'other', path: '~/other', lastUsed: 3000 },
-      { id: expect.stringMatching(/^f-[\w-]{16}$/), name: 'proj', path: '~/proj', lastUsed: 2000 }
+      { id: expect.stringMatching(/^f-[\w-]{16}$/), name: 'other', path: own('~/other'), lastUsed: 3000 },
+      { id: expect.stringMatching(/^f-[\w-]{16}$/), name: 'proj', path: own('~/proj'), lastUsed: 2000 }
     ])
     const [other, proj] = folders.map((f) => f.id)
     const { models } = (await t.ask(c, { t: 'models', id: '2' })) as { models: { id: string; name: string }[] }
@@ -600,8 +620,8 @@ describe('start, models, changes and images', () => {
     }
     const { files } = (await t.ask(a.c, { t: 'changes', id: '2', session: a.id })) as { files: { path: string; edits: { lines: { kind: string; n?: number }[] }[] }[] }
     expect(files.map((f) => [f.path, f.edits.length])).toEqual([
-      ['src/a.ts', 2],
-      ['src/b.ts', 1]
+      [own('src/a.ts'), 2],
+      [own('src/b.ts'), 1]
     ])
     expect(files[0].edits[1].lines).toEqual([
       { kind: 'del', n: 30, text: 'x' },
@@ -701,6 +721,9 @@ function latch(): { wait: Promise<void>; open: () => void } {
   const wait = new Promise<void>((r) => (open = r))
   return { wait, open }
 }
+/** A path as this system writes it: the app shows backslashes on Windows. */
+const own = (path: string): string => (process.platform === 'win32' ? path.replaceAll('/', '\\') : path)
+
 const saved = (n: string): SessionSummary => ({ file: `/Users/owner/.pi/${n}.jsonl`, id: n, cwd: '/Users/owner/proj', name: n, updatedAt: 1000 })
 const levels = (pi: ScriptedPi): unknown[] => pi.inputs.map((x) => x.message)
 async function idOf(t: Harness, c: Connection, title: string): Promise<string> {
@@ -1228,6 +1251,18 @@ describe('an extension moves Pi while a message waits', () => {
     await tick(5)
     expect(levels(w.pi)).not.toContain('old')
   })
+})
+
+it.each(['archive', 'delete', 'rename'] as const)('%s names the file its row shows, not one Pi went to since', async (t) => {
+  const h = make()
+  const w = h.windowOpens('/Users/owner/proj', '/Users/owner/.pi/x.jsonl')
+  await tick()
+  const c = h.conn()
+  const id = h.host.remoteIdOf(w.key)!
+  await h.ask(c, { t: 'watch', id: '0', session: id })
+  h.sessions.get(w.key)!.sessionFile = '/Users/owner/.pi/y.jsonl' // the row hasn't heard yet
+  await h.ask(c, { t, id: '1', session: id, name: 'N' } as RemoteRequest)
+  expect(h.managed).toEqual([{ key: w.key, file: '/Users/owner/.pi/x.jsonl' }])
 })
 
 describe("a phone's messages to one session", () => {

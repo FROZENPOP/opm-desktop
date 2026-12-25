@@ -18,8 +18,9 @@ import { MOVES } from './pi/moves'
 import { startPi, type PiProcess } from './pi/pi-process'
 import { createNotifier, type Notifier, type ShowNotification } from './pi/notifications'
 import { isHeadless } from './web-preferences'
-import { deleteSession, listSessions, moveSession, renameSession } from './sessions'
+import { createArchive } from './sessions/archive'
 import { fileKey } from './sessions/file-key'
+import { createSessionManager, isLooking, type SessionManager } from './sessions/manage'
 import { isNetworkPath, readFile, readImage } from './files'
 import { transcribe, voiceStatus } from './voice'
 import { getEnvironment } from './env'
@@ -29,7 +30,7 @@ import type { Theme } from './theme/theme'
 export interface Open {
   pi: PiProcess
   cwd: string
-  /** The file Pi writes to, as far as known: the one it was opened on, then what get_state says. */
+  /** The file Pi writes to, as far as known: the one it was opened on, then what get_state says (manage.learn). */
   sessionFile?: string
   /** A Fork or Clone under way: when it ends, `sessionFile` is right again. */
   moving?: Promise<void>
@@ -44,13 +45,15 @@ const sessionHub = new EventEmitter<{
   opened: [SessionKey]
   event: [SessionKey, PiEvent]
   exit: [SessionKey, ExitInfo]
-  closed: [SessionKey]
+  closed: [SessionKey, ('archived' | 'deleted')?]
   /** A command the window is about to send. */
   sending: [SessionKey, RpcCommandInput]
   /** A command the window sent and Pi's answer. */
   sent: [SessionKey, RpcCommandInput, RpcResult<unknown>]
   /** The window answered a dialog. */
   answered: [SessionKey, string]
+  /** Pi said which file it writes to, the same as before or another. */
+  file: [SessionKey, string | undefined]
 }>()
 
 /** Dialog ids answered per session: the first answer, from the window or the phone, settles a dialog. */
@@ -67,8 +70,9 @@ function claimAnswer(key: SessionKey, id: string): boolean {
 
 /**
  * What remote control (src/main/remote) uses of the window's sessions: what happens to them, the open sessions, the
- * window's own open path (so the phone opens sessions the same way), and the first-answer rule for dialogs. There is no
- * plain close: nothing the phone does may close a session the window uses. registerIpc hands it out.
+ * window's own open path (so the phone opens sessions the same way), the first-answer rule for dialogs, and renaming,
+ * archiving and deleting. There is no plain close: only archiving and deleting a quiet session closes one the window
+ * uses. registerIpc hands it out.
  */
 export interface SessionAccess {
   hub: typeof sessionHub
@@ -78,6 +82,7 @@ export interface SessionAccess {
   /** Closes a session the phone was opening, unless the window uses it too. */
   abandon(key: SessionKey): Promise<void>
   claimAnswer(key: SessionKey, id: string): boolean
+  manage: SessionManager
 }
 // Set by registerIpc; closeAll clears it.
 let activeNotifier: Notifier | undefined
@@ -156,7 +161,9 @@ export function registerIpc(
   getWindow: () => BrowserWindow | null,
   isQuitting: () => boolean = () => false,
   show: ShowNotification = electronNotification,
-  theme?: Pick<Theme, 'get' | 'set'>
+  theme?: Pick<Theme, 'get' | 'set'>,
+  /** Tests give their own, so nothing reaches the real Trash. */
+  trash: (path: string) => Promise<void> = (path) => shell.trashItem(path)
 ): SessionAccess {
   const liveWindow = (): BrowserWindow | undefined => {
     const win = getWindow()
@@ -177,6 +184,9 @@ export function registerIpc(
     }
   })
   activeNotifier = notifier
+
+  /** Sessions being archived or deleted, and how their Pi ended: the window drops them, and needn't show that. */
+  const leaving = new Map<SessionKey, ExitInfo | undefined>()
 
   const openPath = async (opts: OpenOptions, onOpened?: (key: SessionKey) => void): Promise<{ key: SessionKey }> => {
     if (isQuitting()) throw new Error('OPM Desktop is quitting.')
@@ -218,15 +228,9 @@ export function registerIpc(
     open.set(key, s)
     sessionHub.emit('opened', key)
     // The name for notifications (later renames arrive as session_info_changed), and a new session's file.
-    // A Pi that dies before answering rejects this; its exit is reported through onExit.
-    void pi.send<{ sessionName?: string; sessionFile?: string }>({ type: 'get_state' }).then(
-      (r) => {
-        if (!r.ok) return
-        notifier.setName(key, r.data?.sessionName)
-        if (typeof r.data?.sessionFile === 'string') s.sessionFile ??= r.data.sessionFile
-      },
-      () => {}
-    )
+    void manage.learn(key).then((state) => {
+      if (typeof state?.sessionName === 'string') notifier.setName(key, state.sessionName)
+    })
     setImmediate(() => {
       const held = early ?? []
       early = undefined
@@ -237,7 +241,8 @@ export function registerIpc(
       if (open.delete(key)) notifier.exited(key)
       answered.delete(key)
       sessionHub.emit('exit', key, info)
-      deliver(() => toRenderer(Channels.exit, key, info))
+      if (leaving.has(key)) leaving.set(key, info)
+      else deliver(() => toRenderer(Channels.exit, key, info))
     }
     pi.on('exit', onExit)
     // Died between answering and now: report it like any other exit, after the events it sent first.
@@ -248,14 +253,20 @@ export function registerIpc(
 
   // One Pi per session file, whichever side asks first: the other gets the same key, also while it is still starting.
   // `onOpened` is the phone's; without it the window asks, and then the session is the window's to close.
+  const onFile = (file: string): [SessionKey, Open] | undefined => [...open].find(([, s]) => s.sessionFile !== undefined && fileKey(s.sessionFile) === file)
   const starts = new Map<string, { run: Promise<{ key: SessionKey }>; window: boolean }>()
   const openOnce = async (opts: OpenOptions, onOpened?: (key: SessionKey) => void): Promise<{ key: SessionKey }> => {
     if (typeof opts?.sessionFile !== 'string') return openPath(opts, onOpened)
     const file = fileKey(opts.sessionFile)
-    const onFile = (): [SessionKey, Open] | undefined => [...open].find(([, s]) => s.sessionFile !== undefined && fileKey(s.sessionFile) === file)
-    // Whether a Fork under way leaves this file shows when it ends: an extension can cancel it.
-    for (let s = onFile()?.[1]; s?.moving; s = onFile()?.[1]) await s.moving
-    const running = onFile()?.[0]
+    for (;;) {
+      // Whether a Fork under way leaves this file shows when it ends: an extension can cancel it.
+      const moving = onFile(file)?.[1].moving
+      const working = manage.working(file)
+      if (!moving && !working) break
+      await (working ?? moving)
+      if (working && !existsSync(opts.sessionFile)) throw new Error('This session was moved or deleted.')
+    }
+    const running = onFile(file)?.[0]
     if (running && !onOpened) open.get(running)!.window = true
     const start = starts.get(file) ?? { run: running ? Promise.resolve({ key: running }) : openPath(opts, onOpened), window: false }
     if (!onOpened) start.window = true
@@ -271,22 +282,15 @@ export function registerIpc(
   }
   ipcMain.handle(Channels.open, (_e, opts: OpenOptions) => openOnce(opts))
 
-  /** What the window sends by itself to a session the phone started, to show it: reads, and the level. */
-  const isLooking = (c: RpcCommandInput): boolean => c.type.startsWith('get_') || (typeof c.message === 'string' && c.message.startsWith('/opm-permissions '))
   /** Pi ran a prompt as a command instead of giving it to the model. */
   const ranCommand = (r: RpcResult<unknown>): boolean => r.ok && (r.data as { disposition?: unknown } | undefined)?.disposition === 'handled'
-  const learnFile = async (s: Open): Promise<void> => {
-    const r = await s.pi.send<{ sessionFile?: string }>({ type: 'get_state' }).catch(() => undefined) // Pi died: its exit is reported
-    const file = r?.ok ? r.data?.sessionFile : undefined
-    s.sessionFile = typeof file === 'string' ? file : undefined
-  }
 
-  const closePath = async (key: SessionKey): Promise<void> => {
+  const closePath = async (key: SessionKey, why?: 'archived' | 'deleted'): Promise<void> => {
     const s = open.get(key)
     open.delete(key)
     answered.delete(key)
     notifier.remove(key)
-    if (s) sessionHub.emit('closed', key)
+    if (s) sessionHub.emit('closed', key, why)
     if (s) await closePi(s.pi)
   }
   const abandon = async (key: SessionKey): Promise<void> => {
@@ -294,10 +298,35 @@ export function registerIpc(
   }
   ipcMain.handle(Channels.close, (_e, key: SessionKey) => closePath(key))
 
+  const manage = createSessionManager({
+    hub: sessionHub,
+    get: (key) => open.get(key),
+    keys: () => [...open.keys()],
+    starting: (file) => starts.get(file)?.run,
+    close: (key, why) => {
+      leaving.set(key, undefined)
+      return closePath(key, why)
+    },
+    leaving: (key, gone) => {
+      const info = leaving.get(key)
+      leaving.delete(key)
+      if (!gone && info) toRenderer(Channels.exit, key, info)
+    },
+    archive: createArchive({ file: () => join(app.getPath('userData'), 'opm-archive.json') }),
+    trash,
+    toWindow: (change) => toRenderer(Channels.sessionChanged, change)
+  })
+  const claim = (key: SessionKey, id: string): boolean => {
+    if (!claimAnswer(key, id)) return false
+    manage.answered(key, id)
+    return true
+  }
+
   ipcMain.handle(Channels.send, async (_e, key: SessionKey, command: RpcCommandInput): Promise<RpcResult<unknown>> => {
     const s = open.get(key)
     if (!s) return { ok: false, error: 'This session is not running.' }
     if (typeof command?.type !== 'string') return { ok: false, error: 'Command needs a type.' }
+    // Reads and the level the window sends by itself, to show a session the phone started.
     if (!isLooking(command)) s.window = true
     sessionHub.emit('sending', key, command)
     const run = async (): Promise<RpcResult<unknown>> => {
@@ -308,10 +337,10 @@ export function registerIpc(
         r = { ok: false, error: e instanceof Error ? e.message : String(e) }
       }
       // An extension's command can fork too, and Pi says nothing of it.
-      if (MOVES.has(command.type) || ranCommand(r)) await learnFile(s)
+      if (MOVES.has(command.type) || ranCommand(r)) await manage.learn(key)
       return r
     }
-    const running = run()
+    const running = manage.sending(key, command, run)
     if (MOVES.has(command.type)) {
       const moving = running.then(() => {
         if (s.moving === moving) s.moving = undefined
@@ -323,17 +352,20 @@ export function registerIpc(
     return r
   })
 
-  ipcMain.handle(Channels.listSessions, () => listSessions())
-  ipcMain.handle(Channels.renameSession, (_e, file: unknown, name: unknown) =>
-    renameSession(str(file, 'file'), str(name, 'name'))
-  )
-  ipcMain.handle(Channels.deleteSession, (_e, file: unknown) => deleteSession(str(file, 'file')))
+  ipcMain.handle(Channels.listSessions, () => manage.list())
+  ipcMain.handle(Channels.renameSession, (_e, file: unknown, name: unknown) => manage.rename({ file: str(file, 'file') }, str(name, 'name')))
+  ipcMain.handle(Channels.deleteSession, (_e, file: unknown) => manage.remove({ file: str(file, 'file') }))
+  ipcMain.handle(Channels.archiveSession, (_e, file: unknown, archived: unknown) => {
+    if (typeof archived !== 'boolean') throw new Error('archived must be true or false.')
+    const t = { file: str(file, 'file') }
+    return archived ? manage.archive(t) : manage.unarchive(t)
+  })
   ipcMain.handle(Channels.moveSession, async (_e, file: unknown, cwd: unknown) => {
     const f = str(file, 'file')
     const dir = str(cwd, 'cwd')
     refuseNetworkFolder(dir)
     if (!isDir(dir)) throw new Error('Folder does not exist.')
-    return moveSession(f, dir) // the renderer closes the session's Pi first
+    return manage.move(f, dir) // the renderer closes the session's Pi first
   })
 
   ipcMain.handle(Channels.pickFolder, async () => {
@@ -362,7 +394,7 @@ export function registerIpc(
     const s = open.get(key)
     if (!s) throw new Error('This session is not running.')
     // Settled by the first answer: one from the phone came first.
-    if (!claimAnswer(key, response.id)) throw new Error('Already answered')
+    if (!claim(key, response.id)) throw new Error('Already answered')
     s.window = true
     s.pi.respondExtensionUi(response)
     sessionHub.emit('answered', key, response.id)
@@ -422,7 +454,7 @@ export function registerIpc(
     ipcMain.handle(Channels.getTheme, () => theme.get())
     ipcMain.handle(Channels.setTheme, (_e, mode: unknown) => theme.set(mode))
   }
-  return { hub: sessionHub, get: (key) => open.get(key), keys: () => [...open.keys()], open: openOnce, abandon, claimAnswer }
+  return { hub: sessionHub, get: (key) => open.get(key), keys: () => [...open.keys()], open: openOnce, abandon, claimAnswer: claim, manage }
 }
 
 /** Close every Pi child (stdin EOF, then kill after 5 s) and wait until all are gone, those already closing included. */

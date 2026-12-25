@@ -19,6 +19,8 @@ export interface SessionSummary {
   name?: string
   firstPrompt?: string
   updatedAt: number
+  /** How its last run ended, when not normally, as far as the file tells (v14). */
+  ended?: 'stopped' | 'failed'
 }
 
 /** Sessions that loaded, plus how many files or folders hit an I/O error (malformed or empty files are skipped, not counted). */
@@ -146,10 +148,12 @@ export interface PiApi {
   listSessions(): Promise<SessionList>
   renameSession(file: string, name: string): Promise<void>
   deleteSession(file: string): Promise<void>
-  /** Puts a session away or brings it back (v14). The caller closes its Pi first, as for deleteSession. Optional like
-   * getTheme. */
+  /** Puts a session away or brings it back (v14). An open one is archived as it is, without closing it first: main
+   * checks that it isn't busy, saves that it is archived and closes its Pi, in one step. When this rejects, the session
+   * is still open and not archived. Optional like getTheme. */
   archiveSession?(file: string, archived: boolean): Promise<void>
-  /** A session's file changed without the window asking: from a phone, or a message that brought it back. */
+  /** A session's file changed without the window asking: from a phone, or a message that brought it back. Also when the
+   * window's own archive or delete closed a session that was still open: this comes instead of onExit. */
   onSessionChanged?(cb: (change: SessionChange) => void): () => void
   /** Points a closed session at another folder (see main's moveSession). */
   moveSession(file: string, cwd: string): Promise<MoveResult>
