@@ -27,7 +27,7 @@ There is no development team in the project. To run on a phone, pick yours under
 node test/fake-remote/fake-remote.mjs
 ```
 
-It prints a pairing code. In the simulator choose **Paste the code instead** and paste it. The header of `fake-remote.mjs` lists its switches: cutting the network, losing or delaying the answer to a request, refusing a code, ending a session, asking any kind of question and answering or replacing it "on the computer", restarting the computer's app (new ids for everything), a 400-item session that streams without end. `node test/fake-remote/check.mjs` checks the server itself.
+It prints a pairing code. In the simulator choose **Paste a code** and paste it. The header of `fake-remote.mjs` lists its switches: cutting the network, losing or delaying the answer to a request, refusing a code, ending a session, asking any kind of question and answering or replacing it "on the computer", being a Windows computer (`/platform?v=windows`), restarting the computer's app (new ids for everything), a 400-item session that streams without end. `node test/fake-remote/check.mjs` checks the server itself.
 
 ## Run it against OPM Desktop
 

@@ -18,7 +18,7 @@ enum MarkdownBlock: Equatable {
     }
 
     static func parse(_ markdown: String) -> [MarkdownBlock] {
-        let lines = markdown.components(separatedBy: "\n")
+        let lines = markdown.replacing("\r\n", with: "\n").components(separatedBy: "\n")
         var blocks: [MarkdownBlock] = []
         var paragraph: [String] = []
         var i = 0
@@ -218,7 +218,7 @@ extension Inline {
         if string.runs.contains(where: { isCode($0.inlinePresentationIntent) }) {
             chipped(string).textRenderer(ChipRenderer())
         } else {
-            Text(string)
+            Text(string).withoutHyphens()
         }
     }
 
@@ -235,7 +235,8 @@ extension Inline {
                 piece[last...].kern = ChipRenderer.margin
             }
             piece.backgroundColor = nil // the chip is it
-            pieces.append(isCode(intent) ? Text(piece).customAttribute(CodeChip()) : Text(piece))
+            let text = Text(piece).withoutHyphens()
+            pieces.append(isCode(intent) ? text.customAttribute(CodeChip()) : text)
         }
         // Joined in halves, so that many pieces don't nest deeply.
         func join(_ part: ArraySlice<Text>) -> Text {
@@ -260,7 +261,7 @@ struct MarkdownView: View, Equatable {
                 view(block, last: i == blocks.count - 1)
             }
             if blocks.isEmpty && cursor {
-                Text(Self.cursorText)
+                Text(Self.cursorText).accessibilityHidden(true)
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -272,25 +273,27 @@ struct MarkdownView: View, Equatable {
         return c
     }
 
-    private func withCursor(_ text: AttributedString, _ last: Bool) -> AttributedString {
-        guard cursor && last else { return text }
-        var t = text
-        t.append(AttributedString(" "))
-        t.append(Self.cursorText)
-        return t
+    /// The text, with the cursor behind it if this is where text arrives. The cursor is only for the eye.
+    @ViewBuilder
+    private func written(_ text: AttributedString, _ last: Bool) -> some View {
+        if cursor && last {
+            Inline.text(text + AttributedString(" ") + Self.cursorText).accessibilityLabel(Text(text))
+        } else {
+            Inline.text(text)
+        }
     }
 
     @ViewBuilder
     private func view(_ block: MarkdownBlock, last: Bool) -> some View {
         switch block {
         case let .heading(level, text):
-            Inline.text(withCursor(Inline.render(text), last))
+            written(Inline.render(text), last)
                 .font(level == 1 ? .title2.bold() : level == 2 ? .title3.bold() : .headline)
                 .foregroundStyle(Palette.text)
                 .accessibilityAddTraits(.isHeader)
                 .padding(.top, 4)
         case .paragraph(let text):
-            Inline.text(withCursor(Inline.render(text), last))
+            written(Inline.render(text), last)
                 .font(.body)
                 .foregroundStyle(Palette.text)
                 .lineSpacing(3)
@@ -301,7 +304,7 @@ struct MarkdownView: View, Equatable {
                         Text(item.marker)
                             .foregroundStyle(Palette.muted)
                             .monospacedDigit()
-                        Inline.text(withCursor(Inline.render(item.text), last && j == items.count - 1))
+                        written(Inline.render(item.text), last && j == items.count - 1)
                             .foregroundStyle(Palette.text)
                             .frame(maxWidth: .infinity, alignment: .leading)
                     }
@@ -313,7 +316,7 @@ struct MarkdownView: View, Equatable {
         case let .code(language, text):
             CodeBlock(language: language, text: text)
         case .quote(let text):
-            Inline.text(withCursor(Inline.render(text), last))
+            written(Inline.render(text), last)
                 .font(.body)
                 .foregroundStyle(Palette.muted)
                 .padding(.leading, 12)

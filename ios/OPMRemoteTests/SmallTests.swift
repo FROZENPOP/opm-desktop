@@ -63,6 +63,27 @@ import Testing
         #expect(MarkdownBlock.parse("<b>hi</b>") == [.paragraph("<b>hi</b>")])
     }
 
+    @Test func windowsLineEndsMakeNoBlocksOfTheirOwn() {
+        let text = "One\r\ntwo\r\n\r\n- `C:\\new`\r\n- b\r\n\r\n```bat\r\ndel x\r\n\r\necho y\r\n```\r\n"
+        #expect(MarkdownBlock.parse(text) == MarkdownBlock.parse(text.replacing("\r\n", with: "\n")))
+        #expect(MarkdownBlock.parse(text).contains(.code(language: "bat", text: "del x\n\necho y")))
+    }
+
+    /// A line may end after a separator or at a space, and nothing that shows is added.
+    @Test func aPathIsDrawnAsItIs() {
+        for path in [#"C:\Users\owner\a long name\x.y"#, #"\\server\share"#, "~/Projects/notes-site", "Ollama · text and photos"] {
+            let drawn = Paths.drawn(path)
+            #expect(drawn.replacing("\u{200B}", with: "").replacing(VisibleText.joiner, with: "") == path)
+        }
+        #expect(Paths.drawn(#"D:\a b"#) == "D\u{2060}:\u{2060}\\\u{200B}a\u{2060} b\u{2060}")
+    }
+
+    @Test @MainActor func inlineCodeKeepsEveryBackslash() {
+        for path in [#"\\server\share\x"#, #"D:\work\*_old_*\_x_"#, #"C:\.config\new"#] {
+            #expect(String(Inline.render("see `\(path)` now").characters) == "see \(path) now")
+        }
+    }
+
     @Test @MainActor func linksOpenOnlyForHttpAndHttps() {
         let text = Inline.render("[web](https://example.com) [mail](mailto:a@b.c) [local](file:///etc/passwd) [js](javascript:alert(1)) [plain](http://x.org)")
         let links = text.runs.compactMap(\.link).map(\.absoluteString)
@@ -148,7 +169,15 @@ import Testing
         #expect(shown("one\ntwo\n") == "one\ntwo")
         #expect(shown("one\r\n\r\n") == "one")
         #expect(shown("\n  one\n\ntwo") == "\n  one\n\ntwo") // only the end
+        #expect(shown("\r\nName\r\n----\r\nC:\\new\r\r\n\r\n") == "\nName\n----\nC:\\new") // a Windows computer's
         #expect(shown("\n") == nil && shown("") == nil && shown(nil) == nil)
+    }
+
+    @MainActor @Test func theThinkingRowGrowsWithTheText() {
+        let widths = DynamicTypeSize.allCases.map {
+            UIHostingController(rootView: ThinkingRow(text: "x", seconds: 6, streaming: false).dynamicTypeSize($0)).sizeThatFits(in: CGSize(width: 1000, height: 500)).width
+        }
+        #expect(zip(widths, widths.dropFirst()).allSatisfy { $0 < $1 }, "\(widths)")
     }
 
     /// The largest square inside the 44-point circle is 31 points wide.

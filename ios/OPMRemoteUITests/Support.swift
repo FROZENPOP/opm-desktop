@@ -7,8 +7,8 @@ enum FakeRemote {
     static let controlPort = port + 1
     static let code = code("fixture-code")
 
-    static func code(_ secret: String, v: Int = 1, port: Int = FakeRemote.port) -> String {
-        #"{"v":\#(v),"host":"127.0.0.1","port":\#(port),"name":"Studio Mac","code":"\#(secret)"}"#
+    static func code(_ secret: String, v: Int = 1, port: Int = FakeRemote.port, name: String = "Studio Mac") -> String {
+        #"{"v":\#(v),"host":"127.0.0.1","port":\#(port),"name":"\#(name)","code":"\#(secret)"}"#
     }
 
     /// POSTs to the control port, with `body` as JSON, and waits for the answer.
@@ -74,10 +74,10 @@ extension XCUIApplication {
     }
 
     /// Launched, paired and showing its sessions.
-    static func paired(offlineAfter: Double = 30, appearance: String? = nil, extra: [String] = []) -> XCUIApplication {
+    static func paired(offlineAfter: Double = 30, appearance: String? = nil, extra: [String] = [], code: String = FakeRemote.code) -> XCUIApplication {
         let app = fresh(offlineAfter: offlineAfter, appearance: appearance, extra: extra)
         app.launch()
-        app.pair()
+        app.pair(code: code)
         app.waitForSessions()
         return app
     }
@@ -138,6 +138,8 @@ func auditAccessibility(_ app: XCUIApplication, _ screen: String) throws {
         // measured in the conversation's own audit.
         if issue.auditType == .dynamicType, let e, app.askCard.exists,
            e.frame.maxY < app.descendants(matching: .any)["askHeading"].frame.minY { return true }
+        // Likewise above a run of tools, which take two lines and more each then. RowTests measures the row by itself.
+        if issue.auditType == .dynamicType, screen == "conversation", let e, e.label.hasPrefix("Thought for") { return true }
         // The banner over other screens stops growing two sizes early, to leave them room.
         // There can be one behind a sheet too.
         if issue.auditType == .dynamicType, let e,

@@ -100,12 +100,12 @@ struct UpperScroll<Content: View>: View {
         ScrollView {
             content
                 .padding(.vertical, 24)
+                .fixedSize(horizontal: false, vertical: true) // offered only the room there is, texts would be cut to fit it
                 .frame(maxWidth: .infinity, minHeight: room, alignment: Alignment(horizontal: .leading, vertical: .upper))
         }
         .scrollBounceBehavior(.basedOnSize)
-        .onScrollGeometryChange(for: CGFloat.self) { $0.containerSize.height - $0.contentInsets.top - $0.contentInsets.bottom } action: { _, height in
-            room = height
-        }
+        // Without the bars and the buttons at the bottom. The scroll view's own numbers count those twice for a while.
+        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { room = $0 }
     }
 }
 

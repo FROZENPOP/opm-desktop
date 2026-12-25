@@ -233,7 +233,8 @@ struct ConversationView: View {
     }
 
     private func isStreaming(_ store: ConversationStore, _ i: Int, _ count: Int) -> Bool {
-        i == count - 1 && (store.state?.status.isBusy ?? false)
+        // While Pi waits for an answer, nothing is being written.
+        i == count - 1 && (store.state?.status.isBusy ?? false) && store.asked == nil && !askedThere
     }
 
     /// One line above and one below a run of tools, none between them, as in the design.
@@ -288,9 +289,10 @@ struct RowView: View {
 }
 
 extension RemoteItem.Tool {
-    /// The output without the line breaks at its end, which would show as empty lines; nil when nothing is left.
+    /// The output without the line breaks at its end, which would show as empty lines; nil when nothing is left. Line
+    /// ends from Windows become plain ones: by code units, since Swift takes "\r\n" for one character.
     var shownOutput: String? {
-        guard let output, let last = output.lastIndex(where: { !$0.isNewline }) else { return nil }
+        guard let output = output?.replacingOccurrences(of: "\r+\n", with: "\n", options: .regularExpression), let last = output.lastIndex(where: { !$0.isNewline }) else { return nil }
         return String(output[...last])
     }
 }
@@ -329,7 +331,7 @@ struct UserBubble: View {
                         .font(.footnote)
                         .foregroundStyle(Palette.muted)
                 }
-                Text(text)
+                Text(text).withoutHyphens()
                     .font(.body)
                     .foregroundStyle(Palette.text)
                     .textSelection(.enabled)
@@ -384,26 +386,27 @@ struct ToolRow: View {
     var edges: ToolEdges
     @State private var open = false
     @State private var firstSeen = Date()
+    @Environment(\.dynamicTypeSize) private var typeSize
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             Button { if hasOutput { open.toggle() } } label: {
-                HStack(spacing: 10) {
-                    icon
-                        .frame(width: 18, height: 18)
-                        .foregroundStyle(tool.state == "error" ? Palette.danger : Palette.muted)
-                        .accessibilityHidden(true)
-                    Text(verb)
-                        .font(.subheadline.weight(.semibold))
-                        .foregroundStyle(tool.state == "error" ? Palette.danger : Palette.text)
-                    Text(tool.title)
-                        .font(.code)
-                        .foregroundStyle(Palette.muted)
-                        .lineLimit(1)
-                        .truncationMode(.middle)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                    trailing
-                        .font(.footnote)
+                // Beside the verb there is no room for the title at the accessibility sizes: a few characters of it.
+                VStack(alignment: .leading, spacing: 2) {
+                    HStack(spacing: 10) {
+                        icon
+                            .font(.system(size: 17)) // stays in its box at every text size, as the prompt mark does
+                            .frame(width: 18, height: 18)
+                            .foregroundStyle(tool.state == "error" ? Palette.danger : Palette.muted)
+                            .accessibilityHidden(true)
+                        Text(verb)
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(tool.state == "error" ? Palette.danger : Palette.text)
+                        if typeSize.isAccessibilitySize { Spacer(minLength: 0) } else { title(lines: 1) }
+                        trailing
+                            .font(.footnote)
+                    }
+                    if typeSize.isAccessibilitySize { title(lines: 3) }
                 }
                 .frame(minHeight: Metrics.target)
                 .contentShape(Rectangle())
@@ -436,6 +439,16 @@ struct ToolRow: View {
         Rectangle().fill(Palette.border).frame(height: 1)
     }
 
+    private func title(lines: Int) -> some View {
+        Text(tool.title).withoutHyphens()
+            .font(.code)
+            .foregroundStyle(Palette.muted)
+            .lineLimit(lines)
+            .truncationMode(.middle)
+            .multilineTextAlignment(.leading)
+            .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
     private var hasOutput: Bool { tool.shownOutput != nil }
 
     private var verb: String {
@@ -443,7 +456,7 @@ struct ToolRow: View {
         case "read": String(localized: "Read")
         case "edit": String(localized: "Edit")
         case "write": String(localized: "Write")
-        case "bash": String(localized: "Run")
+        case _ where ToolApproval.isShell(tool.name): String(localized: "Run")
         default: tool.name.prefix(1).uppercased() + tool.name.dropFirst()
         }
     }
@@ -453,7 +466,7 @@ struct ToolRow: View {
         switch tool.name {
         case "read": Image(systemName: "doc")
         case "edit", "write": Image(systemName: "pencil")
-        case "bash": PromptMark().stroke(style: StrokeStyle(lineWidth: 1.8, lineCap: .round, lineJoin: .round))
+        case _ where ToolApproval.isShell(tool.name): PromptMark().stroke(style: StrokeStyle(lineWidth: 1.8, lineCap: .round, lineJoin: .round))
         default: Image(systemName: "wrench.and.screwdriver")
         }
     }

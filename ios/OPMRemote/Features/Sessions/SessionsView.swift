@@ -309,11 +309,11 @@ struct SessionRow: View {
                 .frame(width: 9, height: 9)
                 .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 1) {
-                Text(session.title)
+                Text(session.title).withoutHyphens()
                     .font(.body.weight(.medium))
                     .foregroundStyle(Palette.text)
                     .lineLimit(lines)
-                subtitle
+                subtitle.withoutHyphens()
                     .font(.footnote)
                     .foregroundStyle(Palette.muted)
                     .lineLimit(lines)

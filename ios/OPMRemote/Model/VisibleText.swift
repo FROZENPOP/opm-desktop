@@ -25,7 +25,9 @@ struct VisibleText: Equatable, Sendable {
     static let longestGap = 40
     static let mostMarks = 2
 
-    init(_ text: String) {
+    /// `crlf`: "\r\n" is one end of a line, as Windows writes it. Not for bash, which takes the "\r" as part of the
+    /// command: there it is spelled out. A "\r" by itself always is.
+    init(_ text: String, crlf: Bool = false) {
         var run = String.UnicodeScalarView()
         var spaces = 0
         // Marks on the last character; nil when there is no character they could sit on.
@@ -45,7 +47,9 @@ struct VisibleText: Equatable, Sendable {
             spaces = 0
         }
 
-        for s in text.unicodeScalars {
+        let scalars = Array(text.unicodeScalars)
+        for (i, s) in scalars.enumerated() {
+            if crlf, s == "\r", i + 1 < scalars.count, scalars[i + 1] == "\n" { continue }
             if s == " " {
                 spaces += 1
                 marks = nil
@@ -193,6 +197,9 @@ struct ToolApproval: Equatable, Sendable {
     var once: String
     var session: String
     var deny: String
+
+    /// The computer's shell, by the name its tool has on a Mac and on Windows.
+    static func isShell(_ tool: String) -> Bool { tool == "bash" || tool == "powershell" }
 
     init?(_ dialog: RemoteDialog) {
         guard case let .select(_, title, options) = dialog, options.count == 3,

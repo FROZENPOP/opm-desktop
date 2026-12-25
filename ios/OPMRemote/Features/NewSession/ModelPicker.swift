@@ -19,7 +19,7 @@ struct ChoiceRow: View {
                 .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 1) {
                 Text(title).font(.body.weight(.medium)).foregroundStyle(Palette.text)
-                Text(detail).font(.footnote).foregroundStyle(Palette.muted)
+                Text(Paths.drawn(detail)).font(.footnote).foregroundStyle(Palette.muted).accessibilityLabel(detail)
             }
             .multilineTextAlignment(.leading)
             .frame(maxWidth: .infinity, alignment: .leading)

@@ -50,6 +50,38 @@ final class ScreenshotTests: XCTestCase {
         newSession("dark", extra: ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"], suffix: "-ax")
     }
 
+    func testWindowsDark() { windows("dark", extra: []) }
+    func testWindowsLight() { windows("light", extra: []) }
+    func testWindowsLargestText() {
+        windows("dark", extra: ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"], suffix: "-ax")
+    }
+
+    /// The same screens with a Windows computer: its name, paths, commands and output.
+    private func windows(_ appearance: String, extra: [String], suffix: String = "") {
+        let tag = "\(appearance)\(suffix)"
+        FakeRemote.control("/platform?v=windows")
+        let app = XCUIApplication.paired(appearance: appearance, extra: extra, code: FakeRemote.code("fixture-code", name: "DESKTOP-7F3K2Q"))
+        shot(app, "30-windows-sessions-\(tag)")
+        app.buttons["settings"].firstMatch.tap()
+        _ = app.buttons["settingsDone"].waitForExistence(timeout: 5)
+        shot(app, "31-windows-settings-\(tag)")
+        app.buttons["settingsDone"].tap()
+        app.buttons["newSession"].tap()
+        XCTAssertTrue(app.buttons["folder-f-1"].waitForExistence(timeout: 10))
+        shot(app, "32-windows-new-session-\(tag)")
+        app.navigationBars.buttons.firstMatch.tap()
+        app.openSession("s-2")
+        XCTAssertTrue(app.askCard.waitForExistence(timeout: 10))
+        shot(app, "33-windows-approval-\(tag)")
+        FakeRemote.control("/settle?session=s-2")
+        XCTAssertTrue(waitGone(app.askCard, 10))
+        let run = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Run Get-ChildItem'")).firstMatch
+        for _ in 0..<25 where !(run.exists && run.isHittable) { app.scrollViews["transcript"].swipeDown() }
+        run.tap()
+        shot(app, "34-windows-conversation-\(tag)")
+        app.terminate()
+    }
+
     /// Every kind of question, the ones made to deceive, and what is said once one is settled.
     private func questions(_ appearance: String, extra: [String], suffix: String = "") {
         let tag = "\(appearance)\(suffix)"

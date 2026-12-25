@@ -312,6 +312,96 @@ final class ApprovalUITests: XCTestCase {
                        ["Allow once", "Allow commands for this session", "Deny"])
     }
 
+    /// What VoiceOver can reach: what is asked and each answer, for every kind of question. No text cursor while Pi waits.
+    func testVoiceOverReachesEveryQuestionAndEachOfItsAnswers() {
+        let app = openApproval()
+        XCTAssertFalse(text(containing: "▍", in: app).exists, "nothing is being written")
+        let kinds: [([String: Any], [String])] = [
+            (FakeRemote.approval("q-1", "npm run build"), ["askTool", "askCommand", "allowOnce", "allowSession", "deny"]),
+            (["kind": "select", "id": "k-1", "title": "Which test runner?", "options": ["vitest", "jest"]], ["askTitle", "option-0", "option-1", "askCancel"]),
+            (["kind": "confirm", "id": "k-2", "title": "Publish?", "message": "To everyone."], ["askTitle", "askMessage", "confirmYes", "confirmNo", "askCancel"]),
+            (["kind": "input", "id": "k-3", "title": "Branch name"], ["askTitle", "askField", "askSubmit", "askCancel"]),
+            (["kind": "editor", "id": "k-4", "title": "Commit message", "text": "Add it"], ["askTitle", "askField", "askSubmit", "askCancel"])
+        ]
+        for (kind, ids) in kinds {
+            FakeRemote.control("/swap?session=s-2", body: kind)
+            XCTAssertTrue(app.askCard.descendants(matching: .any)[ids.last!].waitForExistence(timeout: 5))
+            app.waitForQuestion(ids[1] == "askCommand" ? "npm run build" : kind["title"] as! String, ids[1] == "askCommand" ? "askCommand" : "askTitle")
+            for id in ids {
+                let e = app.askCard.descendants(matching: .any)[id].firstMatch
+                XCTAssertTrue(e.exists && !e.label.isEmpty, "\(kind["kind"]!): \(id)")
+            }
+        }
+        // It goes on, and the text cursor is back: for the eye only.
+        FakeRemote.control("/settle?session=s-2")
+        XCTAssertTrue(waitGone(app.askCard, 5))
+        XCTAssertTrue(text(containing: "I’d like to run them.", in: app).exists)
+        XCTAssertFalse(text(containing: "▍", in: app).exists)
+    }
+
+    // MARK: A Windows computer
+
+    private func pairedWithWindows() -> XCUIApplication {
+        FakeRemote.control("/platform?v=windows")
+        return .paired(code: FakeRemote.code("fixture-code", name: "DESKTOP-7F3K2Q"))
+    }
+
+    /// Every backslash once, quotes, a backtick and %PATH% as they are, and PowerShell treated as the shell it is.
+    func testAWindowsCommandIsShownExactly() {
+        let app = pairedWithWindows()
+        app.openSession("s-2")
+        app.waitForQuestion("Remove-Item")
+        XCTAssertEqual(app.askCommand.label, #"Remove-Item -Recurse -Force "D:\work\new_builds\*_old_*"; $env:PATH = "$env:USERPROFILE\bin;%PATH%"; Write-Host "Done`n\\server\share\x""#)
+        XCTAssertFalse(app.descendants(matching: .any)["askHidden"].exists)
+        XCTAssertEqual(app.staticTexts["askHeading"].label, "Run this command?")
+        XCTAssertTrue(app.descendants(matching: .any)["askTool"].label.contains("powershell"))
+        XCTAssertTrue(app.descendants(matching: .any)["askSession"].label.contains("In shop, on DESKTOP-7F3K2Q"))
+        XCTAssertEqual(app.buttons["allowSession"].label, "Allow commands for this session")
+        app.scrollCard(to: "allowSession").tap()
+        XCTAssertTrue(waitGone(app.askCard, 5))
+        XCTAssertEqual(FakeRemote.answers(), ["d-1: Allow powershell for this session"])
+        XCTAssertTrue(app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Run Remove-Item'")).firstMatch.waitForExistence(timeout: 5))
+
+        // A script with Windows line ends has lines, not odd characters.
+        FakeRemote.control("/ask?session=s-2", body: FakeRemote.approval("q-2", "cd C:\\new\r\ndir /b\r\n", tool: "powershell"))
+        app.waitForQuestion("dir /b")
+        XCTAssertEqual(app.askCommand.label, "cd C:\\new\ndir /b\n")
+    }
+
+    func testAWindowsComputersSessionsFoldersAndToolRows() {
+        let app = pairedWithWindows()
+        XCTAssertTrue(app.descendants(matching: .any)["statusLine"].label.contains("DESKTOP-7F3K2Q"))
+        let waiting = app.buttons["session-s-2"].label
+        XCTAssertTrue(waiting.contains(#"wants to run Remove-Item "D:\work\*_old_*""#), waiting)
+        XCTAssertTrue(app.buttons["session-s-1"].label.contains(#"Move C:\temp\_new_ to the share"#), app.buttons["session-s-1"].label)
+        XCTAssertFalse(text(containing: "Mac", in: app).exists)
+
+        app.buttons["settings"].firstMatch.tap()
+        XCTAssertTrue(app.buttons["DESKTOP-7F3K2Q"].waitForExistence(timeout: 5))
+        XCTAssertFalse(text(containing: "Mac", in: app).exists)
+        app.buttons["settingsDone"].tap()
+
+        app.buttons["newSession"].tap()
+        XCTAssertTrue(app.buttons["folder-f-1"].waitForExistence(timeout: 10))
+        for (id, path) in [("f-1", #"~\Projects\shop"#), ("f-2", #"D:\work\a very long folder name that keeps going"#), ("f-3", #"\\server\share\x"#),
+                           ("f-4", #"C:\Users\owner\source\repos\Company.Product.Web.Client\_client_v2_"#)] {
+            XCTAssertTrue(app.buttons["folder-\(id)"].label.hasSuffix(path), app.buttons["folder-\(id)"].label)
+        }
+        app.navigationBars.buttons.firstMatch.tap()
+
+        FakeRemote.control("/settle?session=s-2")
+        app.openSession("s-2")
+        let run = app.buttons[#"Run Get-ChildItem "\\server\share\x" | Select-Object Name"#]
+        XCTAssertTrue(run.waitForExistence(timeout: 10))
+        XCTAssertTrue(text(containing: #"src\cart\_total_\new\table.ts"#, in: app).exists)
+        run.tap()
+        let output = text(containing: "----", in: app)
+        XCTAssertTrue(output.waitForExistence(timeout: 5))
+        XCTAssertEqual(output.label, "\nName\n----\nnew_table_.csv\n%TEMP%\\*_x_*.log", "no carriage returns, no empty lines of their own")
+        XCTAssertTrue(text(containing: #"D:\work\new_builds\*_old_*"#, in: app).exists)
+        XCTAssertFalse(text(containing: "Mac", in: app).exists)
+    }
+
     func testAtTheLargestTextSize() {
         let app = openApproval(extra: ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"])
         let width = app.windows.firstMatch.frame.width

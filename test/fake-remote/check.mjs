@@ -240,6 +240,22 @@ try {
   // Lost connection.
   await control('/drop')
   assert.notEqual(await after.closed, 1000)
+
+  // A Windows computer: its own names and paths, single backslashes, line ends of its own, and the same rules.
+  await control('/reset')
+  await control('/platform?v=windows')
+  const pc = await signIn()
+  assert.deepEqual((await pc.request('folders')).data.folders.map((f) => f.path).slice(0, 3), [
+    '~\\Projects\\shop', 'D:\\work\\a very long folder name that keeps going', '\\\\server\\share\\x'
+  ])
+  await pc.request('watch', { session: 's-2' })
+  const shop = await pc.next((m) => m.t === 'snapshot')
+  assert.equal(shop.state.folder, 'shop')
+  assert.ok(shop.items[1].output.includes('\r\n') && shop.dialogs[0].title.includes('"D:\\work\\new_builds\\*_old_*"'))
+  assert.equal((await pc.request('answer', { session: 's-2', dialog: 'd-1', answer: { value: 'Allow bash for this session' } })).code, 'invalid')
+  assert.equal((await pc.request('answer', { session: 's-2', dialog: 'd-1', answer: { value: 'Allow powershell for this session' } })).t, 'ok')
+  await control('/reset')
+  assert.equal((await (await connect()).request('hello', { protocol: 1, app: '1.0', token: 'fixture-token-not-a-secret' })).data.computer.platform, 'mac')
   process.stdout.write('fake-remote: all checks passed\n')
 } finally {
   p.kill()

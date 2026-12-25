@@ -12,6 +12,7 @@ struct AskCard: View {
 
     @State private var height: CGFloat = 0
     @State private var more = false
+    @State private var answersInSight = false
     @FocusState private var typing: Bool
 
     private var approval: ToolApproval? { ToolApproval(dialog) }
@@ -30,6 +31,7 @@ struct AskCard: View {
                     }
                     .disabled(!ready)
                     .opacity(ready ? 1 : 0.45)
+                    .onScrollVisibilityChange(threshold: 0.01) { answersInSight = $0 }
                 }
                 .padding(.horizontal, 16)
                 .padding(.top, 20)
@@ -39,7 +41,7 @@ struct AskCard: View {
             .scrollBounceBehavior(.basedOnSize)
             .onScrollGeometryChange(for: Bool.self) { $0.contentSize.height - $0.visibleRect.maxY > 24 } action: { _, below in more = below }
             .frame(maxHeight: max(height, 1)) // or the room there is, if that is less
-            .overlay(alignment: .bottom) { if more { moreBelow } }
+            .overlay(alignment: .bottom) { if more && !answersInSight { moreBelow } } // never over a button
             // In a scroll view of its own that never scrolls: a plain button beside one is what VoiceOver comes to first.
             ScrollView {
                 refusal
@@ -61,7 +63,6 @@ struct AskCard: View {
         .padding(.top, 4)
         .background(Palette.bg)
         .accessibilityElement(children: .contain)
-        .accessibilityLabel("Question from Pi")
         .accessibilityIdentifier("askCard")
         .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { _ in taps.moved() }
         .onAppear {
@@ -75,7 +76,7 @@ struct AskCard: View {
 
     @ViewBuilder
     private func tool(_ approval: ToolApproval) -> some View {
-        let subject = VisibleText(approval.subject)
+        let subject = VisibleText(approval.subject, crlf: approval.tool != "bash")
         heading(Self.heading(approval.tool))
         VStack(alignment: .leading, spacing: 6) {
             Text(VisibleText(approval.tool).plain)
@@ -96,12 +97,12 @@ struct AskCard: View {
     @ViewBuilder
     private var question: some View {
         heading(kindHeading)
-        let title = VisibleText(dialog.title)
+        let title = VisibleText(dialog.title, crlf: true)
         ExactText(text: title, code: false)
             .accessibilityIdentifier("askTitle")
         hiddenNote(title)
         if case .confirm(_, _, let message) = dialog, !message.isEmpty {
-            let text = VisibleText(message)
+            let text = VisibleText(message, crlf: true)
             ExactText(text: text, code: false)
                 .padding(.horizontal, 14)
                 .padding(.vertical, 12)
@@ -133,7 +134,7 @@ struct AskCard: View {
 
     static func heading(_ tool: String) -> String {
         switch tool {
-        case "bash": String(localized: "Run this command?")
+        case _ where ToolApproval.isShell(tool): String(localized: "Run this command?")
         case "edit": String(localized: "Edit this file?")
         case "write": String(localized: "Write this file?")
         case "read": String(localized: "Read this file?")
@@ -229,7 +230,7 @@ struct AskCard: View {
         Button("Allow once") { send(.value(approval.once)) }
             .buttonStyle(AskButtonStyle(kind: .primary))
             .accessibilityIdentifier("allowOnce")
-        Button(approval.tool == "bash" ? String(localized: "Allow commands for this session")
+        Button(ToolApproval.isShell(approval.tool) ? String(localized: "Allow commands for this session")
                : String(localized: "Allow \(VisibleText(approval.tool).plain) for this session")) { send(.value(approval.session)) }
             .buttonStyle(AskButtonStyle(kind: .plain))
             .accessibilityIdentifier("allowSession")
@@ -302,7 +303,7 @@ struct AskCard: View {
             .background(Palette.bgSunken, in: RoundedRectangle(cornerRadius: 12))
             .accessibilityLabel(VisibleText(title).spoken)
             .accessibilityIdentifier("askField")
-        let typed = VisibleText(draft.wrappedValue)
+        let typed = VisibleText(draft.wrappedValue, crlf: true)
         if typed.hasHidden {
             // An editor can come filled in with characters its box doesn't show.
             hiddenNote(typed)

@@ -8,6 +8,7 @@
 //   FAKE_REMOTE_PORT          WebSocket port (default 47615)
 //   FAKE_REMOTE_CONTROL_PORT  HTTP control port (default 47616)
 //   FAKE_REMOTE_SPEED         multiplies every delay (default 1; 0.1 plays ten times faster)
+//   FAKE_REMOTE_PLATFORM      windows: a Windows computer from the start, as /platform below
 //   FAKE_REMOTE_BIG           1 adds session s-big: 400 items and endless fast streaming, for scrolling tests
 //
 // First line on stdout: {"ready":true,"port":…,"control":…,"code":"<pairing code JSON>"}.
@@ -35,6 +36,8 @@
 //   /swap?session=ID      the oldest question is answered on the computer and the body's is asked, in one update
 //   /reask?session=ID     the oldest question asks something else under the same id: the body, without its id
 //   /drop, /ask, /settle, /swap and /reask take ms=N: it happens N ms from now
+//   /platform?v=windows   a Windows computer from now on: its name, paths, commands and output (windows.mjs), under the
+//                         same ids; cuts every connection. Until /reset
 //   /models?n=N           the computer has N models
 //   /slow?t=TYPE&ms=N     every request of that type is answered N ms late from now on (start: the session comes then)
 //   /reset                everything back to the start
@@ -43,6 +46,7 @@
 import { readFileSync } from 'node:fs'
 import { createServer } from 'node:http'
 import { WebSocketServer } from 'ws'
+import * as windows from './windows.mjs'
 
 const here = new URL('./fixtures/', import.meta.url)
 const fixture = (name) => JSON.parse(readFileSync(new URL(name, here), 'utf8'))
@@ -64,6 +68,7 @@ const LEADING = /^[\s\p{Cc}\p{Cf}]+/u
 const later = (ms, fn) => setTimeout(fn, Math.max(0, ms * SPEED))
 
 let replies
+let platform
 let protocol
 let sims
 let requests
@@ -92,10 +97,24 @@ function reset() {
   for (const t of pendingControls) clearTimeout(t)
   pendingControls.clear()
   sims = new Map()
+  platform = 'mac'
+  if (process.env.FAKE_REMOTE_PLATFORM === 'windows') becomeWindows()
   if (process.env.FAKE_REMOTE_BIG === '1') {
     replies.sessions.sessions.unshift({
       id: 's-big', title: 'A long session', folder: 'notes-site', updatedAt: Date.now(), open: true, status: 'running', waiting: 0, activity: 'writing'
     })
+  }
+}
+
+function becomeWindows() {
+  platform = 'windows'
+  replies.hello.computer = replies.pair.computer = windows.computer
+  const lastUsed = replies.folders.folders[0].lastUsed
+  replies.folders.folders = windows.folders.map((f, i) => ({ ...f, lastUsed: lastUsed - i * 86_400_000 }))
+  for (const s of replies.sessions.sessions) {
+    if (!windows.sessions[s.id]) continue
+    delete s.activity
+    Object.assign(s, windows.sessions[s.id])
   }
 }
 
@@ -115,8 +134,12 @@ function renameIds() {
 function newSim(id) {
   const base = baseId(id)
   const run = restarts + (runs[id] ?? 0)
-  const snap = base === 's-1' ? fixture('snapshot-live.json') : base === 's-2' ? fixture('snapshot-approval.json') : null
   const meta = replies.sessions.sessions.find((s) => s.id === id)
+  const snap = base === 's-1' && platform === 'mac' ? fixture('snapshot-live.json') : base === 's-2' ? fixture('snapshot-approval.json') : null
+  if (snap && platform === 'windows') {
+    Object.assign(snap, { items: structuredClone(windows.items), dialogs: [windows.approval] })
+    Object.assign(snap.state, { title: meta.title, folder: meta.folder })
+  }
   const sim = {
     id,
     epoch: snap && !run ? snap.epoch : `e-${id}-${++epochCounter}`,
@@ -224,11 +247,11 @@ function ask(s, dialog) {
 /** What Pi does with an answer from the phone. The last one ends the run. */
 function afterAnswer(s, dialog, a) {
   const said = 'value' in a ? a.value : 'confirmed' in a ? (a.confirmed ? 'yes' : 'no') : 'cancelled'
-  const command = /^Allow bash: ([\s\S]*)$/.exec(dialog.title)?.[1]
+  const [, tool, command] = /^Allow (bash|powershell): ([\s\S]*)$/.exec(dialog.title) ?? []
   const allowed = command !== undefined && said.startsWith('Allow')
   const n = s.seq + 1
   const ops = []
-  if (allowed) ops.push({ op: 'put', item: { id: `run-${n}`, kind: 'tool', name: 'bash', title: command.replace(/\s+/g, ' ').slice(0, 200), state: 'done', seconds: 1.2, output: '✓ passed\n' } })
+  if (allowed) ops.push({ op: 'put', item: { id: `run-${n}`, kind: 'tool', name: tool, title: command.replace(/\s+/g, ' ').slice(0, 200), state: 'done', seconds: 1.2, output: tool === 'bash' ? '✓ passed\n' : '✓ passed\r\n' } })
   ops.push({ op: 'put', item: { id: `said-${n}`, kind: 'text', markdown: allowed ? 'It ran, and everything passes.' : command !== undefined ? 'I won’t run it.' : `Your answer: ${said}` } })
   if (!s.dialogs.length) ops.push({ op: 'state', state: { ...s.state, status: 'idle' } })
   emit(s, ops)
@@ -247,7 +270,7 @@ function snapshot(s) {
 function start(s) {
   if (s.started) return
   s.started = true
-  if (baseId(s.id) === 's-1') {
+  if (baseId(s.id) === 's-1' && platform === 'mac') {
     let at = 0
     for (const line of live) {
       at += line.after
@@ -349,8 +372,8 @@ function onConnection(ws) {
     if (!c.authed) {
       if (req.t !== 'hello' && req.t !== 'pair') return ws.close(4001)
       clearTimeout(auth)
-      if (req.protocol < protocol) return fail('update-phone', 'This phone’s OPM Remote is older than OPM Desktop on Studio Mac. Update OPM Remote.')
-      if (req.protocol > protocol) return fail('update-computer', 'OPM Desktop on Studio Mac is older than this phone’s app. Update OPM Desktop.')
+      if (req.protocol < protocol) return fail('update-phone', `This phone’s OPM Remote is older than OPM Desktop on ${replies.hello.computer.name}. Update OPM Remote.`)
+      if (req.protocol > protocol) return fail('update-computer', `OPM Desktop on ${replies.hello.computer.name} is older than this phone’s app. Update OPM Desktop.`)
       if (req.t === 'hello') {
         if (req.token !== replies.pair.token) {
           fail('unauthorized', 'This computer doesn’t know this phone any more. Pair again.')
@@ -360,7 +383,7 @@ function onConnection(ws) {
         return ok({ ...replies.hello, protocol })
       }
       if (req.code === 'expired-code') return fail('code-expired', 'That code was already used or is too old. Show a new one in OPM Desktop.')
-      if (req.code === 'denied-code') return later(ALLOW_MS, () => fail('denied', 'Pairing wasn’t allowed on Studio Mac.'))
+      if (req.code === 'denied-code') return later(ALLOW_MS, () => fail('denied', `Pairing wasn’t allowed on ${replies.hello.computer.name}.`))
       if (req.code !== 'fixture-code') return fail('code-expired', 'That code was already used or is too old. Show a new one in OPM Desktop.')
       return later(ALLOW_MS, () => {
         c.authed = true
@@ -564,6 +587,13 @@ function command(url, res, text) {
       })
       return done()
     }
+    case '/platform':
+      if (url.searchParams.get('v') !== 'windows') throw new Error('v=windows is the only other platform; /reset goes back')
+      for (const s of sims.values()) stopTimers(s)
+      sims = new Map()
+      becomeWindows()
+      for (const c of conns) c.ws.terminate()
+      return done()
     case '/models': {
       const n = Number(url.searchParams.get('n') ?? 2)
       const { models } = fixture('replies.json').models
@@ -650,6 +680,6 @@ function command(url, res, text) {
 reset()
 listen()
 control.listen(CONTROL_PORT, '127.0.0.1', () => {
-  const code = JSON.stringify({ v: 1, host: '127.0.0.1', port: PORT, name: 'Studio Mac', code: 'fixture-code' })
+  const code = JSON.stringify({ v: 1, host: '127.0.0.1', port: PORT, name: replies.hello.computer.name, code: 'fixture-code' })
   process.stdout.write(JSON.stringify({ ready: true, port: PORT, control: CONTROL_PORT, code }) + '\n')
 })

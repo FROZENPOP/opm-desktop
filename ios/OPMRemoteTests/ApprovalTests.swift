@@ -53,6 +53,22 @@ import UIKit
         #expect(plain("ls" + String(repeating: " ", count: 40) + "x").count == 43)
     }
 
+    /// Criterion 1 on Windows: every backslash once, quotes, backticks and variables as they are.
+    @Test func windowsPathsAndCommandsStayAsTheyAre() {
+        for s in [#"~\Projects\shop"#, #"D:\work\a very long folder name"#, #"\\server\share\x"#, #"C:\new\table\_x_\*_old_*"#,
+                  #"$env:PATH = "$env:USERPROFILE\bin;%PATH%"; Write-Host "a`nb""#, #"cmd /c "del /q %TEMP%\*.log ^& echo done""#] {
+            let v = VisibleText(s, crlf: true)
+            #expect(v.plain == s && v.spoken == s && !v.hasHidden)
+        }
+    }
+
+    @Test func windowsLineEndsAreLineEndsExceptForBash() {
+        #expect(VisibleText("one\r\ntwo\r\n", crlf: true).pieces == [.plain("one"), .lineEnd, .plain("two"), .lineEnd])
+        #expect(VisibleText("one\rtwo\r", crlf: true).pieces == [.plain("one"), .hidden("U+000D"), .plain("two"), .hidden("U+000D")])
+        #expect(VisibleText("one\r\r\ntwo", crlf: true).pieces == [.plain("one"), .hidden("U+000D"), .lineEnd, .plain("two")])
+        #expect(VisibleText("one\r\ntwo").hasHidden)
+    }
+
     @Test func marksCantPileUpOrStandAlone() {
         #expect(plain("e\u{301}") == "e\u{301}")
         #expect(plain("e\u{301}\u{301}\u{301}") == "e\u{301}\u{301}⟨U+0301⟩")
@@ -110,6 +126,14 @@ import UIKit
         }
     }
 
+    @Test func aWindowsPathBreaksOnlyAtItsSpaces() {
+        let command = #"Remove-Item -Force "D:\work\a very long folder name\new\*_old_*"; dir \\server\share\x | more"#
+        for width in stride(from: 260.0, through: 420, by: 5) {
+            let lines = lines(command, width: width)
+            #expect(lines.joined() == command && lines.dropLast().allSatisfy { $0.hasSuffix(" ") }, "\(width): \(lines)")
+        }
+    }
+
     @Test func aWordLongerThanALineIsStillWhole() {
         let word = "https://example.com/" + String(repeating: "a-b/", count: 100)
         let lines = lines("curl " + word, width: 300)
@@ -129,6 +153,13 @@ import UIKit
         let mark = try #require(ToolApproval(select("Allow bash: \u{301}ls", options)))
         #expect(mark.subject.unicodeScalars.elementsEqual("\u{301}ls".unicodeScalars))
         #expect(ToolApproval(select("Allow my tool: {}", ["Allow once", "Allow my tool for this session", "Deny"]))?.tool == "my tool")
+    }
+
+    @Test @MainActor func powershellIsAShellLikeBash() throws {
+        let options = ["Allow once", "Allow powershell for this session", "Deny"]
+        let a = try #require(ToolApproval(select(#"Allow powershell: del "C:\new\_x_""#, options)))
+        #expect(a.tool == "powershell" && a.subject == #"del "C:\new\_x_""# && [a.once, a.session, a.deny] == options)
+        #expect(AskCard.heading("powershell") == AskCard.heading("bash") && AskCard.heading("PowerShell") != AskCard.heading("bash"))
     }
 
     @Test func anythingElseIsAPlainQuestion() {

@@ -78,7 +78,7 @@ struct PairView: View {
                      String(localized: "In OPM Desktop, open Settings, then Remote control."))
                 step(3, String(localized: "Scan the code it shows"),
                      String(localized: "Then choose Allow on your computer."))
-                Button { showPaste = true } label: { Text("Paste the code instead").textTarget() }
+                Button { showPaste = true } label: { Text("Paste a code").textTarget() }
                     .accessibilityIdentifier("pasteCode")
                     .padding(.leading, 44)
                     .padding(.top, -20)
