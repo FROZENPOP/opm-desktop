@@ -12,6 +12,7 @@ import {
   type RemoteMessage,
   type RemoteRequest
 } from '../../shared/remote'
+import { wholeJson } from '../text'
 import { reasonOf } from './errors'
 import { createRateLimit, type FailureBlock } from './guards'
 import { cleanName, type PairingCodes, type PairedPhone, type RemoteStore } from './pairing'
@@ -106,7 +107,7 @@ export interface RemoteServer {
 /** The one way anything is sent, so what a phone leaves unread is bounded whatever it asked for. */
 const send = (ws: WebSocket, msg: RemoteMessage | string): boolean => {
   if (ws.readyState !== ws.OPEN) return false
-  const json = typeof msg === 'string' ? msg : JSON.stringify(msg)
+  const json = wholeJson(typeof msg === 'string' ? msg : JSON.stringify(msg))
   const unread = ws.bufferedAmount
   if (unread > 0 && unread + Buffer.byteLength(json) > DROP_BYTES) {
     ws.terminate()

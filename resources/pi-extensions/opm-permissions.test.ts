@@ -54,12 +54,12 @@ interface Ext {
   finish(toolName: string, input?: Record<string, unknown>): void
   setLevel(args: string): Promise<void>
   commands: Map<string, CommandHandler>
-  ui: { select: Mock<Select>; notify: Mock<(message: string, type?: string) => void> }
+  ui: { select: Mock<Select>; notify: Mock<(message: string, type?: string) => void>; setStatus: Mock<(key: string, text: string) => void> }
   transcript: Record<string, Mock>
 }
 
 /** In a new Pi process, or `again` in the same one: what a fork, clone, reload or new session does. */
-function load(select: Select = async () => DENY, hasUI = true, dir = cwd, again = false): Ext {
+function load(select: Select = async () => DENY, hasUI = true, dir = cwd, again = false, mode = 'rpc'): Ext {
   if (!again) Reflect.deleteProperty(globalThis, LEVEL_KEY)
   const handlers = new Map<string, Handler>()
   const commands = new Map<string, CommandHandler>()
@@ -70,8 +70,8 @@ function load(select: Select = async () => DENY, hasUI = true, dir = cwd, again 
     registerCommand: (name: string, o: { handler: CommandHandler }) => void commands.set(name, o.handler)
   }
   opmPermissions(pi as unknown as ExtensionAPI)
-  const ui = { select: vi.fn(select), notify: vi.fn<(message: string, type?: string) => void>() }
-  const ctx = { cwd: dir, ui, hasUI }
+  const ui = { select: vi.fn(select), notify: vi.fn<(message: string, type?: string) => void>(), setStatus: vi.fn<(key: string, text: string) => void>() }
+  const ctx = { cwd: dir, ui, hasUI, mode, sessionManager: { getSessionFile: () => '/s/a.jsonl' } }
   const emit: Ext['emit'] = (event) => void handlers.get(event.type)!(event as ToolCallEvent, ctx)
   const approve: Ext['approve'] = (toolCallId, toolName, input = {}) => {
     emit({ type: 'tool_execution_start', toolCallId, toolName })
@@ -89,6 +89,30 @@ function load(select: Select = async () => DENY, hasUI = true, dir = cwd, again 
   }
   return { call, approve, emit, finish, setLevel, commands, ui, transcript }
 }
+
+describe('the folder, for the app', () => {
+  const told = (key: string): [string, string] => [key, JSON.stringify({ cwd: outside, file: '/s/a.jsonl' })]
+
+  it('is said when a conversation starts, and right before each approval, apart from its title', async () => {
+    const ext = load(undefined, true, outside)
+    ext.emit({ type: 'session_start' })
+    expect(ext.ui.setStatus.mock.calls).toEqual([told('opm-folder')])
+    await ext.call('bash', { command: 'pwd' })
+    expect(ext.ui.setStatus.mock.calls).toEqual([told('opm-folder'), told('opm-approval')])
+    expect(ext.ui.setStatus.mock.invocationCallOrder[1]).toBe(ext.ui.select.mock.invocationCallOrder[0] - 1)
+    expect(ext.ui.select.mock.calls[0][0]).toBe('Allow bash: pwd')
+    await ext.setLevel('full')
+    await ext.call('bash', { command: 'pwd' })
+    expect(ext.ui.setStatus).toHaveBeenCalledTimes(2)
+  })
+
+  it('is no status line in a terminal', async () => {
+    const ext = load(undefined, true, outside, false, 'tui')
+    ext.emit({ type: 'session_start' })
+    await ext.call('bash', { command: 'pwd' })
+    expect([ext.ui.select.mock.calls.length, ext.ui.setStatus.mock.calls]).toEqual([1, []])
+  })
+})
 
 /** run / ask / block, observed from the outside: ask shows a select (answered Deny here). */
 async function outcome(level: string, tool: string, input: Record<string, unknown> = {}, dir = cwd): Promise<string> {

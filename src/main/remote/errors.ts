@@ -1,3 +1,4 @@
+import { firstChars } from '../text'
 import { scrub } from './projection'
 
 /**
@@ -14,8 +15,8 @@ export function reasonOf(e: unknown, home = ''): string {
 
 const W = String.raw`[\p{L}\p{M}\p{N}_]`
 /** Where a full path begins: a file: address, a drive, someone's home folder, a variable, a share or a slash. Not inside
- * a word (and/or, 1/2), a relative path, a price ($/day) or a web address. */
-const START = String.raw`(?:(?<!${W})(?:file:[\\/]+(?:[A-Za-z]:[\\/]+)?|(?:[A-Za-z]:[\\/]+|[C-Z]:(?=[^\s\\/:]+\\))|~(?:[\p{L}_][\p{L}\p{M}\p{N}._-]*)?[\\/]+|\$(?:env:|\{)?[A-Za-z_]\w*\}?[\\/]+|%[A-Za-z_][\w()]*%[\\/]+)|(?<![\p{L}\p{M}\p{N}\p{Sc}_.~%\\/:])[\\/]+|(?<=:)(?:[\\]+|/(?!/)))(?=[^\s\\/])`
+ * a word (and/or, 1/2), a relative path, a price ($/day) or a web address. Reads the same with and without the i flag. */
+const START = String.raw`(?:(?<!${W})(?:[Ff][Ii][Ll][Ee]:[\\/]+(?:[A-Za-z]:[\\/]+)?|(?:[A-Za-z]:[\\/]+|[C-Zc-z]:(?=[^\s\\/:]+\\))|~(?:[\p{L}_][\p{L}\p{M}\p{N}._-]*)?[\\/]+|\$(?:[Ee][Nn][Vv]:|\{)?[A-Za-z_]\w*\}?[\\/]+|%[A-Za-z_][\w()]*%[\\/]+)|(?<![\p{L}\p{M}\p{N}\p{Sc}_.~%\\/:])[\\/]+|(?<=:)(?:[\\]+|/(?!/)))(?=[^\s\\/])`
 const QUOTED = new RegExp(String.raw`(["'“‘])${START}[^"'”’\n]*["'”’]`, 'giu')
 // Folders and files have spaces in their names, so what follows goes along: a word with a slash in it; and words up to
 // one that ends in .jsonl, unless another path begins there, or a file's ending or a comma shows that the path was over.
@@ -40,17 +41,19 @@ function homeless(text: string, home: string): string {
 export function withoutPaths(text: string, file?: string, home = ''): string {
   const name = file?.split(/[\\/]/).pop()
   const without = (t: string, known?: string): string => (known ? t.split(known).join('the file') : t)
-  const t = homeless(without(without(text.slice(0, 1000), file && `file://${file}`), file), home)
+  const t = homeless(without(without(firstChars(text, 1000), file && `file://${file}`), file), home)
     .replace(/\b(E[A-Z0-9]{2,}): ([^,\n]+), [^\n]*/g, '$2 ($1)') // Node's own: the reason, then the call and its paths
     .replace(QUOTED, 'the file')
     .replace(PATH, (p) => `the file${/[)\]>},.;:!?]*$/.exec(p)![0]}`)
   return without(t, name).replace(/["'“‘]the file["'”’]/g, 'the file')
 }
 
-const IN_TITLE = new RegExp(String.raw`${START}\S*`, 'giu')
+// A folder's name may have spaces here too, but ordinary words have a slash as well (and/or, 1/2): only one with a
+// capital goes along.
+const IN_TITLE = new RegExp(String.raw`${START}\S*(?:${NEXT}\p{Lu}[^\s\\/]*[\\/]\S*)*`, 'gu')
 
 /** A session's title inside such a sentence: whole, but only the end of a path in it, so its row can still be found. A
  * single word behind a slash is a command (/review), not a path. */
 export function titleWithoutPaths(title: string, home = ''): string {
-  return homeless(title.slice(0, 1000), home).replace(IN_TITLE, (p) => (/^\/[^\\/]*$/.test(p) ? p : `…/${/([^\\/]*)[\\/]*$/.exec(p)![1]}`))
+  return homeless(firstChars(title, 1000), home).replace(IN_TITLE, (p) => (/^\/[^\s\\/]*(?:\s|$)/.test(p) ? p : `…/${/([^\\/]*)[\\/]*$/.exec(p)![1]}`))
 }

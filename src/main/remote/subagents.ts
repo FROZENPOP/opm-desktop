@@ -2,6 +2,7 @@
 // helper in full on request. The shapes are resources/pi-extensions/opm-subagents'; anything else reads as undefined,
 // and the call shows as an ordinary tool.
 import type { RemoteItem, RemoteSubagent, RemoteSubagentDetail } from '../../shared/remote'
+import { firstChars, shorten } from '../text'
 
 type Rec = Record<string, unknown>
 const isObj = (v: unknown): v is Rec => typeof v === 'object' && v !== null && !Array.isArray(v)
@@ -41,10 +42,7 @@ const LINE = 200
 /** Details cut a text here, and end it with … (MAX_ITEM_TEXT). */
 const TEXT = 2000
 
-const line = (s: string, max = LINE): string => {
-  const one = s.replace(/\s+/g, ' ').trim()
-  return one.length > max ? `${one.slice(0, max - 1)}…` : one
-}
+const line = (s: string, max = LINE): string => shorten(s.replace(/\s+/g, ' ').trim(), max)
 const firstLine = (s: string): string => line(s.split('\n').find((l) => l.trim()) ?? '')
 
 const step = (v: unknown): Step | undefined => (isObj(v) && typeof v.agent === 'string' && typeof v.task === 'string' ? { agent: v.agent, task: v.task } : undefined)
@@ -132,7 +130,7 @@ export function plainLine(markdown: string): string {
     )
   let heading: string | undefined
   for (const raw of markdown.split('\n')) {
-    const l = raw.replace(/\s+/g, ' ').trim().slice(0, LOOK)
+    const l = firstChars(raw.replace(/\s+/g, ' ').trim(), LOOK)
     if (!l || /^(?:```|~~~|[\s:|*-]+$)/.test(l)) continue // blank, a fence, a rule, a table's
     if (!/^#{1,6} /.test(l) && !/^\*\*[^*]+\*\*:?$/.test(l)) return bare(l)
     heading ??= l

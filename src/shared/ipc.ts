@@ -51,8 +51,12 @@ export interface OpenOptions {
 
 export type RpcCommandInput = { type: string; [k: string]: unknown }
 
-/** Pi's extension UI requests (docs/rpc-extension-ui.md); they arrive through onEvent. Narrow on `method`. */
-export type ExtensionUiRequest = RpcExtensionUIRequest
+/**
+ * Pi's extension UI requests (docs/rpc-extension-ui.md); they arrive through onEvent. Narrow on `method`. On a question
+ * (select, confirm, input, editor) `cwd` is the folder it comes from, by main: for an approval the very one that
+ * opm-permissions checks against. null, or missing: not known.
+ */
+export type ExtensionUiRequest = RpcExtensionUIRequest & { cwd?: string | null }
 
 /** The renderer's answer to a dialog request (select, confirm, input, editor). */
 export type ExtensionUiResponse =
@@ -137,6 +141,10 @@ export interface SessionChange {
   what: 'renamed' | 'archived' | 'unarchived' | 'deleted'
   /** With 'renamed'. */
   name?: string
+  /** With 'renamed' and a key, and without a name: the open session runs in this folder now, because Pi went on in
+   * another conversation. null when the folder isn't known: then nothing may name the one before. Comes before any
+   * question Pi asks from there. */
+  cwd?: string | null
 }
 
 export interface PiApi {

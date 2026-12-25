@@ -12,24 +12,32 @@ import {
   type PiEvent,
   type RpcCommandInput,
   type RpcResult,
+  type SessionChange,
   type SessionKey
 } from '../shared/ipc'
 import { MOVES } from './pi/moves'
-import { startPi, type PiProcess } from './pi/pi-process'
+import { startPi, type PiProcess, type Told } from './pi/pi-process'
 import { createNotifier, type Notifier, type ShowNotification } from './pi/notifications'
 import { isHeadless } from './web-preferences'
+import { folderIn, sameFolder } from './sessions'
 import { createArchive } from './sessions/archive'
 import { fileKey } from './sessions/file-key'
 import { createSessionManager, isLooking, type SessionManager } from './sessions/manage'
 import { isNetworkPath, readFile, readImage } from './files'
 import { transcribe, voiceStatus } from './voice'
+import { firstChars } from './text'
 import { getEnvironment } from './env'
 import { getInstructions, readInstructionsFile, setInstructions } from './instructions'
 import type { Theme } from './theme/theme'
 
 export interface Open {
   pi: PiProcess
-  cwd: string
+  /** The folder Pi runs in; undefined when it isn't known (manage.place). */
+  cwd?: string
+  folderOf?: string
+  told?: Told
+  startedIn?: string
+  first?: string
   /** The file Pi writes to, as far as known: the one it was opened on, then what get_state says (manage.learn). */
   sessionFile?: string
   /** A Fork or Clone under way: when it ends, `sessionFile` is right again. */
@@ -52,8 +60,10 @@ const sessionHub = new EventEmitter<{
   sent: [SessionKey, RpcCommandInput, RpcResult<unknown>]
   /** The window answered a dialog. */
   answered: [SessionKey, string]
-  /** Pi said which file it writes to, the same as before or another. */
-  file: [SessionKey, string | undefined]
+  /** Pi said which file it writes to, the same as before or another, and that session's name. */
+  file: [SessionKey, file: string | undefined, name?: string]
+  /** Pi runs in another folder now, or in one that isn't known. Comes before `file`. */
+  folder: [SessionKey, string | undefined]
 }>()
 
 /** Dialog ids answered per session: the first answer, from the window or the phone, settles a dialog. */
@@ -122,12 +132,11 @@ export function refuseNetworkFolder(cwd: string, realpath: (p: string) => string
 
 /** A Windows-safe file name for `<title>.html`: no reserved characters, at most 100 characters, never empty. */
 export function htmlFileName(title: unknown): string {
-  const base = (typeof title === 'string' ? title : '')
+  const plain = (typeof title === 'string' ? title : '')
     .replace(/[<>:"/\\|?*\p{Cc}]/gu, ' ')
     .replace(/\s+/g, ' ')
     .trim()
-    .slice(0, 100)
-    .replace(/[. ]+$/, '')
+  const base = firstChars(plain, 100).replace(/[. ]+$/, '')
   return `${base || 'session'}.html`
 }
 
@@ -206,7 +215,12 @@ export function registerIpc(
       sessionHub.emit('event', key, event)
       deliver(() => toRenderer(Channels.event, key, event))
     }
+    // Pi runs in the folder the session's file names, whatever the caller had it down for.
+    const read = sessionFile === undefined ? undefined : folderIn(sessionFile)
+    let cwd = read === null ? undefined : (read ?? opts.cwd)
+    let told: Told | undefined
     notifier.add(key, opts.cwd)
+    notifier.setFolder(key, cwd)
     // Resolves only once Pi answers; a Pi that fails to start rejects here with the spawn error or stderr tail.
     let child: PiProcess | undefined
     let pi: PiProcess
@@ -215,6 +229,12 @@ export function registerIpc(
         onSpawn: (p) => {
           starting.add((child = p))
           p.on('event', onEvent)
+          p.asking = async (ask, now) => {
+            if (open.has(key)) return manage.place(key, ask, now)
+            // Still opening. What Pi itself says holds, and is where it is until it says more.
+            if (now) notifier.setFolder(key, (cwd = (told = now).cwd))
+            return cwd
+          }
         }
       })
     } catch (e) {
@@ -224,13 +244,12 @@ export function registerIpc(
     } finally {
       if (child) starting.delete(child)
     }
-    const s: Open = { pi, cwd: opts.cwd, sessionFile, window: !onOpened }
+    const s: Open = { pi, cwd, told, startedIn: cwd, sessionFile, window: !onOpened }
+    if (cwd === undefined || !sameFolder(cwd, opts.cwd))
+      early.unshift(() => toRenderer(Channels.sessionChanged, { file: sessionFile ?? '', key, what: 'renamed', cwd: cwd ?? null } satisfies SessionChange))
     open.set(key, s)
     sessionHub.emit('opened', key)
-    // The name for notifications (later renames arrive as session_info_changed), and a new session's file.
-    void manage.learn(key).then((state) => {
-      if (typeof state?.sessionName === 'string') notifier.setName(key, state.sessionName)
-    })
+    void manage.learn(key) // a new session's file, and the name for notifications
     setImmediate(() => {
       const held = early ?? []
       early = undefined
@@ -313,10 +332,18 @@ export function registerIpc(
       leaving.delete(key)
       if (!gone && info) toRenderer(Channels.exit, key, info)
     },
+    withdraw: (key, id) => {
+      if (!claim(key, id)) return
+      open.get(key)?.pi.respondExtensionUi({ id, cancelled: true })
+      sessionHub.emit('answered', key, id)
+      toRenderer(Channels.dialogSettled, key, id)
+    },
     archive: createArchive({ file: () => join(app.getPath('userData'), 'opm-archive.json') }),
     trash,
     toWindow: (change) => toRenderer(Channels.sessionChanged, change)
   })
+  sessionHub.on('file', (key, _file, name) => notifier.setName(key, name))
+  sessionHub.on('folder', (key, cwd) => notifier.setFolder(key, cwd))
   const claim = (key: SessionKey, id: string): boolean => {
     if (!claimAnswer(key, id)) return false
     manage.answered(key, id)
@@ -376,16 +403,30 @@ export function registerIpc(
     return r.canceled ? null : (r.filePaths[0] ?? null)
   })
 
+  /** Reads in the folder Pi runs in now, and nowhere when that isn't known. */
+  const inFolder = async <T>(key: SessionKey, read: (cwd: string) => Promise<T>): Promise<T | { error: string }> => {
+    const cwd = await manage.place(key)
+    if (cwd === undefined) return { error: "The folder this session runs in isn't known right now. Try again." }
+    try {
+      refuseNetworkFolder(cwd)
+    } catch (e) {
+      return { error: e instanceof Error ? e.message : String(e) }
+    }
+    return read(cwd)
+  }
+
   ipcMain.handle(Channels.readFile, (_e, key: SessionKey, path: unknown) => {
     const s = open.get(key)
     if (!s) return { error: 'This session is not running.' }
-    return readFile(s.cwd, str(path, 'path'))
+    const file = str(path, 'path')
+    return inFolder(key, (cwd) => readFile(cwd, file))
   })
 
   ipcMain.handle(Channels.readImage, (_e, key: SessionKey, path: unknown) => {
     const s = open.get(key)
     if (!s) return { error: 'This session is not running.' }
-    return readImage(s.cwd, str(path, 'path'))
+    const file = str(path, 'path')
+    return inFolder(key, (cwd) => readImage(cwd, file))
   })
 
   ipcMain.handle(Channels.respondExtensionUi, (_e, key: SessionKey, response: unknown) => {
@@ -411,7 +452,7 @@ export function registerIpc(
   ipcMain.handle(Channels.getEnvironment, (_e, key: SessionKey) => {
     const s = open.get(key)
     if (!s) return { error: 'This session is not running.' }
-    return getEnvironment(s.cwd)
+    return inFolder(key, getEnvironment)
   })
 
   ipcMain.handle(Channels.getInstructions, () => getInstructions())
