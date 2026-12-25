@@ -4,13 +4,14 @@ import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { SessionSummary } from '../../shared/ipc'
 
-const fsCalls = vi.hoisted(() => ({ failWrite: false, unlink: 0, failRead: new Set<string>(), failDir: new Set<string>(), open: 0, maxOpen: 0 }))
+const fsCalls = vi.hoisted(() => ({ failWrite: false, unlink: 0, failRead: new Set<string>(), failDir: new Set<string>(), open: 0, maxOpen: 0, read: [] as string[] }))
 vi.mock('node:fs', async (orig) => {
   const real = await orig<typeof import('node:fs')>()
   return {
     ...real,
     createReadStream: (path: string, opts: Parameters<typeof real.createReadStream>[1]) => {
       if ([...fsCalls.failRead].some((f) => path.endsWith(f))) throw Object.assign(new Error('EIO: i/o error'), { code: 'EIO' })
+      fsCalls.read.push(path)
       const stream = real.createReadStream(path, opts)
       fsCalls.maxOpen = Math.max(fsCalls.maxOpen, ++fsCalls.open)
       stream.on('close', () => fsCalls.open--)
@@ -99,15 +100,19 @@ describe('listSessions', () => {
     expect(await scanSessions(join(root, 'nope'))).toEqual({ sessions: [], unreadable: 0 })
   })
 
-  it('stays fast with a few hundred sessions (cached on repeat)', async () => {
+  it('stays fast with a few hundred sessions, and on repeat reads only what changed', async () => {
     for (let i = 0; i < 300; i++) write(`--p${i % 10}--`, `${i}.jsonl`, [header(`s${i}`, `C:\\p${i % 10}`), msg('m', null, 'user', 'p')], i + 1)
-    let t = performance.now()
-    expect(await listSessions(root)).toHaveLength(300)
-    const first = performance.now() - t
-    t = performance.now()
-    await listSessions(root)
-    expect(first).toBeLessThan(3000)
-    expect(performance.now() - t).toBeLessThan(first)
+    fsCalls.read = []
+    const t = performance.now()
+    const first = await listSessions(root)
+    expect(performance.now() - t).toBeLessThan(3000)
+    expect([first.length, fsCalls.read.length]).toEqual([300, 300])
+    fsCalls.read = []
+    expect(await listSessions(root)).toEqual(first)
+    expect(fsCalls.read).toEqual([])
+    const changed = write('--p7--', '7.jsonl', [header('s7', 'C:\\p7'), msg('m', null, 'user', 'now something else')], 8)
+    expect((await listSessions(root)).find((s) => s.id === 's7')?.firstPrompt).toBe('now something else')
+    expect(fsCalls.read).toEqual([changed])
   })
 
   it('reports I/O failures without hiding the rest, never caches them, and bounds open files', async () => {
