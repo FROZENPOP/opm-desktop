@@ -34,6 +34,12 @@ Closing the window keeps the app in the system tray so Pi can keep working; righ
 
 Closing the window keeps the app in the menu bar so Pi can keep working; click its Dock icon to bring the window back, and press Cmd+Q, or choose **Quit OPM Desktop** from the menu bar icon, to end it. To uninstall, quit it and drag it from Applications to the Trash; your sessions and settings are kept.
 
+## iPhone app (in development)
+
+**[OPM Remote](ios/)** is an iPhone app that controls OPM Desktop from anywhere: follow a session live, send and steer, answer approvals, and start new sessions, while the model keeps running on your computer. The phone connects straight to your computer over [Tailscale](https://tailscale.com), so there is no server of ours in between and no account to make with us.
+
+It isn't on the App Store yet, and the current release of OPM Desktop doesn't have the remote control it needs; both are being built here in the open. The app's code is in [`ios/`](ios/), and its [README](ios/README.md) shows how to build it and try its demo in the iOS simulator. The App Store link will be here once it's out.
+
 ## What it does
 
 - **Sessions by folder.** Every conversation belongs to a folder; the sidebar groups them, collapses folders, searches them (Ctrl+K, or Cmd+K on a Mac), renames them (click the title, double-click a row, or `/rename`).
@@ -51,6 +57,7 @@ Closing the window keeps the app in the menu bar so Pi can keep working; click i
 |---|---|
 | [Setup and guide](docs/setup.md) | Installing Pi, choosing a model, a tour of the app, troubleshooting |
 | [Make it yours](docs/customizing.md) | Instructions, prompt templates, skills, extensions, models, themes, and changing the app itself |
+| [iPhone app](ios/README.md) | Building, testing and running OPM Remote |
 | [Contributing](CONTRIBUTING.md) | Building from source, the rules, and how to send a change |
 | [ARCHITECTURE.md](ARCHITECTURE.md) | The design contract: how the app is put together and why |
 
