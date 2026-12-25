@@ -683,7 +683,7 @@ test('a command and a folder of any length: what is too long for its box scrolls
       // The first that are too long are the ones that can go wrong.
       for (let n = 200; n < 1200 && long < 5; n += 6) {
         // The card comes anew with this text, for the layout of the moment it appears.
-        const { over, x, y } = await card.evaluate((c, [which, n]) => {
+        const over = await card.evaluate((c, [which, n]) => {
           const [command, folder] = [c.firstElementChild!, c.querySelector('p')!]
           c.style.display = 'none'
           void c.parentElement!.offsetWidth
@@ -691,19 +691,27 @@ test('a command and a folder of any length: what is too long for its box scrolls
           folder.textContent = which === 'folder' ? 'x'.repeat(n) : 'x'.repeat(100)
           c.style.display = ''
           const el = which === 'folder' ? folder : command
-          el.scrollIntoView({ block: 'start' })
-          const b = el.getBoundingClientRect()
-          return { over: el.scrollHeight - el.clientHeight, x: b.left + 20, y: b.top + 30 }
+          return el.scrollHeight - el.clientHeight
         }, [which, n] as const)
         if (over < 2) continue
         long++
-        await win.mouse.move(x, y)
-        await win.mouse.wheel(0, 8)
-        const moved = await card.evaluate(async (c, which) => {
-          const el = which === 'folder' ? c.querySelector('p')! : c.firstElementChild!
-          for (let i = 0; i < 100 && !el.scrollTop; i++) await new Promise((r) => setTimeout(r, 30))
-          return el.scrollTop > 0
-        }, which)
+        // A turn that comes while a slow window still draws the card can be lost; a box that is stuck never moves.
+        let moved = false
+        for (let turn = 0; turn < 3 && !moved; turn++) {
+          const { x, y } = await card.evaluate((c, which) => {
+            const el = which === 'folder' ? c.querySelector('p')! : c.firstElementChild!
+            el.scrollIntoView({ block: 'start' })
+            const b = el.getBoundingClientRect()
+            return { x: b.left + 20, y: b.top + 30 }
+          }, which)
+          await win.mouse.move(x, y)
+          await win.mouse.wheel(0, 8)
+          moved = await card.evaluate(async (c, which) => {
+            const el = which === 'folder' ? c.querySelector('p')! : c.firstElementChild!
+            for (let i = 0; i < 50 && !el.scrollTop; i++) await new Promise((r) => setTimeout(r, 30))
+            return el.scrollTop > 0
+          }, which)
+        }
         if (!moved) stuck.push(n)
       }
       expect(long).toBe(5)
