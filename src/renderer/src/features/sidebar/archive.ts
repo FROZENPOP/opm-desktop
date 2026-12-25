@@ -1,10 +1,10 @@
 // Putting sessions away and bringing them back, and what a phone does to sessions while the window is open.
 import { create } from 'zustand'
 import type { SessionChange, SessionKey, SessionSummary } from '../../../../shared/ipc'
-import { usePiStore } from '../../store'
+import { onSwitch, usePiStore, type SessionState } from '../../store'
 import { sessionTitle } from '../chat/builtins'
-import { keepDraft, takeDraft } from '../chat/drafts'
-import { sayGone, seenGone, unsayGone } from '../chat/gone'
+import { draftFor, keepDraft, takeDraft, type Draft } from '../chat/drafts'
+import { sayGone, seenGone, unsayGone, type Gone } from '../chat/gone'
 import { rowTitle, samePath } from './sessions'
 
 /** How long the line with Undo stays. */
@@ -121,17 +121,18 @@ function archived(key: SessionKey | undefined, file: string): boolean {
   return kept
 }
 
+const lostOf = (d: Draft): Gone['lost'] => ({ text: d.text, files: d.attachments.map((a) => a.name) })
+
 function onChange(c: SessionChange): void {
   // Not for 'archived': main tells of the window's own one too when the session was open, sometimes after it has answered.
   if ((c.what === 'unarchived' || c.what === 'deleted') && isUndo(c.file)) forgetUndo()
   const st = usePiStore.getState()
   const key = held(c)
   if (c.what === 'renamed' && key !== undefined) {
-    const on = st.sessions[key].sessionFile
-    // With a key its Pi took the name, and has said so in its place among newer names. On another file: Pi went on in
-    // another conversation just as it was renamed, so that one is shown from now on, not its name over this one.
+    // With a key its Pi took the name, and has said so in its place among newer names. The file is another one when Pi went
+    // on in another conversation just as it was renamed.
     if (c.key === undefined) c.name !== undefined && st.adoptName(key, c.name)
-    else if (on && c.file && samePath(on) !== samePath(c.file)) void st.refreshState(key, true)
+    else if (c.file) st.wentOn(key, c.file)
   }
   if (c.what === 'unarchived') {
     unsayGone(c.file)
@@ -155,17 +156,30 @@ function onChange(c: SessionChange): void {
     file: c.file,
     title: s ? sessionTitle(s) : (title ?? said?.title ?? rowTitle({})),
     what: 'deleted',
-    lost: draft && { text: draft.text, files: draft.attachments.map((a) => a.name) }
+    lost: draft && lostOf(draft)
   })
 }
 
-/** Follows what a phone does to sessions. Call once; returns how to stop. */
+/** Pi goes to another conversation: an unsent message stays with the one it was written for, or is given back. */
+function onSwitched(s: SessionState, to: string, saved: boolean): void {
+  const front = s.key === usePiStore.getState().activeKey
+  const from = s.sessionFile!
+  const title = sessionTitle({ ...s, name: undefined }) // the name may be the other one's already
+  const kept = saved && keepDraft(s.key, from, title)
+  const { draft } = saved ? {} : takeDraft(s.key, from)
+  usePiStore.getState().setDraft(s.key, draftFor(s.key, to) !== undefined)
+  if (front || draft) sayGone({ file: from, title, what: 'left', kept, lost: draft && lostOf(draft) })
+}
+
+/** Follows what a phone, or Pi by itself, does to sessions. Call once; returns how to stop. */
 export function connectChanges(): () => void {
   const offChange = window.pi.onSessionChanged?.(onChange)
   const offStore = usePiStore.subscribe((st, prev) => {
     if (st.activeKey && st.activeKey !== prev.activeKey) seenGone()
   })
+  const offSwitch = onSwitch(onSwitched)
   return () => {
+    offSwitch()
     offChange?.()
     offStore()
   }

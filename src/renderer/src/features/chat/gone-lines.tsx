@@ -5,7 +5,7 @@ import { copyText } from './api'
 import { useGone, type Gone } from './gone'
 import styles from './gone.module.css'
 
-/** Says which session a phone took away, and gives back a message that was never sent. */
+/** Says which session went away, and gives back a message that was never sent. */
 export function GoneLines(): React.JSX.Element | null {
   const gone = useGone((s) => s.gone)
   if (!gone.length) return null
@@ -30,8 +30,17 @@ function GoneLine({ gone: { id, title, what, kept, lost } }: { gone: Gone }): Re
     <div className={styles.line} role="status">
       <div className={styles.head}>
         <p>
-          “{title}” was {what} from your phone. {what === 'archived' ? "It's under Archived in the sidebar" : `It's in the ${TRASH}`}
-          {kept ? ", with the message you hadn't sent." : '.'}
+          {what === 'left' ? (
+            <>
+              Pi went on in another conversation, which is shown here now.
+              {kept && " The message you hadn't sent is still with the one before."}
+            </>
+          ) : (
+            <>
+              “{title}” was {what} from your phone. {what === 'archived' ? "It's under Archived in the sidebar" : `It's in the ${TRASH}`}
+              {kept ? ", with the message you hadn't sent." : '.'}
+            </>
+          )}
         </p>
         <button type="button" className={styles.close} aria-label="Dismiss" title="Dismiss" onClick={() => dismiss(id)}>
           <X size={14} aria-hidden />

@@ -31,6 +31,8 @@ export interface SessionState {
   key: SessionKey
   cwd: string
   sessionFile?: string
+  /** How many times its Pi went on in another conversation by itself. What is typed belongs to one of them. */
+  switches?: number
   /** The phone opened it (remote control), so the window's defaults for a new session don't apply. */
   fromPhone?: true
   name?: string

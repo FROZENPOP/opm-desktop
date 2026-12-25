@@ -4,7 +4,7 @@ import { ChevronDown, ChevronRight, Search, SquarePen, X } from 'lucide-react'
 import { leftoverNote, type SessionKey, type SessionSummary } from '../../../../shared/ipc'
 import { keyLabel, TRASH } from '../../platform'
 import { errorMessage, usePiStore, type PiStore, type SessionState } from '../../store'
-import { moveDraft } from '../chat/drafts'
+import { keepDraft, moveDraft } from '../chat/drafts'
 import { usePending } from '../permissions/pending'
 import { archiveSession, asOwn, deleteSession, unarchiveSession, useArchive, whileDoing, type Doing } from './archive'
 import { Late } from './late'
@@ -246,7 +246,10 @@ export function Sidebar(): React.JSX.Element {
     act(s, 'Deleting', () =>
       asOwn(s.file, 'deleted', async () => {
         const key = openByFile.get(samePath(s.file))
-        if (key) await usePiStore.getState().closeSession(key)
+        if (key) {
+          keepDraft(key, s.file, rowTitle(s)) // main can still refuse; once deleted it goes too
+          await usePiStore.getState().closeSession(key)
+        }
         await deleteSession(s.file)
       })
     )

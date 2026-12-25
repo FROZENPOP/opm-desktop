@@ -72,8 +72,8 @@ const slowBy = (dir: string, ms: number): void => writeFileSync(join(dir, 'slow'
 
 // Own profile, own sessions folder, the fake Pi and a stand-in for the Trash: nothing of the owner's is touched.
 // With `slow`, Pi says which file it is on only after the milliseconds in <dir>/slow (see `slowBy`), and one named
-// "Landed elsewhere" is on "blog one" from then on.
-async function launch(dir = temp(), slow = false): Promise<Rig> {
+// "Landed elsewhere" is on "blog one" from then on, whose messages come after `messagesMs`. A new session has a file then.
+async function launch(dir = temp(), slow = false, messagesMs = 0): Promise<Rig> {
   if (!existsSync(join(dir, 'sessions'))) seed(dir)
   const trash = join(dir, 'trash')
   mkdirSync(trash, { recursive: true })
@@ -91,6 +91,11 @@ process.stdout.write = (line, ...rest) => {
     m.data.sessionFile = ${JSON.stringify(join(dir, 'sessions', 'Session-2.jsonl'))}
     line = JSON.stringify(m) + '\\n'
   }
+  if (moved && line.includes('"command":"get_messages"')) {
+    const m = JSON.parse(line)
+    m.data.messages = [{ role: 'user', content: 'An old question', timestamp: 1 }]
+    return void setTimeout(() => write(JSON.stringify(m) + '\\n'), ${messagesMs})
+  }
   const ms = line.includes('"command":"get_state"') ? Number(readFileSync(${JSON.stringify(join(dir, 'slow'))}, 'utf8')) : 0
   if (!ms) return write(line, ...rest)
   setTimeout(() => write(line, ...rest), ms)
@@ -105,6 +110,7 @@ await import(${JSON.stringify(pathToFileURL(pi).href)})`
     env: {
       ...process.env,
       OPM_PI_BIN: `node "${pi}"`,
+      ...(slow ? { FAKE_PI_EAGER_SESSION: '1' } : {}),
       PI_CODING_AGENT_SESSION_DIR: join(dir, 'sessions'),
       OPM_REMOTE_HOST: '127.0.0.1',
       OPM_REMOTE_PORT: String(port)
@@ -391,12 +397,44 @@ test("a rename that lands on another conversation says so, and the window shows 
   const r = await launch(temp(), true)
   const { win } = r
   await open(win, 'shop one')
+  await box(win).fill('only for shop one')
   const title = win.getByRole('main').getByRole('textbox', { name: 'Session name' })
   await title.fill('Landed elsewhere')
   await title.press('Enter')
   await expect(win.getByText(/Couldn't rename: This session went on in another conversation just then/)).toBeVisible()
   await expect.poll(() => inside(win, 'blog')).toEqual(['Landed elsewhere'])
   expect(await inside(win, 'shop')).toEqual(['shop one', 'shop two'])
+  await expect(win.getByRole('log')).toContainText('An old question')
+  await expect(win.getByText("Pi went on in another conversation, which is shown here now. The message you hadn't sent is still with the one before.")).toBeVisible()
+  await expect(box(win)).toHaveValue('')
+  await theme(r, 'light')
+  await win.screenshot({ path: 'test-results/screens/went-on-light.png' })
+  await win.setViewportSize({ width: 360, height: 600 })
+  await theme(r, 'dark')
+  await win.screenshot({ path: 'test-results/screens/went-on-phone-dark.png' })
+  await win.setViewportSize({ width: 1100, height: 800 })
+  await open(win, 'shop one')
+  await expect(box(win)).toHaveValue('only for shop one')
+  await expect(win.getByRole('log')).toContainText('Read shop one.')
+  expect(r.errors).toEqual([])
+})
+
+test('a new session renamed just as Pi goes to an old conversation: leaving it before its messages come trashes nothing', async () => {
+  const r = await launch(temp(), true, 3000)
+  const { app, win } = r
+  await app.evaluate(({ dialog }, dir) => {
+    dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [dir] })
+  }, join(r.dir, 'work', 'shop'))
+  await win.getByRole('button', { name: 'Choose folder' }).click()
+  await expect(win.getByTestId('session-folder')).toBeVisible()
+  const title = win.getByRole('main').getByRole('textbox', { name: 'Session name' })
+  await title.fill('Landed elsewhere')
+  await title.press('Enter')
+  await expect.poll(() => inside(win, 'blog')).toEqual(['Landed elsewhere'])
+  await open(win, 'shop one')
+  await win.waitForTimeout(4000) // past the messages
+  expect(readdirSync(r.trash).filter((f) => f.startsWith('Session-'))).toEqual([])
+  expect(readdirSync(join(r.dir, 'sessions'))).toContain('Session-2.jsonl')
   expect(r.errors).toEqual([])
 })
 

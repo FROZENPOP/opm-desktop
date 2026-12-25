@@ -81,8 +81,13 @@ export interface PiStore {
   adoptSession(s: RemoteOpenedSession): Promise<void>
   /** The phone chose this session's model; `model` is Pi's set_model answer. */
   adoptModel(key: SessionKey, model: unknown): void
-  /** The phone renamed this session in its file. When its Pi took the name, Pi has said so itself, in order with newer names. */
+  /**
+   * The name this session's file has now, '' for none, as main tells it. When its Pi took a name and kept it, Pi has said
+   * so itself, in order with newer names.
+   */
   adoptName(key: SessionKey, name: string): void
+  /** Main says that this session's Pi went on in the conversation of another file: that one is shown from now on. */
+  wentOn(key: SessionKey, file: string): void
   /** Resolves false when Pi rejected the prompt (the error is in the session). */
   prompt(key: SessionKey, text: string, images?: ImageContent[]): Promise<boolean>
   /** Resolves false when Pi rejected it (the error is in the session). */
@@ -149,8 +154,11 @@ export function errorMessage(e: unknown): string {
 // session (openSession picks it up), or the exit of a session closeSession already removed (closeSession drops it).
 const earlyExits = new Map<SessionKey, ExitInfo>()
 
-// Sessions opened without a session file: only these can be empty (a resumed one is the user's history).
+// Sessions opened without a session file, until their Pi goes on in another conversation by itself: only these can be
+// empty (any other is the user's history).
 const fresh = new Set<SessionKey>()
+// Sessions whose messages were asked for (when, on `clock`) and haven't come, so that none shown says nothing yet.
+const unread = new Map<SessionKey, number>()
 // Sessions whose composer holds unsent text or attachments.
 const drafted = new Set<SessionKey>()
 // Folders the model asked to move a session to (the move_session tool); done once its run has ended.
@@ -172,15 +180,29 @@ const moveTarget = (event: PiEvent): string | undefined => {
  */
 const unlevelled = new Map<SessionKey, Promise<boolean>>()
 // Which name is the newest: when each session's shown name was asked for, or told by Pi or the phone, on a clock that
-// counts both. An answer to something asked before that is out of date.
-const nameAt = new Map<SessionKey, number>()
+// counts both. An answer to something asked before that is out of date. `file`: only that file is known to have the name.
+const nameAt = new Map<SessionKey, { at: number; file?: string }>()
+// The same for all that get_state tells.
+const stateAt = new Map<SessionKey, number>()
 let clock = 0
+// A Fork or Clone under way, until the window shows the new file.
+const goingOn = new Map<SessionKey, Promise<unknown>>()
+
+/** Told right before a session shows another conversation because its Pi went there by itself. `saved`: the one it leaves
+ * can be opened again; a new one that nothing was said in can't. */
+type SwitchListener = (s: SessionState, to: string, saved: boolean) => void
+const switchListeners = new Set<SwitchListener>()
+export function onSwitch(cb: SwitchListener): () => void {
+  switchListeners.add(cb)
+  return () => void switchListeners.delete(cb)
+}
 // The open in progress; opened() waits on it.
 let pending: Promise<unknown> = Promise.resolve()
 
-/** Nothing worth keeping: a new session with no messages, no draft, no run going and nothing queued. */
+/** Nothing worth keeping: a new session with no messages (and none still to come), no draft, no run going and nothing queued. */
 export const isEmpty = (s: SessionState): boolean =>
   fresh.has(s.key) &&
+  !unread.has(s.key) &&
   !drafted.has(s.key) &&
   s.messages.length === 0 &&
   (s.status === 'idle' || s.status === 'exited') &&
@@ -215,10 +237,35 @@ export const usePiStore = create<PiStore>()((set, get) => {
   }
 
   /** Whether a name asked for (or told) at `at` is the newest so far. If so it must be shown: older ones are refused. */
-  const isNewestName = (key: SessionKey, at: number): boolean => {
-    if (!get().sessions[key] || at < (nameAt.get(key) ?? 0)) return false
-    nameAt.set(key, at)
+  const isNewestName = (key: SessionKey, at: number, file?: string): boolean => {
+    if (!get().sessions[key] || at < (nameAt.get(key)?.at ?? 0)) return false
+    nameAt.set(key, { at, file })
     return true
+  }
+
+  /** Pi went on in the conversation of another file by itself: nothing of the one before stays under it. */
+  const switchTo = (key: SessionKey, file: string): void => {
+    const s = get().sessions[key]
+    if (!s) return
+    const saved = s.sessionFile !== undefined && !(fresh.has(key) && s.messages.length === 0)
+    for (const f of switchListeners) f(s, file, saved)
+    fresh.delete(key)
+    moves.delete(key) // asked for in the one before
+    unread.set(key, ++clock)
+    if (nameAt.get(key)?.file !== undefined) nameAt.delete(key)
+    patch(key, (s) => ({
+      ...s,
+      sessionFile: file,
+      switches: (s.switches ?? 0) + 1,
+      messages: [],
+      tools: {},
+      queue: { steering: [], followUp: [] },
+      thinkingTimes: undefined,
+      compaction: undefined,
+      diffTarget: undefined,
+      usage: undefined
+    }))
+    void relevel(key, Promise.resolve(true)) // Pi started its extensions again on the way
   }
 
   /** Take the session out of the window. */
@@ -228,6 +275,8 @@ export const usePiStore = create<PiStore>()((set, get) => {
     moves.delete(key)
     unlevelled.delete(key)
     nameAt.delete(key)
+    stateAt.delete(key)
+    unread.delete(key)
     set((st) => {
       const sessions = { ...st.sessions }
       delete sessions[key]
@@ -276,7 +325,12 @@ export const usePiStore = create<PiStore>()((set, get) => {
   }
 
   /** Fork or clone: Pi goes on in a new file and starts its extensions again, unless an extension cancelled it. */
-  const moveOn = async <T extends { cancelled: boolean }>(key: SessionKey, command: RpcCommandInput): Promise<RpcResult<T>> => {
+  const moveOn = <T extends { cancelled: boolean }>(key: SessionKey, command: RpcCommandInput): Promise<RpcResult<T>> => {
+    const p = moveOnNow<T>(key, command).finally(() => goingOn.get(key) === p && goingOn.delete(key))
+    goingOn.set(key, p)
+    return p
+  }
+  const moveOnNow = async <T extends { cancelled: boolean }>(key: SessionKey, command: RpcCommandInput): Promise<RpcResult<T>> => {
     const running = send<T>(key, command)
     // A failed one may have got as far as stopping the old extensions.
     const has = relevel(key, running.then((r) => !r.ok || !r.data.cancelled))
@@ -400,8 +454,11 @@ export const usePiStore = create<PiStore>()((set, get) => {
       forget(key)
       try {
         await api().close(key)
-        // Pi may have written a header for a session nobody used: it must not stay behind or reach the sidebar.
-        if (leftover) await api().deleteSession(leftover)
+        // Pi may have written a header for a session nobody used: it must not stay behind or reach the sidebar. The list
+        // is read first, so a file with anything in it is never deleted, whatever the window thinks.
+        const list = leftover === undefined ? undefined : await api().listSessions().catch(() => undefined)
+        const row = list?.sessions.find((x) => norm(x.file) === norm(leftover!))
+        if (row && !row.firstPrompt && !row.name) await api().deleteSession(leftover!)
       } catch (e) {
         const message = errorMessage(e)
         if (message !== 'Session file not found.') set({ error: message }) // nothing was written: nothing to delete
@@ -435,7 +492,15 @@ export const usePiStore = create<PiStore>()((set, get) => {
       if (get().sessions[key]) void get().refreshState(key) // its context window, and a thinking level Pi clamped
     },
     adoptName(key, name) {
-      if (isNewestName(key, ++clock)) patch(key, (s) => ({ ...s, name }))
+      if (isNewestName(key, ++clock, get().sessions[key]?.sessionFile)) patch(key, (s) => ({ ...s, name: name || undefined }))
+    },
+    wentOn(key, file) {
+      const on = get().sessions[key]?.sessionFile
+      // A Fork or Clone of ours is the other reason to be on another file, and shows itself.
+      if (on === undefined || norm(on) === norm(file) || goingOn.has(key)) return
+      switchTo(key, file)
+      stateAt.set(key, ++clock) // a state on its way may still be of the one before
+      void get().refreshState(key, true)
     },
 
     async prompt(key, text, images) {
@@ -499,7 +564,10 @@ export const usePiStore = create<PiStore>()((set, get) => {
       return send(key, { type: 'get_available_thinking_levels' })
     },
     async renameSession(key, name) {
+      const under = goingOn.get(key)
+      if (under) await under // the new file is the one to rename, not the one before the Fork or Clone
       const sessionFile = get().sessions[key]?.sessionFile
+      const shown = (): boolean => norm(get().sessions[key]?.sessionFile ?? '') === norm(sessionFile ?? '')
       // Main knows a session by its file. Pi hasn't named one yet: nothing it could have moved away from either.
       if (sessionFile === undefined) return send(key, { type: 'set_session_name', name })
       const at = ++clock
@@ -510,26 +578,35 @@ export const usePiStore = create<PiStore>()((set, get) => {
       }
       // A Pi that took the name has said so in an event, in order with every other one: this answer can come after a
       // newer name's. Without that event main wrote the file.
-      if (isNewestName(key, at)) patch(key, (s) => ({ ...s, name }))
+      if (!shown()) return { ok: true, data: undefined } // the window shows another conversation by now
+      if (isNewestName(key, at, sessionFile)) patch(key, (s) => ({ ...s, name }))
       else if (get().sessions[key]?.status === 'exited') {
-        // Another name came meanwhile, maybe the phone's. Which one was written last, only the file knows.
-        const read = ++clock
+        // Another name came meanwhile, maybe the phone's. Which one was written last, only the file knows; a name that
+        // comes while it is read is newer still, or reads the file itself.
+        const before = nameAt.get(key)
         const row = await api().listSessions().then((l) => l.sessions.find((x) => norm(x.file) === norm(sessionFile)), () => undefined)
-        if (row && isNewestName(key, read)) patch(key, (s) => ({ ...s, name: row.name }))
+        if (row && nameAt.get(key) === before && isNewestName(key, ++clock, sessionFile)) patch(key, (s) => ({ ...s, name: row.name }))
       }
       return { ok: true, data: undefined }
     },
 
     async refreshState(key, withMessages = false) {
       const at = ++clock
+      if (withMessages && get().sessions[key]) unread.set(key, at)
       const r = await send<RpcSessionState>(key, { type: 'get_state' })
-      if (r.ok) {
+      const from = get().sessions[key]
+      if (r.ok && from && at >= (stateAt.get(key) ?? 0)) {
+        stateAt.set(key, at)
         const d = r.data
+        const { sessionFile: on } = from
+        if (on !== undefined && d.sessionFile !== undefined && norm(on) !== norm(d.sessionFile) && !goingOn.has(key)) switchTo(key, d.sessionFile)
+        // Messages the window never heard of: this isn't the new session it was opened as.
+        else if (d.messageCount > 0 && from.messages.length === 0) fresh.delete(key)
         const named = isNewestName(key, at)
         patch(key, (s) => ({
           ...s,
           // A fork or clone moves Pi to another file: the transcript is reloaded, so per-message extras go.
-          ...(withMessages && d.sessionFile !== s.sessionFile ? { tools: {}, thinkingTimes: undefined, compaction: undefined } : {}),
+          ...((withMessages || goingOn.has(key)) && d.sessionFile !== s.sessionFile ? { tools: {}, thinkingTimes: undefined, compaction: undefined } : {}),
           sessionFile: d.sessionFile ?? s.sessionFile,
           name: named ? d.sessionName : s.name,
           thinkingLevel: d.thinkingLevel,
@@ -538,9 +615,12 @@ export const usePiStore = create<PiStore>()((set, get) => {
           status: s.status === 'exited' ? s.status : d.isCompacting ? 'compacting' : d.isStreaming ? 'running' : 'idle'
         }))
       }
-      if (!withMessages) return
+      const wanted = unread.get(key)
+      if (wanted === undefined) return
       const m = await send<{ messages: UiMessage[] }>(key, { type: 'get_messages' })
-      if (m.ok) patch(key, (s) => ({ ...s, messages: m.data.messages }))
+      if (!m.ok || unread.get(key) !== wanted) return // asked for again meanwhile, maybe for another file
+      unread.delete(key)
+      patch(key, (s) => ({ ...s, messages: m.data.messages }))
     },
 
     compact(key, instructions) {
@@ -557,11 +637,12 @@ export const usePiStore = create<PiStore>()((set, get) => {
       const s = get().sessions[key]
       if (!s) return undefined
       if (get().opening) throw new Error('Wait for the other session to open to run /reload')
+      const file = s.messages.length > 0 || unread.has(key) ? s.sessionFile : undefined
       // Hold the one-open slot while the old Pi closes, so nothing else can start and leave this one unopened.
       set({ opening: { cwd: s.cwd } })
       await get().closeSession(key)
       set({ opening: undefined })
-      return start({ cwd: s.cwd, sessionFile: s.messages.length > 0 ? s.sessionFile : undefined }, onKey)
+      return start({ cwd: s.cwd, sessionFile: file }, onKey)
     },
 
     moveSession(key, cwd) {
