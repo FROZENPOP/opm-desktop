@@ -200,7 +200,7 @@ export function createSessionManager(deps: ManageDeps): SessionManager {
   /** A run starts: the session it runs in isn't put away any more. */
   const bringBack = async (key: SessionKey): Promise<void> => {
     // Not the file last known: a mark taken off another session would be wrong. The run's start tries again.
-    if (process.env.DIAG !== 'old' && !(await learned(key))) return
+    if (!(await learned(key))) return
     const file = deps.get(key)?.sessionFile
     if (file === undefined) return
     await deps.archive.change([{ file, archived: false }]).then(

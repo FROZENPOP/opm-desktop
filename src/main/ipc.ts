@@ -1,4 +1,3 @@
-import { appendFileSync } from 'node:fs'
 import { randomUUID } from 'node:crypto'
 import { EventEmitter } from 'node:events'
 import { existsSync, realpathSync, statSync } from 'node:fs'
@@ -330,7 +329,6 @@ export function registerIpc(
     // Reads and the level the window sends by itself, to show a session the phone started.
     if (!isLooking(command)) s.window = true
     sessionHub.emit('sending', key, command)
-    if (process.env.DIAG_LOG) appendFileSync(process.env.DIAG_LOG, `${Date.now()} asked ${command.type} ${JSON.stringify(command.message ?? '')}\n`)
     const run = async (): Promise<RpcResult<unknown>> => {
       let r: RpcResult<unknown>
       try {
@@ -351,7 +349,6 @@ export function registerIpc(
     }
     const r = await running
     sessionHub.emit('sent', key, command, r)
-    if (process.env.DIAG_LOG) appendFileSync(process.env.DIAG_LOG, `${Date.now()} answered ${command.type} ${JSON.stringify(r).slice(0, 90)}\n`)
     return r
   })
 
