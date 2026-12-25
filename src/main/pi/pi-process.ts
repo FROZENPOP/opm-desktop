@@ -4,6 +4,7 @@ import { existsSync } from 'node:fs'
 import { delimiter, join } from 'node:path'
 import { StringDecoder } from 'node:string_decoder'
 import type { ExitInfo, ExtensionUiResponse, PiEvent, RpcCommandInput, RpcResult } from '../../shared/ipc'
+import { DIALOG_METHODS } from '../remote/projection'
 
 const STDERR_TAIL = 4096
 const CLOSE_TIMEOUT_MS = 5000
@@ -83,7 +84,20 @@ export interface PiProcessEvents {
   exit: [ExitInfo]
 }
 
+type Send = <T = unknown>(command: RpcCommandInput, mark?: () => void) => Promise<RpcResult<T>>
+
+const isQuestion = (r: Record<string, unknown>): boolean => r.type === 'extension_ui_request' && typeof r.method === 'string' && DIALOG_METHODS.has(r.method)
+
 export class PiProcess extends EventEmitter<PiProcessEvents> {
+  /**
+   * Runs when Pi asks the person something, before that goes on. All that Pi says after it waits too, in order, answers
+   * to commands included; only what is sent through `ask` is answered at once.
+   */
+  asking?: (ask: Send) => Promise<unknown>
+  /** The question and what came after it. */
+  private held: Record<string, unknown>[] | undefined
+  /** The ids sent through `ask`. */
+  private ahead = new Set<string>()
   private nextId = 1
   private pending = new Map<string, Pending>()
   private stderrTail = ''
@@ -114,6 +128,9 @@ export class PiProcess extends EventEmitter<PiProcessEvents> {
         // Kept apart from the rolling tail so stderr written while dying can't push the reason out.
         const stderrTail = this.fatal ? `${this.stderrTail.trimEnd()}\n${this.fatal}`.trimStart() : this.stderrTail
         this.exitInfo = { code, stderrTail }
+        const rest = this.held ?? []
+        this.held = undefined
+        for (const r of rest) if (!isQuestion(r)) this.handle(r) // nobody can answer a question any more
         const err = new Error(`Pi exited (code ${code ?? 'none'}). ${stderrTail.trim()}`.trim())
         for (const p of this.pending.values()) p.reject(err)
         this.pending.clear()
@@ -138,8 +155,13 @@ export class PiProcess extends EventEmitter<PiProcessEvents> {
    * snapshot (get_messages) and also listens to events knows exactly which events came after the snapshot.
    */
   send<T = unknown>(command: RpcCommandInput, mark?: () => void): Promise<RpcResult<T>> {
+    return this.request(command, mark, false)
+  }
+
+  private request<T>(command: RpcCommandInput, mark: (() => void) | undefined, ahead: boolean): Promise<RpcResult<T>> {
     if (this.exitInfo) return Promise.resolve({ ok: false, error: 'Pi is not running.' })
     const id = String(this.nextId++)
+    if (ahead) this.ahead.add(id)
     return new Promise<RpcResult<T>>((resolve, reject) => {
       this.pending.set(id, { resolve: resolve as (r: RpcResult<unknown>) => void, reject, mark })
       this.write({ ...command, id })
@@ -176,6 +198,19 @@ export class PiProcess extends EventEmitter<PiProcessEvents> {
 
   private onRecord(record: unknown): void {
     if (!isRecord(record) || typeof record.type !== 'string') return
+    const now = record.type === 'response' && typeof record.id === 'string' && this.ahead.delete(record.id)
+    if (this.held && !now) return void this.held.push(record)
+    if (!this.asking || !isQuestion(record)) return this.handle(record)
+    this.held = [record]
+    void this.asking((command, mark) => this.request(command, mark, true)).finally(() => {
+      const [question, ...rest] = this.held ?? []
+      this.held = undefined
+      if (question) this.handle(question)
+      for (const r of rest) this.onRecord(r) // another question among them holds up what follows it
+    })
+  }
+
+  private handle(record: Record<string, unknown>): void {
     if (record.type === 'response' && typeof record.id === 'string' && this.pending.has(record.id)) {
       const p = this.pending.get(record.id)!
       this.pending.delete(record.id)

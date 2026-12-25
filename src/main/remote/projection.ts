@@ -26,6 +26,8 @@ const num = (v: unknown): number | undefined => (typeof v === 'number' && Number
 const EXITED_MID_RUN = 'Pi exited before this finished.'
 const STOPPED = 'Stopped.'
 /** The requests that wait for an answer. */
+/** In place of a folder's name. */
+export const UNKNOWN_FOLDER = 'Folder not known'
 export const DIALOG_METHODS = new Set(['select', 'confirm', 'input', 'editor'])
 
 /** The text blocks of a message's content (a string, or blocks), joined with new lines. */
@@ -181,7 +183,8 @@ interface DialogRec {
 }
 
 export interface ProjectionInit {
-  cwd: string
+  /** Undefined when it isn't known. */
+  cwd?: string
   home: string
   /** `get_messages` */
   messages: unknown[]
@@ -231,7 +234,7 @@ export class Projection {
   private tps?: number
   private queue: RemoteState['queue'] = { steering: [], followUp: [] }
   private stateJson = ''
-  private readonly cwd: string
+  private cwd: string | undefined
   private readonly home: string
   private readonly modelOf: (m: PiModel) => RemoteModel
   private readonly newId: (prefix: string) => string
@@ -264,6 +267,7 @@ export class Projection {
   }
 
   folder(): string {
+    if (this.cwd === undefined) return UNKNOWN_FOLDER
     return (process.platform === 'win32' ? win32 : posix).basename(this.cwd) || this.cwd
   }
 
@@ -323,19 +327,19 @@ export class Projection {
       const item = this.keys.get(t.key)
       if (item && t.state === 'done') edits.push({ item, tool: t.name, args: t.args, result: t.result })
     }
-    return groupChanges(edits, (p) => displayPath(p, this.cwd, this.home))
+    return groupChanges(edits, (p) => displayPath(p, this.cwd ?? '', this.home))
   }
 
   /** For the sessions list. */
   summary(): { status: RemoteStatus; waiting: number; activity?: string; waitingFor?: 'approval' | 'question'; ended?: 'stopped' | 'failed' } {
     const { status } = this
     const first = this.dialogs.values().next().value
-    if (first) return { status, waiting: this.dialogs.size, ...waitingLine(first.dialog, this.cwd, this.home) }
+    if (first) return { status, waiting: this.dialogs.size, ...waitingLine(first.dialog, this.cwd ?? '', this.home) }
     let activity: string | undefined
     for (const t of this.tools.values()) {
       if (t.state !== 'running') continue
       const rows = this.subagentsOf(t)
-      activity = rows ? subagentActivity(rows) : oneLine(toolTitle(t.name, t.args, this.cwd, this.home) || t.name, 100)
+      activity = rows ? subagentActivity(rows) : oneLine(toolTitle(t.name, t.args, this.cwd ?? '', this.home) || t.name, 100)
     }
     const s: ReturnType<Projection['summary']> = { status, waiting: 0, activity }
     if (this.ended && (status === 'idle' || status === 'exited')) s.ended = this.ended
@@ -353,7 +357,7 @@ export class Projection {
     return undefined
   }
 
-  private title = (name: string, args: unknown): string => toolTitle(name, args, this.cwd, this.home)
+  private title = (name: string, args: unknown): string => toolTitle(name, args, this.cwd ?? '', this.home)
 
   /** The call when this is a `subagent` tool whose helpers can be shown. */
   private callOf(t: ToolRec): SubagentCall | undefined {
@@ -402,6 +406,12 @@ export class Projection {
 
   apply(event: unknown, now: number): RemoteOp[] {
     if (isObj(event) && typeof event.type === 'string') this.event(event, now)
+    return this.flush()
+  }
+
+  /** Pi runs in another folder now, or in one that isn't known. */
+  setFolder(cwd: string | undefined): RemoteOp[] {
+    this.cwd = cwd
     return this.flush()
   }
 
@@ -883,7 +893,7 @@ export class Projection {
     if (rows) item.subagents = rows
     const path = editPath(t.args)
     if ((t.name === 'edit' || t.name === 'write') && t.state === 'done' && path) {
-      item.change = { path: displayPath(path, this.cwd, this.home), ...countLines(editLines({ tool: t.name, args: t.args, result: t.result })) }
+      item.change = { path: displayPath(path, this.cwd ?? '', this.home), ...countLines(editLines({ tool: t.name, args: t.args, result: t.result })) }
     }
     return item
   }

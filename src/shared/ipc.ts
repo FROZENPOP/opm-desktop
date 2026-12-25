@@ -137,6 +137,10 @@ export interface SessionChange {
   what: 'renamed' | 'archived' | 'unarchived' | 'deleted'
   /** With 'renamed'. */
   name?: string
+  /** With 'renamed' and a key, and without a name: the open session runs in this folder now, because Pi went on in
+   * another conversation. null when the folder isn't known: then nothing may name the one before. Comes before any
+   * question Pi asks from there. */
+  cwd?: string | null
 }
 
 export interface PiApi {

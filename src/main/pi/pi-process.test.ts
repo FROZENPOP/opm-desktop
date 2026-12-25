@@ -44,6 +44,65 @@ function fakeChild(): FakeChild {
 
 const tick = (): Promise<void> => new Promise((r) => setImmediate(r))
 
+describe('a question holds up what Pi says after it', () => {
+  const question = (id: string): object => ({ type: 'extension_ui_request', id, method: 'select', title: 't', options: [] })
+  const setUp = (): FakeChild & { pi: PiProcess; seen: string[]; go: (() => void)[] } => {
+    const f = fakeChild()
+    const pi = new PiProcess(f.child)
+    const seen: string[] = []
+    const go: (() => void)[] = []
+    pi.on('event', (e) => seen.push((e as { id?: string }).id ?? e.type))
+    pi.on('exit', () => seen.push('exit'))
+    pi.asking = async (ask) => {
+      const r = await ask({ type: 'get_state' }).catch(() => undefined)
+      if (r) seen.push(`asked ${String(r.ok)}`)
+      await new Promise<void>((r) => go.push(r))
+    }
+    return { ...f, pi, seen, go }
+  }
+
+  it('in order, answers to commands too; only what is asked meanwhile is answered at once', async () => {
+    const { pi, seen, go, reply, written } = setUp()
+    void pi.send({ type: 'get_messages' }, () => seen.push('messages'))
+    reply({ type: 'turn_start' })
+    reply(question('q1'))
+    reply({ type: 'turn_end' })
+    reply({ type: 'response', id: '1', success: true })
+    reply(question('q2'))
+    reply({ type: 'agent_end' })
+    await tick()
+    expect(seen).toEqual(['turn_start'])
+    reply({ type: 'response', id: written.find((c) => c.type === 'get_state')!.id, success: true })
+    await tick()
+    expect(seen).toEqual(['turn_start', 'asked true'])
+    go[0]()
+    await tick()
+    expect(seen).toEqual(['turn_start', 'asked true', 'q1', 'turn_end', 'messages'])
+    reply({ type: 'response', id: written.findLast((c) => c.type === 'get_state')!.id, success: true })
+    await tick()
+    go[1]()
+    await tick()
+    expect(seen.slice(5)).toEqual(['asked true', 'q2', 'agent_end'])
+  })
+
+  it('when Pi ends meanwhile the rest still comes, and the question nobody can answer does not', async () => {
+    const { child, seen, reply } = setUp()
+    reply(question('q1'))
+    reply({ type: 'turn_end' })
+    await tick()
+    ;(child as unknown as EventEmitter).emit('close', 1)
+    await tick()
+    expect(seen).toEqual(['turn_end', 'exit'])
+  })
+
+  it('a notice is no question', async () => {
+    const { seen, reply } = setUp()
+    reply({ type: 'extension_ui_request', id: 'n', method: 'notify', message: 'x' })
+    await tick()
+    expect(seen).toEqual(['n'])
+  })
+})
+
 describe('JSONL framing', () => {
   const collect = (): { records: unknown[]; feed: (c: Buffer | string) => void } => {
     const records: unknown[] = []

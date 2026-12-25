@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import { EventEmitter } from 'node:events'
 import { existsSync, realpathSync, statSync } from 'node:fs'
-import { isAbsolute, join } from 'node:path'
+import { isAbsolute, join, resolve } from 'node:path'
 import { app, BrowserWindow, clipboard, dialog, ipcMain, Notification, shell, type WebContents } from 'electron'
 import {
   Channels,
@@ -12,12 +12,14 @@ import {
   type PiEvent,
   type RpcCommandInput,
   type RpcResult,
+  type SessionChange,
   type SessionKey
 } from '../shared/ipc'
 import { MOVES } from './pi/moves'
 import { startPi, type PiProcess } from './pi/pi-process'
 import { createNotifier, type Notifier, type ShowNotification } from './pi/notifications'
 import { isHeadless } from './web-preferences'
+import { folderIn } from './sessions'
 import { createArchive } from './sessions/archive'
 import { fileKey } from './sessions/file-key'
 import { createSessionManager, isLooking, type SessionManager } from './sessions/manage'
@@ -29,7 +31,9 @@ import type { Theme } from './theme/theme'
 
 export interface Open {
   pi: PiProcess
-  cwd: string
+  /** The folder Pi runs in; undefined when it isn't known (manage.place). */
+  cwd?: string
+  folderOf?: string
   /** The file Pi writes to, as far as known: the one it was opened on, then what get_state says (manage.learn). */
   sessionFile?: string
   /** A Fork or Clone under way: when it ends, `sessionFile` is right again. */
@@ -52,8 +56,10 @@ const sessionHub = new EventEmitter<{
   sent: [SessionKey, RpcCommandInput, RpcResult<unknown>]
   /** The window answered a dialog. */
   answered: [SessionKey, string]
-  /** Pi said which file it writes to, the same as before or another. */
-  file: [SessionKey, string | undefined]
+  /** Pi said which file it writes to, the same as before or another, and that session's name. */
+  file: [SessionKey, file: string | undefined, name?: string]
+  /** Pi runs in another folder now, or in one that isn't known. Comes before `file`. */
+  folder: [SessionKey, string | undefined]
 }>()
 
 /** Dialog ids answered per session: the first answer, from the window or the phone, settles a dialog. */
@@ -215,6 +221,7 @@ export function registerIpc(
         onSpawn: (p) => {
           starting.add((child = p))
           p.on('event', onEvent)
+          p.asking = (ask) => manage.place(key, ask)
         }
       })
     } catch (e) {
@@ -224,13 +231,16 @@ export function registerIpc(
     } finally {
       if (child) starting.delete(child)
     }
-    const s: Open = { pi, cwd: opts.cwd, sessionFile, window: !onOpened }
+    // Pi runs in the folder the session's file names, whatever the caller had it down for.
+    const cwd = (sessionFile !== undefined && folderIn(sessionFile)) || opts.cwd
+    const s: Open = { pi, cwd, sessionFile, window: !onOpened }
+    if (resolve(cwd) !== resolve(opts.cwd)) {
+      notifier.setFolder(key, cwd)
+      early.unshift(() => toRenderer(Channels.sessionChanged, { file: sessionFile ?? '', key, what: 'renamed', cwd } satisfies SessionChange))
+    }
     open.set(key, s)
     sessionHub.emit('opened', key)
-    // The name for notifications (later renames arrive as session_info_changed), and a new session's file.
-    void manage.learn(key).then((state) => {
-      if (typeof state?.sessionName === 'string') notifier.setName(key, state.sessionName)
-    })
+    void manage.learn(key) // a new session's file, and the name for notifications
     setImmediate(() => {
       const held = early ?? []
       early = undefined
@@ -313,10 +323,18 @@ export function registerIpc(
       leaving.delete(key)
       if (!gone && info) toRenderer(Channels.exit, key, info)
     },
+    withdraw: (key, id) => {
+      if (!claim(key, id)) return
+      open.get(key)?.pi.respondExtensionUi({ id, cancelled: true })
+      sessionHub.emit('answered', key, id)
+      toRenderer(Channels.dialogSettled, key, id)
+    },
     archive: createArchive({ file: () => join(app.getPath('userData'), 'opm-archive.json') }),
     trash,
     toWindow: (change) => toRenderer(Channels.sessionChanged, change)
   })
+  sessionHub.on('file', (key, _file, name) => notifier.setName(key, name))
+  sessionHub.on('folder', (key, cwd) => notifier.setFolder(key, cwd))
   const claim = (key: SessionKey, id: string): boolean => {
     if (!claimAnswer(key, id)) return false
     manage.answered(key, id)
@@ -376,16 +394,30 @@ export function registerIpc(
     return r.canceled ? null : (r.filePaths[0] ?? null)
   })
 
+  /** Reads in the folder Pi runs in now, and nowhere when that isn't known. */
+  const inFolder = async <T>(key: SessionKey, read: (cwd: string) => Promise<T>): Promise<T | { error: string }> => {
+    const cwd = await manage.place(key)
+    if (cwd === undefined) return { error: "The folder this session runs in isn't known right now. Try again." }
+    try {
+      refuseNetworkFolder(cwd)
+    } catch (e) {
+      return { error: e instanceof Error ? e.message : String(e) }
+    }
+    return read(cwd)
+  }
+
   ipcMain.handle(Channels.readFile, (_e, key: SessionKey, path: unknown) => {
     const s = open.get(key)
     if (!s) return { error: 'This session is not running.' }
-    return readFile(s.cwd, str(path, 'path'))
+    const file = str(path, 'path')
+    return inFolder(key, (cwd) => readFile(cwd, file))
   })
 
   ipcMain.handle(Channels.readImage, (_e, key: SessionKey, path: unknown) => {
     const s = open.get(key)
     if (!s) return { error: 'This session is not running.' }
-    return readImage(s.cwd, str(path, 'path'))
+    const file = str(path, 'path')
+    return inFolder(key, (cwd) => readImage(cwd, file))
   })
 
   ipcMain.handle(Channels.respondExtensionUi, (_e, key: SessionKey, response: unknown) => {
@@ -411,7 +443,7 @@ export function registerIpc(
   ipcMain.handle(Channels.getEnvironment, (_e, key: SessionKey) => {
     const s = open.get(key)
     if (!s) return { error: 'This session is not running.' }
-    return getEnvironment(s.cwd)
+    return inFolder(key, getEnvironment)
   })
 
   ipcMain.handle(Channels.getInstructions, () => getInstructions())

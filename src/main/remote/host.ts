@@ -23,7 +23,7 @@ import { NotAnswering, SessionBusy, type ByPhone, type SessionManager, type Targ
 import { reasonOf, titleWithoutPaths, withoutPaths } from './errors'
 import { Feed } from './feed'
 import { IdMap, isPiModel, ModelRegistry, randomId, type PiModel } from './ids'
-import { DIALOG_METHODS, displayPath, Projection, scrub } from './projection'
+import { DIALOG_METHODS, displayPath, Projection, scrub, UNKNOWN_FOLDER } from './projection'
 import { RemoteError, ThenReply, type Connection } from './server'
 import { isSlashCommand, SLASH_REFUSED } from './slash'
 
@@ -41,12 +41,13 @@ export interface HubEvents {
   sending: [SessionKey, RpcCommandInput]
   sent: [SessionKey, RpcCommandInput, RpcResult<unknown>]
   answered: [SessionKey, string]
-  file: [SessionKey, string | undefined]
+  file: [SessionKey, file: string | undefined, name?: string]
+  folder: [SessionKey, string | undefined]
 }
 
 export interface HostDeps {
   hub: EventEmitter<HubEvents>
-  get(key: SessionKey): { pi: PiLike; cwd: string; sessionFile?: string } | undefined
+  get(key: SessionKey): { pi: PiLike; cwd?: string; sessionFile?: string } | undefined
   keys(): SessionKey[]
   /** The window's open path. `onOpened` isn't called when a session on that file is open or opening already: its key
    * is returned, and one Pi runs on the file. */
@@ -90,7 +91,7 @@ interface Gate {
 
 interface Live {
   key: SessionKey
-  cwd: string
+  cwd?: string
   pi: PiLike
   remoteId: string
   /** The key of the file Pi writes to (fileKey), once known, and its path. The list shows the session in this file. */
@@ -345,6 +346,7 @@ export class RemoteHost {
     on('sent', (key, cmd, r) => this.onSent(key, cmd, r))
     on('answered', (key, id) => this.settled(key, id))
     on('file', (key, path) => this.onFile(key, path))
+    on('folder', (key, cwd) => this.onFolder(key, cwd))
     for (const key of this.deps.keys()) this.attach(key)
   }
 
@@ -558,6 +560,15 @@ export class RemoteHost {
     this.sessionsChanged()
   }
 
+  /** Before anything Pi says from there. */
+  private onFolder(key: SessionKey, cwd: string | undefined): void {
+    const l = this.live.get(key)
+    if (!l) return
+    l.cwd = cwd
+    if (l.projection && l.feed) l.feed.push(l.projection.setFolder(cwd))
+    this.sessionsChanged()
+  }
+
   /** Pi went on in another conversation: a new projection, under the same id, once the level is back. */
   private moved(l: Live): void {
     if (this.levelled.delete(l.key)) this.lostLevel.add(l.key)
@@ -680,7 +691,7 @@ export class RemoteHost {
       const s: RemoteSession = {
         id: l.remoteId,
         title: p?.state().title ?? prev?.title ?? 'New session',
-        folder: p?.folder() ?? (basename(l.cwd) || l.cwd),
+        folder: p?.folder() ?? (l.cwd === undefined ? UNKNOWN_FOLDER : basename(l.cwd) || l.cwd),
         updatedAt: Math.round(Math.max(prev?.updatedAt ?? 0, l.updatedAt)),
         open,
         status: open ? (sum?.status ?? 'idle') : 'idle',
