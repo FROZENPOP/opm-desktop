@@ -1,9 +1,11 @@
 import { execFile, spawn, type ChildProcess } from 'node:child_process'
 import { EventEmitter } from 'node:events'
 import { existsSync } from 'node:fs'
-import { delimiter, join } from 'node:path'
+import { delimiter, isAbsolute, join } from 'node:path'
 import { StringDecoder } from 'node:string_decoder'
 import type { ExitInfo, ExtensionUiResponse, PiEvent, RpcCommandInput, RpcResult } from '../../shared/ipc'
+import { DIALOG_METHODS } from '../remote/projection'
+import { lastChars } from '../text'
 
 const STDERR_TAIL = 4096
 const CLOSE_TIMEOUT_MS = 5000
@@ -83,7 +85,42 @@ export interface PiProcessEvents {
   exit: [ExitInfo]
 }
 
+type Send = <T = unknown>(command: RpcCommandInput, mark?: () => void) => Promise<RpcResult<T>>
+
+const isQuestion = (r: Record<string, unknown>): boolean => r.type === 'extension_ui_request' && typeof r.method === 'string' && DIALOG_METHODS.has(r.method)
+
+/** The folder Pi runs in and the file of the conversation it is on, as opm-permissions says them. */
+export interface Told {
+  cwd: string
+  file?: string
+}
+
+/** What opm-permissions says of the folder: with every conversation that starts, or right before an approval. */
+function toldIn(r: Record<string, unknown>): { told: Told | undefined; approval: boolean } | undefined {
+  if (r.type !== 'extension_ui_request' || r.method !== 'setStatus' || (r.statusKey !== 'opm-folder' && r.statusKey !== 'opm-approval')) return undefined
+  const approval = r.statusKey === 'opm-approval'
+  try {
+    const t: unknown = JSON.parse(String(r.statusText))
+    if (isRecord(t) && typeof t.cwd === 'string' && isAbsolute(t.cwd)) return { told: { cwd: t.cwd, file: typeof t.file === 'string' ? t.file : undefined }, approval }
+  } catch {
+    // Not what opm-permissions writes: it tells nothing.
+  }
+  return { told: undefined, approval }
+}
+
 export class PiProcess extends EventEmitter<PiProcessEvents> {
+  /**
+   * Runs when Pi asks the person something, or says where a conversation runs, before that goes on; the answer is the
+   * folder Pi is in, undefined when that isn't known. All that Pi says after it waits too, in order, answers to commands
+   * included; only what is sent through `ask` is answered at once.
+   */
+  asking?: (ask: Send, told?: Told) => Promise<string | undefined>
+  /** What `asking` runs for, what came after it, and when. */
+  private held: { record: Record<string, unknown>; at: number }[] | undefined
+  /** Said with the approval that comes next. */
+  private told: Told | undefined
+  /** The ids sent through `ask`. */
+  private ahead = new Set<string>()
   private nextId = 1
   private pending = new Map<string, Pending>()
   private stderrTail = ''
@@ -114,6 +151,9 @@ export class PiProcess extends EventEmitter<PiProcessEvents> {
         // Kept apart from the rolling tail so stderr written while dying can't push the reason out.
         const stderrTail = this.fatal ? `${this.stderrTail.trimEnd()}\n${this.fatal}`.trimStart() : this.stderrTail
         this.exitInfo = { code, stderrTail }
+        const rest = this.held ?? []
+        this.held = undefined
+        for (const { record: r } of rest) if (!isQuestion(r) && !toldIn(r)) this.handle(r) // nobody can answer a question any more
         const err = new Error(`Pi exited (code ${code ?? 'none'}). ${stderrTail.trim()}`.trim())
         for (const p of this.pending.values()) p.reject(err)
         this.pending.clear()
@@ -138,8 +178,13 @@ export class PiProcess extends EventEmitter<PiProcessEvents> {
    * snapshot (get_messages) and also listens to events knows exactly which events came after the snapshot.
    */
   send<T = unknown>(command: RpcCommandInput, mark?: () => void): Promise<RpcResult<T>> {
+    return this.request(command, mark, false)
+  }
+
+  private request<T>(command: RpcCommandInput, mark: (() => void) | undefined, ahead: boolean): Promise<RpcResult<T>> {
     if (this.exitInfo) return Promise.resolve({ ok: false, error: 'Pi is not running.' })
     const id = String(this.nextId++)
+    if (ahead) this.ahead.add(id)
     return new Promise<RpcResult<T>>((resolve, reject) => {
       this.pending.set(id, { resolve: resolve as (r: RpcResult<unknown>) => void, reject, mark })
       this.write({ ...command, id })
@@ -171,11 +216,40 @@ export class PiProcess extends EventEmitter<PiProcessEvents> {
   }
 
   private appendStderr(text: string): void {
-    this.stderrTail = (this.stderrTail + text).slice(-STDERR_TAIL)
+    this.stderrTail = lastChars(this.stderrTail + text, STDERR_TAIL)
   }
 
-  private onRecord(record: unknown): void {
+  private onRecord(record: unknown, at = performance.now()): void {
     if (!isRecord(record) || typeof record.type !== 'string') return
+    // The answer to what was sent through `ask`: at once.
+    if (record.type === 'response' && typeof record.id === 'string' && this.ahead.delete(record.id)) return this.handle(record)
+    if (this.held) return void this.held.push({ record, at })
+    const before = this.told
+    this.told = undefined
+    const says = toldIn(record)
+    if (says?.approval) return void (this.told = says.told)
+    const question = isQuestion(record)
+    if (!this.asking || !(question || says?.told)) return says ? undefined : this.handle(record)
+    this.held = [{ record, at }]
+    const go = (cwd?: string): void => {
+      const rest = this.held?.slice(1)
+      this.held = undefined
+      if (!rest) return // Pi ended meanwhile
+      if (question) this.ask(record, at, cwd)
+      for (const r of rest) this.onRecord(r.record, r.at) // another question among them holds up what follows it
+    }
+    this.asking((command, mark) => this.request(command, mark, true), question ? before : says?.told).then(go, () => go())
+  }
+
+  /** A question goes on, with the folder it comes from. Pi settles one with a timeout by itself, also while it is held. */
+  private ask(record: Record<string, unknown>, at: number, cwd: string | undefined): void {
+    const q = { ...record, cwd: cwd ?? null }
+    if (typeof record.timeout !== 'number' || record.timeout <= 0) return this.handle(q)
+    const timeout = Math.ceil(record.timeout - (performance.now() - at))
+    if (timeout > 0) this.handle({ ...q, timeout })
+  }
+
+  private handle(record: Record<string, unknown>): void {
     if (record.type === 'response' && typeof record.id === 'string' && this.pending.has(record.id)) {
       const p = this.pending.get(record.id)!
       this.pending.delete(record.id)

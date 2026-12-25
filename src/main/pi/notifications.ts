@@ -19,7 +19,8 @@ export interface NotifierHost {
 }
 
 interface Session {
-  cwd: string
+  /** Undefined when it isn't known. */
+  cwd?: string
   name?: string
   lastError: boolean
   shown?: ShownNotification
@@ -28,6 +29,8 @@ interface Session {
 export interface Notifier {
   add(key: SessionKey, cwd: string): void
   setName(key: SessionKey, name: string | undefined): void
+  /** Pi went on in another folder. */
+  setFolder(key: SessionKey, cwd: string | undefined): void
   event(key: SessionKey, e: PiEvent): void
   exited(key: SessionKey): void
   remove(key: SessionKey): void
@@ -51,7 +54,7 @@ export function createNotifier(host: NotifierHost): Notifier {
     s.shown?.close()
     s.shown = host.show({
       title: 'OPM Desktop',
-      body: `${s.name || basename(s.cwd) || s.cwd}: ${what}`,
+      body: `${s.name || (s.cwd === undefined ? 'A session' : basename(s.cwd) || s.cwd)}: ${what}`,
       onClick: () => host.activate(key)
     })
   }
@@ -63,6 +66,10 @@ export function createNotifier(host: NotifierHost): Notifier {
     setName(key: SessionKey, name: string | undefined): void {
       const s = sessions.get(key)
       if (s) s.name = name
+    },
+    setFolder(key: SessionKey, cwd: string | undefined): void {
+      const s = sessions.get(key)
+      if (s) s.cwd = cwd
     },
     event(key: SessionKey, e: PiEvent): void {
       const s = sessions.get(key)

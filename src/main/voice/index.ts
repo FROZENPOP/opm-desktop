@@ -4,6 +4,7 @@ import { access, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { availableParallelism, homedir, tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { findOnPath } from '../pi/pi-process'
+import { lastChars } from '../text'
 
 export const MAX_WAV_BYTES = 10 * 1024 * 1024
 const TIMEOUT_MS = 60_000
@@ -38,7 +39,7 @@ export async function voiceStatus(): Promise<{ ready: true } | { ready: false; r
   return { ready: true }
 }
 
-const tail = (s: string): string => s.trim().slice(-500)
+const tail = (s: string): string => lastChars(s.trim(), 500)
 
 /** 16 kHz mono PCM16 WAV in, text out. The command line is the binary plus constant flags and our own temp path. */
 export async function transcribe(wav: ArrayBuffer): Promise<{ text: string } | { error: string }> {

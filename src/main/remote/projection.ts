@@ -14,6 +14,7 @@ import {
   type RemoteStatus,
   type RemoteSubagentDetail
 } from '../../shared/remote'
+import { lastChars, shorten, withoutHalf } from '../text'
 import { countLines, editLines, editPath, groupChanges, type FileEdit } from './changes'
 import { isPiModel, type PiModel } from './ids'
 import { readCall, readHelpers, subagentActivity, subagentDetail, subagentRows, type CallState, type Helper, type SubagentCall } from './subagents'
@@ -26,6 +27,8 @@ const num = (v: unknown): number | undefined => (typeof v === 'number' && Number
 const EXITED_MID_RUN = 'Pi exited before this finished.'
 const STOPPED = 'Stopped.'
 /** The requests that wait for an answer. */
+/** In place of a folder's name. */
+export const UNKNOWN_FOLDER = 'Folder not known'
 export const DIALOG_METHODS = new Set(['select', 'confirm', 'input', 'editor'])
 
 /** The text blocks of a message's content (a string, or blocks), joined with new lines. */
@@ -38,11 +41,7 @@ export function contentText(content: unknown): string {
     .join('\n')
 }
 
-const lastChars = (s: string, n: number): string => (s.length > n ? s.slice(s.length - n) : s)
-const oneLine = (s: string, max = 200): string => {
-  const line = s.replace(/\s+/g, ' ').trim()
-  return line.length > max ? `${line.slice(0, max - 1)}…` : line
-}
+const oneLine = (s: string, max = 200): string => shorten(s.replace(/\s+/g, ' ').trim(), max)
 
 /**
  * A path as the phone shows it: relative inside the session folder, the home folder as ~, and written as the computer
@@ -181,7 +180,8 @@ interface DialogRec {
 }
 
 export interface ProjectionInit {
-  cwd: string
+  /** Undefined when it isn't known. */
+  cwd?: string
   home: string
   /** `get_messages` */
   messages: unknown[]
@@ -231,7 +231,8 @@ export class Projection {
   private tps?: number
   private queue: RemoteState['queue'] = { steering: [], followUp: [] }
   private stateJson = ''
-  private readonly cwd: string
+  private half?: { id: string; unit: string }
+  private cwd: string | undefined
   private readonly home: string
   private readonly modelOf: (m: PiModel) => RemoteModel
   private readonly newId: (prefix: string) => string
@@ -264,6 +265,7 @@ export class Projection {
   }
 
   folder(): string {
+    if (this.cwd === undefined) return UNKNOWN_FOLDER
     return (process.platform === 'win32' ? win32 : posix).basename(this.cwd) || this.cwd
   }
 
@@ -323,19 +325,19 @@ export class Projection {
       const item = this.keys.get(t.key)
       if (item && t.state === 'done') edits.push({ item, tool: t.name, args: t.args, result: t.result })
     }
-    return groupChanges(edits, (p) => displayPath(p, this.cwd, this.home))
+    return groupChanges(edits, (p) => displayPath(p, this.cwd ?? '', this.home))
   }
 
   /** For the sessions list. */
   summary(): { status: RemoteStatus; waiting: number; activity?: string; waitingFor?: 'approval' | 'question'; ended?: 'stopped' | 'failed' } {
     const { status } = this
     const first = this.dialogs.values().next().value
-    if (first) return { status, waiting: this.dialogs.size, ...waitingLine(first.dialog, this.cwd, this.home) }
+    if (first) return { status, waiting: this.dialogs.size, ...waitingLine(first.dialog, this.cwd ?? '', this.home) }
     let activity: string | undefined
     for (const t of this.tools.values()) {
       if (t.state !== 'running') continue
       const rows = this.subagentsOf(t)
-      activity = rows ? subagentActivity(rows) : oneLine(toolTitle(t.name, t.args, this.cwd, this.home) || t.name, 100)
+      activity = rows ? subagentActivity(rows) : oneLine(toolTitle(t.name, t.args, this.cwd ?? '', this.home) || t.name, 100)
     }
     const s: ReturnType<Projection['summary']> = { status, waiting: 0, activity }
     if (this.ended && (status === 'idle' || status === 'exited')) s.ended = this.ended
@@ -353,7 +355,7 @@ export class Projection {
     return undefined
   }
 
-  private title = (name: string, args: unknown): string => toolTitle(name, args, this.cwd, this.home)
+  private title = (name: string, args: unknown): string => toolTitle(name, args, this.cwd ?? '', this.home)
 
   /** The call when this is a `subagent` tool whose helpers can be shown. */
   private callOf(t: ToolRec): SubagentCall | undefined {
@@ -402,6 +404,12 @@ export class Projection {
 
   apply(event: unknown, now: number): RemoteOp[] {
     if (isObj(event) && typeof event.type === 'string') this.event(event, now)
+    return this.flush()
+  }
+
+  /** Pi runs in another folder now, or in one that isn't known. */
+  setFolder(cwd: string | undefined): RemoteOp[] {
+    this.cwd = cwd
     return this.flush()
   }
 
@@ -488,9 +496,14 @@ export class Projection {
   }
 
   /** Adds to a text or thinking item. Items are never changed in place: the ops already sent hold the old ones. */
-  private append(key: string, text: string): void {
+  private append(key: string, delta: string): void {
     const item = this.get(key)
-    if (!item || !text) return
+    if (!item) return
+    // The half of a character that ends one piece goes out with the other half, in the next.
+    const all = (this.half?.id === item.id ? this.half.unit : '') + delta
+    const text = withoutHalf(all)
+    this.half = text === all ? undefined : { id: item.id, unit: all.slice(text.length) }
+    if (!text) return
     const at = this.index.get(item.id)!
     if (item.kind === 'text') this.list[at] = { ...item, markdown: item.markdown + text }
     else if (item.kind === 'thinking') this.list[at] = { ...item, text: item.text + text }
@@ -831,7 +844,7 @@ export class Projection {
   /** New output of a running tool: appended when it extends what the phone has and still fits, else put whole. */
   private streamOutput(t: ToolRec): void {
     const r = isObj(t.result) ? t.result : undefined
-    const full = contentText(r?.content)
+    const full = withoutHalf(contentText(r?.content))
     if (full === t.shown) return
     const id = this.keys.get(t.key)
     const max = REMOTE_LIMITS.outputChars
@@ -883,7 +896,7 @@ export class Projection {
     if (rows) item.subagents = rows
     const path = editPath(t.args)
     if ((t.name === 'edit' || t.name === 'write') && t.state === 'done' && path) {
-      item.change = { path: displayPath(path, this.cwd, this.home), ...countLines(editLines({ tool: t.name, args: t.args, result: t.result })) }
+      item.change = { path: displayPath(path, this.cwd ?? '', this.home), ...countLines(editLines({ tool: t.name, args: t.args, result: t.result })) }
     }
     return item
   }
@@ -934,7 +947,7 @@ export function scrub(text: string, home: string): string {
   const first = text.split('\n').find((l) => l.trim())?.trim() ?? ''
   const h = home.replace(/[\\/]+$/, '')
   const out = h ? first.split(h).join('~') : first
-  return out.length > 300 ? `${out.slice(0, 299)}…` : out
+  return shorten(out, 300)
 }
 
 /** Applies ops the way the phone does: the reference the tests hold the projection to. */

@@ -1,12 +1,17 @@
 import { randomUUID } from 'node:crypto'
-import { createReadStream } from 'node:fs'
+import { closeSync, createReadStream, openSync, readSync, realpathSync } from 'node:fs'
 import { access, appendFile, mkdir, readdir, readFile, realpath, rename, rm, stat, writeFile } from 'node:fs/promises'
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { shell } from 'electron'
 import type { MoveResult, SessionList, SessionSummary } from '../../shared/ipc'
+import { isNetworkPath } from '../files'
+import { firstChars } from '../text'
 import { sessionsRoot } from './root'
 
 export { sessionsRoot }
+
+/** Far more than a header has. */
+const HEADER_BYTES = 64 * 1024
 
 type Summary = Omit<SessionSummary, 'updatedAt'>
 const cache = new Map<string, { mtime: number; size: number; summary: Summary | null }>()
@@ -53,7 +58,7 @@ async function summarize(file: string): Promise<Summary | null> {
     } else if (!header.firstPrompt && line.includes('"user"')) {
       const e = parse(line)
       const trimmed = (e ? userText(e) : undefined)?.trim().replace(/\s+/g, ' ')
-      if (trimmed) header.firstPrompt = trimmed.slice(0, 120)
+      if (trimmed) header.firstPrompt = firstChars(trimmed, 120)
     }
     return true
   }
@@ -79,6 +84,36 @@ async function summarize(file: string): Promise<Summary | null> {
   const ended = endOf(last)
   if (header && ended) (header as Summary).ended = ended
   return header
+}
+
+/** The same folder, also when one of them goes through a link. One on a share isn't touched. */
+export function sameFolder(a: string, b: string): boolean {
+  if (resolve(a) === resolve(b)) return true
+  if (isNetworkPath(a) || isNetworkPath(b)) return false
+  try {
+    return realpathSync.native(a) === realpathSync.native(b)
+  } catch {
+    return false // one of them is gone
+  }
+}
+
+/**
+ * The folder a session's file says it runs in, read at once so that nothing happens in between. Undefined when there is
+ * no such file yet; null when it can't be read or says none. A file on a share isn't touched.
+ */
+export function folderIn(file: string): string | null | undefined {
+  if (isNetworkPath(file)) return null
+  let fd: number | undefined
+  try {
+    fd = openSync(file, 'r')
+    const buf = Buffer.alloc(HEADER_BYTES)
+    const h = parse(buf.toString('utf8', 0, readSync(fd, buf, 0, buf.length, 0)).split('\n', 1)[0])
+    return h?.type === 'session' && typeof h.cwd === 'string' && isAbsolute(h.cwd) ? h.cwd : null
+  } catch (e) {
+    return (e as NodeJS.ErrnoException).code === 'ENOENT' ? undefined : null
+  } finally {
+    if (fd !== undefined) closeSync(fd)
+  }
 }
 
 /** How the run ended whose last message this is: Pi writes an assistant message for a stop and for an error too. */
