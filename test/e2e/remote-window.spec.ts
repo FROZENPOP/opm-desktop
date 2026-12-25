@@ -367,33 +367,24 @@ test('the request ends by itself at 360x480: a click meant for it does not reach
     await win.mouse.move(x, y)
     return {
       end: async () => {
-        const gone = win.evaluate(
-          () =>
-            new Promise<void>((done) => {
-              const up = (): boolean => [...document.querySelectorAll('[role=alertdialog]')].some((d) => d.textContent?.includes('to control OPM Desktop'))
-              new MutationObserver((_m, o) => {
-                if (!up()) {
-                  o.disconnect()
-                  done()
-                }
-              }).observe(document.body, { childList: true, subtree: true })
-            })
-        )
+        // Watching first, then the phone goes: the other way round the dialog can be gone before anyone looks.
+        await win.evaluate(() => {
+          const up = (): boolean => [...document.querySelectorAll('[role=alertdialog]')].some((d) => d.textContent?.includes('to control OPM Desktop'))
+          const g = window as unknown as { gone: Promise<void> }
+          g.gone = new Promise((done) => {
+            new MutationObserver((_m, o) => {
+              if (up()) return
+              o.disconnect()
+              done()
+            }).observe(document.body, { childList: true, subtree: true })
+          })
+        })
         client.close()
-        await gone
+        await win.evaluate(() => (window as unknown as { gone: Promise<void> }).gone)
       }
     }
   }
 
-  for (const later of [0, 100, 300]) {
-    const { end } = await upOverAllow()
-    await end()
-    await win.waitForTimeout(later)
-    await win.mouse.down()
-    await win.mouse.up()
-    await win.waitForTimeout(300)
-    await expect(card, `${later} ms`).toBeVisible()
-  }
   // Pressed on the dialog, let go on the card long after.
   const held = await upOverAllow()
   await win.mouse.down()
@@ -403,18 +394,27 @@ test('the request ends by itself at 360x480: a click meant for it does not reach
   await win.waitForTimeout(300)
   await expect(card).toBeVisible()
 
-  // The keys: Enter waits, the rest arrives.
+  // Clicks just after the end, and one once that is over; Enter waits too, and the rest of the typing arrives.
   await box(win).fill('half')
   const sent = messages(r).length
-  await (await upOverAllow()).end()
+  const { end } = await upOverAllow()
+  await end()
+  const ended = Date.now()
+  for (const later of [0, 100, 300]) {
+    await win.waitForTimeout(Math.max(0, ended + later - Date.now()))
+    await win.mouse.down()
+    await win.mouse.up()
+  }
   await win.keyboard.press('Enter')
+  const took = Date.now() - ended
   await win.keyboard.type(' a draft')
+  await win.waitForTimeout(600)
+  expect(took, 'all of it within the 500 ms').toBeLessThan(500)
+  await expect(card).toBeVisible()
   await expect(box(win)).toHaveValue('half a draft')
   expect(messages(r)).toHaveLength(sent)
-
-  // After that a click is a click.
-  await win.waitForTimeout(600)
-  await allow.click()
+  await win.mouse.down()
+  await win.mouse.up()
   await expect(card).toHaveCount(0)
 })
 
