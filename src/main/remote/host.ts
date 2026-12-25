@@ -19,8 +19,8 @@ import { MOVES } from '../pi/moves'
 import { type RemoteFolder, type RemoteModel, type RemotePush, type RemoteRequest, type RemoteSession } from '../../shared/remote'
 import { MissingFile } from '../sessions'
 import { fileKey } from '../sessions/file-key'
-import { SessionBusy, type ByPhone, type SessionManager, type Target } from '../sessions/manage'
-import { reasonOf, withoutPaths } from './errors'
+import { NotAnswering, SessionBusy, type ByPhone, type SessionManager, type Target } from '../sessions/manage'
+import { reasonOf, titleWithoutPaths, withoutPaths } from './errors'
 import { Feed } from './feed'
 import { IdMap, isPiModel, ModelRegistry, randomId, type PiModel } from './ids'
 import { DIALOG_METHODS, displayPath, Projection, scrub } from './projection'
@@ -962,6 +962,7 @@ export class RemoteHost {
       if (e instanceof RemoteError) throw e
       if (e instanceof SessionBusy) throw new RemoteError('busy', e.message)
       if (e instanceof MissingFile) throw GONE()
+      if (e instanceof NotAnswering) throw new RemoteError('failed', new NotAnswering(e.titles.map((t) => titleWithoutPaths(t, this.deps.home))).message)
       throw new RemoteError('failed', scrub(withoutPaths(e instanceof Error ? e.message : String(e), file, this.deps.home), this.deps.home))
     }
   }

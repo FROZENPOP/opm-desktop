@@ -1,5 +1,5 @@
 import { expect, it } from 'vitest'
-import { withoutPaths } from './errors'
+import { titleWithoutPaths, withoutPaths } from './errors'
 
 it.each([
   ["EACCES: permission denied, open '/Users/me/.pi/2026_x.jsonl'", 'permission denied (EACCES)'],
@@ -42,6 +42,7 @@ it.each([
   ['No access to %USERPROFILE%\\a.txt or $env:USERPROFILE\\b.txt', 'No access to the file or the file'],
   ['No access to %ProgramFiles(x86)%\\a.txt', 'No access to the file'],
   ['No access to C:Users\\Me\\a.txt now', 'No access to the file now'],
+  ['Compare A:foo\\bar with b:foo\\bar', 'Compare A:foo\\bar with b:foo\\bar'],
   ['It costs $5/month, €/day or US$/day, ~5/6 is 50%/50%, a:b/c', 'It costs $5/month, €/day or US$/day, ~5/6 is 50%/50%, a:b/c'],
   // The home folder this computer has, with a space at the very end of a path too.
   ['No access to /Users/Jo Smith', 'No access to ~'],
@@ -73,6 +74,18 @@ it.each([
   expect(withoutPaths(text, undefined, 'C:\\Users\\Jo Smith\\')).toBe(told)
 })
 
+it.each([
+  ['Fix EACCES: permission denied, open the door', 'Fix EACCES: permission denied, open the door'],
+  ['/Users/me/shop/notes.md', '…/notes.md'],
+  ['Tidy /Users/me/shop/ and/or C:\\Work\\b.txt, then rest', 'Tidy …/shop and/or …/b.txt, then rest'],
+  ['Look at ~/a.txt and /Users/Jo Smith/x/b.txt', 'Look at …/a.txt and …/b.txt'],
+  ['What is in /Users/Jo Smith', 'What is in ~'],
+  ['/review the code, 1/2', '/review the code, 1/2'],
+  ['See https://example.com/a and src/x.ts', 'See https://example.com/a and src/x.ts']
+])('a title: %s', (title, told) => {
+  expect(titleWithoutPaths(title, '/Users/Jo Smith')).toBe(told)
+})
+
 it('no home folder known, or the whole disk: nothing is taken for it', () => {
   for (const home of ['', '/', '\\']) expect(withoutPaths('1 / 2 and a/b', undefined, home)).toBe('1 / 2 and a/b')
 })
@@ -89,6 +102,9 @@ it.each([
 ])('hostile %s take no time', (_what, piece) => {
   const texts = [piece.repeat(1000), `/a ${piece.slice(3)}`.padEnd(2000, piece.slice(-2))]
   const at = performance.now()
-  for (const t of texts) withoutPaths(t, '/s/known.jsonl', '/Users/Jo Smith')
+  for (const t of texts) {
+    withoutPaths(t, '/s/known.jsonl', '/Users/Jo Smith')
+    titleWithoutPaths(t, '/Users/Jo Smith')
+  }
   expect(performance.now() - at).toBeLessThan(300)
 })
