@@ -84,6 +84,7 @@ it.each([
   ['Look at C:\\Users\\Ann Lee\\My Files\\plan.txt', 'Look at …/plan.txt'],
   ['Read /srv/shop and/or /srv/a.txt TCP/IP, /srv/b, A/B', 'Read …/shop and/or …/a.txt TCP/IP, …/b, A/B'],
   ['/review TCP/IP and x', '/review TCP/IP and x'],
+  ['See FILE:///srv/a.txt, d:\\b.txt, d:my\\c.txt and $ENV:HOME\\d.txt', 'See …/a.txt, …/b.txt, …/c.txt and …/d.txt'],
   ['/review the code, 1/2', '/review the code, 1/2'],
   ['See https://example.com/a and src/x.ts', 'See https://example.com/a and src/x.ts']
 ])('a title: %s', (title, told) => {
@@ -97,6 +98,8 @@ it('no home folder known, or the whole disk: nothing is taken for it', () => {
 it.each([
   ['paths', '/a b '],
   ['words after a path', '/a ' + 'b '],
+  ['capitals after a path', '/a B/c '],
+  ['capitals without a slash', '/a ' + 'B '],
   ['homes', '~a'],
   ['variables', '$a%a%'],
   ['drives', 'a:b'],

@@ -15,8 +15,8 @@ export function reasonOf(e: unknown, home = ''): string {
 
 const W = String.raw`[\p{L}\p{M}\p{N}_]`
 /** Where a full path begins: a file: address, a drive, someone's home folder, a variable, a share or a slash. Not inside
- * a word (and/or, 1/2), a relative path, a price ($/day) or a web address. */
-const START = String.raw`(?:(?<!${W})(?:file:[\\/]+(?:[A-Za-z]:[\\/]+)?|(?:[A-Za-z]:[\\/]+|[C-Z]:(?=[^\s\\/:]+\\))|~(?:[\p{L}_][\p{L}\p{M}\p{N}._-]*)?[\\/]+|\$(?:env:|\{)?[A-Za-z_]\w*\}?[\\/]+|%[A-Za-z_][\w()]*%[\\/]+)|(?<![\p{L}\p{M}\p{N}\p{Sc}_.~%\\/:])[\\/]+|(?<=:)(?:[\\]+|/(?!/)))(?=[^\s\\/])`
+ * a word (and/or, 1/2), a relative path, a price ($/day) or a web address. Reads the same with and without the i flag. */
+const START = String.raw`(?:(?<!${W})(?:[Ff][Ii][Ll][Ee]:[\\/]+(?:[A-Za-z]:[\\/]+)?|(?:[A-Za-z]:[\\/]+|[C-Zc-z]:(?=[^\s\\/:]+\\))|~(?:[\p{L}_][\p{L}\p{M}\p{N}._-]*)?[\\/]+|\$(?:[Ee][Nn][Vv]:|\{)?[A-Za-z_]\w*\}?[\\/]+|%[A-Za-z_][\w()]*%[\\/]+)|(?<![\p{L}\p{M}\p{N}\p{Sc}_.~%\\/:])[\\/]+|(?<=:)(?:[\\]+|/(?!/)))(?=[^\s\\/])`
 const QUOTED = new RegExp(String.raw`(["'“‘])${START}[^"'”’\n]*["'”’]`, 'giu')
 // Folders and files have spaces in their names, so what follows goes along: a word with a slash in it; and words up to
 // one that ends in .jsonl, unless another path begins there, or a file's ending or a comma shows that the path was over.
@@ -50,7 +50,7 @@ export function withoutPaths(text: string, file?: string, home = ''): string {
 
 // A folder's name may have spaces here too, but ordinary words have a slash as well (and/or, 1/2): only one with a
 // capital goes along.
-const IN_TITLE = new RegExp(String.raw`${START}\S*(?:${NEXT}(?-i:\p{Lu})[^\s\\/]*[\\/]\S*)*`, 'giu')
+const IN_TITLE = new RegExp(String.raw`${START}\S*(?:${NEXT}\p{Lu}[^\s\\/]*[\\/]\S*)*`, 'gu')
 
 /** A session's title inside such a sentence: whole, but only the end of a path in it, so its row can still be found. A
  * single word behind a slash is a command (/review), not a path. */
