@@ -273,6 +273,75 @@ test('the Allow dialog comes up over a session, and typing that goes on answers 
   expect(messages(r).filter((m) => !m.startsWith('/opm-permissions'))).toEqual([])
 })
 
+test('a request over an approval, then one during hold to talk: Enter twice approves nothing, and letting go ends the recording', async () => {
+  const r = await launch()
+  const { app, win } = r
+  await openInWindow(r)
+  await win.evaluate(() => window.pi.setRemote!(true))
+  const asks = async (): Promise<RemoteClient> => {
+    const code = JSON.parse((await win.evaluate(() => window.pi.remotePairingCode!())).qr) as PairingCode
+    const client = await connect(r)
+    void askToPair(client, code.code, 'Test iPhone')
+    await expect(allowDialog(win).getByRole('button', { name: 'Allow' })).toBeEnabled()
+    return client
+  }
+
+  await send(win, 'select: go')
+  const card = win.getByRole('dialog', { name: 'Allow bash: rm -rf build?' })
+  await card.getByRole('button', { name: 'Allow once' }).focus()
+  const first = await asks()
+  await win.keyboard.press('Enter')
+  expect((await first.closed).code).toBe(1000)
+  await expect(allowDialog(win)).toHaveCount(0)
+  await expect(card).toBeFocused()
+  await win.keyboard.press('Enter')
+  await win.waitForTimeout(600) // past the pause after the dialog: Enter on the card itself does nothing either
+  await win.keyboard.press('Enter')
+  await expect(card).toBeVisible()
+  await card.getByRole('button', { name: 'Deny' }).click()
+  await expect(win.getByRole('button', { name: 'Stop', exact: true })).toHaveCount(0)
+
+  // A recorder of our own: no microphone, no whisper.
+  await app.evaluate(({ ipcMain }) => {
+    ipcMain.removeHandler('voice:status')
+    ipcMain.handle('voice:status', () => ({ ready: true }))
+  })
+  await win.evaluate(() => {
+    const g = window as unknown as { recording: boolean }
+    navigator.mediaDevices.getUserMedia = async () => new MediaStream()
+    window.MediaRecorder = class {
+      state = 'inactive'
+      mimeType = 'audio/webm'
+      onstop?: () => void
+      start(): void {
+        this.state = 'recording'
+        g.recording = true
+      }
+      stop(): void {
+        this.state = 'inactive'
+        g.recording = false
+        this.onstop?.()
+      }
+    } as unknown as typeof MediaRecorder
+  })
+  const recording = (): Promise<boolean> => win.evaluate(() => (window as unknown as { recording: boolean }).recording)
+  await box(win).focus()
+  const modifier = process.platform === 'darwin' ? 'Alt' : 'Control'
+  await win.keyboard.down(modifier)
+  await win.keyboard.down('Space')
+  await expect.poll(recording).toBe(true)
+  const second = await asks()
+  expect(await recording()).toBe(true)
+  await win.keyboard.down('Space') // held: it repeats
+  await win.keyboard.up('Space')
+  await win.keyboard.up(modifier)
+  await expect.poll(recording).toBe(false)
+  await expect(allowDialog(win)).toBeVisible()
+  second.close()
+  await expect(allowDialog(win)).toHaveCount(0)
+  await expect(box(win)).toBeFocused()
+})
+
 test("a phone's session appears without taking the window over; approvals can be answered from either side", async () => {
   const r = await launch({ level: 'auto-edit' })
   const { win } = r

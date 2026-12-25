@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react'
 import { createPortal } from 'react-dom'
 import type { RemotePairRequest } from '../../../../shared/ipc'
+import { FocusReturn } from './focus-return'
 import { PairRequestDialog } from './pair-request-dialog'
 
 /**
@@ -21,5 +22,10 @@ export function PairRequestHost(): React.JSX.Element | null {
   const [first, ...rest] = requests
   if (!first) return null
   // Keyed: the next request starts with a dialog of its own, so a double click on this one can't answer it.
-  return createPortal(<PairRequestDialog key={first.id} request={first} waiting={rest.length} />, document.body)
+  return createPortal(
+    <FocusReturn>
+      <PairRequestDialog key={first.id} request={first} waiting={rest.length} />
+    </FocusReturn>,
+    document.body
+  )
 }

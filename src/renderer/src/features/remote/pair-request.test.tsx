@@ -103,6 +103,18 @@ it('two requests queue, and a double click on the first answers only that one', 
   expect(button('Deny')).toHaveFocus()
 })
 
+it('after two requests the focus is where it was before the first', async () => {
+  ask('1', 'First')
+  ask('2', 'Second')
+  wait(ARM_MS)
+  await user.keyboard('{Enter}')
+  expect(button('Deny')).toHaveFocus()
+  wait(ARM_MS)
+  await user.keyboard('{Enter}')
+  expect(answer.mock.calls).toEqual([['1', false], ['2', false]])
+  expect(screen.getByRole('textbox')).toHaveFocus()
+})
+
 it('closes when main says the request is over, a waiting one included', () => {
   ask('1', 'First')
   ask('2', 'Second')

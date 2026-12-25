@@ -8,9 +8,8 @@ export const ARM_MS = 700
 /** Enter or Space chooses Allow only this long after any other key: typing that goes on under the dialog can't. */
 export const QUIET_MS = 500
 
-/** One phone's request. Deny has the focus; Esc denies. Only the buttons answer it, and only main's word ends it. */
+/** One phone's request. Deny has the focus (FocusReturn gives it back); Esc denies. Only the buttons answer it, and only main's word ends it. */
 export function PairRequestDialog({ request, waiting }: { request: RemotePairRequest; waiting: number }): React.JSX.Element {
-  const [opener] = useState(() => document.activeElement)
   const [armed, setArmed] = useState(false)
   const [sent, setSent] = useState(false)
   const [error, setError] = useState<string>()
@@ -32,11 +31,8 @@ export function PairRequestDialog({ request, waiting }: { request: RemotePairReq
     return () => {
       clearTimeout(t)
       document.removeEventListener('focusin', hold)
-      // The button behind it may be gone by now (the code was used up): then to the modal it was in.
-      const back = opener instanceof HTMLElement && opener !== document.body && opener.isConnected ? opener : document.querySelector<HTMLElement>('[aria-modal="true"]')
-      back?.focus()
     }
-  }, [opener])
+  }, [])
 
   const answer = async (allow: boolean): Promise<void> => {
     if (sent) return
@@ -83,9 +79,9 @@ export function PairRequestDialog({ request, waiting }: { request: RemotePairReq
         aria-describedby={textId}
         className={styles.dialog}
         onKeyDown={onKeyDown}
-        // Space presses a button when it is let go: the press that was refused, or began elsewhere, must not.
+        // Space presses a button when it is let go: the press that was refused, or began elsewhere, must not. The app
+        // still hears of it: letting go of the talk keys ends a recording that was going when the dialog came up.
         onKeyUp={(e) => {
-          e.stopPropagation()
           if (e.key === ' ' && (!armed || (!deny.current?.contains(e.target as Node) && Date.now() - typed.current < QUIET_MS))) e.preventDefault()
         }}
       >
