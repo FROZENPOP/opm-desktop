@@ -73,7 +73,7 @@ function answer(v: unknown): RemoteAnswer {
 
 const TYPES: readonly RemoteRequestType[] = [
   'hello', 'pair', 'sessions', 'folders', 'models', 'start', 'watch', 'unwatch', 'history', 'send', 'stop', 'setModel',
-  'answer', 'changes', 'image', 'rename', 'archive', 'unarchive', 'delete'
+  'answer', 'changes', 'image', 'rename', 'archive', 'unarchive', 'delete', 'subagent'
 ]
 const isType = (v: unknown): v is RemoteRequestType => typeof v === 'string' && (TYPES as readonly string[]).includes(v)
 
@@ -135,6 +135,10 @@ export function parseRequest(text: string): Parsed {
           return { t: 'setModel', id: rid, session: id(m.session, 'The session'), model: id(m.model, 'The model') }
         case 'answer':
           return { t: 'answer', id: rid, session: id(m.session, 'The session'), dialog: id(m.dialog, 'The dialog'), answer: answer(m.answer) }
+        case 'subagent': {
+          const index = Number.isSafeInteger(m.index) && (m.index as number) >= 0 ? (m.index as number) : bad('`index` must be a whole number.')
+          return { t: 'subagent', id: rid, session: id(m.session, 'The session'), item: id(m.item, 'The item'), index }
+        }
         case 'image':
           return { t: 'image', id: rid, session: id(m.session, 'The session'), image: id(m.image, 'The image') }
         default:

@@ -329,7 +329,7 @@ export function createSessionManager(deps: ManageDeps): SessionManager {
     move: (file, cwd) =>
       on({ file }, async (_f, key) => {
         // The window closes its Pi first; a phone may have opened the session since.
-        if (key() !== undefined) throw new SessionBusy()
+        if (key() !== undefined) throw new Error('This session is open. Close it first.')
         const marked = await deps.archive.has(file)
         const r = await moveSession(file, cwd, root(), deps.trash)
         try {

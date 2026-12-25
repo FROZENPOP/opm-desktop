@@ -35,6 +35,8 @@ function userText(entry: Record<string, unknown>): string | undefined {
 /** Header, latest session_info name and first user prompt; null for a malformed or empty file. I/O errors throw. */
 async function summarize(file: string): Promise<Summary | null> {
   let header: Summary | null = null
+  /** The last line that can say how a run ended; read once, at the end. */
+  let last = ''
   const onLine = (raw: string): boolean => {
     const line = raw.endsWith('\r') ? raw.slice(0, -1) : raw
     if (!line.trim()) return true
@@ -44,6 +46,7 @@ async function summarize(file: string): Promise<Summary | null> {
       header = { file, id: h.id, cwd: h.cwd }
       return true
     }
+    if (line.includes('"stopReason"') || line.includes('"user"')) last = line
     if (line.includes('"session_info"')) {
       const e = parse(line)
       if (e?.type === 'session_info') header.name = typeof e.name === 'string' ? e.name.trim() || undefined : undefined
@@ -73,7 +76,16 @@ async function summarize(file: string): Promise<Summary | null> {
   } finally {
     stream.destroy()
   }
+  const ended = endOf(last)
+  if (header && ended) (header as Summary).ended = ended
   return header
+}
+
+/** How the run ended whose last message this is: Pi writes an assistant message for a stop and for an error too. */
+function endOf(line: string): Summary['ended'] {
+  const m = parse(line)?.message as { role?: unknown; stopReason?: unknown } | undefined
+  if (m?.role !== 'assistant') return undefined
+  return m.stopReason === 'aborted' ? 'stopped' : m.stopReason === 'error' ? 'failed' : undefined
 }
 
 /** Run `fn` over `items` with at most `limit` in flight (an unbounded fan-out runs out of file handles). */

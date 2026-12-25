@@ -19,6 +19,8 @@ export interface SessionSummary {
   name?: string
   firstPrompt?: string
   updatedAt: number
+  /** How its last run ended, when not normally, as far as the file tells (v14). */
+  ended?: 'stopped' | 'failed'
 }
 
 /** Sessions that loaded, plus how many files or folders hit an I/O error (malformed or empty files are skipped, not counted). */

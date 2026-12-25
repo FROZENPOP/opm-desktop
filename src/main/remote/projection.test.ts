@@ -10,7 +10,7 @@ import type { RemoteDialog, RemoteItem, RemoteState } from '../../shared/remote'
 import { PiProcess } from '../pi/pi-process'
 import { Feed } from './feed'
 import { ModelRegistry } from './ids'
-import { applyOps, Projection, toolTitle } from './projection'
+import { applyOps, displayPath, Projection, toolTitle } from './projection'
 
 const FAKE_PI = resolve('test/fake-pi/fake-pi.mjs')
 const HOME = '/Users/owner'
@@ -155,6 +155,7 @@ const shape = (items: RemoteItem[]): unknown[] =>
     const rest: Record<string, unknown> = { ...i }
     delete rest.id
     delete rest.seconds
+    delete rest.startedAt // only a live run knows
     return rest
   })
 
@@ -487,5 +488,150 @@ describe('a tool call that never gets a result ends (review 13)', () => {
       ['run old', 'error', 'Stopped.'],
       ['run new', 'running', undefined]
     ])
+  })
+})
+
+describe('paths as each system writes them', () => {
+  it.each<[NodeJS.Platform, string, string, string, string]>([
+    ['win32', 'C:\\Users\\Me\\Projects\\shop', '', 'C:\\Users\\Me', '~\\Projects\\shop'],
+    ['win32', 'c:/users/me/Projects/shop/', '', 'C:\\Users\\Me', '~\\Projects\\shop'],
+    ['win32', 'C:\\Users\\Me', '', 'C:\\Users\\Me\\', '~'],
+    ['win32', 'C:\\Users\\Meredith\\x', '', 'C:\\Users\\Me', 'C:\\Users\\Meredith\\x'],
+    ['win32', 'D:\\work\\x', '', 'C:\\Users\\Me', 'D:\\work\\x'],
+    ['win32', 'D:\\', '', 'C:\\Users\\Me', 'D:\\'],
+    ['win32', 'D:/src/a.ts', 'd:\\', 'C:\\Users\\Me', 'src\\a.ts'],
+    ['win32', 'D:\\Work\\X\\src\\a.ts', 'd:\\work\\x', 'C:\\Users\\Me', 'src\\a.ts'],
+    ['win32', './src/a.ts', 'D:\\work', 'C:\\Users\\Me', 'src\\a.ts'],
+    ['darwin', '/Users/me/Projects/shop/', '', '/Users/me', '~/Projects/shop'],
+    ['darwin', '/users/ME/shop', '', '/Users/me', '~/shop'],
+    ['darwin', '/work/x/src/a.ts', '/work/x', '/Users/me', 'src/a.ts'],
+    ['darwin', '/work/x/odd\\name', '/work/x', '/Users/me', 'odd\\name'],
+    ['darwin', '/', '', '/Users/me', '/'],
+    ['linux', '/Home/me/x', '', '/home/me', '/Home/me/x']
+  ])('%s: %s', (platform, path, cwd, home, shown) => {
+    expect(displayPath(path, cwd, home, platform)).toBe(shown)
+  })
+})
+
+describe('what a session waits for, in the sessions list', () => {
+  const ask = (title: string, over: object = {}): Projection => {
+    const p = fresh('/w')
+    p.apply({ type: 'agent_start' }, 1)
+    p.apply({ type: 'extension_ui_request', id: 'q', method: 'select', title, options: ['Allow once', 'Allow bash for this session', 'Deny'], ...over }, 1)
+    return p
+  }
+  it.each([
+    ['Allow bash: npm test', 'wants to run npm test'],
+    ['Allow powershell: npm test', 'wants to run npm test'],
+    ['Allow edit: /w/src/a.ts', 'wants to edit src/a.ts'],
+    ['Allow write: /w/.env (protected file: .env)', 'wants to write .env'],
+    ['Allow edit: /w/a.ts (protected file: a; a search approved just before it has not finished, and could follow what this changes)', 'wants to edit a.ts'],
+    ['Allow bash: echo (protected file: no)\nls (x)', 'wants to run echo (protected file: no) ls (x)'],
+    ['Allow read: /etc/hosts', 'wants to read /etc/hosts'],
+    ['Allow grep: /w/src (this folder is too large to check for links to network shares)', 'wants to search src'],
+    ['Allow web_fetch: https://example.com/', 'wants to open example.com'],
+    ['Allow web_search: node 24', 'wants to search the web for node 24'],
+    ['Allow github_create_issue: {"title":"x"}', 'wants to use github create issue']
+  ])('%s', (title, activity) => {
+    expect(ask(title).summary()).toMatchObject({ status: 'running', waiting: 1, waitingFor: 'approval', activity })
+  })
+
+  it('anything else is a question, in its own words', () => {
+    expect(ask('Which one?', { options: ['a', 'b'] }).summary()).toMatchObject({ waitingFor: 'question', activity: 'Which one?' })
+    expect(ask('Allow bash: rm', { method: 'confirm', message: '' }).summary()).toMatchObject({ waitingFor: 'question', activity: 'Allow bash: rm' })
+    expect(ask('Allow bash: rm', { options: ['Yes', 'No'] }).summary()).toMatchObject({ waitingFor: 'question' })
+    const p = ask('Which one?')
+    p.dialogAnswered('q')
+    expect(p.summary()).toEqual({ status: 'running', waiting: 0, activity: undefined })
+  })
+
+  it('powershell reads like bash in a tool row and while it runs', () => {
+    expect(toolTitle('powershell', { command: 'npm test', timeout: 'x' }, '/w', HOME)).toBe('npm test')
+    const p = fresh('/w')
+    p.apply({ type: 'agent_start' }, 1)
+    p.apply({ type: 'tool_execution_start', toolCallId: 'c', toolName: 'powershell', args: { timeout: 'x', command: 'npm test' } }, 1)
+    expect(p.summary().activity).toBe('npm test')
+  })
+})
+
+describe('how a run ended', () => {
+  const says = (stopReason: string): unknown => ({ role: 'assistant', content: [{ type: 'text', text: 'x' }], stopReason, timestamp: 1, ...(stopReason === 'error' ? { errorMessage: 'no' } : {}) })
+  const user = { role: 'user', content: 'go', timestamp: 0 }
+  const run = (events: unknown[]): Projection => {
+    const p = fresh('/w')
+    for (const e of [{ type: 'agent_start' }, ...events]) p.apply(e, 1)
+    return p
+  }
+  const end = (message: unknown): unknown => ({ type: 'message_end', message })
+  it.each<[string, unknown[], 'stopped' | 'failed' | undefined]>([
+    ['finished', [end(says('stop')), { type: 'agent_settled', aborted: false }], undefined],
+    ['stopped', [end(says('aborted')), { type: 'agent_settled', aborted: true }], 'stopped'],
+    ['failed', [end(says('error')), { type: 'agent_settled', aborted: false }], 'failed'],
+    ['stopped while it waited to try again', [end(says('error')), { type: 'auto_retry_start' }, { type: 'auto_retry_end', success: false }, { type: 'agent_settled', aborted: true }], 'stopped'],
+    ['worked when tried again', [end(says('error')), { type: 'auto_retry_start' }, { type: 'auto_retry_end', success: true }, end(says('stop')), { type: 'agent_settled', aborted: false }], undefined],
+    ['going on after a failure', [end(says('error')), { type: 'agent_settled' }, { type: 'agent_start' }], undefined]
+  ])('%s', (_what, events, ended) => {
+    expect(run(events).summary().ended).toBe(ended)
+  })
+
+  it('failed when Pi died in the middle of it, and not when it died after', () => {
+    const p = run([])
+    p.exit({ code: 1, stderrTail: '' }, 2)
+    expect(p.summary().ended).toBe('failed')
+    const quiet = run([end(says('stop')), { type: 'agent_settled' }])
+    quiet.exit({ code: 1, stderrTail: '' }, 2)
+    expect(quiet.summary().ended).toBeUndefined()
+  })
+
+  it('is read from the conversation of a session opened again; a message nobody answered says nothing', () => {
+    expect(fresh('/w', [user, says('aborted')]).summary().ended).toBe('stopped')
+    expect(fresh('/w', [user, says('error')]).summary().ended).toBe('failed')
+    expect(fresh('/w', [user, says('error'), user]).summary().ended).toBeUndefined()
+    expect(fresh('/w', [user, says('aborted')], { isStreaming: true }).summary().ended).toBeUndefined()
+  })
+})
+
+describe('tools: when they began, and stopped', () => {
+  const tool = (p: Projection): RemoteItem | undefined => p.items().find((i) => i.kind === 'tool')
+  const start = (p: Projection, at: number, name = 'bash'): void => void p.apply({ type: 'tool_execution_start', toolCallId: 'c', toolName: name, args: { command: 'npm test' } }, at)
+  const finish = (p: Projection, text: string, isError: boolean): void => void p.apply({ type: 'tool_execution_end', toolCallId: 'c', toolName: 'bash', result: { content: [{ type: 'text', text }] }, isError, durationMs: 1200 }, 2)
+
+  it('keeps the time it began, by the computer, also once it is over', () => {
+    const p = fresh('/w')
+    start(p, 1234.4)
+    expect(tool(p)).toMatchObject({ state: 'running', startedAt: 1234 })
+    finish(p, 'ok', false)
+    expect(tool(p)).toMatchObject({ state: 'done', startedAt: 1234, seconds: 1.2 })
+  })
+
+  it.each([
+    ['half\n\nCommand aborted', true],
+    ['Operation aborted', true],
+    ['This operation was aborted', true],
+    ['Cancelled: fetching the page', true],
+    ['Command aborted\n\nCommand exited with code 1', false],
+    ['the transaction was aborted', false],
+    ['no such file', false]
+  ])('a call that ends in error with "%s": stopped is %s', (text, stopped) => {
+    const p = fresh('/w')
+    start(p, 1)
+    finish(p, text, true)
+    const item = tool(p)
+    expect(item).toMatchObject({ state: 'error', output: text })
+    expect(item?.kind === 'tool' && item.stopped).toBe(stopped ? true : undefined)
+    // The same from the file.
+    const again = fresh('/w', [
+      { role: 'assistant', content: [{ type: 'toolCall', id: 'c', name: 'bash', arguments: { command: 'npm test' } }], stopReason: 'toolUse', timestamp: 1 },
+      { role: 'toolResult', toolCallId: 'c', toolName: 'bash', content: [{ type: 'text', text }], isError: true }
+    ])
+    expect(shape(again.items())).toEqual(shape(p.items()))
+  })
+
+  it('one that never got a result is stopped, and still an error that says so for an older phone', () => {
+    const p = fresh('/w')
+    p.apply({ type: 'agent_start' }, 1)
+    start(p, 1)
+    p.apply({ type: 'agent_settled', aborted: true }, 2)
+    expect(tool(p)).toMatchObject({ state: 'error', stopped: true, output: 'Stopped.' })
   })
 })

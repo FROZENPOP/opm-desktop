@@ -670,6 +670,7 @@ export class RemoteHost {
       const id = this.sessionIds.id(`file:${fileKey(s.file)}`, true)
       const row: RemoteSession = { id, title: s.name || s.firstPrompt || 'New session', folder: basename(s.cwd) || s.cwd, updatedAt: Math.round(s.updatedAt), open: false, status: 'idle', waiting: 0 }
       if (s.archived) row.archived = true
+      if (s.ended) row.ended = s.ended
       out.set(id, row)
     }
     for (const l of this.live.values()) {
@@ -688,6 +689,9 @@ export class RemoteHost {
         waiting: open ? (sum?.waiting ?? 0) : 0
       }
       if (open && sum?.activity) s.activity = sum.activity
+      if (open && sum?.waitingFor) s.waitingFor = sum.waitingFor
+      const ended = sum ? sum.ended : prev?.ended
+      if (ended) s.ended = ended
       if (prev?.archived) s.archived = true
       out.set(l.remoteId, s)
     }
@@ -735,7 +739,7 @@ export class RemoteHost {
     if (!l.projection || !l.feed) return
     this.flushWithout(c, l.feed)
     const snap = l.projection.snapshot()
-    const push: RemotePush = { t: 'snapshot', session: l.remoteId, epoch: l.feed.epoch, seq: l.feed.seq, ...snap }
+    const push: RemotePush = { t: 'snapshot', session: l.remoteId, epoch: l.feed.epoch, seq: l.feed.seq, now: Math.round(this.now()), ...snap }
     c.push(JSON.stringify(push))
   }
 
@@ -933,6 +937,13 @@ export class RemoteHost {
         if (!img) throw new RemoteError('not-found', 'That image is not in this session.')
         return img
       }
+      case 'subagent': {
+        const l = this.openOnly(req.session)
+        await this.built(l)
+        const one = l.projection?.subagent(req.item, req.index)
+        if (!one) throw new RemoteError('not-found', 'That subagent is not in this session.')
+        return one
+      }
       default:
         throw new RemoteError('invalid', 'This computer does not know that request.')
     }
@@ -1121,7 +1132,7 @@ export class RemoteHost {
   }
 
   /** Stop: no message that came before it goes to Pi any more, from any phone, and one that comes after goes after it. */
-  private async stopRun(id: string, job: Job): Promise<object> {
+  private async stopRun(id: string, job: Job): Promise<{ queued?: string[] }> {
     const { key } = this.openOnly(id)
     this.unsend(UNSENT.stop, (w) => w.key === key)
     let sent: () => void = () => {}
@@ -1131,18 +1142,22 @@ export class RemoteHost {
       if (this.stops.get(key) === all) this.stops.delete(key)
     })
     let abort: Promise<RpcResult<unknown>>
+    let queued: string[] = []
     try {
       const l = await this.ready(id, job)
-      await l.pi.send({ type: 'clear_queue' })
+      const cleared = await l.pi.send<{ steering?: unknown; followUp?: unknown }>({ type: 'clear_queue' })
+      if (cleared.ok) queued = [cleared.data?.steering, cleared.data?.followUp].flatMap((q) => (Array.isArray(q) ? q.filter((t): t is string => typeof t === 'string' && t.trim() !== '') : []))
       check(job)
       this.queued.delete(key)
-      abort = l.pi.send({ type: 'abort' })
+      const cmd = { type: 'abort' }
+      abort = this.deps.manage.sending(key, cmd, () => l.pi.send(cmd))
     } finally {
       sent()
     }
-    const r = await abort
-    if (!r.ok) throw new RemoteError('failed', scrub(r.error, this.deps.home))
-    return {}
+    const r = await abort.catch((e: unknown) => ({ ok: false as const, error: e instanceof Error ? e.message : String(e) }))
+    // Only this answer still holds those texts: they go back also when Pi died before it stopped.
+    if (!r.ok && !queued.length) throw new RemoteError('failed', scrub(r.error, this.deps.home))
+    return queued.length ? { queued } : {}
   }
 
   private async answer(req: Extract<RemoteRequest, { t: 'answer' }>, job: Job): Promise<object> {
