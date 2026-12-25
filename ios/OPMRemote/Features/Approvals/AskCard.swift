@@ -5,6 +5,7 @@ import SwiftUI
 struct AskCard: View {
     @Environment(AppModel.self) private var model
     @Environment(\.dynamicTypeSize) private var typeSize
+    @Environment(\.verticalSizeClass) private var room
     let store: ConversationStore
     let dialog: RemoteDialog
     let turn: Int
@@ -18,42 +19,56 @@ struct AskCard: View {
     private var approval: ToolApproval? { ToolApproval(dialog) }
     private var ask: AskState { model.asks[dialog.id] ?? AskState() }
     private var ready: Bool { store.live && model.isConnected && ask.phase != .sending }
+    /// With the keyboard up on a phone held sideways, or at the largest text sizes, there is room for one thing at a time:
+    /// Cancel comes after the answer then, instead of staying below it.
+    private var tight: Bool { typing && (room == .compact || typeSize.isAccessibilitySize) }
+    /// Sideways that is one line: the field and its buttons share it.
+    private var oneLine: Bool { typing && room == .compact }
 
     var body: some View {
         VStack(spacing: 0) {
-            ScrollView {
-                VStack(alignment: .leading, spacing: 14) {
-                    if let approval { tool(approval) } else { question }
-                    whose
-                    status
-                    VStack(spacing: 9) {
-                        if let approval { choices(approval) } else { answers }
+            ScrollViewReader { reader in
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 14) {
+                        if let approval { tool(approval) } else { question }
+                        whose
+                        status
+                        VStack(spacing: 9) {
+                            if let approval { choices(approval) } else { answers }
+                            if tight { refusal }
+                        }
+                        .disabled(!ready)
+                        .opacity(ready ? 1 : 0.45)
+                        .onScrollVisibilityChange(threshold: 0.01) { answersInSight = $0 }
                     }
-                    .disabled(!ready)
-                    .opacity(ready ? 1 : 0.45)
-                    .onScrollVisibilityChange(threshold: 0.01) { answersInSight = $0 }
-                }
-                .padding(.horizontal, 16)
-                .padding(.top, 20)
-                .padding(.bottom, 9)
-                .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height = $0 }
-            }
-            .scrollBounceBehavior(.basedOnSize)
-            .onScrollGeometryChange(for: Bool.self) { $0.contentSize.height - $0.visibleRect.maxY > 24 } action: { _, below in more = below }
-            .frame(maxHeight: max(height, 1)) // or the room there is, if that is less
-            .overlay(alignment: .bottom) { if more && !answersInSight { moreBelow } } // never over a button
-            // In a scroll view of its own that never scrolls: a plain button beside one is what VoiceOver comes to first.
-            ScrollView {
-                refusal
-                    .disabled(!ready)
-                    .opacity(ready ? 1 : 0.45)
                     .padding(.horizontal, 16)
-                    .padding(.top, more ? 9 : 0)
-                    .padding(.bottom, 16)
+                    .padding(.top, 20)
+                    .padding(.bottom, 9)
+                    .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height = $0 }
+                }
+                .scrollBounceBehavior(typing ? .always : .basedOnSize)
+                .scrollDismissesKeyboard(.interactively)
+                .onScrollGeometryChange(for: Bool.self) { $0.contentSize.height - $0.visibleRect.maxY > 24 } action: { _, below in more = below }
+                .onScrollGeometryChange(for: CGFloat.self) { $0.containerSize.height } action: { _, _ in
+                    if oneLine { reader.scrollTo(Self.writing, anchor: .center) }
+                }
+                .frame(maxHeight: max(height, 1)) // or the room there is, if that is less
+                .overlay(alignment: .bottom) { if more && !answersInSight && !typing { moreBelow } } // never over a button
             }
-            .scrollDisabled(true)
-            .fixedSize(horizontal: false, vertical: true)
-            .overlay(alignment: .top) { if more { Rectangle().fill(Palette.border).frame(height: 1) } }
+            if !tight {
+                // In a scroll view of its own that never scrolls: a plain button beside one is what VoiceOver comes to first.
+                ScrollView {
+                    refusal
+                        .disabled(!ready)
+                        .opacity(ready ? 1 : 0.45)
+                        .padding(.horizontal, 16)
+                        .padding(.top, more ? 9 : 0)
+                        .padding(.bottom, 16)
+                }
+                .scrollDisabled(true)
+                .fixedSize(horizontal: false, vertical: true)
+                .overlay(alignment: .top) { if more { Rectangle().fill(Palette.border).frame(height: 1) } }
+            }
         }
         .background(Palette.raised)
         .clipShape(RoundedRectangle(cornerRadius: 26))
@@ -76,7 +91,7 @@ struct AskCard: View {
 
     @ViewBuilder
     private func tool(_ approval: ToolApproval) -> some View {
-        let subject = VisibleText(approval.subject, crlf: approval.tool != "bash")
+        let subject = VisibleText(approval.subject, crlf: approval.tool == "powershell") // in any other tool a CR may be part of it
         heading(Self.heading(approval.tool))
         VStack(alignment: .leading, spacing: 6) {
             Text(VisibleText(approval.tool).plain)
@@ -268,11 +283,31 @@ struct AskCard: View {
                 .buttonStyle(AskButtonStyle(kind: .plain))
                 .accessibilityIdentifier("confirmNo")
         case let .input(_, title, placeholder):
-            field(title, placeholder: placeholder ?? "", lines: 1...4)
-            submit
+            writing(title, placeholder: placeholder ?? "", lines: 1...4)
         case .editor(_, let title, _):
-            field(title, placeholder: "", lines: 3...(typeSize.isAccessibilitySize ? 6 : 10))
-            submit
+            writing(title, placeholder: "", lines: 3...(typeSize.isAccessibilitySize ? 6 : 10))
+        }
+    }
+
+    private static let writing = "writing"
+
+    @ViewBuilder
+    private func writing(_ title: String, placeholder: String, lines: ClosedRange<Int>) -> some View {
+        // The same field in either layout, so it keeps the keyboard.
+        let layout = oneLine ? AnyLayout(HStackLayout(spacing: 9)) : AnyLayout(VStackLayout(spacing: 9))
+        layout {
+            field(title, placeholder: placeholder, lines: oneLine ? 1...1 : lines)
+            HStack(spacing: 9) {
+                submit
+                if typing { hideKeyboard }
+            }
+        }
+        .id(Self.writing)
+        let typed = VisibleText(draft.wrappedValue, crlf: true)
+        if typed.hasHidden {
+            // An editor can come filled in with characters its box doesn't show.
+            hiddenNote(typed)
+            ExactText(text: typed).accessibilityIdentifier("askFieldExact")
         }
     }
 
@@ -288,7 +323,6 @@ struct AskCard: View {
         }
     }
 
-    @ViewBuilder
     private func field(_ title: String, placeholder: String, lines: ClosedRange<Int>) -> some View {
         TextField(placeholder, text: draft, axis: .vertical)
             .font(.body)
@@ -303,18 +337,35 @@ struct AskCard: View {
             .background(Palette.bgSunken, in: RoundedRectangle(cornerRadius: 12))
             .accessibilityLabel(VisibleText(title).spoken)
             .accessibilityIdentifier("askField")
-        let typed = VisibleText(draft.wrappedValue, crlf: true)
-        if typed.hasHidden {
-            // An editor can come filled in with characters its box doesn't show.
-            hiddenNote(typed)
-            ExactText(text: typed).accessibilityIdentifier("askFieldExact")
+    }
+
+    @ViewBuilder
+    private var submit: some View {
+        if oneLine {
+            Button { send(.value(draft.wrappedValue)) } label: {
+                SendArrow().frame(width: Metrics.target, height: Metrics.target).background(Palette.accent, in: Circle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Send answer")
+            .accessibilityIdentifier("askSubmit")
+        } else {
+            Button("Send answer") { send(.value(draft.wrappedValue)) }
+                .buttonStyle(AskButtonStyle(kind: .primary))
+                .accessibilityIdentifier("askSubmit")
         }
     }
 
-    private var submit: some View {
-        Button("Send answer") { send(.value(draft.wrappedValue)) }
-            .buttonStyle(AskButtonStyle(kind: .primary))
-            .accessibilityIdentifier("askSubmit")
+    private var hideKeyboard: some View {
+        Button { typing = false } label: {
+            Image(systemName: "keyboard.chevron.compact.down")
+                .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
+                .foregroundStyle(Palette.text)
+                .frame(width: Metrics.target, height: Metrics.target)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("Hide keyboard")
+        .accessibilityIdentifier("askHideKeyboard")
     }
 }
 

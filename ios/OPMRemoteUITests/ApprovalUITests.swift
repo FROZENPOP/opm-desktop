@@ -71,6 +71,102 @@ final class ApprovalUITests: XCTestCase {
         XCTAssertTrue(app.descendants(matching: .any)["askHidden"].exists)
     }
 
+    /// Only in a PowerShell script is CR LF how a line ends. Anywhere else the CR is spelled out: in `bash` it is part of
+    /// the command, and of a tool this app doesn't know nobody can say.
+    func testACarriageReturnIsSpelledOutForEveryToolButPowerShell() {
+        let app = openApproval()
+        for tool in ["bash", "deploy_site", "edit"] {
+            FakeRemote.control("/swap?session=s-2", body: FakeRemote.approval("q-\(tool)", "echo \(tool)\r\nrm -rf x", tool: tool))
+            app.waitForQuestion("echo \(tool)")
+            XCTAssertTrue(app.askCommand.label.contains("U+000D"), "\(tool): \(app.askCommand.label)")
+            XCTAssertTrue(app.descendants(matching: .any)["askHidden"].exists, tool)
+        }
+        FakeRemote.control("/swap?session=s-2", body: FakeRemote.approval("q-ps", "echo ps\r\nrm -rf x", tool: "powershell"))
+        app.waitForQuestion("echo ps")
+        XCTAssertEqual(app.askCommand.label, "echo ps\nrm -rf x")
+    }
+
+    /// "More below" is for the eye only, so the test looks at the picture: its dark pill, just above the pinned button.
+    func testMoreBelowGoesOnceAnAnswerCanBeSeen() throws {
+        let app = XCUIApplication.paired(appearance: "dark")
+        app.openSession("s-2")
+        app.waitForQuestion("npm test")
+        let title = (1...45).map { "Reason number \($0) for asking this." }.joined(separator: "\n")
+        FakeRemote.control("/swap?session=s-2", body: ["kind": "select", "id": "k-1", "title": title, "options": (1...12).map { "Choice \($0)" }])
+        app.waitForQuestion("Reason number 1", "askTitle")
+        XCTAssertFalse(app.buttons["option-0"].isHittable)
+        XCTAssertGreaterThan(try pill(app), 0.1, "the answers are further down, and it says so")
+        for _ in 0..<30 where !app.buttons["option-1"].isHittable { app.askCard.swipeUp(velocity: 300) }
+        sleep(1)
+        XCTAssertFalse(app.buttons["option-11"].isHittable, "there is still more below")
+        XCTAssertEqual(try pill(app), 0, accuracy: 0.005, "but nothing lies over the answers")
+    }
+
+    /// How much of the strip above Cancel, where "More below" stands, has its background's colour.
+    private func pill(_ app: XCUIApplication) throws -> Double {
+        let cancel = app.buttons["askCancel"].frame
+        let image = try XCTUnwrap(app.screenshot().image.cgImage)
+        let scale = CGFloat(image.width) / app.frame.width
+        let strip = CGRect(x: app.frame.midX - 70, y: cancel.minY - 9 - 34, width: 140, height: 20).applying(.init(scaleX: scale, y: scale)).integral
+        let part = try XCTUnwrap(image.cropping(to: strip))
+        var bytes = [UInt8](repeating: 0, count: part.width * part.height * 4)
+        let context = try XCTUnwrap(CGContext(data: &bytes, width: part.width, height: part.height, bitsPerComponent: 8, bytesPerRow: part.width * 4,
+                                              space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+        context.draw(part, in: CGRect(x: 0, y: 0, width: part.width, height: part.height))
+        let dark = stride(from: 0, to: bytes.count, by: 4).filter { abs(Int(bytes[$0]) - 0x19) < 3 && abs(Int(bytes[$0 + 1]) - 0x18) < 3 && abs(Int(bytes[$0 + 2]) - 0x17) < 3 }
+        return Double(dark.count) / Double(part.width * part.height)
+    }
+
+    /// Held sideways, and in the largest text under the banner of another question, the keyboard leaves very little room.
+    func testTheAnswerBoxAndItsButtonStayInReachOfTheKeyboard() {
+        defer { XCUIDevice.shared.orientation = .portrait }
+        for sideways in [true, false] {
+            FakeRemote.control("/reset")
+            XCUIDevice.shared.orientation = .portrait
+            let app = openApproval(extra: sideways ? [] : ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"])
+            FakeRemote.control("/ask?session=s-3", body: FakeRemote.approval("q-else", "npm run build"))
+            FakeRemote.control("/swap?session=s-2", body: ["kind": "input", "id": "k-3", "title": "Name of the branch", "placeholder": "feature/…"])
+            app.waitForQuestion("Name of the branch", "askTitle")
+            XCTAssertTrue(app.buttons["waitingBanner"].waitForExistence(timeout: 5))
+            if sideways { XCUIDevice.shared.orientation = .landscapeLeft }
+            sleep(1)
+            let field = app.descendants(matching: .any)["askField"].firstMatch
+            for _ in 0..<12 where !field.isHittable { app.askCard.swipeUp(velocity: .slow) }
+            field.tap()
+            let keyboard = app.keyboards.firstMatch
+            XCTAssertTrue(keyboard.waitForExistence(timeout: 5))
+            field.typeText("feature/wind")
+            sleep(1)
+            let shown = sideways ? "sideways" : "largest text"
+            XCTAssertTrue(field.isHittable && field.frame.midY < keyboard.frame.minY, "\(shown): the field, while typing")
+            // Out of the way, and back.
+            _ = above(keyboard, "askHideKeyboard", app)
+            app.buttons["askHideKeyboard"].tap()
+            XCTAssertTrue(waitGone(keyboard, 5), "\(shown): the keyboard can be put away")
+            for _ in 0..<12 where !field.isHittable { app.askCard.swipeUp(velocity: .slow) }
+            field.tap()
+            XCTAssertTrue(keyboard.waitForExistence(timeout: 5))
+            above(keyboard, "askSubmit", app).tap()
+            XCTAssertTrue(waitGone(app.askCard, 5), shown)
+            XCTAssertEqual(FakeRemote.answers(), ["k-3: feature/wind"], shown)
+            app.terminate()
+        }
+    }
+
+    /// Scrolls the card, by drags that start on it, until the button is clear of the keyboard.
+    private func above(_ keyboard: XCUIElement, _ id: String, _ app: XCUIApplication) -> XCUIElement {
+        let button = app.buttons[id].firstMatch
+        for _ in 0..<15 where !(button.isHittable && button.frame.maxY <= keyboard.frame.minY) {
+            let card = app.askCard.frame
+            let at = app.coordinate(withNormalizedOffset: .zero)
+            let low = min(card.maxY, keyboard.frame.minY) - 12
+            at.withOffset(CGVector(dx: card.minX + 8, dy: low)).press(forDuration: 0.05, thenDragTo: at.withOffset(CGVector(dx: card.minX + 8, dy: low - 45)))
+        }
+        XCTAssertTrue(button.isHittable && button.frame.maxY <= keyboard.frame.minY, id)
+        Thread.sleep(forTimeInterval: 1.2)
+        return button
+    }
+
     // MARK: 2. Only what was on screen when the finger went down
 
     /// The same press as in the three tests after it, with nothing happening meanwhile: it does count.

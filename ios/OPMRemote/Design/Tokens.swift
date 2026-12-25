@@ -93,6 +93,8 @@ extension VerticalAlignment {
 
 /// Placed a little above the middle, and scrolling when there is no room to spare.
 struct UpperScroll<Content: View>: View {
+    /// Whether some of it is out of sight.
+    var overflows: (Bool) -> Void = { _ in }
     @ViewBuilder var content: Content
     @State private var room: CGFloat = 0
 
@@ -106,6 +108,7 @@ struct UpperScroll<Content: View>: View {
         .scrollBounceBehavior(.basedOnSize)
         // Without the bars and the buttons at the bottom. The scroll view's own numbers count those twice for a while.
         .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { room = $0 }
+        .onScrollGeometryChange(for: Bool.self) { $0.contentSize.height > $0.visibleRect.height + 1 } action: { _, over in overflows(over) }
     }
 }
 

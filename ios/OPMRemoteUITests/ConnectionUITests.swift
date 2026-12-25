@@ -222,6 +222,20 @@ final class ConnectionUITests: XCTestCase {
         XCTAssertTrue(waitGone(app.buttons["jumpToLatest"], 5))
     }
 
+    /// On the smallest phone the steps don't fit above the buttons.
+    func testPasteACodeIsInSightFromTheStart() {
+        let app = XCUIApplication.fresh()
+        app.launch()
+        let paste = app.buttons["pasteCode"]
+        XCTAssertTrue(paste.waitForExistence(timeout: 5))
+        sleep(1)
+        XCTAssertTrue(paste.isHittable)
+        XCTAssertGreaterThanOrEqual(paste.frame.height, 44)
+        for id in ["scanCode", "tryDemo"] { XCTAssertFalse(paste.frame.insetBy(dx: 0, dy: 1).intersects(app.buttons[id].frame), id) }
+        paste.tap()
+        XCTAssertTrue(app.descendants(matching: .any)["codeField"].firstMatch.waitForExistence(timeout: 5))
+    }
+
     // MARK: Pairing's failures, each with its own message and a way on
 
     private func failure(_ code: String) -> (XCUIApplication, String) {

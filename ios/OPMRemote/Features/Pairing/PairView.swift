@@ -8,9 +8,13 @@ struct PairView: View {
     @State private var showScanner = false
     @State private var showPaste = false
     @State private var lastCode: String?
+    @Environment(\.dynamicTypeSize) private var typeSize
+    /// The steps don't fit: what comes after them goes below, where it is seen. It stays there, or it would go back and
+    /// forth. At the accessibility sizes, where the steps are cut off in plain sight, there is no room for it.
+    @State private var pasteBelow = false
 
     var body: some View {
-        UpperScroll {
+        UpperScroll(overflows: { if $0, model.pairing == .idle, !typeSize.isAccessibilitySize { pasteBelow = true } }) {
             VStack(alignment: .leading, spacing: 0) {
                 switch model.pairing {
                 case .idle: intro
@@ -78,14 +82,16 @@ struct PairView: View {
                      String(localized: "In OPM Desktop, open Settings, then Remote control."))
                 step(3, String(localized: "Scan the code it shows"),
                      String(localized: "Then choose Allow on your computer."))
-                Button { showPaste = true } label: { Text("Paste a code").textTarget() }
-                    .accessibilityIdentifier("pasteCode")
-                    .padding(.leading, 44)
-                    .padding(.top, -20)
+                if !pasteBelow { paste.padding(.leading, 44).padding(.top, -20) }
             }
             .padding(.top, 24)
         }
         .padding(.horizontal, 24)
+    }
+
+    private var paste: some View {
+        Button { showPaste = true } label: { Text("Paste a code").textTarget() }
+            .accessibilityIdentifier("pasteCode")
     }
 
     private func step(_ n: Int, _ title: String, _ detail: String) -> some View {
@@ -164,6 +170,7 @@ struct PairView: View {
                 }
                 .buttonStyle(WideButtonStyle(primary: true))
                 .accessibilityIdentifier("scanCode")
+                if pasteBelow { paste }
                 if isFirstScreen {
                     Button("Try the demo") { model.startDemo() }
                         .buttonStyle(WideButtonStyle(primary: false))

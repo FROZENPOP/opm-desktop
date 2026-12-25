@@ -15,6 +15,8 @@ struct ConversationView: View {
     /// The computer waits for an answer to something this version can't show.
     @State private var askedThere = false
     @Environment(\.dynamicTypeSize) private var typeSize
+    @Environment(\.verticalSizeClass) private var room
+    @State private var keyboard = false
 
     private var following: Bool { position.edge == .bottom }
 
@@ -73,10 +75,13 @@ struct ConversationView: View {
         .safeAreaInset(edge: .top, spacing: 0) {
             VStack(spacing: 0) {
                 Rectangle().fill(Palette.border).frame(height: 1)
-                WaitingBanner()
+                // Typing sideways or in very large text leaves room for the field and its button alone.
+                if !(keyboard && (room == .compact || typeSize.isAccessibilitySize)) { WaitingBanner() }
                 ConnectionBanner()
             }
         }
+        .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillShowNotification)) { _ in keyboard = true }
+        .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillHideNotification)) { _ in keyboard = false }
         .task(id: waitsForSomethingElse) {
             askedThere = false
             // The list and the conversation don't change at the same moment.
