@@ -38,6 +38,13 @@
 //   /drop, /ask, /settle, /swap and /reask take ms=N: it happens N ms from now
 //   /platform?v=windows   a Windows computer from now on: its name, paths, commands and output (windows.mjs), under the
 //                         same ids; cuts every connection. Until /reset
+//   /scene?v=NAME         another computer until /reset: `managed` (archived sessions), `shop` (Windows), `subagents`
+//                         (scenes.mjs); cuts every connection
+//   /old                  an OPM Desktop from before sessions could be managed: no `features`, and nothing that came with
+//                         them; cuts every connection
+//   /put?session=ID       the body, a list of ops, happens in the session. A tool's `startedAgo` (seconds) becomes its
+//                         `startedAt`
+//   /clock?ms=N           the computer's clock is N ms ahead
 //   /models?n=N           the computer has N models
 //   /slow?t=TYPE&ms=N     every request of that type is answered N ms late from now on (start: the session comes then)
 //   /reset                everything back to the start
@@ -46,6 +53,7 @@
 import { readFileSync } from 'node:fs'
 import { createServer } from 'node:http'
 import { WebSocketServer } from 'ws'
+import { scenes } from './scenes.mjs'
 import * as windows from './windows.mjs'
 
 const here = new URL('./fixtures/', import.meta.url)
@@ -65,6 +73,10 @@ const COMMAND = /^\/[^\s/]+(\s|$)/
 // Every kind of leading white space and invisible character, as main trims them.
 const LEADING = /^[\s\p{Cc}\p{Cf}]+/u
 
+const FEATURES = ['manage', 'subagents']
+/** The list goes out a moment after a change, as main's does. */
+const LIST_MS = 250
+
 const later = (ms, fn) => setTimeout(fn, Math.max(0, ms * SPEED))
 
 let replies
@@ -80,6 +92,9 @@ let failNext
 let loseNext
 let slow
 let started // sessions started from the phone
+let scene
+let clock // how far the computer's clock is ahead, in ms
+let deleted // sessions a phone deleted: asking again answers ok
 const pendingControls = new Set()
 
 function reset() {
@@ -94,6 +109,11 @@ function reset() {
   loseNext = new Map()
   slow = new Map()
   started = []
+  scene = {}
+  clock = 0
+  deleted = new Set()
+  replies.hello.computer.features = replies.pair.computer.features = FEATURES
+  Object.assign(replies.sessions.sessions[0], { waitingFor: 'approval' })
   for (const t of pendingControls) clearTimeout(t)
   pendingControls.clear()
   sims = new Map()
@@ -108,7 +128,7 @@ function reset() {
 
 function becomeWindows() {
   platform = 'windows'
-  replies.hello.computer = replies.pair.computer = windows.computer
+  replies.hello.computer = replies.pair.computer = { ...windows.computer, features: FEATURES }
   const lastUsed = replies.folders.folders[0].lastUsed
   replies.folders.folders = windows.folders.map((f, i) => ({ ...f, lastUsed: lastUsed - i * 86_400_000 }))
   for (const s of replies.sessions.sessions) {
@@ -116,6 +136,22 @@ function becomeWindows() {
     delete s.activity
     Object.assign(s, windows.sessions[s.id])
   }
+}
+
+function setScene(name) {
+  scene = structuredClone(scenes[name])
+  if (!scene) throw new Error(`Scenes: ${Object.keys(scenes).join(', ')}`)
+  if (scene.windows) becomeWindows()
+  replies.sessions.sessions = scene.sessions.map(({ ago, ...s }) => ({ ...s, updatedAt: Date.now() - ago * 60_000 }))
+}
+
+/** The computer's own clock. */
+const now = () => Date.now() + clock
+
+const began = (item) => {
+  if (item?.startedAgo === undefined) return item
+  const { startedAgo, ...rest } = item
+  return { ...rest, startedAt: now() - startedAgo * 1000 }
 }
 
 // ---- Sessions: one simulation per session, shared by every connection, running whether or not a phone watches.
@@ -135,8 +171,12 @@ function newSim(id) {
   const base = baseId(id)
   const run = restarts + (runs[id] ?? 0)
   const meta = replies.sessions.sessions.find((s) => s.id === id)
-  const snap = base === 's-1' && platform === 'mac' ? fixture('snapshot-live.json') : base === 's-2' ? fixture('snapshot-approval.json') : null
-  if (snap && platform === 'windows') {
+  const own = scene.snapshots?.[base]
+  const snap = own ? {
+    items: structuredClone(own.items).map(began), dialogs: own.dialogs ?? [], epoch: `e-${base}`,
+    state: { title: meta.title, folder: meta.folder, status: meta.status, model: replies.models.models[0], queue: { steering: [], followUp: [] }, tokensPerSecond: 41 }
+  } : base === 's-1' && platform === 'mac' ? fixture('snapshot-live.json') : base === 's-2' ? fixture('snapshot-approval.json') : null
+  if (snap && !own && platform === 'windows') {
     Object.assign(snap, { items: structuredClone(windows.items), dialogs: [windows.approval] })
     Object.assign(snap.state, { title: meta.title, folder: meta.folder })
   }
@@ -232,11 +272,35 @@ function touchSession(s) {
   if (!row) return
   row.status = s.state.status
   row.open = true
+  row.title = s.state.title
   row.updatedAt = Date.now()
   row.waiting = s.dialogs.length
   if (s.state.status !== 'running') delete row.activity
-  if (s.dialogs.length) row.activity = s.dialogs[0].title.replace(/\s+/g, ' ').slice(0, 100)
+  else delete row.ended
+  delete row.waitingFor
+  if (s.dialogs.length) Object.assign(row, waitingLine(s.dialogs[0]))
   pushSessions()
+}
+
+/** What a session waits for, in the words of the list. */
+function waitingLine(d) {
+  const [, tool, subject] = /^Allow (\w+): ([\s\S]*)$/.exec(d.title) ?? []
+  const one = (t) => t.replace(/\s+/g, ' ').slice(0, 100)
+  if (!tool || d.kind !== 'select') return { waitingFor: 'question', activity: one(d.title) }
+  return { waitingFor: 'approval', activity: one(`wants to ${/^(bash|powershell)$/.test(tool) ? 'run' : tool} ${subject}`) }
+}
+
+const rowOf = (id) => replies.sessions.sessions.find((s) => s.id === id)
+/** The session's Pi goes, and whoever watches hears why. */
+function close(id, message) {
+  if (sims.has(id)) stopTimers(sims.get(id))
+  sims.delete(id)
+  runs[id] = (runs[id] ?? 0) + 1
+  for (const c of conns) {
+    if (c.watching !== id) continue
+    c.watching = null
+    c.send({ t: 'ended', session: id, message })
+  }
 }
 
 /** The questions of a run: asked, and answered on either side. */
@@ -263,7 +327,7 @@ function pushSessions() {
 
 function snapshot(s) {
   const items = s.items.slice(-SNAPSHOT_ITEMS)
-  return { t: 'snapshot', session: s.id, epoch: s.epoch, seq: s.seq, state: s.state, items, more: items.length < s.items.length, dialogs: s.dialogs }
+  return { t: 'snapshot', session: s.id, epoch: s.epoch, seq: s.seq, now: now(), state: s.state, items, more: items.length < s.items.length, dialogs: s.dialogs }
 }
 
 /** s-1 plays live.jsonl once, from the first watch. s-big streams forever. */
@@ -407,11 +471,53 @@ function onConnection(ws) {
 }
 
 function handle(c, req, ok, fail) {
+  if (req.t === 'delete' && deleted.has(req.session)) return ok()
   const known = (id) => replies.sessions.sessions.some((s) => s.id === id)
-  const needsSession = ['watch', 'history', 'send', 'stop', 'setModel', 'answer', 'changes', 'image'].includes(req.t)
+  const needsSession = ['watch', 'history', 'send', 'stop', 'setModel', 'answer', 'changes', 'image', 'rename', 'archive', 'unarchive', 'delete', 'subagent'].includes(req.t)
   if (needsSession && !known(req.session)) return fail('not-found', 'That session is gone.')
   if (req.t === 'start' && !replies.folders.folders.some((f) => f.id === req.folder)) return fail('not-found', 'That folder is gone.')
+  // An older computer has never heard of these.
+  const feature = req.t === 'subagent' ? 'subagents' : ['rename', 'archive', 'unarchive', 'delete'].includes(req.t) ? 'manage' : null
+  if (feature && !replies.hello.computer.features?.includes(feature)) return fail('invalid', 'This computer doesn’t know that request.')
+  const row = rowOf(req.session)
+  if (['archive', 'delete'].includes(req.t) && (row.status !== 'idle' || row.waiting)) return fail('busy', 'This session is working or waits for an answer. Stop it first.')
   switch (req.t) {
+    case 'rename': {
+      const name = typeof req.name === 'string' ? req.name.replace(/[\r\n]+/g, ' ').trim() : ''
+      if (!name || name.length > 200) return fail('invalid', 'A name has 1 to 200 characters.')
+      row.title = name
+      const s = sims.get(req.session)
+      if (s) emit(s, [{ op: 'state', state: { ...s.state, title: name } }])
+      ok()
+      return later(LIST_MS, pushSessions)
+    }
+    case 'archive':
+      if (!row.archived) {
+        row.archived = true
+        row.open = false
+        close(row.id, 'This session was archived.')
+      }
+      ok()
+      return later(LIST_MS, pushSessions)
+    case 'unarchive':
+      delete row.archived
+      ok()
+      return later(LIST_MS, pushSessions)
+    case 'delete':
+      close(row.id, 'This session is being deleted.')
+      deleted.add(row.id)
+      replies.sessions.sessions = replies.sessions.sessions.filter((s) => s !== row)
+      ok()
+      return later(LIST_MS, pushSessions)
+    case 'subagent': {
+      const item = sim(req.session).items.find((i) => i.id === req.item)
+      const one = item?.subagents?.list[req.index]
+      if (!one) return fail('not-found', 'That subagent is gone.')
+      const kept = scene.details?.[req.item]?.[req.index]
+      const { line, ...facts } = one
+      const more = one.state === 'done' ? { result: line } : one.state === 'failed' ? { reason: line } : {}
+      return ok(kept?.state === one.state ? kept : { ...facts, steps: kept?.steps ?? [], ...more, model: kept?.model })
+    }
     case 'sessions':
       c.wantsSessions = true
       return ok(replies.sessions)
@@ -451,6 +557,7 @@ function handle(c, req, ok, fail) {
       if (req.mode === 'prompt' && running) return fail('invalid', 'It’s working on something: steer or queue instead.')
       if (req.mode !== 'prompt' && !running) return fail('invalid', 'It has already finished: send it as a new message.')
       ok()
+      delete row.archived
       if (req.mode === 'prompt') answer(s, req.text)
       else {
         const queue = { ...s.state.queue }
@@ -470,10 +577,19 @@ function handle(c, req, ok, fail) {
     }
     case 'stop': {
       const s = sim(req.session)
-      ok()
+      const queued = [...s.state.queue.steering, ...s.state.queue.followUp]
+      ok(queued.length ? { queued } : {})
       if (s.state.status !== 'running') return
       stopTimers(s)
+      row.ended = 'stopped'
+      const cut = { waiting: 'notRun', running: 'stopped' }
       emit(s, [
+        ...s.dialogs.map((d) => ({ op: 'dialogGone', id: d.id })),
+        ...s.items.filter((i) => i.kind === 'tool' && i.state === 'running').map((i) => {
+          const list = i.subagents?.list.map((a) => ({ ...a, state: cut[a.state] ?? a.state }))
+          const seconds = i.startedAt === undefined ? undefined : Math.round((now() - i.startedAt) / 1000)
+          return { op: 'put', item: { ...i, state: 'error', stopped: true, output: `${i.output ? `${i.output}\n` : ''}Stopped.`, ...(seconds !== undefined && { seconds }), ...(list && { subagents: { ...i.subagents, list } }) } }
+        }),
         { op: 'put', item: { id: `n-${s.seq + 1}`, kind: 'note', text: 'Stopped.', tone: 'info' } },
         { op: 'state', state: { ...s.state, status: 'idle', queue: { steering: [], followUp: [] } } }
       ])
@@ -593,6 +709,26 @@ function command(url, res, text) {
       sims = new Map()
       becomeWindows()
       for (const c of conns) c.ws.terminate()
+      return done()
+    case '/scene':
+      for (const s of sims.values()) stopTimers(s)
+      sims = new Map()
+      setScene(url.searchParams.get('v'))
+      for (const c of conns) c.ws.terminate()
+      return done()
+    case '/old':
+      delete replies.hello.computer.features
+      delete replies.pair.computer.features
+      for (const s of replies.sessions.sessions) for (const k of ['archived', 'ended', 'waitingFor']) delete s[k]
+      for (const c of conns) c.ws.terminate()
+      return done()
+    case '/put': {
+      const ops = JSON.parse(text)
+      at(() => emit(target(), ops.map((o) => (o.item ? { ...o, item: began(o.item) } : o))))
+      return done()
+    }
+    case '/clock':
+      clock = Number(url.searchParams.get('ms') ?? 0)
       return done()
     case '/models': {
       const n = Number(url.searchParams.get('n') ?? 2)
