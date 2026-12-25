@@ -50,3 +50,29 @@ jobs:
           cache: npm
       - run: npm ci
       - run: npm run test:e2e -- --shard=${{ matrix.shard }}/2
+
+  # Remote control has to work the same with both builds, so its end-to-end tests run on Windows too.
+  remote-windows:
+    name: remote control (windows-latest)
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      # A stand-in for Tailscale: one address in each of its ranges, on one network adapter.
+      - name: Add a Tailscale-like address
+        shell: pwsh
+        run: |
+          $nic = Get-NetAdapter -IncludeHidden | Where-Object { $_.Status -eq 'Up' -and $_.Name -like 'vEthernet*' } | Select-Object -First 1
+          if (-not $nic) {
+            $nic = Get-NetAdapter | Where-Object Status -eq 'Up' | Select-Object -First 1
+            netsh interface ipv4 set interface $nic.ifIndex dhcpstaticipcoexistence=enabled
+          }
+          New-NetIPAddress -InterfaceIndex $nic.ifIndex -IPAddress 100.64.0.5 -PrefixLength 32 | Out-Null
+          New-NetIPAddress -InterfaceIndex $nic.ifIndex -IPAddress fd7a:115c:a1e0::5 -PrefixLength 128 | Out-Null
+          'OPM_TEST_TAILNET=100.64.0.5' >> $env:GITHUB_ENV
+      - run: npm run test:e2e -- remote
