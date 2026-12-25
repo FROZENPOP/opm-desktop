@@ -185,11 +185,16 @@ extension XCUIApplication {
     func reach(_ row: XCUIElement) {
         // The middle of the row, where the tap goes, has to be clear of the button over the list's end.
         let edge = buttons["newSession"]
-        for i in 0..<24 where !(row.exists && row.isHittable && (!edge.exists || row.frame.midY < edge.frame.minY)) {
+        func low() -> Bool { row.exists && edge.exists && row.frame.midY > edge.frame.minY - 24 }
+        func clear() -> Bool { row.exists && row.isHittable && !low() }
+        for i in 0..<24 {
+            if clear() {
+                rest(row)
+                if clear() { return } // it may have glided on
+            }
             // Up to the top first, then down the list.
-            if i < 3, !(row.exists && edge.exists && row.frame.midY >= edge.frame.minY) { collectionViews.firstMatch.swipeDown() } else { stepDown() }
+            if i < 3, !low() { collectionViews.firstMatch.swipeDown() } else { stepDown() }
         }
-        rest(row)
     }
 
     /// Waits until a list or page has come to rest: before that, something else would be there by the time of the tap.

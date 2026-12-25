@@ -136,8 +136,16 @@ extension AppModel {
         if !problem.isEmpty { say(problem) }
     }
 
+    /// As much of a name as the computer takes: 200, counted as JavaScript does.
+    static func cut(_ name: String) -> String {
+        var name = name
+        while name.utf16.count > 200 { name.removeLast() }
+        return name
+    }
+
     func rename(_ session: RemoteSession, to name: String) async {
-        let name = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        // Return can come before the field has cut what was typed or pasted.
+        let name = Self.cut(name.trimmingCharacters(in: .whitespacesAndNewlines)).trimmingCharacters(in: .whitespacesAndNewlines)
         guard !name.isEmpty, name != session.title else { return }
         dismissListNote()
         guard isConnected else { return say(Self.notConnected) }

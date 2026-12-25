@@ -131,7 +131,6 @@ struct SessionDialogs: ViewModifier {
     /// The name is in the field: an alert that comes up with it empty keeps Save looking off.
     @State private var ready = false
 
-    private static let longest = 200
     private var blank: Bool { name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
 
     func body(content: Content) -> some View {
@@ -162,8 +161,8 @@ struct SessionDialogs: ViewModifier {
                 ready = session != nil
             }
             .onChange(of: name) {
-                // The computer counts as JavaScript does.
-                while name.utf16.count > Self.longest { name.removeLast() }
+                let cut = AppModel.cut(name)
+                if cut != name { name = cut }
             }
             .onReceive(NotificationCenter.default.publisher(for: UITextField.textDidBeginEditingNotification)) { note in
                 guard renaming != nil, let field = note.object as? UITextField else { return }

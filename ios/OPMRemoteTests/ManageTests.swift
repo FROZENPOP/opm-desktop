@@ -144,6 +144,14 @@ import Testing
         m.suspend()
     }
 
+    @Test func aNameTooLongForTheComputerIsCutAsItIsSent() async throws {
+        let h = try await Self.scene("managed")
+        await h.model.rename(try Self.one(h, "s-3"), to: String(repeating: "long name ", count: 21))
+        let sent = try #require(try await Self.sent("rename").first?["name"] as? String)
+        #expect(sent == String(repeating: "long name ", count: 20).trimmingCharacters(in: .whitespaces))
+        h.model.suspend()
+    }
+
     @Test func renamingTrimsAndSkipsWhatChangesNothing() async throws {
         let h = try await Self.scene("managed")
         let m = h.model
@@ -153,6 +161,9 @@ import Testing
         #expect(try await Self.sent("rename").isEmpty)
         await m.rename(s, to: "  Rewrite the README ")
         #expect(try await Self.sent("rename").first?["name"] as? String == "Rewrite the README")
+        // Too long a name is cut here too, never in the middle of a character, and doesn't end in a space.
+        #expect(AppModel.cut(String(repeating: "a", count: 200)).count == 200)
+        #expect(AppModel.cut(String(repeating: "a", count: 199) + "👩‍💻b") == String(repeating: "a", count: 199))
         try await Self.eventually(3, "the new name") { m.shownSessions?.first { $0.id == "s-3" }?.title == "Rewrite the README" }
         m.suspend()
     }
