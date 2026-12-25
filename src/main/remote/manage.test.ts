@@ -606,9 +606,10 @@ describe('Pi went to another session unseen', () => {
 
     it.each(['the session itself', 'another one'])('closed while it is asked, %s: nothing is taken away before its Pi is gone', async (which) => {
       const { a, r, id } = await frozen()
+      // Its Pi still runs when the wait for its answer is over.
       const n = which === 'another one' ? 1 : 0
       pis[1].slow = {}
-      pis[n].slow = { get_state: 60_000, close: 400 }
+      pis[n].slow = { get_state: 200, close: 700 }
       const alive: boolean[] = []
       trash = async (p) => {
         alive.push(pis[n].exit === undefined)
@@ -625,7 +626,7 @@ describe('Pi went to another session unseen', () => {
       const key = await windowOpens(d)
       const last = pis.length - 1
       await sleep(50)
-      pis[last].slow = { get_state: 60_000, close: 400 }
+      pis[last].slow = { get_state: 200, close: 700 }
       trash = async (p) => {
         alive.push(pis[last].exit === undefined)
         renameSync(p, join(dir, 'trash', basename(p)))
@@ -635,7 +636,7 @@ describe('Pi went to another session unseen', () => {
       void ipc(Channels.close, key)
       await moving
       expect(alive).toEqual([false, false])
-    }, 20_000)
+    })
 
     it('one opened while the others are asked is asked too', async () => {
       const { a, r, id } = await frozen()
