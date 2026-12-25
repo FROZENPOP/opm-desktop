@@ -59,6 +59,7 @@ struct ComposerView: View {
             .padding(.bottom, 6)
             .background(Palette.raised, in: RoundedRectangle(cornerRadius: Metrics.composerRadius))
             .overlay(RoundedRectangle(cornerRadius: Metrics.composerRadius).strokeBorder(Palette.border))
+            .opacity(model.link.isOut ? 0.5 : 1)
         }
         .padding(.horizontal, 12)
         .padding(.bottom, 8)
@@ -68,6 +69,7 @@ struct ComposerView: View {
     }
 
     private var placeholder: String {
+        if model.link.isOut { return String(localized: "You can send when it’s back") }
         guard busy else { return String(localized: "Message") }
         return mode == .steer ? String(localized: "Steer this run…") : String(localized: "Queue a message…")
     }

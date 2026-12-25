@@ -72,6 +72,7 @@ const subagents = {
     session('g-chain', 'Plan the move to Node 24', 'weather-cli', 1, { open: true, status: 'running', activity: 'subagent 2 of 3' }),
     session('g-ended', 'Add a five-day forecast', 'weather-cli', 60, { ended: 'stopped' }),
     session('g-failed', 'Compare two map libraries', 'notes-site', DAY, { ended: 'failed' }),
+    session('g-none', 'Find a colour for the map', 'notes-site', 2 * DAY),
     session('g-start', 'Look at the build', 'notes-site', 2, { open: true, status: 'running', activity: 'subagent' })
   ],
   snapshots: {
@@ -117,6 +118,13 @@ const subagents = {
         group('gf-2', 'chain', [researcher('Measure the first library', 'failed', 'It couldn’t start'), researcher('Measure the second library', 'notRun')], { state: 'error', seconds: 2 })
       ]
     },
+    'g-none': {
+      items: [
+        user('gn-1', 'Which colours do other maps use?'),
+        group('gn-2', 'parallel', ['one', 'two', 'three', 'four'].map((n) => researcher(`Look at map ${n}`, 'failed', 'It couldn’t start')), { state: 'error', seconds: 3 }),
+        text('gn-3', 'None of the four could start.')
+      ]
+    },
     'g-start': { items: [user('gs-1', 'Why is the build slow?'), { id: 'gs-2', kind: 'tool', name: 'subagent', title: '', state: 'running', startedAgo: 2 }] }
   },
   details: {
@@ -124,7 +132,12 @@ const subagents = {
       { kind: 'scout', task: FAR, state: 'done', steps: [{ name: 'grep', title: 'readFile in src' }, { name: 'read', title: 'src/import.ts' }, { name: 'read', title: 'src/exif.ts' }], result: RESULT, ...about },
       { kind: 'scout', task: 'Check how duplicates are detected.\n\nSay what is compared.', state: 'running', cut: true, steps: [{ name: 'grep', title: 'hash in src' }, { name: 'read', title: 'src/hash.ts' }], turns: 3, tokens: 7400, model: 'qwen3:8b' },
       { kind: 'scout', task: 'Look at how thumbnails are made', state: 'running', steps: [{ name: 'grep', title: 'sharp( in src' }], turns: 1, tokens: 2100, model: 'qwen3:8b' },
-      { kind: 'researcher', task: 'Explain how the exifr package reads a file', state: 'failed', steps: [], reason: 'Subagent exited with code 1\n\nError: model not found', model: 'qwen3:8b' }
+      { kind: 'researcher', task: 'Explain how the exifr package reads a file', state: 'failed', steps: [], reason: 'It ended unexpectedly\n\nError: model not found', model: 'qwen3:8b' }
+    ],
+    'gc-3': [
+      { kind: 'scout', task: 'List every package and its Node range', state: 'done', steps: [{ name: 'read', title: 'package.json' }], result: '11 packages.', ...about },
+      { kind: 'researcher', task: 'Explain what those two packages rely on', state: 'running', steps: [{ name: 'read', title: 'node_modules/sharp' }], turns: 2, tokens: 900, model: 'qwen3:8b' },
+      { kind: 'scout', task: 'Find where our code uses them. Say which files, and what each one does with them.', state: 'waiting', steps: [] }
     ]
   }
 }

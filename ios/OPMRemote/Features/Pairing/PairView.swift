@@ -8,6 +8,8 @@ struct PairView: View {
     @State private var showScanner = false
     @State private var showPaste = false
     @State private var lastCode: String?
+    /// The last code came from the camera, not pasted.
+    @State private var scanned = false
     @Environment(\.dynamicTypeSize) private var typeSize
     /// The steps don't fit: what comes after them goes below, where it is seen. It stays there, or it would go back and
     /// forth. At the accessibility sizes, where the steps are cut off in plain sight, there is no room for it.
@@ -33,12 +35,14 @@ struct PairView: View {
         .sheet(isPresented: $showScanner) {
             ScanSheet { text in
                 showScanner = false
+                scanned = true
                 start(text)
             }
         }
         .sheet(isPresented: $showPaste) {
             PasteSheet { text in
                 showPaste = false
+                scanned = false
                 start(text)
             }
         }
@@ -189,28 +193,24 @@ struct PairView: View {
         .background(Palette.bg)
     }
 
+    /// Every failure has another try and a way back.
     @ViewBuilder
     private func failureButtons(_ failure: PairingFailure) -> some View {
-        switch failure.kind {
-        case .unreachable:
-            // The code was never used, so the same one can go again.
-            Button("Try again") { if let lastCode { start(lastCode) } }
-                .buttonStyle(WideButtonStyle(primary: true))
-                .accessibilityIdentifier("pairTryAgain")
-            Button("Scan another code") { model.clearPairingFailure(); showScanner = true }
-                .buttonStyle(WideButtonStyle(primary: false))
-        case .expired, .denied, .invalidCode, .other:
-            Button("Scan a new code") { model.clearPairingFailure(); showScanner = true }
-                .buttonStyle(WideButtonStyle(primary: true))
-                .accessibilityIdentifier("pairScanNew")
-            Button("Paste a new code") { model.clearPairingFailure(); showPaste = true }
-                .buttonStyle(WideButtonStyle(primary: false))
-                .accessibilityIdentifier("pairPasteNew")
-        case .updatePhone, .updateComputer:
-            Button("Back") { model.clearPairingFailure() }
-                .buttonStyle(WideButtonStyle(primary: true))
-                .accessibilityIdentifier("pairBack")
+        Button("Try again") {
+            switch failure.kind {
+            // The same code may do: it was never used, or the other app has been updated meanwhile.
+            case .unreachable, .updatePhone, .updateComputer: if let lastCode { start(lastCode) }
+            // It takes another code, the way the last one came.
+            case .expired, .denied, .invalidCode, .other:
+                model.clearPairingFailure()
+                if scanned { showScanner = true } else { showPaste = true }
+            }
         }
+        .buttonStyle(WideButtonStyle(primary: true))
+        .accessibilityIdentifier("pairTryAgain")
+        Button("Back") { model.clearPairingFailure() }
+            .buttonStyle(WideButtonStyle(primary: false))
+            .accessibilityIdentifier("pairBack")
     }
 }
 
@@ -240,6 +240,7 @@ struct PasteSheet: View {
                 PasteButton(payloadType: String.self) { strings in
                     if let s = strings.first { text = s }
                 }
+                .controlSize(.large)
                 .frame(minHeight: Metrics.target)
                 Spacer()
             }

@@ -56,14 +56,12 @@ struct SettingsSheet: View {
                         .accessibilityIdentifier("settingsDone")
                 }
             }
-            .confirmationDialog(removing.map { String(localized: "Remove \($0.name)?") } ?? "",
-                                isPresented: Binding(get: { removing != nil }, set: { if !$0 { removing = nil } }),
-                                titleVisibility: .visible) {
-                Button("Remove", role: .destructive) {
-                    if let removing { model.remove(removing.id) }
-                    removing = nil
-                }
-            } message: {
+            // An alert: iOS shows a confirmation dialog as a popover without a Cancel.
+            .alert(removing.map { String(localized: "Remove \($0.name)?") } ?? "",
+                   isPresented: Binding(get: { removing != nil }, set: { if !$0 { removing = nil } }), presenting: removing) { computer in
+                Button("Cancel", role: .cancel) {}
+                Button("Remove", role: .destructive) { model.remove(computer.id) }
+            } message: { _ in
                 Text("This phone forgets the computer. To use it again, pair with a new code.")
             }
         }
@@ -107,8 +105,9 @@ struct SettingsSheet: View {
             .accessibilityLabel(computer.name)
             .accessibilityValue(isCurrent ? String(localized: "In use") : "")
             .accessibilityHint(isCurrent ? "" : String(localized: "Switches to this computer"))
-            Button("Remove", role: .destructive) { removing = computer }
+            Button("Remove") { removing = computer }
                 .font(.subheadline)
+                .foregroundStyle(Palette.danger)
                 .buttonStyle(.borderless)
                 .frame(minWidth: Metrics.target, minHeight: Metrics.target)
                 .accessibilityLabel(String(localized: "Remove \(computer.name)"))

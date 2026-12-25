@@ -422,7 +422,7 @@ struct WaitingBanner: View {
                     Image(systemName: "shield")
                         .accessibilityHidden(true)
                     VStack(alignment: .leading, spacing: 1) {
-                        Text("Needs approval").font(.subheadline.weight(.semibold))
+                        Text(SessionWords.waiting(first)).font(.subheadline.weight(.semibold))
                         Text(detail(first)).font(.footnote).foregroundStyle(Palette.text).lineLimit(2)
                     }
                     .multilineTextAlignment(.leading)
@@ -449,8 +449,9 @@ struct WaitingBanner: View {
     }
 
     private func detail(_ first: RemoteSession) -> String {
-        let title = VisibleText(first.title).plain
+        var said = VisibleText(first.title).plain
+        if let activity = first.activity, !activity.isEmpty { said += " · " + VisibleText(activity).plain }
         let others = model.waitingElsewhere.count - 1
-        return others > 0 ? String(localized: "\(title), and \(others) more") : title
+        return others > 0 ? String(localized: "\(said), and \(others) more") : said
     }
 }

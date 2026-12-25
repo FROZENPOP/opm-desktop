@@ -13,6 +13,16 @@ enum Link: Equatable, Sendable {
     case blocked(String)
 }
 
+extension Link {
+    /// Not coming back by itself any moment: the page says so, with another try.
+    var isOut: Bool {
+        switch self {
+        case .offline, .blocked: true
+        default: false
+        }
+    }
+}
+
 /// A pairing attempt, as the Pair screen shows it.
 enum PairingStep: Equatable, Sendable {
     case idle
@@ -68,6 +78,21 @@ final class AppModel {
     var drafts: [String: String] = [:]
     var composerError: String?
     private(set) var sending = false
+    /// What the computer in use can do beyond the first version, from its last hello.
+    private(set) var features: Set<String> = []
+    /// Try again was tapped and hasn't come to anything yet.
+    private(set) var trying = false
+    /// Sessions on their way into the archive (true) or out of it: shown there before the computer's list says so.
+    var moving: [String: Bool] = [:]
+    /// Sessions being moved to the computer's trash.
+    var deleting: Set<String> = []
+    /// Said for a moment above New session.
+    var listNote: ListNote?
+    @ObservationIgnored var listNoteTask: Task<Void, Never>?
+    /// The archiving that Undo has to wait for.
+    @ObservationIgnored var archiving: [String: Task<Void, Never>] = [:]
+    /// The session this phone showed last.
+    private(set) var lastLeft: String?
     /// Sessions that went away while the phone still showed them or held a message for them, newest first.
     private(set) var closed: [ClosedSession] = []
     /// Questions of the open session: what was typed for them and how their answers stand, by dialog id.
@@ -99,12 +124,15 @@ final class AppModel {
     private var retryTask: Task<Void, Never>?
     private var pairingConnection: RemoteConnection?
     private var rewatching = false
+    private var attempting = false
+    let defaults: UserDefaults
     private var savedBeforeDemo: PairedComputer?
 
     init(factory: TransportFactory = NetworkTransportFactory(), tokens: TokenStore = Keychain(),
          defaults: UserDefaults = .standard, settings: Settings = Settings()) {
         self.realFactory = factory
         self.tokens = tokens
+        self.defaults = defaults
         self.paired = PairedComputers(defaults: defaults)
         self.settings = settings
         computers = paired.load()
@@ -123,9 +151,8 @@ final class AppModel {
         retryTask = nil
         generation += 1
         let gen = generation
-        connection?.close()
-        connection = nil
-        outOfTouch()
+        attempting = true
+        hangUp()
         switch link {
         case .offline, .blocked: break
         default: link = attempt == 0 ? .connecting : .reconnecting(attempt: attempt)
@@ -134,9 +161,9 @@ final class AppModel {
     }
 
     /// Back from the background, or Try again: at once, and from the start of the backoff.
-    func reconnectNow() {
+    func reconnectNow(keepSaying: Bool = false) {
         guard current != nil else { return }
-        if case .blocked = link { link = .connecting }
+        if case .blocked = link, !keepSaying { link = .connecting }
         if link == .connected, let c = connection, !c.isClosed { return }
         attempt = 0
         // The time spent away doesn't count as unreachable.
@@ -144,14 +171,37 @@ final class AppModel {
         connect()
     }
 
+    /// Try again, by hand: it shows for a moment even when the answer is immediate.
+    func tryAgain() async {
+        guard !trying else { return }
+        trying = true
+        defer { trying = false }
+        reconnectNow(keepSaying: true)
+        try? await Task.sleep(for: .milliseconds(700))
+        while attempting { try? await Task.sleep(for: .milliseconds(50)) }
+    }
+
+    /// Lets go of the connection, and remembers when the computer was last heard over it.
+    private func hangUp() {
+        if let heard = connection?.lastHeard, link == .connected {
+            lastConnected = heard
+            if !isDemo, var c = current {
+                c.lastConnected = heard
+                update(c)
+            }
+        }
+        connection?.close()
+        connection = nil
+        outOfTouch()
+    }
+
     /// Into the background: iOS would close the connection anyway.
     func suspend() {
         retryTask?.cancel()
         retryTask = nil
         generation += 1
-        connection?.close()
-        connection = nil
-        outOfTouch()
+        attempting = false
+        hangUp()
         if link == .connected { link = .idle }
     }
 
@@ -191,7 +241,8 @@ final class AppModel {
             await loadSessions()
             guard gen == generation else { return }
             keepDrafts(of: before)
-            if let store = conversation { await watch(store) }
+            // One that ended is opened again only when asked.
+            if let store = conversation, store.ended == nil { await watch(store) }
         } catch let error as RemoteError {
             guard gen == generation else { return }
             helloFailed(error, computer: computer, gen: gen)
@@ -205,9 +256,11 @@ final class AppModel {
     private func connected(_ computer: RemoteComputer) {
         Log.info("connected")
         attempt = 0
+        attempting = false
         firstFailure = nil
         rewatching = false
         link = .connected
+        features = Set(computer.features ?? [])
         linkNote = nil
         let now = Date()
         lastConnected = now
@@ -219,6 +272,7 @@ final class AppModel {
     }
 
     private func helloFailed(_ error: RemoteError, computer: PairedComputer, gen: Int) {
+        attempting = false
         connection?.close()
         connection = nil
         switch error {
@@ -240,8 +294,8 @@ final class AppModel {
     private func lost(_ error: TransportError, gen: Int, note: String? = nil) {
         guard gen == generation else { return }
         generation += 1
-        connection = nil
-        outOfTouch()
+        attempting = false
+        hangUp()
         if case .closed(let code) = error {
             Log.info("connection ended, code \(code.map(String.init) ?? "none")")
             if code == Remote.Close.unauthorized || code == Remote.Close.removed, let c = current {
@@ -334,7 +388,10 @@ final class AppModel {
     }
 
     func open(_ session: String) {
-        if conversation?.session == session { return }
+        if let shown = conversation?.session {
+            if shown == session { return }
+            lastLeft = shown
+        }
         let store = ConversationStore(session: session)
         conversation = store
         composerError = nil
@@ -346,6 +403,7 @@ final class AppModel {
 
     func close(_ session: String) {
         guard conversation?.session == session else { return }
+        lastLeft = session
         conversation = nil
         let conn = connection
         Task { _ = try? await conn?.request(Requests.Unwatch()) }
@@ -368,8 +426,22 @@ final class AppModel {
             guard connection === conn, conversation === store else { return }
             let closed = await closedIfGone(store, error)
             guard !closed, connection === conn, conversation === store else { return }
+            store.reopening = false
             rewatching = false
             store.problem = Self.sentence(error)
+        }
+    }
+
+    /// Opens a session that ended once more. Without the epoch and place, so that it answers with all of it.
+    func openAgain() {
+        guard let store = conversation, store.ended != nil, !store.reopening else { return }
+        guard let conn = connection else { return }
+        store.problem = nil
+        store.reopening = true
+        Task {
+            await watch(store, epoch: nil, after: nil)
+            // The snapshot that ends this comes right behind the answer, unless the link went.
+            if connection !== conn { store.reopening = false }
         }
     }
 
@@ -528,11 +600,22 @@ final class AppModel {
 
     func stop() async {
         guard let store = conversation, let conn = connection else { return }
+        let sentIn = era
         do {
-            _ = try await conn.request(Requests.Stop(session: store.session))
+            let queued = try await conn.request(Requests.Stop(session: store.session)).queued
+            if era == sentIn { giveBack(queued, to: store.session) }
         } catch {
+            guard era == sentIn else { return }
             if await !closedIfGone(store, error), conversation === store { composerError = Self.sentence(error) }
         }
+    }
+
+    /// Messages a stop took out of the queue go back into the session's box, before what is typed there.
+    func giveBack(_ queued: [String], to session: String) {
+        let draft = drafts[session] ?? ""
+        let blank = draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        guard !queued.isEmpty else { return }
+        drafts[session] = (queued + (blank ? [] : [draft])).joined(separator: "\n\n")
     }
 
     // MARK: Pairing
@@ -591,10 +674,12 @@ final class AppModel {
 
     private static func failure(_ error: Error, name: String) -> PairingFailure {
         switch error {
-        case RemoteError.server(.codeExpired, let message):
-            .init(kind: .expired, title: String(localized: "That code has expired"), message: message)
-        case RemoteError.server(.denied, let message):
-            .init(kind: .denied, title: String(localized: "Not allowed on \(name)"), message: message)
+        case RemoteError.server(.codeExpired, _):
+            .init(kind: .expired, title: String(localized: "This code has expired"),
+                  message: String(localized: "Get a new one in OPM Desktop, Settings, Remote control."))
+        case RemoteError.server(.denied, _):
+            .init(kind: .denied, title: String(localized: "Not allowed on \(name)"),
+                  message: String(localized: "Show a new code there, and choose Allow when it asks."))
         case RemoteError.server(.updatePhone, let message):
             .init(kind: .updatePhone, title: String(localized: "Update OPM Remote"), message: message)
         case RemoteError.server(.updateComputer, let message):
@@ -691,6 +776,12 @@ final class AppModel {
         asks = [:]
         answerNote = nil
         starting = nil
+        moving = [:]
+        deleting = []
+        archiving = [:]
+        dismissListNote()
+        lastLeft = nil
+        features = []
         route = nil
         firstMessage = nil
         retryTask?.cancel()
@@ -717,7 +808,7 @@ final class AppModel {
         leaveComputer()
         savedBeforeDemo = before
         isDemo = true
-        current = PairedComputer(id: "demo", name: String(localized: "Demo Mac"), host: "demo", port: 0, platform: "mac")
+        current = PairedComputer(id: "demo", name: String(localized: "Demo computer"), host: "demo", port: 0, platform: "demo")
         connect()
     }
 

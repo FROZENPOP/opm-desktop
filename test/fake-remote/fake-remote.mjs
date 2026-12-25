@@ -44,6 +44,7 @@
 //                         them; cuts every connection
 //   /put?session=ID       the body, a list of ops, happens in the session. A tool's `startedAgo` (seconds) becomes its
 //                         `startedAt`
+//   /hold?session=ID      its queued messages wait until it is stopped
 //   /clock?ms=N           the computer's clock is N ms ahead
 //   /models?n=N           the computer has N models
 //   /slow?t=TYPE&ms=N     every request of that type is answered N ms late from now on (start: the session comes then)
@@ -564,7 +565,7 @@ function handle(c, req, ok, fail) {
         queue[req.mode === 'steer' ? 'steering' : 'followUp'] = [...queue[req.mode === 'steer' ? 'steering' : 'followUp'], req.text]
         emit(s, [{ op: 'state', state: { ...s.state, queue } }])
         // A run that isn't streaming one of our answers (s-1's script) settles its queue after a moment.
-        if (!s.streaming) {
+        if (!s.streaming && !s.hold) {
           schedule(s, 1500, () => {
             if (s.streaming || s.state.status !== 'running') return
             emit(s, [{ op: 'state', state: { ...s.state, status: 'idle', queue: { steering: [], followUp: [] } } }])
@@ -727,6 +728,9 @@ function command(url, res, text) {
       at(() => emit(target(), ops.map((o) => (o.item ? { ...o, item: began(o.item) } : o))))
       return done()
     }
+    case '/hold':
+      at(() => (target().hold = true))
+      return done()
     case '/clock':
       clock = Number(url.searchParams.get('ms') ?? 0)
       return done()

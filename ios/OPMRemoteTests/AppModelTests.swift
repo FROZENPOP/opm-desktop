@@ -102,7 +102,7 @@ import Testing
 
         await m.pair(with: Self.code("expired-code"))
         guard case .failed(let expired) = m.pairing else { Issue.record("expired"); return }
-        #expect(expired.kind == .expired && expired.message.contains("Show a new one"))
+        #expect(expired.kind == .expired && expired.title == "This code has expired" && expired.message == "Get a new one in OPM Desktop, Settings, Remote control.")
 
         await m.pair(with: Self.code("denied-code"))
         guard case .failed(let denied) = m.pairing else { Issue.record("denied"); return }
@@ -553,7 +553,7 @@ import Testing
         let h = try await Self.harness()
         let m = h.model
         m.startDemo()
-        try await Self.eventually(5, "demo sessions") { m.sessions?.count == 5 }
+        try await Self.eventually(5, "demo sessions") { m.sessions?.count == DemoData.sessions.count }
         m.open(DemoData.liveID)
         m.drafts[DemoData.liveID] = "Typed in the demo"
         await m.pair(with: Self.code())
@@ -588,7 +588,7 @@ import Testing
         let m = AppModel(factory: UnreachableFactory(), tokens: MemoryTokens(), defaults: UserDefaults(suiteName: "opm-demo-\(UUID())")!)
         m.startDemo()
         #expect(m.isDemo)
-        try await Self.eventually(5, "demo sessions") { m.sessions?.count == 5 && m.link == .connected }
+        try await Self.eventually(5, "demo sessions") { m.sessions?.count == DemoData.sessions.count && m.link == .connected }
         m.open(DemoData.liveID)
         try await Self.eventually(10, "demo stream") {
             m.conversation?.items.contains { if case .text(_, let md) = $0 { md.contains("all three pass") } else { false } } == true

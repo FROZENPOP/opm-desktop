@@ -5,13 +5,21 @@ struct SessionsView: View {
     @Environment(AppModel.self) private var model
     @Binding var showSettings: Bool
     @Binding var showNew: Bool
+    /// Nothing is pushed over it.
+    var isFront: Bool
+    var open: (Screen) -> Void
     @State private var query = ""
+    @FocusState private var typing: Bool
+    @State private var renaming: RemoteSession?
+    @State private var deleting: RemoteSession?
     @State private var offset: CGFloat = 0
     @State private var headerHeight: CGFloat = 0
     @State private var searchHeight: CGFloat = 0
 
     /// The header and the search field are out of sight, and the waiting sessions, first in the list, are about to be.
     private var scrolled: Bool { offset > headerHeight + searchHeight + 24 }
+
+    private var searching: Bool { typing || !query.isEmpty }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -26,15 +34,22 @@ struct SessionsView: View {
         .navigationTitle("Sessions") // what the way back is called
         .toolbar(.hidden, for: .navigationBar)
         .safeAreaInset(edge: .bottom, spacing: 0) {
-            Button { showNew = true } label: { Label("New session", systemImage: "plus") }
-                .buttonStyle(WideButtonStyle(primary: true))
-                .disabled(!model.isConnected)
-                .opacity(model.isConnected ? 1 : 0.45)
-                .accessibilityIdentifier("newSession")
-                .padding(.horizontal, 20)
-                .padding(.vertical, 10)
-                .background(Palette.bg)
+            VStack(spacing: 0) {
+                ListNoteBar()
+                if !searching {
+                    Button { showNew = true } label: { Label("New session", systemImage: "plus") }
+                        .buttonStyle(WideButtonStyle(primary: true))
+                        .disabled(!model.isConnected)
+                        .opacity(model.isConnected ? 1 : 0.45)
+                        .accessibilityIdentifier("newSession")
+                        .padding(.horizontal, 20)
+                        .padding(.vertical, 10)
+                }
+            }
+            .background(Palette.bg)
         }
+        .modifier(SwipeIn(on: isFront, searching: searching, open: open))
+        .modifier(SessionDialogs(renaming: $renaming, deleting: $deleting))
     }
 
     private var list: some View {
@@ -64,6 +79,7 @@ struct SessionsView: View {
         .scrollDismissesKeyboard(.immediately)
         .onScrollGeometryChange(for: CGFloat.self) { $0.contentOffset.y + $0.contentInsets.top } action: { _, y in offset = y }
         .refreshable { await model.loadSessions() }
+        .background(SidewaysIsNoTap())
     }
 
     private var header: some View {
@@ -73,6 +89,10 @@ struct SessionsView: View {
                     .font(.largeTitle.bold())
                     .foregroundStyle(Palette.text)
                     .accessibilityAddTraits(.isHeader)
+                    .accessibilityActions {
+                        if let back = model.backTo { Button("Back to \(back.title)") { open(.session(back.id)) } }
+                    }
+                    .accessibilityIdentifier("sessionsTitle")
                 StatusLine()
             }
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -89,6 +109,7 @@ struct SessionsView: View {
                 .foregroundStyle(Palette.muted)
                 .accessibilityHidden(true)
             TextField("Search", text: $query)
+                .focused($typing)
                 .foregroundStyle(Palette.text)
                 .autocorrectionDisabled()
                 .textInputAutocapitalization(.never)
@@ -115,18 +136,19 @@ struct SessionsView: View {
 
     @ViewBuilder
     private var content: some View {
-        if let sessions = model.sessions {
+        if let sessions = model.shownSessions {
+            let archived = sessions.filter(\.isArchived).count
             let groups = Self.groups(sessions, matching: query)
             if sessions.isEmpty {
                 message(String(localized: "No sessions yet"),
                         String(localized: "Start one here, or in OPM Desktop on \(model.current?.name ?? "your computer")."),
                         icon: "text.bubble")
-            } else if groups.isEmpty {
+            } else if groups.isEmpty, !query.isEmpty {
                 message(String(localized: "Nothing matches “\(query)”"), nil, icon: "magnifyingglass")
             } else {
-                ForEach(groups, id: \.folder) { group in
+                ForEach(groups) { group in
                     HStack(spacing: 8) {
-                        Image(systemName: "folder").accessibilityHidden(true)
+                        Image(systemName: group.archived ? "archivebox" : "folder").accessibilityHidden(true)
                         Text(group.folder)
                     }
                     .font(.footnote.weight(.semibold))
@@ -135,12 +157,10 @@ struct SessionsView: View {
                     .accessibilityAddTraits(.isHeader)
                     .plainRow(EdgeInsets(top: 16, leading: 20, bottom: 4, trailing: 20))
                     ForEach(group.sessions) { s in
-                        NavigationLink(value: s.id) { SessionRow(session: s) }
-                            .navigationLinkIndicatorVisibility(.hidden)
-                            .plainRow(EdgeInsets(top: 0, leading: 20, bottom: 0, trailing: 20))
-                            .accessibilityIdentifier("session-\(s.id)")
+                        SessionLink(session: s, inArchive: group.archived, renaming: $renaming, deleting: $deleting)
                     }
                 }
+                if archived > 0, query.isEmpty { archivedRow(archived) }
             }
         } else if let error = model.sessionsError {
             VStack(alignment: .leading, spacing: 12) {
@@ -161,6 +181,32 @@ struct SessionsView: View {
         }
     }
 
+    private func archivedRow(_ count: Int) -> some View {
+        NavigationLink(value: Screen.archived) {
+            HStack(spacing: 12) {
+                Image(systemName: "archivebox")
+                    .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
+                    .foregroundStyle(Palette.muted)
+                    .accessibilityHidden(true)
+                Text("Archived").font(.body.weight(.medium)).foregroundStyle(Palette.text)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                Text("\(count)").font(.subheadline).foregroundStyle(Palette.muted)
+                Image(systemName: "chevron.right")
+                    .font(.footnote.weight(.semibold))
+                    .foregroundStyle(Palette.muted)
+                    .accessibilityHidden(true)
+            }
+            .frame(minHeight: 52)
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel("Archived")
+            .accessibilityValue(count == 1 ? String(localized: "1 session") : String(localized: "\(count) sessions"))
+        }
+        .navigationLinkIndicatorVisibility(.hidden)
+        .overlay(alignment: .top) { Rectangle().fill(Palette.border).frame(height: 1) }
+        .plainRow(EdgeInsets(top: 12, leading: 20, bottom: 0, trailing: 20))
+        .accessibilityIdentifier("archived")
+    }
+
     private func message(_ title: String, _ detail: String?, icon: String) -> some View {
         ContentUnavailableView {
             Label(title, systemImage: icon)
@@ -171,12 +217,16 @@ struct SessionsView: View {
         .listRowSeparator(.hidden)
     }
 
-    struct Group: Equatable {
+    struct Group: Equatable, Identifiable {
         var folder: String
         var sessions: [RemoteSession]
+        /// The archived ones a search found, whatever their folders.
+        var archived = false
+        var id: String { archived ? "archived" : "folder \(folder)" }
     }
 
     /// Folders in the order of their newest session; sessions newest first. What waits for an answer comes before both.
+    /// Archived sessions show only in a search, as the last group.
     nonisolated static func groups(_ sessions: [RemoteSession], matching query: String) -> [Group] {
         let q = query.trimmingCharacters(in: .whitespaces)
         let matching = sessions
@@ -184,15 +234,17 @@ struct SessionsView: View {
             .sorted { ($0.waiting > 0 ? 1 : 0, $0.updatedAt) > ($1.waiting > 0 ? 1 : 0, $1.updatedAt) }
         var order: [String] = []
         var by: [String: [RemoteSession]] = [:]
-        for s in matching {
+        for s in matching where !s.isArchived {
             if by[s.folder] == nil { order.append(s.folder) }
             by[s.folder, default: []].append(s)
         }
+        let archived = q.isEmpty ? [] : matching.filter(\.isArchived)
         return order.map { Group(folder: $0, sessions: by[$0] ?? []) }
+            + (archived.isEmpty ? [] : [Group(folder: String(localized: "Archived"), sessions: archived, archived: true)])
     }
 }
 
-private extension View {
+extension View {
     /// A row with these margins and nothing of the list's own.
     func plainRow(_ insets: EdgeInsets) -> some View {
         listRowInsets(insets).listRowSeparator(.hidden).listRowBackground(Palette.bg)
@@ -239,7 +291,9 @@ struct ClosedSessionCard: View {
                     .foregroundStyle(Palette.text)
                     .textSelection(.enabled)
                     .accessibilityIdentifier("unsentMessage")
-                Button { UIPasteboard.general.string = unsent } label: { Text("Copy message").textTarget() }
+                CopyButton(text: unsent) { copied in
+                    Label(copied ? String(localized: "Copied") : String(localized: "Copy message"), systemImage: copied ? "checkmark" : "doc.on.doc").textTarget()
+                }
                     .accessibilityIdentifier("copyUnsent")
             } else if closed.said == nil {
                 Text("If it’s still in the list, open it again to go on.")
@@ -297,6 +351,8 @@ struct StatusLine: View {
 
 struct SessionRow: View {
     var session: RemoteSession
+    /// Among the archived ones, the folder takes the place of how it ended.
+    var inArchive = false
     @Environment(\.dynamicTypeSize) private var typeSize
 
     /// One line at the usual sizes; larger text wraps instead of being cut.
@@ -344,16 +400,34 @@ struct SessionRow: View {
     private var subtitle: Text {
         let activity = session.activity.map { " · \($0)" } ?? ""
         if session.waiting > 0 {
-            return Text("\(Text("Needs approval").foregroundStyle(Palette.attention).fontWeight(.semibold))\(activity)")
+            return Text("\(Text(SessionWords.waiting(session)).foregroundStyle(Palette.attention).fontWeight(.semibold))\(activity)")
         }
         if session.status.isBusy {
             return Text("\(Text(SessionWords.status(session.status)).foregroundStyle(Palette.accent).fontWeight(.semibold))\(activity)")
         }
-        return Text(session.open ? SessionWords.status(session.status) : String(localized: "Finished"))
+        if inArchive { return Text(session.folder) }
+        return switch session.ended {
+        case "stopped": Text("Stopped")
+        case "failed": Text("Failed").foregroundStyle(Palette.attention).fontWeight(.semibold)
+        default: Text(session.open ? SessionWords.status(session.status) : String(localized: "Finished"))
+        }
     }
 }
 
 enum SessionWords {
+    /// What it waits for. An older computer doesn't say; what it asks is nearly always a permission.
+    static func waiting(_ session: RemoteSession?) -> String {
+        session?.waitingFor == "question" ? String(localized: "Has a question") : String(localized: "Needs approval")
+    }
+
+    static func waiting(_ dialog: RemoteDialog) -> String {
+        ToolApproval(dialog) == nil ? String(localized: "Has a question") : String(localized: "Needs approval")
+    }
+
+    static func waitingThere(_ session: RemoteSession?) -> String {
+        session?.waitingFor == "question" ? String(localized: "Waiting for an answer on your computer") : String(localized: "Waiting for approval on your computer")
+    }
+
     static func status(_ status: RemoteStatus) -> String {
         switch status {
         case .running: String(localized: "Working")

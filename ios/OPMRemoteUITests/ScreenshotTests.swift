@@ -56,6 +56,107 @@ final class ScreenshotTests: XCTestCase {
         windows("dark", extra: ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"], suffix: "-ax")
     }
 
+    func testDesignDark() { design("dark", extra: []) }
+    func testDesignLight() { design("light", extra: []) }
+    func testDesignLargestText() {
+        design("dark", extra: ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"], suffix: "-ax")
+    }
+
+    /// The sixteen screens of the second design, each named as its render.
+    private func design(_ appearance: String, extra: [String], suffix: String = "") {
+        let tag = "\(appearance)\(suffix)"
+        FakeRemote.control("/scene?v=managed")
+        var app = XCUIApplication.paired(appearance: appearance, extra: extra)
+        func top() { for _ in 0..<(suffix.isEmpty ? 0 : 3) { app.collectionViews.firstMatch.swipeDown() } }
+        func row(_ id: String) {
+            let r = app.buttons["session-\(id)"], edge = app.buttons["newSession"]
+            for _ in 0..<12 where !(r.exists && r.isHittable && (!edge.exists || r.frame.maxY < edge.frame.minY)) { app.collectionViews.firstMatch.swipeUp(velocity: .slow) }
+        }
+        row("s-3")
+        app.swipeRow("s-3"); shot(app, "RowActions-\(tag)")
+        app.buttons["session-s-3"].swipeRight(); top()
+        row("s-1")
+        app.swipeRow("s-1"); shot(app, "RowActionsWorking-\(tag)")
+        app.buttons["session-s-1"].swipeRight()
+        row("s-4")
+        _ = app.menu("s-4"); shot(app, "RowMenu-\(tag)")
+        app.buttons["menu-rename"].firstMatch.tap()
+        XCTAssertTrue(app.alerts.firstMatch.waitForExistence(timeout: 5))
+        shot(app, "Rename-\(tag)")
+        app.alerts.buttons["Cancel"].tap()
+        top()
+        app.openSession("s-1")
+        XCTAssertTrue(app.transcript.waitForExistence(timeout: 10))
+        app.navigationBars.buttons.firstMatch.tap()
+        XCTAssertTrue(app.buttons["newSession"].waitForExistence(timeout: 5))
+        sleep(3) // the tab's own hint has come and gone
+        // The picture is taken from outside while the finger is down: `.claude/design.sh` waits for this file.
+        FileManager.default.createFile(atPath: dir!.appendingPathComponent("SwipeIn-\(tag).now").path, contents: nil)
+        app.pullIn(190, y: app.frame.height * 0.52, hold: 5)
+        XCTAssertTrue(app.transcript.waitForExistence(timeout: 10))
+        app.navigationBars.buttons.firstMatch.tap()
+        row("s-3")
+        app.swipeRowFully("s-3")
+        XCTAssertTrue(app.buttons["undo"].waitForExistence(timeout: 5))
+        shot(app, "Archived-\(tag)")
+        let archived = app.buttons["archived"]
+        for _ in 0..<8 where !(archived.exists && archived.isHittable) { app.collectionViews.firstMatch.swipeUp() }
+        archived.tap()
+        XCTAssertTrue(app.buttons["session-s-3"].waitForExistence(timeout: 5))
+        sleep(7) // the bar with Undo is gone
+        app.swipeRow("s-3"); shot(app, "ArchivedList-\(tag)")
+        app.terminate()
+
+        FakeRemote.control("/reset")
+        FakeRemote.control("/scene?v=shop")
+        app = XCUIApplication.fresh(offlineAfter: 1, appearance: appearance, extra: extra)
+        app.launch()
+        app.pair(code: FakeRemote.code("fixture-code", name: "DESKTOP-7F3K2Q"))
+        app.waitForSessions()
+        row("w-2")
+        app.swipeRow("w-2")
+        app.buttons["Delete"].firstMatch.tap()
+        XCTAssertTrue(app.alerts.firstMatch.waitForExistence(timeout: 5))
+        shot(app, "DeleteWindows-\(tag)")
+        app.alerts.buttons["Cancel"].tap()
+        top()
+        app.openSession("w-1")
+        XCTAssertTrue(app.askCard.waitForExistence(timeout: 10))
+        app.buttons["sessionMenu"].tap()
+        XCTAssertTrue(app.buttons["menu-stop"].waitForExistence(timeout: 5))
+        shot(app, "SessionMenu-\(tag)")
+        app.closeMenu()
+        FakeRemote.control("/settle?session=w-1") // or its banner is over the next one
+        app.navigationBars.buttons.firstMatch.tap()
+        app.openSession("w-2")
+        XCTAssertTrue(app.transcript.waitForExistence(timeout: 10))
+        FakeRemote.control("/down")
+        XCTAssertTrue(app.descendants(matching: .any)["outStrip"].firstMatch.waitForExistence(timeout: 15))
+        shot(app, "OfflineConversation-\(tag)")
+        app.terminate()
+
+        FakeRemote.control("/up")
+        FakeRemote.control("/reset")
+        FakeRemote.control("/scene?v=subagents")
+        app = XCUIApplication.paired(appearance: appearance, extra: extra)
+        for (id, name) in [("g-four", "SubagentsFour"), ("g-chain", "SubagentsChain"), ("g-ended", "SubagentsEnded")] {
+            top()
+            app.openSession(id)
+            XCTAssertTrue(app.buttons["subagent-0"].firstMatch.waitForExistence(timeout: 10))
+            shot(app, "\(name)-\(tag)")
+            if id == "g-four" {
+                for _ in 0..<8 where !app.buttons["subagent-0"].isHittable { app.transcript.swipeDown() }
+                app.buttons["subagent-0"].tap()
+                XCTAssertTrue(app.descendants(matching: .any)["subagentTask"].firstMatch.waitForExistence(timeout: 10))
+                shot(app, "SubagentDetail-\(tag)")
+                app.navigationBars.buttons.firstMatch.tap()
+            }
+            app.navigationBars.buttons.firstMatch.tap()
+            XCTAssertTrue(app.buttons["newSession"].waitForExistence(timeout: 5))
+        }
+        app.terminate()
+    }
+
     /// The same screens with a Windows computer: its name, paths, commands and output.
     private func windows(_ appearance: String, extra: [String], suffix: String = "") {
         let tag = "\(appearance)\(suffix)"

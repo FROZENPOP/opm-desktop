@@ -13,7 +13,7 @@ enum FakeRemote {
 
     /// POSTs to the control port, with `body` as JSON, and waits for the answer.
     @discardableResult
-    static func control(_ path: String, body: [String: Any]? = nil) -> Data? {
+    static func control(_ path: String, body: Any? = nil) -> Data? {
         var request = URLRequest(url: URL(string: "http://127.0.0.1:\(controlPort)\(path)")!)
         request.httpMethod = ["/requests", "/asked"].contains(path) ? "GET" : "POST"
         if let body { request.httpBody = try? JSONSerialization.data(withJSONObject: body) }
@@ -101,6 +101,56 @@ extension XCUIApplication {
         return button
     }
 
+    var transcript: XCUIElement { scrollViews["transcript"] }
+    var messageField: XCUIElement { textFields["messageField"].firstMatch.exists ? textFields["messageField"].firstMatch : textViews["messageField"].firstMatch }
+
+    /// Pulls a session's row to the left by so many points, slowly enough that its buttons stay out.
+    func swipeRow(_ id: String, by points: CGFloat = 200) {
+        let row = buttons["session-\(id)"]
+        XCTAssertTrue(row.waitForExistence(timeout: 5), id)
+        let from = row.coordinate(withNormalizedOffset: CGVector(dx: 0.8, dy: 0.5))
+        from.press(forDuration: 0.05, thenDragTo: from.withOffset(CGVector(dx: -points, dy: 0)), withVelocity: .default, thenHoldForDuration: 0.1)
+    }
+
+    /// Across the whole row, which does its outermost action when it has one that may.
+    func swipeRowFully(_ id: String) { swipeRow(id, by: frame.width * 0.76) }
+
+    /// The buttons a row's swipe shows, from the left.
+    func offered(_ id: String) -> [String] {
+        swipeRow(id)
+        Thread.sleep(forTimeInterval: 0.5)
+        let row = buttons["session-\(id)"].frame
+        let words = ["Archive", "Unarchive", "Delete", "Stop"].map { buttons[$0].firstMatch }
+            .filter { $0.exists && $0.isHittable && $0.frame.midY > row.minY - 30 && $0.frame.midY < row.maxY + 30 }
+            .sorted { $0.frame.minX < $1.frame.minX }.map(\.label)
+        return words
+    }
+
+    /// The words in a row's long-press menu, from the top; it stays open.
+    func menu(_ id: String) -> [String] {
+        buttons["session-\(id)"].press(forDuration: 1.0)
+        return menuWords()
+    }
+
+    func menuWords() -> [String] {
+        _ = buttons["menu-rename"].firstMatch.waitForExistence(timeout: 3)
+        return buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'menu-'")).allElementsBoundByIndex
+            .sorted { $0.frame.minY < $1.frame.minY }.map(\.label)
+    }
+
+    func closeMenu() {
+        coordinate(withNormalizedOffset: CGVector(dx: 0.97, dy: 0.5)).tap()
+        _ = waitGone(buttons["menu-rename"].firstMatch, 3)
+    }
+
+    /// A finger in from the right edge, in the middle of `y`'s row, and off again.
+    func pullIn(_ points: CGFloat, from inset: CGFloat = 1, y: CGFloat? = nil, velocity: XCUIGestureVelocity = .default, hold: TimeInterval = 0.1) {
+        let window = windows.firstMatch
+        let start = window.coordinate(withNormalizedOffset: .zero)
+            .withOffset(CGVector(dx: window.frame.width - inset, dy: y ?? window.frame.height / 2))
+        start.press(forDuration: 0.05, thenDragTo: start.withOffset(CGVector(dx: -points, dy: 0)), withVelocity: velocity, thenHoldForDuration: hold)
+    }
+
     func waitForSessions() {
         XCTAssertTrue(descendants(matching: .any)["statusLine"].waitForExistence(timeout: 15), "the session list")
         XCTAssertTrue(buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'session-'")).firstMatch.waitForExistence(timeout: 15),
@@ -133,7 +183,11 @@ func auditAccessibility(_ app: XCUIApplication, _ screen: String) throws {
         // Findings that aren't faults: a navigation bar's text keeps its size in iOS (holding it shows it large),
         // and the audit measures an inline code chip against the page instead of its text; ContrastTests has the
         // real ratios.
-        if issue.auditType == .dynamicType, let e, app.navigationBars.firstMatch.frame.contains(e.frame) { return true }
+        if issue.auditType == .dynamicType, let e, app.navigationBars.firstMatch.exists, app.navigationBars.firstMatch.frame.contains(e.frame) { return true }
+        // The last row of the list is out of sight at the larger sizes; testNothingIsCutAtTheLargestText looks at it there.
+        if issue.auditType == .dynamicType, let e, app.buttons["archived"].exists, app.buttons["archived"].frame.contains(e.frame) { return true }
+        // The bar with Undo and the strip under a page's header stop two sizes early too, for the same reason.
+        if issue.auditType == .dynamicType, let e, ["undo", "listNote", "stripTryAgain", "outStrip"].contains(e.identifier) { return true }
         // Behind a question, larger text moves the conversation out of what the audit can measure; the same rows are
         // measured in the conversation's own audit.
         if issue.auditType == .dynamicType, let e, app.askCard.exists,

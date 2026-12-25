@@ -10,8 +10,11 @@ struct Snapshot: Decodable, Equatable, Sendable {
     var items: [RemoteItem]
     var more: Bool
     var dialogs: [RemoteDialog]
+    /// The computer's clock as it was sent, in milliseconds.
+    var now: Double?
 
-    init(session: String, epoch: String, seq: Int, state: RemoteState, items: [RemoteItem], more: Bool, dialogs: [RemoteDialog]) {
+    init(session: String, epoch: String, seq: Int, state: RemoteState, items: [RemoteItem], more: Bool, dialogs: [RemoteDialog], now: Double? = nil) {
+        self.now = now
         self.session = session
         self.epoch = epoch
         self.seq = seq
@@ -30,9 +33,10 @@ struct Snapshot: Decodable, Equatable, Sendable {
         items = try c.decode(Lossy<RemoteItem>.self, forKey: .items).elements
         more = (try? c.decode(Bool.self, forKey: .more)) ?? false
         dialogs = (try? c.decode(Lossy<RemoteDialog>.self, forKey: .dialogs))?.elements ?? []
+        now = try? c.decodeIfPresent(Double.self, forKey: .now)
     }
 
-    private enum CodingKeys: String, CodingKey { case session, epoch, seq, state, items, more, dialogs }
+    private enum CodingKeys: String, CodingKey { case session, epoch, seq, state, items, more, dialogs, now }
 }
 
 struct Update: Decodable, Equatable, Sendable {
@@ -171,6 +175,15 @@ struct StartReply: Decodable, Equatable, Sendable {
     var session: String
 }
 
+struct StopReply: Decodable, Equatable, Sendable {
+    /// What Pi still held and now won't get, steering first.
+    var queued: [String]
+    init(from decoder: Decoder) throws {
+        queued = (try? decoder.container(keyedBy: CodingKeys.self).decode([String].self, forKey: .queued)) ?? []
+    }
+    private enum CodingKeys: String, CodingKey { case queued }
+}
+
 struct HistoryReply: Decodable, Equatable, Sendable {
     var items: [RemoteItem]
     var more: Bool
@@ -280,9 +293,42 @@ enum Requests {
     }
 
     struct Stop: RemoteRequest {
-        typealias Reply = Empty
+        typealias Reply = StopReply
         static let type = "stop"
         var session: String
+    }
+
+    struct Rename: RemoteRequest {
+        typealias Reply = Empty
+        static let type = "rename"
+        var session: String
+        var name: String
+    }
+
+    struct Archive: RemoteRequest {
+        typealias Reply = Empty
+        static let type = "archive"
+        var session: String
+    }
+
+    struct Unarchive: RemoteRequest {
+        typealias Reply = Empty
+        static let type = "unarchive"
+        var session: String
+    }
+
+    struct Delete: RemoteRequest {
+        typealias Reply = Empty
+        static let type = "delete"
+        var session: String
+    }
+
+    struct Subagent: RemoteRequest {
+        typealias Reply = RemoteSubagentDetail
+        static let type = "subagent"
+        var session: String
+        var item: String
+        var index: Int
     }
 
     struct SetModel: RemoteRequest {

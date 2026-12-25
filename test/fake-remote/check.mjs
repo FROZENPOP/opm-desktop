@@ -299,7 +299,7 @@ try {
   const call = chain.items.at(-1)
   assert.equal(Math.round((chain.now - call.startedAt) / 1000), 72)
   const third = await sub.request('subagent', { session: 'g-chain', item: call.id, index: 2 })
-  assert.deepEqual([third.data.state, third.data.task, third.data.steps], ['waiting', 'Find where our code uses them', []])
+  assert.deepEqual([third.data.state, third.data.task, third.data.steps], ['waiting', 'Find where our code uses them. Say which files, and what each one does with them.', []])
   assert.equal((await sub.request('subagent', { session: 'g-chain', item: call.id, index: 3 })).code, 'not-found')
   assert.match((await sub.request('subagent', { session: 'g-four', item: 'g4-3', index: 0 })).data.result, /^## Files/)
   await sub.request('stop', { session: 'g-chain' })

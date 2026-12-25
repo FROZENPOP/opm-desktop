@@ -49,6 +49,7 @@ struct NewSessionView: View {
                     chosen = m
                     picking = false
                 }
+                .safeAreaInset(edge: .top, spacing: 0) { WaitingBanner() }
             }
         }
         // After a break too: a restarted computer has new ids for everything.

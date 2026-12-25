@@ -29,6 +29,8 @@ final class RemoteConnection {
     private var reader: Task<Void, Never>?
     private var heartbeat: Task<Void, Never>?
     private(set) var isClosed = false
+    /// When anything last came from the computer.
+    private(set) var lastHeard: Date?
 
     /// Pushes, in the order they came.
     var onPush: (Incoming) -> Void = { _ in }
@@ -53,6 +55,7 @@ final class RemoteConnection {
                 if Task.isCancelled { return }
                 do {
                     try await transport.ping(timeout: timeout)
+                    self?.lastHeard = Date()
                 } catch {
                     self?.end(.closed(code: nil))
                     return
@@ -102,6 +105,7 @@ final class RemoteConnection {
             do {
                 let text = try await transport.receive()
                 guard !isClosed else { return }
+                lastHeard = Date()
                 handle(Data(text.utf8))
             } catch let error as TransportError {
                 end(error)
