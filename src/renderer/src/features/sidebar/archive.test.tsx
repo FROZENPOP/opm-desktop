@@ -821,6 +821,23 @@ describe('from the phone', () => {
     expect(box()).toHaveValue('half a thought\nstop that\nthen test it')
   })
 
+  it.each([
+    [['look'], 1, "A message that was still queued wasn't delivered. It's back with the one before. The photo that was queued isn't back: attach it again.", 'look'],
+    [['look', 'and here'], 2, "2 messages that were still queued weren't delivered. They're back with the one before. The 2 photos that were queued aren't back: attach them again.", 'look\nand here'],
+    [[''], 1, "The photo that was queued isn't back: attach it again.", '']
+  ] as const)('queued with photos (%j): the text is back, and it says that the photos are not', async (queue, n, says2, back) => {
+    hold({ status: 'running' })
+    await show(true)
+    for (const text of queue) await act(async () => void (await usePiStore.getState().steer('k', text, [{ type: 'image', data: 'x', mimeType: 'image/png' }])))
+    act(() => usePiStore.setState((s) => ({ sessions: { k: { ...s.sessions.k, queue: { steering: [...queue], followUp: [] } } } })))
+    goOn()
+    await screen.findByText('the other one')
+    await waitFor(() => expect(screen.getByRole('status')).toHaveTextContent(`${says} ${says2}`))
+    expect(n).toBe(queue.length)
+    act(() => tell({ file: B, key: 'k', what: 'renamed', name: 'One' }))
+    expect(box()).toHaveValue(back)
+  })
+
   it('a refused delete says why, and leaves the session open, in front, with its run and its unsent message', async () => {
     hold({ status: 'running' })
     await show(true)

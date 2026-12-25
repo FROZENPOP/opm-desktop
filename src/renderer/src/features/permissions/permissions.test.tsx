@@ -193,6 +193,8 @@ describe('ExtensionUiHost and ExtensionUiCard', () => {
     expect(screen.getByRole('dialog')).toHaveAccessibleName('Which⟨U+202E⟩?')
     await userEvent.click(await ready('one⟨U+202E⟩'))
     expect(pi.respondExtensionUi).toHaveBeenLastCalledWith('a', { id: 'y', value: `one${rlo}` })
+    act(() => emit('a', { type: 'extension_ui_request', id: 'z', method: 'confirm', title: 'Go on?', message: `Send${rlo} it\r\nnow` }))
+    expect(screen.getByText(/^Send/).textContent).toBe('Send⟨U+202E⟩ it↵\nnow')
   })
 
   it('confirm, input and editor answer with the right field; requests queue one at a time', async () => {

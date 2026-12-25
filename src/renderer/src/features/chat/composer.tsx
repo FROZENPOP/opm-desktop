@@ -60,6 +60,8 @@ export function Composer({
   const [saved] = useState(() => session && draftFor(session.key, usePiStore.getState().sessions[session.key]?.sessionFile))
   const [draft, setDraft] = useState(saved?.text ?? '')
   const [input, setInput] = useState<HTMLTextAreaElement | null>(null)
+  const typed = useRef(draft) // the latest, for what runs after this box is gone
+  useEffect(() => void (typed.current = draft), [draft])
   const [attachments, setAttachments] = useState<Attachment[]>(saved?.attachments ?? [])
   // The latest attachments for async adds; changed only through update(), in event handlers.
   const current = useRef<Attachment[]>(saved?.attachments ?? [])
@@ -231,6 +233,7 @@ export function Composer({
     if (name === 'theme' && arg && !(THEMES as readonly string[]).includes(arg.toLowerCase()))
       return setNote(`There's no theme "${arg}". Use system, light or dark.`)
     setDraft('')
+    typed.current = ''
     const st = usePiStore.getState()
     try {
       switch (name) {
@@ -287,9 +290,8 @@ export function Composer({
           if (!arg) return app?.openSettings()
           return await app?.setTheme(arg.toLowerCase() as ThemeName)
         case 'reload': {
-          // The new session's composer starts with this box's attachments (the old key's draft closes with it).
-          const kept = current.current
-          const k = await st.reload(key, (next) => kept.length > 0 && drafts.set(next, { text: '', attachments: kept }))
+          // The new session's composer starts with what is in this box by then (the old key's draft closes with it).
+          const k = await st.reload(key, (next) => (typed.current || current.current.length > 0) && drafts.set(next, { text: typed.current, attachments: current.current }))
           if (k) notify('Pi restarted') // otherwise the store's error shows in the conversation
           return
         }

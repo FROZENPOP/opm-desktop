@@ -47,20 +47,22 @@ export function leave(s: SessionState, title: string, saved: boolean): void {
   left.set(placeOf(s), { file: s.sessionFile!, title, saved })
 }
 
-/** `n`: how many messages `d` holds. `was`: where to find a session that has been closed since. */
-export function giveBack(place: string, d: Draft, how: 'refused' | 'waiting', n = 1, was?: { file?: string; title: string }): void {
-  if (!d.text && !d.attachments.length) return
+/** `n`: how many messages `d` holds. `was`: where to find a session that has been closed since, and how many images were
+ * with these messages that can't be given back. */
+export function giveBack(place: string, d: Draft, how: 'refused' | 'waiting', n = 1, was?: { file?: string; title?: string; photos?: number }): void {
+  const photos = was?.photos || undefined
+  if (!d.text && !d.attachments.length && !photos) return
   const from = left.get(place)
   // Not the box alone: it may be on its way out, and what it is given then is lost.
   if (!from && now(place)) return give(now(place)!, d, how)
   const file = from?.file ?? was?.file
   const title = from?.title ?? was?.title ?? ''
-  if (from?.saved === false) return sayLeft({ file: from.file, title, lost: lostOf(d) })
+  if (from?.saved === false) return sayLeft({ file: from.file, title, lost: lostOf(d), photos })
   if (file === undefined) return
   const again = Object.values(usePiStore.getState().sessions).find((s) => s.sessionFile && samePath(s.sessionFile) === samePath(file))
-  if (again) give(again, d, how)
-  else keepFor(file, d, title)
-  if (from) sayLeft({ file, title, [how]: n })
+  if (n && again) give(again, d, how)
+  else if (n) keepFor(file, d, title)
+  if (from) sayLeft({ file, title, [how]: n || undefined, photos })
 }
 
 /** Puts it in the box of an open session. */

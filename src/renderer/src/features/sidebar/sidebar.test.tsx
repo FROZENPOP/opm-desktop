@@ -84,6 +84,16 @@ describe('Sidebar', () => {
     expect(screen.getAllByTestId('running')).toHaveLength(1)
   })
 
+  it('hidden characters in the name of a folder are spelled out', async () => {
+    const rlo = String.fromCodePoint(0x202e)
+    pi.listSessions.mockResolvedValue({ sessions: [{ ...list[0], cwd: `/w/bidi${rlo}gnp.exe` }], unreadable: 0 })
+    render(<Sidebar />)
+    const heading = await screen.findByRole('heading', { name: 'bidi⟨U+202E⟩gnp.exe' })
+    expect(heading).toHaveAttribute('title', '/w/bidi⟨U+202E⟩gnp.exe')
+    await userEvent.pointer({ keys: '[MouseRight]', target: screen.getByText('Newest alpha') })
+    expect(screen.getByRole('menuitem', { name: 'Move to folder…' })).toHaveAttribute('title', '/w/bidi⟨U+202E⟩gnp.exe')
+  })
+
   it('shows an error from listSessions', async () => {
     pi.listSessions.mockRejectedValueOnce(new Error("Error invoking remote method 'sessions:list': Error: EACCES"))
     render(<Sidebar />)

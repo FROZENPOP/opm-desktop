@@ -574,10 +574,12 @@ test('an approval at 360x480, at any zoom: a long command and folder can be read
           const el = part === 'title' ? c.firstElementChild! : part === 'folder' ? c.querySelector('p')! : [...c.querySelectorAll('button')].find((b) => b.textContent === part)!
           const b = el.getBoundingClientRect()
           const y = end === 'start' ? b.top + 5 : end === 'end' ? b.bottom - 5 : (b.top + b.bottom) / 2
+          if (part === 'folder' && end === 'end' && el.scrollTop + el.clientHeight < el.scrollHeight - 1) return false // it scrolls too
           return el.contains(document.elementFromPoint(b.left + 5, y))
         }, [part, end])
       expect(await seen('title', 'start'), `${where}: it starts at its beginning`).toBe(true)
-      expect(await card.locator('p').evaluate((p) => p.scrollWidth <= p.clientWidth && p.scrollHeight <= p.clientHeight), where).toBe(true)
+      expect(await card.locator('p').evaluate((p) => p.scrollWidth <= p.clientWidth), where).toBe(true)
+      for (const b of await card.getByRole('button').all()) expect(await b.evaluate((e) => e.scrollHeight <= e.clientHeight), `${where}: its text is in the button`).toBe(true)
       expect(await card.locator('p').textContent()).toBe(`In ${m === 2 ? '/אבג/דהו/bidi⟨U+202E⟩gnp.exe⟨U+000A⟩/ok' : cwd}`)
       if (m === 2)
         for (const place of [card.locator('p'), win.getByTestId('session-folder')])
@@ -611,6 +613,14 @@ test('an approval at 360x480, at any zoom: a long command and folder can be read
       await expect(card).toHaveCount(0)
       await expect(win.getByRole('button', { name: 'Stop', exact: true })).toHaveCount(0)
     }
+  // 1,000 characters leave the buttons of a short command where they are seen at once.
+  await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].webContents.setZoomFactor(1))
+  await win.setViewportSize({ width: 360, height: 640 })
+  writeFileSync(join(r.dir, 'told'), JSON.stringify({ cwd: `/${'long name/'.repeat(100)}` }))
+  await box(win).fill('select: at last')
+  await box(win).press('Enter')
+  for (const name of ['Allow once', 'Allow for session', 'Deny']) await expect(card.getByRole('button', { name })).toBeInViewport({ ratio: 1 })
+  await win.screenshot({ path: 'test-results/screens/card-1000.png' })
   expect(r.errors).toEqual([])
 })
 

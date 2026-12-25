@@ -30,6 +30,7 @@ const state = (sessionName?: string): RpcResult<unknown> => ({ ok: true, data: {
 const named = (name?: string): void => event('k', { type: 'session_info_changed', name } as PiEvent)
 
 beforeEach(() => {
+  st().dropSession('k') // with what the store still waits for
   asked = []
   listed = undefined
   send = vi.fn((_k: string, c: RpcCommandInput) => wait(c.type))
@@ -262,7 +263,7 @@ describe("messages in Pi's queue when it goes on in another conversation", () =>
   const shownQueue = (): string[] => st().sessions.k.queue.steering
   beforeEach(() => {
     dropped = []
-    off = onDropped((s, texts) => dropped.push([s.sessionFile!, ...texts]))
+    off = onDropped((s, texts, photos) => dropped.push([s.sessionFile!, ...texts, ...(photos ? [`${photos} photos`] : [])]))
     queue('a', 'b')
   })
   afterEach(() => off())
@@ -310,6 +311,31 @@ describe("messages in Pi's queue when it goes on in another conversation", () =>
     expect(dropped).toEqual([[FILE, 'a', 'b'], ['C:\\s\\2.jsonl', 'new']])
   })
 
+  const image = { type: 'image', data: 'x', mimeType: 'image/png' } as const
+  const send2 = async (text: string, images: (typeof image)[], ok = true): Promise<void> => {
+    const sent = st().steer('k', text, images)
+    await answer('steer', ok ? { ok: true, data: { disposition: 'queued' } } : { ok: false, error: 'No.' })
+    await sent
+  }
+
+  it('how many images were with them is told: not those Pi has, nor those it refused', async () => {
+    queue()
+    await send2('delivered', [image])
+    event('k', { type: 'agent_settled' } as PiEvent)
+    await send2('two', [image, image])
+    await send2('refused', [image], false)
+    await send2('none', [])
+    queue('two', 'refused', 'none', 'delivered')
+    event('k', { type: 'agent_settled' } as PiEvent) // the run that is left ends first
+    st().wentOn('k', 'C:\\s\\2.jsonl')
+    await answer('get_state', waiting(0))
+    expect(dropped).toEqual([[FILE, 'two', 'refused', 'none', 'delivered', '2 photos']])
+    queue('two')
+    st().wentOn('k', 'C:\\s\\3.jsonl')
+    st().dropSession('k')
+    expect(dropped.at(-1)).toEqual(['C:\\s\\2.jsonl', 'two']) // not that one's
+  })
+
   it('Pi never says: gone with it, or with the session', async () => {
     st().wentOn('k', 'C:\\s\\2.jsonl')
     await answer('get_state', { ok: false, error: 'Pi is not running.' })
@@ -355,6 +381,64 @@ describe('the folder Pi runs in', () => {
     expect(close).not.toHaveBeenCalled()
     expect(open).not.toHaveBeenCalled()
     expect(moveSession).not.toHaveBeenCalled()
+  })
+
+  describe.each(['reload', 'move'] as const)('%s, while main is asked for it', (what) => {
+    let hears: () => void
+    let m: ReturnType<typeof main>
+    let done: Promise<unknown>
+    beforeEach(() => {
+      m = main()
+      st().setFolder('k', null)
+      m.getEnvironment.mockImplementation(() => new Promise((r) => (hears = () => (st().setFolder('k', 'D:\\other'), r({ error: 'x' })))))
+      done = what === 'reload' ? st().reload('k') : st().moveSession('k', 'E:\\x')
+      done.catch(() => {})
+    })
+    const refused = async (why: string): Promise<void> => {
+      hears()
+      await expect(done).rejects.toThrow(why)
+      expect(m.close).not.toHaveBeenCalled()
+      expect(m.open).not.toHaveBeenCalled()
+      expect(m.moveSession).not.toHaveBeenCalled()
+      expect(st().opening).toBeUndefined()
+    }
+    const SENT = 'You sent a message meanwhile, so nothing was changed. Try again once the run has ended.'
+
+    it('a run starts: refused, and it goes on', async () => {
+      event('k', { type: 'agent_start' } as PiEvent)
+      await refused(SENT)
+      expect(st().sessions.k.status).toBe('running')
+    })
+
+    it('a message is on its way, and no run has begun yet: refused', async () => {
+      void st().prompt('k', 'hello')
+      await vi.waitFor(() => expect(asked.map((a) => a.what)).toContain('prompt'))
+      await refused(SENT)
+    })
+
+    it('Pi goes on in another conversation: refused', async () => {
+      st().wentOn('k', 'C:\\s\\2.jsonl')
+      await refused('Pi went on in another conversation meanwhile, so nothing was changed.')
+    })
+
+    it('a Clone is under way: refused', async () => {
+      const clone = st().clone('k')
+      await refused('Pi went on in another conversation meanwhile, so nothing was changed.')
+      await answer('clone', { ok: true, data: { cancelled: true } })
+      await clone
+    })
+
+    it('a message was sent and answered: it goes on, in the folder it hears, with that message', async () => {
+      const sent = st().prompt('k', 'hello')
+      await answer('prompt', { ok: true, data: { disposition: 'started' } })
+      await sent
+      event('k', { type: 'agent_start' } as PiEvent)
+      event('k', { type: 'message_end', message: { role: 'user', content: 'hello', timestamp: 1 } } as unknown as PiEvent)
+      event('k', { type: 'agent_settled' } as PiEvent)
+      m.moveSession.mockResolvedValue({ file: 'E:\\moved.jsonl' })
+      hears()
+      await vi.waitFor(() => expect(m.open).toHaveBeenCalledWith(what === 'reload' ? { cwd: 'D:\\other', sessionFile: FILE } : { cwd: 'E:\\x', sessionFile: 'E:\\moved.jsonl' }))
+    })
   })
 
   it('reload asks main once more, and starts in the one it hears', async () => {

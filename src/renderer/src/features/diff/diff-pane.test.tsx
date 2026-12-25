@@ -58,6 +58,13 @@ beforeEach(() => {
 })
 afterEach(cleanup)
 
+it('hidden characters in a path are spelled out', () => {
+  setSession([editRun('e1', `/w/bidi${String.fromCodePoint(0x202e)}gnp.txt`)], 'e1')
+  render(<DiffPane />)
+  expect(screen.getByTestId('diff-path')).toHaveTextContent('/w/bidi⟨U+202E⟩gnp.txt')
+  expect(screen.getByTestId('diff-path')).toHaveAttribute('title', '/w/bidi⟨U+202E⟩gnp.txt')
+})
+
 it('the file is read again when Pi runs in another folder; a path is whole while the folder is not known', async () => {
   readFile.mockResolvedValue({ text: 'in the first' })
   setSession([editRun('e1', '/work/proj/a.txt')], 'e1')

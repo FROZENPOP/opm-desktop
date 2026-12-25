@@ -204,10 +204,15 @@ export function onSwitch(cb: SwitchListener): () => void {
 }
 // Sessions that went on in another conversation with messages in Pi's queue, as they were, until Pi says whether it has
 // any now. Pi drops the queue of the one it leaves, and says nothing of it.
-const queued = new Map<SessionKey, SessionState>()
+const queued = new Map<SessionKey, { was: SessionState; photos: number }>()
+// Messages sent with images since the queue was last empty: Pi's queue tells only the texts.
+const photos = new Map<SessionKey, { text: string; count: number }[]>()
+// Messages on their way to Pi, by how many.
+const underway = new Map<SessionKey, number>()
 const texts = (q: SessionState['queue']): string[] => [...q.steering, ...q.followUp]
-/** Told when messages in Pi's queue were lost because it went on elsewhere. `s`: the session as it was before that. */
-type DroppedListener = (s: SessionState, texts: string[]) => void
+/** Told when messages in Pi's queue were lost because it went on elsewhere. `s`: the session as it was before that;
+ * `photos`: how many images were with them, which are lost for good. */
+type DroppedListener = (s: SessionState, texts: string[], photos: number) => void
 const droppedListeners = new Set<DroppedListener>()
 export function onDropped(cb: DroppedListener): () => void {
   droppedListeners.add(cb)
@@ -262,12 +267,13 @@ export const usePiStore = create<PiStore>()((set, get) => {
 
   /** Pi has said how many messages wait in its queue, after it went on elsewhere. */
   const settleQueue = (key: SessionKey, waiting: number): void => {
-    const was = queued.get(key)
-    if (!was) return
+    const left = queued.get(key)
+    if (!left) return
+    const { was } = left
     queued.delete(key)
     // What the window last heard of the queue was of the new conversation already: that is still so.
     if (waiting > 0 && !texts(get().sessions[key]?.queue ?? was.queue).length) return patch(key, (s) => ({ ...s, queue: was.queue }))
-    for (const f of droppedListeners) f(was, texts(was.queue))
+    for (const f of droppedListeners) f(was, texts(was.queue), left.photos)
   }
 
   /** Pi went on in the conversation of another file by itself: nothing of the one before stays under it. */
@@ -281,7 +287,16 @@ export const usePiStore = create<PiStore>()((set, get) => {
     unread.set(key, ++clock)
     if (nameAt.get(key)?.file !== undefined) nameAt.delete(key)
     settleQueue(key, 0)
-    if (texts(s.queue).length) queued.set(key, s)
+    const waiting = texts(s.queue)
+    // The latest with this text: an earlier one has reached Pi.
+    const sent = [...(photos.get(key) ?? [])]
+    let count = 0
+    for (const text of waiting) {
+      const i = sent.findLastIndex((p) => p.text === text)
+      if (i >= 0) count += sent.splice(i, 1)[0].count
+    }
+    if (waiting.length) queued.set(key, { was: s, photos: count })
+    photos.delete(key)
     patch(key, (s) => ({
       ...s,
       sessionFile: file,
@@ -301,6 +316,8 @@ export const usePiStore = create<PiStore>()((set, get) => {
   const forget = (key: SessionKey): void => {
     settleQueue(key, 0)
     seenElsewhere.delete(key)
+    photos.delete(key)
+    underway.delete(key)
     fresh.delete(key)
     drafted.delete(key)
     moves.delete(key)
@@ -360,6 +377,19 @@ export const usePiStore = create<PiStore>()((set, get) => {
     return send(key, command)
   }
 
+  /** The same, counted while it is under way: Pi may start a run on it before the window hears of one. */
+  const say = async (key: SessionKey, type: string, text: string, images?: ImageContent[]): Promise<RpcResult<unknown>> => {
+    underway.set(key, (underway.get(key) ?? 0) + 1)
+    const photo = { text, count: images?.length ?? 0 }
+    if (photo.count) photos.set(key, [...(photos.get(key) ?? []), photo])
+    const r = await sendMessage(key, withImages(type, text, images))
+    if (!r.ok) photos.set(key, (photos.get(key) ?? []).filter((p) => p !== photo))
+    const left = (underway.get(key) ?? 1) - 1
+    if (left) underway.set(key, left)
+    else underway.delete(key)
+    return r
+  }
+
   /** Fork or clone: Pi goes on in a new file and starts its extensions again, unless an extension cancelled it. */
   const moveOn = <T extends { cancelled: boolean }>(key: SessionKey, command: RpcCommandInput): Promise<RpcResult<T>> => {
     const p = moveOnNow<T>(key, command).finally(() => {
@@ -383,10 +413,16 @@ export const usePiStore = create<PiStore>()((set, get) => {
   }
 
   /** The folder of a session that is about to be opened again; throws when even main, asked once more, doesn't know it:
-   * Pi would start in some other one. */
-  const askFolder = async (key: SessionKey): Promise<string> => {
+   * Pi would start in some other one. That can take seconds, in which the owner may go on: throws too when `s`, the
+   * session as it was, has begun a run or shows another conversation since. */
+  const askFolder = async (key: SessionKey, s: SessionState): Promise<string> => {
     await api().getEnvironment(key).catch(() => undefined) // main asks Pi where it is, and tells us (setFolder)
-    const cwd = get().sessions[key]?.cwd
+    const now = get().sessions[key]
+    const cwd = now?.cwd
+    if (now && (now.switches !== s.switches || goingOn.has(key) || (s.sessionFile !== undefined && now.sessionFile !== s.sessionFile)))
+      throw new Error('Pi went on in another conversation meanwhile, so nothing was changed.')
+    if (now && (underway.has(key) || (now.status !== 'idle' && now.status !== 'exited')))
+      throw new Error('You sent a message meanwhile, so nothing was changed. Try again once the run has ended.')
     if (cwd === undefined) throw new Error("The folder this session runs in isn't known right now, so nothing was changed. Try again.")
     if (get().opening) throw new Error('Wait for the other session to open')
     return cwd
@@ -453,7 +489,7 @@ export const usePiStore = create<PiStore>()((set, get) => {
       await get().closeSession(key)
       return back(await start({ cwd }))
     }
-    const from = s.cwd ?? (await askFolder(key))
+    const from = s.cwd ?? (await askFolder(key, s))
     set({ opening: { cwd } })
     await get().closeSession(key)
     let to = { cwd, sessionFile: s.sessionFile }
@@ -564,16 +600,16 @@ export const usePiStore = create<PiStore>()((set, get) => {
 
     async prompt(key, text, images) {
       patch(key, (s) => (s.status === 'exited' ? s : { ...s, error: undefined })) // the exit reason stays
-      const r = await sendMessage(key, withImages('prompt', text, images))
+      const r = await say(key, 'prompt', text, images)
       // An extension's command can fork or reload Pi, and Pi gives no sign of a reload.
       if (ranAsCommand(r)) await relevel(key, Promise.resolve(true))
       return r.ok
     },
     async steer(key, text, images) {
-      return (await sendMessage(key, withImages('steer', text, images))).ok
+      return (await say(key, 'steer', text, images)).ok
     },
     async followUp(key, text, images) {
-      return (await sendMessage(key, withImages('follow_up', text, images))).ok
+      return (await say(key, 'follow_up', text, images)).ok
     },
     async abort(key) {
       const r = await send<QueueData>(key, { type: 'clear_queue' })
@@ -702,8 +738,8 @@ export const usePiStore = create<PiStore>()((set, get) => {
       const s = get().sessions[key]
       if (!s) return undefined
       if (get().opening) throw new Error('Wait for the other session to open to run /reload')
-      const cwd = s.cwd ?? (await askFolder(key))
-      const file = s.messages.length > 0 || unread.has(key) ? s.sessionFile : undefined
+      const cwd = s.cwd ?? (await askFolder(key, s))
+      const file = (get().sessions[key] ?? s).messages.length > 0 || unread.has(key) ? s.sessionFile : undefined
       // Hold the one-open slot while the old Pi closes, so nothing else can start and leave this one unopened.
       set({ opening: { cwd } })
       await get().closeSession(key)
@@ -743,7 +779,9 @@ export const usePiStore = create<PiStore>()((set, get) => {
       })
       for (const { key, event } of batch) {
         if (event.type === 'session_info_changed') isNewestName(key, ++clock) // the reducer has shown it
-        const was = event.type === 'queue_update' ? queued.get(key) : undefined
+        // Not while some wait: on a switch the run that is left ends first.
+        if (event.type === 'agent_settled' && !texts(get().sessions[key]?.queue ?? { steering: [], followUp: [] }).length) photos.delete(key)
+        const was = event.type === 'queue_update' ? queued.get(key)?.was : undefined
         if (was) {
           // It goes on from what the window had last: that was the new conversation's queue.
           const now = texts(get().sessions[key]?.queue ?? was.queue)

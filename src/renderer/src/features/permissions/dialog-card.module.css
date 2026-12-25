@@ -39,6 +39,14 @@
   unicode-bidi: bidi-override;
 }
 
+/* Whole too, and as high as the command at most. */
+.folder {
+  flex: none;
+  max-height: calc(12 * 1.5em);
+  overflow: auto;
+  line-height: 1.5;
+}
+
 .field {
   padding: var(--space-1) var(--space-2);
   border: 1px solid var(--border);
@@ -63,7 +71,7 @@
 }
 
 .button {
-  height: 28px;
+  min-height: 28px;
   padding: 0 var(--space-3);
   border: 1px solid var(--border);
   border-radius: var(--radius);

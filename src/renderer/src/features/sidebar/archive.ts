@@ -193,7 +193,10 @@ export function connectChanges(): () => void {
     if (st.activeKey && st.activeKey !== prev.activeKey) seenGone()
   })
   const offSwitch = onSwitch(onSwitched)
-  const offDropped = onDropped((s, texts) => giveBack(placeOf(s), { text: texts.join('\n'), attachments: [] }, 'waiting', texts.length))
+  const offDropped = onDropped((s, texts, photos) => {
+    const back = texts.filter(Boolean) // one that was only a photo has nothing to give back
+    giveBack(placeOf(s), { text: back.join('\n'), attachments: [] }, 'waiting', back.length, { photos })
+  })
   return () => {
     offSwitch()
     offDropped()
