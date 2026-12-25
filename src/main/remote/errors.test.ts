@@ -80,6 +80,10 @@ it.each([
   ['Tidy /Users/me/shop/ and/or C:\\Work\\b.txt, then rest', 'Tidy …/shop and/or …/b.txt, then rest'],
   ['Look at ~/a.txt and /Users/Jo Smith/x/b.txt', 'Look at …/a.txt and …/b.txt'],
   ['What is in /Users/Jo Smith', 'What is in ~'],
+  ['Read /Users/Ann Lee/My Files/plan.txt again', 'Read …/plan.txt again'],
+  ['Look at C:\\Users\\Ann Lee\\My Files\\plan.txt', 'Look at …/plan.txt'],
+  ['Read /srv/shop and/or /srv/a.txt TCP/IP, /srv/b, A/B', 'Read …/shop and/or …/a.txt TCP/IP, …/b, A/B'],
+  ['/review TCP/IP and x', '/review TCP/IP and x'],
   ['/review the code, 1/2', '/review the code, 1/2'],
   ['See https://example.com/a and src/x.ts', 'See https://example.com/a and src/x.ts']
 ])('a title: %s', (title, told) => {

@@ -48,10 +48,12 @@ export function withoutPaths(text: string, file?: string, home = ''): string {
   return without(t, name).replace(/["'“‘]the file["'”’]/g, 'the file')
 }
 
-const IN_TITLE = new RegExp(String.raw`${START}\S*`, 'giu')
+// A folder's name may have spaces here too, but ordinary words have a slash as well (and/or, 1/2): only one with a
+// capital goes along.
+const IN_TITLE = new RegExp(String.raw`${START}\S*(?:${NEXT}(?-i:\p{Lu})[^\s\\/]*[\\/]\S*)*`, 'giu')
 
 /** A session's title inside such a sentence: whole, but only the end of a path in it, so its row can still be found. A
  * single word behind a slash is a command (/review), not a path. */
 export function titleWithoutPaths(title: string, home = ''): string {
-  return homeless(firstChars(title, 1000), home).replace(IN_TITLE, (p) => (/^\/[^\\/]*$/.test(p) ? p : `…/${/([^\\/]*)[\\/]*$/.exec(p)![1]}`))
+  return homeless(firstChars(title, 1000), home).replace(IN_TITLE, (p) => (/^\/[^\s\\/]*(?:\s|$)/.test(p) ? p : `…/${/([^\\/]*)[\\/]*$/.exec(p)![1]}`))
 }
