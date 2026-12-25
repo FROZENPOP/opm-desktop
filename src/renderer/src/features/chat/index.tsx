@@ -91,7 +91,7 @@ export function Conversation({
   const session = usePiStore(
     useShallow((st): ComposerSession | undefined => {
       const s = st.activeKey ? st.sessions[st.activeKey] : undefined
-      return s && { key: s.key, status: s.status, queue: s.queue, model: s.model, actionError: s.actionError }
+      return s && { key: s.key, switches: s.switches, status: s.status, queue: s.queue, model: s.model, actionError: s.actionError }
     })
   )
   const cwd = usePiStore((st) => (st.activeKey ? st.sessions[st.activeKey]?.cwd : undefined))
@@ -103,13 +103,16 @@ export function Conversation({
   // /rename with no name: put the caret in the header title.
   const [renameRequest, setRenameRequest] = useState(0)
 
+  // What is typed belongs to one conversation: not to another session's, nor to the next one of a Pi that moved on.
+  const conversation = session && `${session.key} ${session.switches ?? 0}`
+
   // One tree for both screens, with the composer keyed in the same place, so sending the first message docks it
   // without remounting (focus, attachments and a pending send survive).
   return (
     <div className={styles.conversation} data-empty={empty || undefined}>
       {session && (
         <header className={styles.top}>
-          <Title sessionKey={session.key} editRequest={renameRequest} />
+          <Title key={conversation} sessionKey={session.key} editRequest={renameRequest} />
           <span className={styles.folder} data-testid="session-folder" title={cwd}>
             {cwd}
           </span>
@@ -134,8 +137,8 @@ export function Conversation({
           {globalError}
         </pre>
       )}
-      {/* Keyed: draft, attachments and refusals belong to one session and never carry over to another. */}
-      <Composer key={session?.key} session={session} controls={controls} voice={voice} dialog={dialog} setPermissionLevel={setPermissionLevel} app={app} onRename={() => setRenameRequest((n) => n + 1)} />
+      {/* Keyed: draft, attachments and refusals never carry over to another conversation. */}
+      <Composer key={conversation} session={session} controls={controls} voice={voice} dialog={dialog} setPermissionLevel={setPermissionLevel} app={app} onRename={() => setRenameRequest((n) => n + 1)} />
       {empty && <div className={styles.below} />}
       <NoticeStack />
     </div>
