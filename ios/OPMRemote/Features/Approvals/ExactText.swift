@@ -3,7 +3,9 @@ import UIKit
 
 /// Text drawn exactly as it is, for something a person is about to allow: every character in its order from left to
 /// right, whatever script it is in, never hyphenated, and nothing invisible left invisible.
-/// A line ends at a word where it can; where the text itself starts a new line, a mark says so.
+/// A line on the screen ends only at a space, or inside a word that is longer than a whole line. Left to itself, iOS
+/// also ends one after "/" or "-", and then "./ build" and "./build" can look the same. Where the text itself starts a
+/// new line, a mark says so.
 struct ExactText: View {
     let text: VisibleText
     var code = true
@@ -77,7 +79,27 @@ private struct ExactLabel: UIViewRepresentable {
         }
         // A part that ends with a line would otherwise draw an empty one after it.
         if out.string.hasSuffix("\n") { out.deleteCharacters(in: NSRange(location: out.length - 1, length: 1)) }
+        keepWordsWhole(out)
         return out
+    }
+
+    /// Joins the characters between two spaces with U+2060, which has no width and allows no break. One that is in the
+    /// text itself is never drawn as such: `VisibleText` spells it out.
+    private static func keepWordsWhole(_ text: NSMutableAttributedString) {
+        func simple(_ c: Character) -> Bool { c.isASCII && (c.isLetter || c.isNumber) }
+        let string = text.string
+        var joins: [Int] = []
+        var last: Character?
+        for i in string.indices {
+            let c = string[i]
+            if let last, !last.isWhitespace, !c.isWhitespace, !(simple(last) && simple(c)) {
+                joins.append(i.utf16Offset(in: string))
+            }
+            last = c
+        }
+        for at in joins.reversed() {
+            text.insert(NSAttributedString(string: VisibleText.joiner, attributes: text.attributes(at: at - 1, effectiveRange: nil)), at: at)
+        }
     }
 }
 

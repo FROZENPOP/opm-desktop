@@ -40,13 +40,18 @@ struct AskCard: View {
             .onScrollGeometryChange(for: Bool.self) { $0.contentSize.height - $0.visibleRect.maxY > 24 } action: { _, below in more = below }
             .frame(maxHeight: max(height, 1)) // or the room there is, if that is less
             .overlay(alignment: .bottom) { if more { moreBelow } }
-            refusal
-                .disabled(!ready)
-                .opacity(ready ? 1 : 0.45)
-                .padding(.horizontal, 16)
-                .padding(.top, more ? 9 : 0)
-                .padding(.bottom, 16)
-                .overlay(alignment: .top) { if more { Rectangle().fill(Palette.border).frame(height: 1) } }
+            // In a scroll view of its own that never scrolls: a plain button beside one is what VoiceOver comes to first.
+            ScrollView {
+                refusal
+                    .disabled(!ready)
+                    .opacity(ready ? 1 : 0.45)
+                    .padding(.horizontal, 16)
+                    .padding(.top, more ? 9 : 0)
+                    .padding(.bottom, 16)
+            }
+            .scrollDisabled(true)
+            .fixedSize(horizontal: false, vertical: true)
+            .overlay(alignment: .top) { if more { Rectangle().fill(Palette.border).frame(height: 1) } }
         }
         .background(Palette.raised)
         .clipShape(RoundedRectangle(cornerRadius: 26))
@@ -76,6 +81,7 @@ struct AskCard: View {
             Text(VisibleText(approval.tool).plain)
                 .font(.system(.footnote, design: .monospaced).weight(.semibold))
                 .foregroundStyle(Palette.muted)
+                .frame(maxWidth: .infinity, alignment: .leading)
                 .accessibilityLabel(String(localized: "Tool: \(VisibleText(approval.tool).spoken)"))
                 .accessibilityIdentifier("askTool")
             ExactText(text: subject)

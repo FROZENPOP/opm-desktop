@@ -1,3 +1,4 @@
+import CoreText
 import Foundation
 import SwiftUI
 import Testing
@@ -72,11 +73,47 @@ import UIKit
         // Only a line longer than a part is broken inside.
         let commands = (0..<60).map { "echo \"step \($0) of the release script\" && ./scripts/step-\($0).sh" }.joined(separator: "\n")
         #expect(VisibleText(commands).parts().dropLast().allSatisfy { $0.last == .lineEnd })
+        // A line that fills its part to the last character keeps its end mark.
+        let full = VisibleText(String(repeating: "y", count: 600) + "\nls").parts()
+        #expect(full.count == 2 && full[0].last == .lineEnd)
+        // One that is broken inside is broken at a space.
+        let words = VisibleText(String(repeating: "./a-b ", count: 500)).parts()
+        #expect(words.count > 1 && words.dropLast().allSatisfy { $0.last.map(VisibleText.drawn)?.last == " " })
         // And the labels hold the same, from left to right whatever the script.
         let drawn = ExactText.drawn(VisibleText("rm \u{5D0}\u{5D1} ../x"))
-        #expect(drawn.map(\.string).joined() == "rm \u{5D0}\u{5D1} ../x")
+        #expect(drawn.map { $0.string.replacing(VisibleText.joiner, with: "") }.joined() == "rm \u{5D0}\u{5D1} ../x")
         let direction = try #require(drawn[0].attribute(.writingDirection, at: 0, effectiveRange: nil) as? [Int])
         #expect(direction == [NSWritingDirection.leftToRight.rawValue | NSWritingDirectionFormatType.override.rawValue])
+    }
+}
+
+@Suite @MainActor struct ExactTextTests {
+    /// The lines as the system breaks them at a width.
+    private func lines(_ text: String, width: CGFloat) -> [String] {
+        ExactText.drawn(VisibleText(text)).flatMap { part in
+            let frame = CTFramesetterCreateFrame(CTFramesetterCreateWithAttributedString(part), CFRange(), CGPath(rect: CGRect(x: 0, y: 0, width: width, height: 100_000), transform: nil), nil)
+            return (CTFrameGetLines(frame) as! [CTLine]).map { line in
+                let r = CTLineGetStringRange(line)
+                return (part.string as NSString).substring(with: NSRange(location: r.location, length: r.length)).replacing(VisibleText.joiner, with: "")
+            }
+        }
+    }
+
+    /// Criterion 1: "./ build" and "./build" never look the same, wherever the line ends.
+    @Test func aLineEndsOnlyAtASpace() {
+        let command = "rm -rf ./build-old/cache && cp a/b-c/d.txt \"$HOME/x y\"; echo {a,b}|wc -c 日本語/テスト \u{202E}end?ok=1&b=2"
+        for width in stride(from: 260.0, through: 420, by: 5) {
+            let lines = lines(command, width: width)
+            #expect(lines.count > 1)
+            #expect(lines.joined() == VisibleText(command).plain)
+            #expect(lines.dropLast().allSatisfy { $0.hasSuffix(" ") }, "\(width): \(lines)")
+        }
+    }
+
+    @Test func aWordLongerThanALineIsStillWhole() {
+        let word = "https://example.com/" + String(repeating: "a-b/", count: 100)
+        let lines = lines("curl " + word, width: 300)
+        #expect(lines.count > 2 && lines.joined() == "curl " + word)
     }
 }
 

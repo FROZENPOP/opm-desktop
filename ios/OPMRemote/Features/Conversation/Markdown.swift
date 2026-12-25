@@ -162,6 +162,7 @@ enum Inline {
         for run in out.runs {
             if let intent = run.inlinePresentationIntent, intent.contains(.code) {
                 out[run.range].font = codeFont
+                out[run.range].backgroundColor = Palette.bgSunken
             }
             if let url = run.link {
                 if ["http", "https"].contains(url.scheme?.lowercased() ?? "") {
@@ -233,6 +234,7 @@ extension Inline {
                 let last = piece.index(beforeCharacter: piece.endIndex)
                 piece[last...].kern = ChipRenderer.margin
             }
+            piece.backgroundColor = nil // the chip is it
             pieces.append(isCode(intent) ? Text(piece).customAttribute(CodeChip()) : Text(piece))
         }
         // Joined in halves, so that many pieces don't nest deeply.

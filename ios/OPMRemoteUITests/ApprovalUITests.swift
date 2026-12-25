@@ -261,6 +261,25 @@ final class ApprovalUITests: XCTestCase {
         app.waitForQuestion("npm test")
     }
 
+    /// Large text, so that the list is long enough to scroll its first rows away.
+    func testScrollingTheListShowsTheBannerAndBackAtTheTopTheHeaderIsFree() {
+        let app = XCUIApplication.paired(extra: ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXL"])
+        let banner = app.buttons["waitingBanner"]
+        let list = app.collectionViews.firstMatch
+        XCTAssertFalse(banner.exists, "the list itself shows it")
+        for _ in 0..<6 where !banner.exists { list.swipeUp(velocity: .slow) }
+        XCTAssertTrue(banner.isHittable)
+        for _ in 0..<6 where banner.exists { list.swipeDown() }
+        sleep(1)
+        XCTAssertFalse(banner.exists)
+        app.buttons["settings"].firstMatch.tap()
+        XCTAssertTrue(app.buttons["settingsDone"].waitForExistence(timeout: 5))
+        app.buttons["settingsDone"].tap()
+        for _ in 0..<6 where !banner.exists { list.swipeUp(velocity: .slow) }
+        banner.tap()
+        app.waitForQuestion("npm test")
+    }
+
     /// Asked while the phone was away, in a session that isn't open.
     func testComingBackShowsAQuestionAskedMeanwhile() {
         let app = XCUIApplication.paired()

@@ -139,8 +139,9 @@ func auditAccessibility(_ app: XCUIApplication, _ screen: String) throws {
         if issue.auditType == .dynamicType, let e, app.askCard.exists,
            e.frame.maxY < app.descendants(matching: .any)["askHeading"].frame.minY { return true }
         // The banner over other screens stops growing two sizes early, to leave them room.
-        if issue.auditType == .dynamicType, let e, app.buttons["waitingBanner"].exists,
-           app.buttons["waitingBanner"].frame.contains(e.frame) { return true }
+        // There can be one behind a sheet too.
+        if issue.auditType == .dynamicType, let e,
+           app.buttons.matching(identifier: "waitingBanner").allElementsBoundByIndex.contains(where: { $0.frame.contains(e.frame) }) { return true }
         if issue.auditType == .contrast, let e, e.label.contains("windChill()") { return true }
         // Rows passing under the system's own glass bars are dimmed by them; the audit sometimes names no element.
         if issue.auditType == .contrast, screen == "a closed session" {

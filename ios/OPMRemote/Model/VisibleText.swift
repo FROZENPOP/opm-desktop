@@ -19,6 +19,9 @@ struct VisibleText: Equatable, Sendable {
         pieces.contains { if case .hidden = $0 { true } else { false } }
     }
 
+    /// Put between characters that must stay on one line.
+    static let joiner = "\u{2060}"
+
     static let longestGap = 40
     static let mostMarks = 2
 
@@ -126,7 +129,8 @@ struct VisibleText: Equatable, Sendable {
     }
 
     /// The text in parts small enough to draw: a single label past some thousands of points comes out blank. Nothing is
-    /// left out. A part ends with a line, and inside one only when that line alone is longer than `characters`.
+    /// left out. A part ends with a line, and inside one only when that line alone is longer than `characters`; then at a
+    /// space if it has one.
     func parts(lines: Int = 15, characters: Int = 600) -> [[Piece]] {
         var out: [[Piece]] = []
         var part: [Piece] = []
@@ -139,17 +143,20 @@ struct VisibleText: Equatable, Sendable {
             count = 0
         }
         for (i, piece) in pieces.enumerated() {
+            let endsLine = i + 1 < pieces.count && pieces[i + 1] == .lineEnd
             // At the start of a line: does it still fit?
             if count > 0, pieces[i - 1] == .lineEnd, count + lineLength(from: i, upTo: characters) > characters { close() }
             switch piece {
             case .plain(let s):
                 var rest = Substring(s)
                 while !rest.isEmpty {
-                    let head = rest.prefix(characters - count)
+                    var head = rest.prefix(characters - count)
+                    if head.count < rest.count, let space = head.lastIndex(of: " ") { head = head[...space] }
                     part.append(.plain(String(head)))
                     count += head.count
                     rest = rest.dropFirst(head.count)
-                    if count >= characters { close() }
+                    // The mark for the end of a line stays with it.
+                    if !rest.isEmpty || (count >= characters && !endsLine) { close() }
                 }
             case .lineEnd:
                 part.append(piece)
@@ -158,7 +165,7 @@ struct VisibleText: Equatable, Sendable {
             case .hidden, .spaces:
                 part.append(piece)
                 count += Self.drawn(piece).count
-                if count >= characters { close() }
+                if count >= characters, !endsLine { close() }
             }
         }
         close()

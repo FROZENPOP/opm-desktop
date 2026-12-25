@@ -6,14 +6,23 @@ struct SessionsView: View {
     @Binding var showSettings: Bool
     @Binding var showNew: Bool
     @State private var query = ""
-    @State private var scrolled = false
+    @State private var offset: CGFloat = 0
+    @State private var headerHeight: CGFloat = 0
+    @State private var searchHeight: CGFloat = 0
+
+    /// The header and the search field are out of sight, and the waiting sessions, first in the list, are about to be.
+    private var scrolled: Bool { offset > headerHeight + searchHeight + 24 }
 
     var body: some View {
         List {
             header
+                .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { headerHeight = $0 }
                 .plainRow(EdgeInsets(top: 4, leading: 20, bottom: 14, trailing: 20))
             search
+                .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { searchHeight = $0 }
                 .plainRow(EdgeInsets(top: 0, leading: 20, bottom: 6, trailing: 20))
+            // A search may hide the waiting session.
+            if !query.isEmpty { WaitingBanner().plainRow(EdgeInsets()) }
             ForEach(model.closed) { closed in
                 ClosedSessionCard(closed: closed) { model.dismissClosed(closed.id) }
                     .listRowSeparator(.hidden)
@@ -31,11 +40,10 @@ struct SessionsView: View {
         .scrollDismissesKeyboard(.immediately)
         .navigationTitle("Sessions") // what the way back is called
         .toolbar(.hidden, for: .navigationBar)
-        // The waiting sessions are first in the list; once they may be out of sight, this says so instead.
-        .onScrollGeometryChange(for: Bool.self) { $0.contentOffset.y + $0.contentInsets.top > 60 } action: { _, down in scrolled = down }
-        .safeAreaInset(edge: .top, spacing: 0) {
-            if scrolled || !query.isEmpty { WaitingBanner() }
-        }
+        .onScrollGeometryChange(for: CGFloat.self) { max(0, $0.contentOffset.y + $0.contentInsets.top) } action: { _, y in offset = y }
+        // Once the waiting sessions may be out of sight, this says so instead. It lies over the list: as part of the
+        // list's own margin it would move what it depends on.
+        .overlay(alignment: .top) { if scrolled { WaitingBanner() } }
         // Rows that scroll away go under the status bar, not behind its clock.
         .overlay(alignment: .top) { Color.clear.frame(height: 0).background(Palette.bg, ignoresSafeAreaEdges: .top) }
         .safeAreaInset(edge: .bottom, spacing: 0) {

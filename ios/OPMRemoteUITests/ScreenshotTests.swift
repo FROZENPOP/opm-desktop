@@ -163,7 +163,11 @@ final class ScreenshotTests: XCTestCase {
         shot(app, "4-approval-\(tag)")
         app.navigationBars.buttons.firstMatch.tap()
 
-        app.buttons["settings"].firstMatch.tap()
+        // It is at the top of the list, which may have been scrolled to reach a session.
+        let settings = app.buttons["settings"].firstMatch
+        for _ in 0..<8 where !(settings.exists && settings.isHittable) || app.buttons["waitingBanner"].exists { app.collectionViews.firstMatch.swipeDown() }
+        sleep(1) // the list springs back
+        settings.tap()
         _ = app.buttons["settingsDone"].waitForExistence(timeout: 5)
         shot(app, "5-settings-\(tag)")
         app.buttons["settingsDone"].tap()
