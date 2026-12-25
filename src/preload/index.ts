@@ -7,6 +7,7 @@ import {
   type RemoteInfo,
   type RemoteOpenedSession,
   type RemotePairRequest,
+  type SessionChange,
   type SessionKey
 } from '../shared/ipc'
 
@@ -25,6 +26,8 @@ const api: PiApi = {
   listSessions: () => ipcRenderer.invoke(Channels.listSessions),
   renameSession: (file, name) => ipcRenderer.invoke(Channels.renameSession, file, name),
   deleteSession: (file) => ipcRenderer.invoke(Channels.deleteSession, file),
+  archiveSession: (file, archived) => ipcRenderer.invoke(Channels.archiveSession, file, archived),
+  onSessionChanged: (cb) => listen<[SessionChange]>(Channels.sessionChanged, cb),
   moveSession: (file, cwd) => ipcRenderer.invoke(Channels.moveSession, file, cwd),
   pickFolder: () => ipcRenderer.invoke(Channels.pickFolder),
   readFile: (key, path) => ipcRenderer.invoke(Channels.readFile, key, path),

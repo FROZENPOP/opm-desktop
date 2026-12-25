@@ -52,6 +52,15 @@ function images(v: unknown): { mimeType: 'image/jpeg' | 'image/png'; data: strin
   })
 }
 
+export const NAME_MAX = 200
+/** One line of 1 to 200 characters. */
+function sessionName(v: unknown): string {
+  if (typeof v !== 'string') return bad('The name is missing.')
+  const name = v.replace(/[\p{Cc}\u2028\u2029]+/gu, ' ').trim()
+  if (!name) return bad('A session needs a name.')
+  return [...name].length <= NAME_MAX ? name : bad(`A name can be at most ${NAME_MAX} characters.`)
+}
+
 function answer(v: unknown): RemoteAnswer {
   if (!isObj(v)) return bad('The answer is malformed.')
   const keys = Object.keys(v)
@@ -64,7 +73,7 @@ function answer(v: unknown): RemoteAnswer {
 
 const TYPES: readonly RemoteRequestType[] = [
   'hello', 'pair', 'sessions', 'folders', 'models', 'start', 'watch', 'unwatch', 'history', 'send', 'stop', 'setModel',
-  'answer', 'changes', 'image'
+  'answer', 'changes', 'image', 'rename', 'archive', 'unarchive', 'delete'
 ]
 const isType = (v: unknown): v is RemoteRequestType => typeof v === 'string' && (TYPES as readonly string[]).includes(v)
 
@@ -116,7 +125,12 @@ export function parseRequest(text: string): Parsed {
         }
         case 'stop':
         case 'changes':
+        case 'archive':
+        case 'unarchive':
+        case 'delete':
           return { t: m.t, id: rid, session: id(m.session, 'The session') }
+        case 'rename':
+          return { t: 'rename', id: rid, session: id(m.session, 'The session'), name: sessionName(m.name) }
         case 'setModel':
           return { t: 'setModel', id: rid, session: id(m.session, 'The session'), model: id(m.model, 'The model') }
         case 'answer':

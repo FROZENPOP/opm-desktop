@@ -123,6 +123,8 @@ function setup(opts: SetupOptions = {}): Harness {
   const deps: HostDeps = {
     hub,
     get: (key) => sessions.get(key),
+    // What it does is in sessions/manage.test.ts, and through the real registerIpc in remote/manage.test.ts.
+    manage: { rename: async () => {}, archive: async () => {}, unarchive: async () => {}, remove: async () => {}, sending: (_key, _cmd, send) => send(), alsoBusy: () => {}, onChanged: () => {} },
     keys: () => [...sessions.keys()],
     async open(o: OpenOptions, onOpened) {
       if (opts.openFails) throw new Error(opts.openFails)

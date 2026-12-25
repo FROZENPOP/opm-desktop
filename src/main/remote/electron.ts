@@ -1,14 +1,14 @@
 // Remote control inside the running app: Electron's objects, the window's IPC and the shared open path.
 import { statSync, writeFileSync, renameSync } from 'node:fs'
-import { readFile, rename, writeFile } from 'node:fs/promises'
+import { readFile } from 'node:fs/promises'
 import { homedir, hostname, networkInterfaces } from 'node:os'
 import { isAbsolute, join } from 'node:path'
 import { app, ipcMain, powerMonitor, powerSaveBlocker, type BrowserWindow } from 'electron'
 import { Channels, type SessionKey } from '../../shared/ipc'
 import type { RemoteComputer } from '../../shared/remote'
+import { writeAtomic } from '../atomic'
 import { readProviders } from '../env'
 import { refuseNetworkFolder, type SessionAccess } from '../ipc'
-import { listSessions } from '../sessions'
 import { createRemoteControl, type RemoteControl } from './control'
 import { RemoteHost } from './host'
 import type { PiModel } from './ids'
@@ -34,13 +34,6 @@ async function fallbackModels(): Promise<PiModel[]> {
   return (await readProviders()).flatMap((p) => p.models.map((id) => ({ provider: p.name, id })))
 }
 
-/** Replaces the file in one step, so a crash mid-write never leaves half a JSON file. */
-async function writeAtomic(path: string, data: string): Promise<void> {
-  const tmp = `${path}.${process.pid}.tmp`
-  await writeFile(tmp, data, { encoding: 'utf8', mode: 0o600 })
-  await rename(tmp, path)
-}
-
 export function startRemoteControl(getWindow: () => BrowserWindow | null, sessions: SessionAccess): RemoteControl {
   const toWindow = (channel: string, ...args: unknown[]): void => {
     const win = getWindow()
@@ -51,7 +44,8 @@ export function startRemoteControl(getWindow: () => BrowserWindow | null, sessio
     id: store.get().computerId,
     name: computerName(),
     platform: process.platform === 'darwin' ? 'mac' : 'windows',
-    app: app.getVersion()
+    app: app.getVersion(),
+    features: ['manage']
   })
   // The host lists the connections the control's server holds; the control is made right after the host.
   const ref: { control?: RemoteControl } = {}
@@ -62,7 +56,8 @@ export function startRemoteControl(getWindow: () => BrowserWindow | null, sessio
     open: sessions.open,
     abandon: sessions.abandon,
     claimAnswer: sessions.claimAnswer,
-    listSessions,
+    listSessions: sessions.manage.list,
+    manage: sessions.manage,
     isFolder,
     fallbackModels,
     home: homedir(),
