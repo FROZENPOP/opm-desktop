@@ -50,6 +50,8 @@ function GoneLine({ gone }: { gone: Gone }): React.JSX.Element {
         <p>
           {what === 'left' ? (
             leftNote(gone)
+          ) : what === 'closed' ? (
+            `“${title}” couldn't be moved, or opened again.`
           ) : (
             <>
               “{title}” was {what} from your phone. {what === 'archived' ? "It's under Archived in the sidebar" : `It's in the ${TRASH}`}

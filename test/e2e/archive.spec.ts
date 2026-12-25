@@ -720,6 +720,41 @@ test('a command and a folder of any length: what is too long for its box scrolls
   }
 })
 
+test('an open session moved to another folder keeps the message being typed, its file and its photo, and sends them there', async () => {
+  const r = await launch()
+  const { app, win } = r
+  const to = join(r.dir, 'work', 'garden')
+  mkdirSync(to)
+  await app.evaluate(({ dialog }, dir) => void (dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [dir] })), to)
+  const chips = win.getByRole('list', { name: 'Attachments' })
+  await open(win, 'shop one')
+  await box(win).fill('half a thought')
+  await win.getByLabel('Attach files').setInputFiles([
+    { name: 'notes.md', mimeType: 'text/markdown', buffer: Buffer.from('some notes') },
+    { name: 'dot.png', mimeType: 'image/png', buffer: Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==', 'base64') }
+  ])
+  await expect(chips.getByRole('listitem')).toHaveCount(2)
+  await choose(win, 'shop one', 'Move to folder…')
+  await expect(win.getByTestId('session-folder')).toHaveText(to)
+  await expect.poll(() => inside(win, 'garden')).toEqual(['shop one'])
+  await expect(box(win)).toHaveValue('half a thought')
+  await expect(chips).toContainText('notes.md')
+  await expect(chips.getByRole('img', { name: 'dot.png' })).toBeVisible()
+  await expect(chips.getByRole('listitem')).toHaveCount(2)
+  await win.screenshot({ path: 'test-results/screens/moved-with-message.png' })
+  // Nowhere else, and it is this conversation's.
+  await open(win, 'shop two')
+  await expect(box(win)).toHaveValue('')
+  await expect(chips).toHaveCount(0)
+  await open(win, 'shop one')
+  await expect(box(win)).toHaveValue('half a thought')
+  await box(win).press('Enter')
+  await expect(win.getByRole('log')).toContainText('half a thought')
+  await expect(box(win)).toHaveValue('')
+  await expect(chips).toHaveCount(0)
+  expect(r.errors).toEqual([])
+})
+
 test('a message refused after Pi went on elsewhere is back with the conversation it was written in', async () => {
   const r = await launch(temp(), true)
   const { win } = r

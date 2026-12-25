@@ -4,7 +4,7 @@ import { ChevronDown, ChevronRight, Search, SquarePen, X } from 'lucide-react'
 import { leftoverNote, type SessionKey, type SessionSummary } from '../../../../shared/ipc'
 import { keyLabel, TRASH } from '../../platform'
 import { errorMessage, usePiStore, type PiStore, type SessionState } from '../../store'
-import { moveDraft } from '../chat/drafts'
+import { keepDraft, moveDraft } from '../chat/drafts'
 import { usePending } from '../permissions/pending'
 import { VisiblePath } from '../../visible-path'
 import { visiblePath } from '../../visible-text'
@@ -234,7 +234,10 @@ export function Sidebar(): React.JSX.Element {
       const live = key ? usePiStore.getState().sessions[key] : undefined
       if (key && live?.status !== 'exited') await usePiStore.getState().moveSession(key, cwd)
       else {
-        if (key) await usePiStore.getState().closeSession(key)
+        if (key) {
+          keepDraft(key, s.file, rowTitle(s))
+          await usePiStore.getState().closeSession(key)
+        }
         const r = await window.pi.moveSession(s.file, cwd)
         moveDraft(s.file, r.file)
         if (r.leftover) note = leftoverNote(r.leftover, TRASH)

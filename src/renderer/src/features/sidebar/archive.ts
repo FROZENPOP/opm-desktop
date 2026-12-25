@@ -1,11 +1,11 @@
 // Putting sessions away and bringing them back, and what a phone does to sessions while the window is open.
 import { create } from 'zustand'
 import type { SessionChange, SessionKey, SessionSummary } from '../../../../shared/ipc'
-import { onDropped, onSwitch, usePiStore, type SessionState } from '../../store'
+import { onDropped, onMove, onSwitch, usePiStore, type Landed, type SessionState } from '../../store'
 import { sessionTitle } from '../chat/builtins'
-import { keepDraft, takeDraft } from '../chat/drafts'
+import { drafts, keepDraft, keepFor, takeDraft } from '../chat/drafts'
 import { lostOf, sayGone, sayLeft, seenGone, unsayGone } from '../chat/gone'
-import { giveBack, leave, placeOf } from '../chat/returns'
+import { give, giveBack, leave, placeOf } from '../chat/returns'
 import { rowTitle, samePath } from './sessions'
 
 /** How long the line with Undo stays. */
@@ -186,6 +186,22 @@ function onSwitched(s: SessionState, saved: boolean): void {
   if (front || draft) sayLeft({ file: from, title, behind: !front, kept, lost: draft && lostOf(draft) })
 }
 
+/** The session is closed and opened again in another folder: what wasn't sent goes along. */
+function onMoving(s: SessionState): ((to: Landed) => void) | undefined {
+  const draft = drafts.get(s.key)
+  if (!draft) return undefined
+  const title = sessionTitle(s)
+  drafts.delete(s.key)
+  return (to) => {
+    if (!to) return sayGone({ file: s.sessionFile ?? '', title, what: 'closed', lost: lostOf(draft) })
+    if ('file' in to) return keepFor(to.file, draft, title)
+    const there = usePiStore.getState().sessions[to.key]
+    if (there) return give(there, draft, 'waiting')
+    drafts.set(to.key, draft)
+    usePiStore.getState().setDraft(to.key, true) // before its composer is there: it isn't empty
+  }
+}
+
 /** Follows what a phone, or Pi by itself, does to sessions. Call once; returns how to stop. */
 export function connectChanges(): () => void {
   const offChange = window.pi.onSessionChanged?.(onChange)
@@ -193,12 +209,14 @@ export function connectChanges(): () => void {
     if (st.activeKey && st.activeKey !== prev.activeKey) seenGone()
   })
   const offSwitch = onSwitch(onSwitched)
+  const offMove = onMove(onMoving)
   const offDropped = onDropped((s, texts, photos) => {
     const back = texts.filter(Boolean) // one that was only a photo has nothing to give back
     giveBack(placeOf(s), { text: back.join('\n'), attachments: [] }, 'waiting', back.length, { photos })
   })
   return () => {
     offSwitch()
+    offMove()
     offDropped()
     offChange?.()
     offStore()
