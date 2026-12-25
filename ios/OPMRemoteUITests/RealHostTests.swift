@@ -68,6 +68,68 @@ final class RealHostTests: XCTestCase {
         XCTAssertTrue(text(containing: "README and a src directory", in: app).waitForExistence(timeout: 20))
     }
 
+    /// Renames, archives, brings back and deletes a saved session of its own, and looks at a subagent.
+    func testManageASessionAndSeeASubagent() throws {
+        guard let path = ProcessInfo.processInfo.environment["REMOTE_CODE_FILE"] else {
+            throw XCTSkip("Set TEST_RUNNER_REMOTE_CODE_FILE to run against OPM Desktop")
+        }
+        continueAfterFailure = false
+        let app = XCUIApplication.fresh()
+        app.launch()
+        app.pair(code: try String(contentsOfFile: path, encoding: .utf8).trimmingCharacters(in: .whitespacesAndNewlines))
+        app.waitForSessions()
+        func row(_ title: String) -> XCUIElement {
+            app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'session-' AND label CONTAINS %@", title)).firstMatch
+        }
+        XCTAssertTrue(row("Spare question").waitForExistence(timeout: 10), "the second seeded session")
+        let id = String(row("Spare question").identifier.dropFirst("session-".count))
+
+        // Renamed on the computer: its next list has the name.
+        XCTAssertEqual(app.menu(id), ["Rename", "Archive", "Delete…"])
+        app.buttons["menu-rename"].firstMatch.tap()
+        XCTAssertTrue(app.alerts["Rename session"].waitForExistence(timeout: 5))
+        Thread.sleep(forTimeInterval: 0.8)
+        app.alerts.textFields.firstMatch.typeText("Spare renamed")
+        app.alerts.buttons["Save"].tap()
+        XCTAssertTrue(row("Spare renamed").waitForExistence(timeout: 10))
+
+        // Archived and back.
+        app.swipeRowFully(id)
+        XCTAssertTrue(app.buttons["undo"].waitForExistence(timeout: 10))
+        XCTAssertTrue(app.buttons["archived"].waitForExistence(timeout: 5))
+        app.buttons["archived"].tap()
+        XCTAssertTrue(row("Spare renamed").waitForExistence(timeout: 5))
+        app.swipeRowFully(id)
+        XCTAssertTrue(app.staticTexts["No archived sessions."].waitForExistence(timeout: 10))
+        app.navigationBars.buttons.firstMatch.tap()
+        XCTAssertTrue(row("Spare renamed").waitForExistence(timeout: 5))
+
+        // A subagent, while it works and after, and its page.
+        row("Spare renamed").tap()
+        XCTAssertTrue(app.messageField.waitForExistence(timeout: 20))
+        say("busy: x", app)
+        let agent = app.buttons["subagent-0"]
+        XCTAssertTrue(agent.waitForExistence(timeout: 30))
+        XCTAssertTrue(agent.label.contains("Find the entry point"), agent.label)
+        XCTAssertTrue(app.buttons.matching(NSPredicate(format: "identifier == 'subagent-0' AND label BEGINSWITH 'Scout, done'")).firstMatch.waitForExistence(timeout: 60), agent.label)
+        agent.tap()
+        let task = app.descendants(matching: .any)["subagentTask"].firstMatch
+        XCTAssertTrue(task.waitForExistence(timeout: 10))
+        XCTAssertTrue(task.label.contains("Find the entry point"))
+        app.navigationBars.buttons.firstMatch.tap()
+        XCTAssertTrue(text(containing: "Ready", in: app).waitForExistence(timeout: 20))
+        app.navigationBars.buttons.firstMatch.tap()
+
+        // Deleted, after asking.
+        XCTAssertTrue(app.buttons["newSession"].waitForExistence(timeout: 5))
+        app.swipeRow(id)
+        app.buttons["Delete"].firstMatch.tap()
+        let alert = app.alerts["Delete “Spare renamed”?"]
+        XCTAssertTrue(alert.waitForExistence(timeout: 5))
+        alert.buttons["Delete"].tap()
+        XCTAssertTrue(waitGone(row("Spare renamed"), 15))
+    }
+
     private func say(_ text: String, _ app: XCUIApplication) {
         let field = app.textFields["messageField"].firstMatch.exists ? app.textFields["messageField"] : app.textViews["messageField"]
         field.tap()

@@ -162,10 +162,12 @@ extension XCUIApplication {
         let row = buttons["session-\(id)"]
         // The middle of the row, where the tap goes, has to be clear of the button over the list's end.
         let edge = buttons["newSession"]
-        for i in 0..<10 where !(row.exists && row.isHittable && (!edge.exists || row.frame.midY < edge.frame.minY)) {
-            // Up to the top first, then down the list.
-            if i < 3 { collectionViews.firstMatch.swipeDown() } else { collectionViews.firstMatch.swipeUp() }
+        for i in 0..<16 where !(row.exists && row.isHittable && (!edge.exists || row.frame.midY < edge.frame.minY)) {
+            // Up to the top first, then down the list, slowly: at the largest text a quick swipe goes past a row.
+            if i < 3 { collectionViews.firstMatch.swipeDown() } else { collectionViews.firstMatch.swipeUp(velocity: .slow) }
         }
+        // A list still coming to rest would have something else there by the time of the tap.
+        for _ in 0..<10 { let y = row.frame.minY; Thread.sleep(forTimeInterval: 0.15); if row.frame.minY == y { break } }
         row.tap()
     }
 }
@@ -195,6 +197,8 @@ func auditAccessibility(_ app: XCUIApplication, _ screen: String) throws {
         // A subagent's second line is one line by design at the usual sizes; its page has the whole of it.
         if issue.auditType == .textClipped, let e,
            app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'subagent-'")).allElementsBoundByIndex.contains(where: { $0.frame.contains(e.frame) }) { return true }
+        // It takes a word with a full stop for something no person wrote. The note under a stopped run says just that.
+        if issue.auditType == .sufficientElementDescription, e?.label == "Stopped." { return true }
         // Behind a question, larger text moves the conversation out of what the audit can measure; the same rows are
         // measured in the conversation's own audit.
         if issue.auditType == .dynamicType, let e, app.askCard.exists,

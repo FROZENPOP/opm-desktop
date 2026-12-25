@@ -27,7 +27,7 @@ There is no development team in the project. To run on a phone, pick yours under
 node test/fake-remote/fake-remote.mjs
 ```
 
-It prints a pairing code. In the simulator choose **Paste a code** and paste it. The header of `fake-remote.mjs` lists its switches: cutting the network, losing or delaying the answer to a request, refusing a code, ending a session, asking any kind of question and answering or replacing it "on the computer", being a Windows computer (`/platform?v=windows`), restarting the computer's app (new ids for everything), a 400-item session that streams without end. `node test/fake-remote/check.mjs` checks the server itself.
+It prints a pairing code. In the simulator choose **Paste a code** and paste it. The header of `fake-remote.mjs` lists its switches: cutting the network, losing or delaying the answer to a request, refusing a code, ending a session, asking any kind of question and answering or replacing it "on the computer", being a Windows computer (`/platform?v=windows`), restarting the computer's app (new ids for everything), another computer with archived sessions or subagents (`/scene?v=managed`, `shop`, `subagents`), an older OPM Desktop that can't manage sessions (`/old`), a 400-item session that streams without end. `node test/fake-remote/check.mjs` checks the server itself.
 
 ## Run it against OPM Desktop
 
@@ -37,7 +37,7 @@ From the repository, with a build (`npx electron-vite build`) and a folder `$DIR
 OPM_HEADLESS=1 OPM_REMOTE=1 OPM_REMOTE_ALLOW=1 OPM_REMOTE_HOST=127.0.0.1 OPM_REMOTE_CODE_FILE=$DIR/code.json OPM_PI_BIN="node $PWD/test/fake-pi/fake-pi.mjs" PI_CODING_AGENT_SESSION_DIR=$DIR/sessions npx electron out/main/index.js --user-data-dir=$DIR/profile
 ```
 
-`code.json` then holds a pairing code, renewed every minute. `RealHostTests` also answers an approval and starts a session. It expects one saved session of 240 messages, in turn "Real question 1" to "Real question 120" and an answer to each. It adds to that session, so restart OPM Desktop with a fresh one before each run.
+`code.json` then holds a pairing code, renewed every minute. `RealHostTests` also answers an approval and starts a session. It expects a saved session of 240 messages, in turn "Real question 1" to "Real question 120" and an answer to each, and a second one of four messages that starts with "Spare question 1". It adds to the first, and renames, archives and deletes the second, so restart OPM Desktop with fresh ones before each run. What it deletes goes to the Trash of the disk that `sessions/` is on: put the folder on a disk image to keep it out of your own.
 
 ## Where things are
 
@@ -46,7 +46,7 @@ OPM_HEADLESS=1 OPM_REMOTE=1 OPM_REMOTE_ALLOW=1 OPM_REMOTE_HOST=127.0.0.1 OPM_REM
 | `OPMRemote/Connection` | The WebSocket (Network.framework), reconnecting, the Keychain, paired computers |
 | `OPMRemote/Model` | The protocol's types, the conversation built from snapshots and updates, the app's state |
 | `OPMRemote/Demo` | The demo: a pretend computer inside the app, no network |
-| `OPMRemote/Features` | The screens: pairing, sessions, conversation, `Approvals` (the question card and the guard on its taps), `NewSession` (starting one, choosing a model), settings |
+| `OPMRemote/Features` | The screens: `Pairing`, `Sessions` (the list, archived ones, what a row offers, swiping back in), `Conversation` (with subagents), `Approvals` (the question card and the guard on its taps), `NewSession` (starting one, choosing a model), `Settings` |
 | `OPMRemote/Design` | Colours, sizes, shared styles |
 
 ## Approving
@@ -58,3 +58,10 @@ A tap on Allow runs something on the owner's computer, so these hold, each with 
 - An answer whose reply was lost is never sent again by the app.
 
 The token of a paired computer lives only in the Keychain, readable on this device alone; `UserDefaults` holds the computer's name and address.
+
+## Managing sessions
+
+- What a row, its menu and the title offer comes from one place (`SessionActions`): only what the computer lists in `features`, and nothing while it is out of reach.
+- A full swipe only does what can be undone. Delete always asks; Stop needs a tap.
+- An archive, rename or delete whose answer was lost says so. The computer's next list decides, and the app repeats nothing by itself.
+- Swiping in from the right edge goes back to the last session (`SwipeIn`). It never does what a row's swipe does.
