@@ -1,4 +1,5 @@
-// What to say when a phone took a session away: the one that was in front, or one with an unsent message.
+// What to say when a session went away that was in front, or had an unsent message: a phone took it, or its Pi went on in
+// another conversation.
 import { create } from 'zustand'
 import { samePath } from '../sidebar/sessions'
 
@@ -6,10 +7,10 @@ export interface Gone {
   id: number
   file: string
   title: string
-  what: 'archived' | 'deleted'
-  /** Archived with an unsent message, which is back when the session is opened again. */
+  what: 'archived' | 'deleted' | 'left'
+  /** Archived or left with an unsent message, which is back when the session is opened again. */
   kept?: boolean
-  /** The unsent message of a deleted session, and the names of what was attached to it. */
+  /** The unsent message of a session that can't be opened again, and the names of what was attached to it. */
   lost?: { text: string; files: string[] }
 }
 

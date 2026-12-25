@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import type { MoveResult, PiApi, PiEvent, SessionKey } from '../../../shared/ipc'
+import type { MoveResult, PiApi, PiEvent, SessionKey, SessionSummary } from '../../../shared/ipc'
 import type { ExitInfo } from '../../../shared/ipc'
 import { connectPi, errorMessage, usePiStore } from '.'
 
@@ -222,7 +222,11 @@ describe('store actions', () => {
 
   it('renameSession, listModels and listThinkingLevels send their commands and return the result', async () => {
     await usePiStore.getState().openSession({ cwd: 'C:/w' })
-    vi.mocked(pi.send).mockImplementation(async (_k, cmd) => ({ ok: true as const, data: { echo: cmd.type } as never }))
+    const off = connectPi(pi)
+    vi.mocked(pi.send).mockImplementation(async (k, cmd) => {
+      if (cmd.type === 'set_session_name') pi.emit(k, { type: 'session_info_changed', name: String(cmd.name) }) // Pi says it, then answers
+      return { ok: true as const, data: { echo: cmd.type } as never }
+    })
     expect(await usePiStore.getState().renameSession('k1', 'New name')).toEqual({ ok: true, data: { echo: 'set_session_name' } })
     expect(usePiStore.getState().sessions.k1.name).toBe('New name')
     expect(pi.send).toHaveBeenCalledWith('k1', { type: 'set_session_name', name: 'New name' }) // live: through Pi
@@ -232,6 +236,7 @@ describe('store actions', () => {
       data: { echo: 'get_available_thinking_levels' }
     })
     expect((await usePiStore.getState().setThinkingLevel('k1', 'high')).ok).toBe(true)
+    off()
   })
 
   it('refuses a second openSession while one is pending: exactly one open call', async () => {
@@ -295,6 +300,7 @@ describe('store actions', () => {
 describe('at most one empty session', () => {
   let pi: ReturnType<typeof fakeApi>
   let n = 0
+  let listed: SessionSummary[]
   const st = (): ReturnType<typeof usePiStore.getState> => usePiStore.getState()
   beforeEach(() => {
     pi = fakeApi()
@@ -307,6 +313,12 @@ describe('at most one empty session', () => {
         : ({ ok: true, data: { messages: [] } } as never)
     )
     pi.deleteSession = vi.fn(async () => {})
+    listed = [{ file: 'C:/sessions/old talk.jsonl', id: 'old', cwd: 'C:/w', updatedAt: 0 }] // told as if nothing were in it
+    pi.listSessions = vi.fn(async () => ({
+      // The empty ones' files are there, as from a Pi that writes them at once.
+      sessions: [...[1, 2, 3].map((i) => ({ file: `C:\\sessions\\e${i}.jsonl`, id: `e${i}`, cwd: 'C:/w', updatedAt: 0 })), ...listed],
+      unreadable: 0
+    }))
     vi.stubGlobal('window', { pi })
     for (let i = 1; i < 10; i++) usePiStore.getState().setDraft(`e${i}`, false) // keys repeat across tests
     usePiStore.setState({ sessions: {}, activeKey: undefined, error: undefined, opening: undefined, composerFocus: 0, launched: false })
@@ -343,7 +355,7 @@ describe('at most one empty session', () => {
     st().setActive(a)
     await vi.waitFor(() => expect(pi.close).toHaveBeenCalledWith(b))
     expect(Object.keys(st().sessions)).toEqual([a])
-    expect(pi.deleteSession).toHaveBeenCalledTimes(1)
+    await vi.waitFor(() => expect(pi.deleteSession).toHaveBeenCalledTimes(1))
   })
 
   it('a session with a message, or a resumed one, is never closed or deleted by this', async () => {
@@ -389,6 +401,70 @@ describe('at most one empty session', () => {
     kept((k) =>
       usePiStore.setState((s) => ({ sessions: { ...s.sessions, [k]: { ...s.sessions[k], queue: { steering: [], followUp: ['then'] } } } }))
     ))
+  // A new session's Pi can go on in an old conversation: an extension moves it, and Pi says nothing.
+  const OLD = 'C:/sessions/old talk.jsonl'
+  const goesTo = (key: string, file: string, messages: () => Promise<unknown[]>): void =>
+    void vi.mocked(pi.send).mockImplementation(async (k, cmd) =>
+      cmd.type === 'get_state'
+        ? ({ ok: true, data: { sessionFile: k === key ? file : 'C:/sessions/another.jsonl', messageCount: 2, isStreaming: false, isCompacting: false } } as never)
+        : ({ ok: true, data: { messages: k === key ? await messages() : [] } } as never)
+    )
+  const leave = async (): Promise<void> => {
+    await st().openSession({ cwd: 'C:/elsewhere', sessionFile: 'C:/sessions/another.jsonl' })
+    await new Promise((r) => setTimeout(r))
+  }
+  it.each([
+    ['its messages are still coming', () => new Promise<unknown[]>(() => {}), true],
+    ['its messages could not be loaded', async () => Promise.reject(new Error('no')), true],
+    ['Pi shows none, back at its start', async () => [], true],
+    ['only its state was asked for (another model was picked)', async () => [], false]
+  ])('gone on in an old conversation, left while %s: that file never goes to the Trash', async (_, messages, withMessages) => {
+    const key = (await st().openSession({ cwd: 'C:/w' }))!
+    goesTo(key, OLD, messages)
+    void st().refreshState(key, withMessages)
+    await vi.waitFor(() => expect(st().sessions[key].sessionFile).toBe(OLD))
+    await leave()
+    expect(st().sessions[key]).toBeDefined() // it is a conversation like any other
+    expect(pi.deleteSession).not.toHaveBeenCalled()
+  })
+
+  it('left while its messages are asked for again: it may have some, so it is kept', async () => {
+    const saved = await st().openSession({ cwd: 'C:/w', sessionFile: 'C:/sessions/another.jsonl' })
+    const key = (await st().openSession({ cwd: 'C:/w' }))!
+    const answers = vi.mocked(pi.send).getMockImplementation()!
+    vi.mocked(pi.send).mockImplementation((k, cmd) => (cmd.type === 'get_messages' ? new Promise(() => {}) : answers(k, cmd)) as never)
+    void st().refreshState(key, true)
+    st().setActive(saved)
+    await new Promise((r) => setTimeout(r))
+    expect(pi.close).not.toHaveBeenCalled()
+  })
+
+  it('one whose Pi has messages the window knows nothing of is kept', async () => {
+    goesTo('e1', OLD, async () => [])
+    await st().openSession({ cwd: 'C:/w' })
+    await leave()
+    expect(pi.deleteSession).not.toHaveBeenCalled()
+  })
+
+  it.each([{ firstPrompt: 'from the phone, a moment ago' }, { name: 'Named' }])('a file with something in it is kept, whatever the window thinks: %o', async (has) => {
+    await st().openSession({ cwd: 'C:/w' })
+    vi.mocked(pi.listSessions).mockResolvedValue({ sessions: [{ file: 'c:/sessions/E1.jsonl', id: 'e1', cwd: 'C:/w', updatedAt: 0, ...has }], unreadable: 0 })
+    await st().openSession({ cwd: 'C:/x' })
+    expect(pi.close).toHaveBeenCalledWith('e1')
+    expect(pi.deleteSession).not.toHaveBeenCalled()
+  })
+
+  it('a list that can not be read, or without the file: nothing is deleted, and nothing is said', async () => {
+    await st().openSession({ cwd: 'C:/w' })
+    vi.mocked(pi.listSessions).mockRejectedValueOnce(new Error('no'))
+    await st().openSession({ cwd: 'C:/x' })
+    vi.mocked(pi.listSessions).mockResolvedValueOnce({ sessions: [], unreadable: 0 })
+    await st().openSession({ cwd: 'C:/y' })
+    expect(pi.close).toHaveBeenCalledTimes(2)
+    expect(pi.deleteSession).not.toHaveBeenCalled()
+    expect(st().error).toBeUndefined()
+  })
+
   it('a cleared draft makes it empty again', async () => {
     const saved = await st().openSession({ cwd: 'C:/w', sessionFile: 'C:/sessions/old.jsonl' })
     const fresh = await st().openSession({ cwd: 'C:/w' })

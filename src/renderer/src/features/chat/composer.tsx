@@ -23,7 +23,7 @@ const appendLines = (draft: string, texts: string[]): string => [draft, ...texts
 const reason = (e: unknown): string => (e instanceof Error ? e.message : String(e))
 
 /** What the composer reads of its session: no messages or counters, so a streaming reply doesn't re-render it. */
-export type ComposerSession = Pick<SessionState, 'key' | 'status' | 'queue' | 'model' | 'actionError'>
+export type ComposerSession = Pick<SessionState, 'key' | 'switches' | 'status' | 'queue' | 'model' | 'actionError'>
 
 const isBusy = (s: Pick<SessionState, 'status'> | undefined): boolean =>
   s !== undefined && (s.status === 'running' || s.status === 'compacting' || s.status === 'retrying')

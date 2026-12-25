@@ -71,8 +71,10 @@ function seed(dir: string): void {
 const slowBy = (dir: string, ms: number): void => writeFileSync(join(dir, 'slow'), String(ms))
 
 // Own profile, own sessions folder, the fake Pi and a stand-in for the Trash: nothing of the owner's is touched.
-// With `slow`, Pi says which file it is on only after the milliseconds in <dir>/slow (see `slowBy`).
-async function launch(dir = temp(), slow = false): Promise<Rig> {
+// With `slow`, Pi says which file it is on only after the milliseconds in <dir>/slow (see `slowBy`), and one named
+// "Landed elsewhere" is on "blog one" from then on, whose messages come after `messagesMs`. One named
+// "Slipped away" doesn't have that name when it is asked. A new session has a file then.
+async function launch(dir = temp(), slow = false, messagesMs = 0): Promise<Rig> {
   if (!existsSync(join(dir, 'sessions'))) seed(dir)
   const trash = join(dir, 'trash')
   mkdirSync(trash, { recursive: true })
@@ -82,7 +84,24 @@ async function launch(dir = temp(), slow = false): Promise<Rig> {
     slowBy(dir, 0)
     const slowPi = `import { readFileSync } from 'node:fs'
 const write = process.stdout.write.bind(process.stdout)
+let moved = false
 process.stdout.write = (line, ...rest) => {
+  if (line.includes('session_info_changed') && line.includes('Landed elsewhere')) moved = true
+  if (moved && line.includes('"command":"get_state"')) {
+    const m = JSON.parse(line)
+    m.data.sessionFile = ${JSON.stringify(join(dir, 'sessions', 'Session-2.jsonl'))}
+    line = JSON.stringify(m) + '\\n'
+  }
+  if (line.includes('"command":"get_state"') && line.includes('Slipped away')) {
+    const m = JSON.parse(line)
+    delete m.data.sessionName
+    line = JSON.stringify(m) + '\\n'
+  }
+  if (moved && line.includes('"command":"get_messages"')) {
+    const m = JSON.parse(line)
+    m.data.messages = [{ role: 'user', content: 'An old question', timestamp: 1 }]
+    return void setTimeout(() => write(JSON.stringify(m) + '\\n'), ${messagesMs})
+  }
   const ms = line.includes('"command":"get_state"') ? Number(readFileSync(${JSON.stringify(join(dir, 'slow'))}, 'utf8')) : 0
   if (!ms) return write(line, ...rest)
   setTimeout(() => write(line, ...rest), ms)
@@ -97,6 +116,7 @@ await import(${JSON.stringify(pathToFileURL(pi).href)})`
     env: {
       ...process.env,
       OPM_PI_BIN: `node "${pi}"`,
+      ...(slow ? { FAKE_PI_EAGER_SESSION: '1' } : {}),
       PI_CODING_AGENT_SESSION_DIR: join(dir, 'sessions'),
       OPM_REMOTE_HOST: '127.0.0.1',
       OPM_REMOTE_PORT: String(port)
@@ -328,6 +348,133 @@ test('a message sent while a slow archive waits, its run over in time: the sessi
   await expect.poll(() => inside(win, 'shop')).toEqual(['shop one', 'shop two'])
   await expect(group(win, 'Archived')).toHaveCount(0)
   await expect(undo(win)).toHaveCount(0)
+  expect(r.errors).toEqual([])
+})
+
+test('a new name stays when the answer to an older rename, or the news of a phone\'s, comes after it', async () => {
+  const r = await launch()
+  const { app, win } = r
+  // Main's answer to "Older", and its news of the phone's name, wait until the test lets them go.
+  await app.evaluate(({ ipcMain, BrowserWindow }) => {
+    const late: (() => void)[] = []
+    Object.assign(globalThis, { late })
+    const handlers = (ipcMain as unknown as { _invokeHandlers: Map<string, (...a: unknown[]) => Promise<unknown>> })._invokeHandlers
+    const rename = handlers.get('sessions:rename')!
+    handlers.set('sessions:rename', async (...a) => {
+      const answer = await rename(...a)
+      if (a[2] === 'Older') await new Promise<void>((go) => late.push(go))
+      return answer
+    })
+    const web = BrowserWindow.getAllWindows()[0].webContents
+    const tell = web.send.bind(web)
+    web.send = (channel, ...a) => (channel === 'sessions:changed' ? void late.push(() => tell(channel, ...a)) : tell(channel, ...a))
+  })
+  const letGo = async (): Promise<void> => {
+    await expect.poll(() => app.evaluate(() => (globalThis as unknown as { late: unknown[] }).late.length)).toBe(1)
+    await app.evaluate(() => (globalThis as unknown as { late: (() => void)[] }).late.splice(0).forEach((go) => go()))
+    await win.waitForTimeout(300) // nothing should change, so there is nothing to wait for
+  }
+  const title = win.getByRole('main').getByRole('textbox', { name: 'Session name' })
+  const rename = async (name: string): Promise<void> => {
+    await title.fill(name)
+    await title.press('Enter')
+    await expect(title).toHaveValue(name)
+    await expect(row(win, name)).toBeVisible()
+  }
+  await open(win, 'shop one')
+  await rename('Older')
+  await rename('Newer')
+  await letGo()
+  await expect(title).toHaveValue('Newer')
+  await expect(row(win, 'Newer')).toBeVisible()
+
+  const phone = await Phone.pair(r)
+  const { id } = await phone.row('Newer')
+  await phone.ask('rename', { session: id, name: 'From the phone' })
+  await expect(title).toHaveValue('From the phone')
+  await rename('Newest')
+  await letGo()
+  await expect(title).toHaveValue('Newest')
+  await expect(row(win, 'Newest')).toBeVisible()
+  expect(r.errors).toEqual([])
+})
+
+test("a rename that lands on another conversation says so, and the window shows that one's name on its own row", async () => {
+  const r = await launch(temp(), true)
+  const { win } = r
+  await open(win, 'shop one')
+  await box(win).fill('only for shop one')
+  const title = win.getByRole('main').getByRole('textbox', { name: 'Session name' })
+  await title.fill('Landed elsewhere')
+  await title.press('Enter')
+  await expect(win.getByText(/Couldn't rename: This session went on in another conversation just then/)).toBeVisible()
+  await expect.poll(() => inside(win, 'blog')).toEqual(['Landed elsewhere'])
+  expect(await inside(win, 'shop')).toEqual(['shop one', 'shop two'])
+  await expect(win.getByRole('log')).toContainText('An old question')
+  await expect(win.getByText("Pi went on in another conversation, which is shown here now. The message you hadn't sent is still with the one before.")).toBeVisible()
+  await expect(box(win)).toHaveValue('')
+  await theme(r, 'light')
+  await win.screenshot({ path: 'test-results/screens/went-on-light.png' })
+  await win.setViewportSize({ width: 360, height: 600 })
+  await theme(r, 'dark')
+  await win.screenshot({ path: 'test-results/screens/went-on-phone-dark.png' })
+  await win.setViewportSize({ width: 1100, height: 800 })
+  await open(win, 'shop one')
+  await expect(box(win)).toHaveValue('only for shop one')
+  await expect(win.getByRole('log')).toContainText('Read shop one.')
+  expect(r.errors).toEqual([])
+})
+
+test('a rename that did not stick says so, and the title and the row are as before', async () => {
+  const r = await launch(temp(), true)
+  const { win } = r
+  await open(win, 'shop one')
+  await box(win).fill('half a thought')
+  const title = win.getByRole('main').getByRole('textbox', { name: 'Session name' })
+  await title.fill('Slipped away')
+  await title.press('Enter')
+  await expect(win.getByText(/Couldn't rename: This session doesn't have the new name/)).toBeVisible()
+  await expect(title).toHaveValue('shop one')
+  await expect.poll(() => inside(win, 'shop')).toEqual(['shop one', 'shop two'])
+  await expect(box(win)).toHaveValue('half a thought')
+  await expect(win.getByText('Pi went on in another conversation')).toHaveCount(0)
+  expect(r.errors).toEqual([])
+})
+
+test('a delete refused because another open session stays silent names that one, and keeps the file and the unsent message', async () => {
+  const r = await launch(temp(), true)
+  const { win } = r
+  await open(win, 'shop one')
+  await open(win, 'shop two')
+  await box(win).fill('half a thought')
+  slowBy(r.dir, 20_000)
+  await choose(win, 'shop two', 'Delete')
+  await sidebar(win).getByRole('button', { name: 'Delete', exact: true }).click()
+  await expect(sidebar(win).getByRole('alert')).toHaveText(/Nothing was changed: “shop one” doesn't answer/, { timeout: 15_000 })
+  slowBy(r.dir, 0)
+  expect(readdirSync(r.trash)).toEqual([])
+  expect(await inside(win, 'shop')).toEqual(['shop one', 'shop two'])
+  await open(win, 'shop two')
+  await expect(box(win)).toHaveValue('half a thought')
+  expect(r.errors).toEqual([])
+})
+
+test('a new session renamed just as Pi goes to an old conversation: leaving it before its messages come trashes nothing', async () => {
+  const r = await launch(temp(), true, 3000)
+  const { app, win } = r
+  await app.evaluate(({ dialog }, dir) => {
+    dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [dir] })
+  }, join(r.dir, 'work', 'shop'))
+  await win.getByRole('button', { name: 'Choose folder' }).click()
+  await expect(win.getByTestId('session-folder')).toBeVisible()
+  const title = win.getByRole('main').getByRole('textbox', { name: 'Session name' })
+  await title.fill('Landed elsewhere')
+  await title.press('Enter')
+  await expect.poll(() => inside(win, 'blog')).toEqual(['Landed elsewhere'])
+  await open(win, 'shop one')
+  await win.waitForTimeout(4000) // past the messages
+  expect(readdirSync(r.trash).filter((f) => f.startsWith('Session-'))).toEqual([])
+  expect(readdirSync(join(r.dir, 'sessions'))).toContain('Session-2.jsonl')
   expect(r.errors).toEqual([])
 })
 
