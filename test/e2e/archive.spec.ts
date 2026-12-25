@@ -156,6 +156,8 @@ await import(${JSON.stringify(pathToFileURL(pi).href)})`
 const sidebar = (win: Page): Locator => win.getByRole('complementary', { name: 'Sessions' })
 const row = (win: Page, name: string): Locator => sidebar(win).locator('[data-row]', { hasText: name })
 const group = (win: Page, name: string): Locator => sidebar(win).getByRole('region', { name })
+/** Scroll bars that take up width, as on Windows; this Mac's lie over the text. */
+const WIDE_BARS = '::-webkit-scrollbar { width: 15px; height: 15px }'
 const box = (win: Page): Locator => win.getByRole('combobox', { name: 'Message' })
 const empty = (win: Page): Locator => win.getByRole('heading', { name: 'What should we work on?' })
 const undo = (win: Page): Locator => sidebar(win).getByRole('button', { name: /^Undo/ })
@@ -554,10 +556,11 @@ test('an approval at 360x480, at any zoom: a long command and folder can be read
   const card = win.getByRole('dialog', { name: /^Allow bash/ })
   const command = `Allow bash: echo אבג; ${Array.from({ length: 30 }, (_, i) => `echo ${i} >> notes.txt`).join(' && ')}`
   const folders = [
-    `/${'M'.repeat(249)}`,
+    `/${'x'.repeat(249)}`,
     `/C:\\Users\\Some One\\${'My Documents\\'.repeat(20)}`.slice(0, 250),
     `/home/אבג/مرحبا\\דהו/\u202eppa/efas\u202c/evil\n/ok`
   ]
+  await win.addStyleTag({ content: WIDE_BARS })
   await win.setViewportSize({ width: 360, height: 480 })
   for (const [n, zoom] of [1, 1.5, 2].entries())
     for (const [m, cwd] of folders.entries()) {
@@ -648,6 +651,53 @@ test('an approval at 360x480, at any zoom: a long command and folder can be read
   expect(Math.abs((lines % 1) - 0.5)).toBeLessThan(0.1)
   await win.screenshot({ path: 'test-results/screens/card-1000.png' })
   expect(r.errors).toEqual([])
+})
+
+test('a command and a folder of any length: what is too long for its box scrolls with the wheel', async () => {
+  const r = await launch(temp(), true)
+  const { app, win } = r
+  await open(win, 'shop one')
+  await win.addStyleTag({ content: WIDE_BARS })
+  await win.setViewportSize({ width: 360, height: 480 })
+  await box(win).fill('select: go')
+  await box(win).press('Enter')
+  const card = win.locator('[data-card]')
+  await expect(card).toBeVisible()
+  for (const zoom of [1, 1.5]) {
+    await app.evaluate(({ BrowserWindow }, z) => BrowserWindow.getAllWindows()[0].webContents.setZoomFactor(z), zoom)
+    await expect.poll(() => win.evaluate(() => innerWidth)).toBe(360 / zoom)
+    for (const which of ['command', 'folder'] as const) {
+      const stuck: number[] = []
+      let long = 0
+      for (let n = 200; n < 460; n += 6) {
+        // The card comes anew with this text, for the layout of the moment it appears.
+        const { over, x, y } = await card.evaluate((c, [which, n]) => {
+          const [command, folder] = [c.firstElementChild!, c.querySelector('p')!]
+          c.style.display = 'none'
+          void c.parentElement!.offsetWidth
+          command.textContent = which === 'command' ? 'x'.repeat(n) : 'x '.repeat(300)
+          folder.textContent = which === 'folder' ? 'x'.repeat(n) : 'x'.repeat(100)
+          c.style.display = ''
+          const el = which === 'folder' ? folder : command
+          el.scrollIntoView({ block: 'start' })
+          const b = el.getBoundingClientRect()
+          return { over: el.scrollHeight - el.clientHeight, x: b.left + 20, y: b.top + 30 }
+        }, [which, n] as const)
+        if (over < 2) continue
+        long++
+        await win.mouse.move(x, y)
+        await win.mouse.wheel(0, 8)
+        const moved = await card.evaluate(async (c, which) => {
+          const el = which === 'folder' ? c.querySelector('p')! : c.firstElementChild!
+          for (let i = 0; i < 20 && !el.scrollTop; i++) await new Promise((r) => setTimeout(r, 25))
+          return el.scrollTop > 0
+        }, which)
+        if (!moved) stuck.push(n)
+      }
+      if (zoom > 1) expect(long).toBeGreaterThan(5)
+      expect(stuck, `zoom ${zoom}: a ${which} of so many letters doesn't scroll`).toEqual([])
+    }
+  }
 })
 
 test('a message refused after Pi went on elsewhere is back with the conversation it was written in', async () => {
