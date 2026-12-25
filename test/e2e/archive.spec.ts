@@ -613,10 +613,10 @@ test('an approval at 360x480, at any zoom: a long command and folder can be read
       await expect(card).toHaveCount(0)
       await expect(win.getByRole('button', { name: 'Stop', exact: true })).toHaveCount(0)
     }
-  // 1,000 characters leave the buttons of a short command where they are seen at once.
+  // The longest path of a Mac leaves the buttons of a short command where they are seen at once.
   await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].webContents.setZoomFactor(1))
   await win.setViewportSize({ width: 360, height: 640 })
-  writeFileSync(join(r.dir, 'told'), JSON.stringify({ cwd: `/${'long name/'.repeat(100)}` }))
+  writeFileSync(join(r.dir, 'told'), JSON.stringify({ cwd: `/${'LONG NAME/'.repeat(102)}` }))
   await box(win).fill('select: at last')
   await box(win).press('Enter')
   for (const name of ['Allow once', 'Allow for session', 'Deny']) await expect(card.getByRole('button', { name })).toBeInViewport({ ratio: 1 })
