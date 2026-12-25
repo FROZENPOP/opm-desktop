@@ -568,6 +568,8 @@ test('an approval at 360x480, at any zoom: a long command and folder can be read
       await expect(card).toBeVisible()
       const where = `zoom ${zoom}, folder ${m}`
       if (m === 1) await win.screenshot({ path: `test-results/screens/card-long-${zoom}.png` })
+      const lines = await card.locator(':scope > :first-child').evaluate((t) => t.clientHeight / parseFloat(getComputedStyle(t).lineHeight))
+      expect(Math.abs((lines % 1) - 0.5), `${where}: the command ends on half a line`).toBeLessThan(0.1)
       /** Is this point of the card's `part` on screen, with nothing over it? */
       const seen = (part: string, end: 'start' | 'end' | 'middle'): Promise<boolean> =>
         card.evaluate((c, [part, end]) => {
@@ -620,6 +622,9 @@ test('an approval at 360x480, at any zoom: a long command and folder can be read
   await box(win).fill('select: at last')
   await box(win).press('Enter')
   for (const name of ['Allow once', 'Allow for session', 'Deny']) await expect(card.getByRole('button', { name })).toBeInViewport({ ratio: 1 })
+  // Half a line at the end shows that there is more.
+  const lines = await card.locator('p').evaluate((p) => p.clientHeight / parseFloat(getComputedStyle(p).lineHeight))
+  expect(Math.abs((lines % 1) - 0.5)).toBeLessThan(0.1)
   await win.screenshot({ path: 'test-results/screens/card-1000.png' })
   expect(r.errors).toEqual([])
 })
