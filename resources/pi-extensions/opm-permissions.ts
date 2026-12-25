@@ -535,6 +535,15 @@ const isLevel = (s: unknown): s is Level => (LEVELS as readonly unknown[]).inclu
 export const LEVEL_KEY = Symbol.for('opm-desktop.permission-level')
 const kept = globalThis as { [LEVEL_KEY]?: unknown }
 
+/**
+ * Tells the app the folder this conversation runs in, the one every check here uses, apart from any question, so that
+ * nothing in a command or a path can pass for it. Pi says it nowhere else. Main reads both keys (pi-process.ts) and
+ * shows neither as a status.
+ */
+function tellFolder(key: 'opm-folder' | 'opm-approval', ctx: ExtensionContext): void {
+  if (ctx.mode === 'rpc') ctx.ui.setStatus(key, JSON.stringify({ cwd: ctx.cwd, file: ctx.sessionManager.getSessionFile() }))
+}
+
 export default function opmPermissions(pi: ExtensionAPI): void {
   // A subagent's child starts at read-only through this env; anything else starts at ask.
   const start = process.env.OPM_PERMISSION_LEVEL
@@ -583,6 +592,8 @@ export default function opmPermissions(pi: ExtensionAPI): void {
     if (id === '' || repeated.has(id)) return
     for (const entry of unfinished) if (entry.id === id) unfinished.delete(entry)
   }
+  // At the start, and whenever Pi goes on in another conversation, before any call there.
+  pi.on('session_start', (_event, ctx) => tellFolder('opm-folder', ctx))
   // Comes before the approval of every call, and before the end of one that never gets there (an unknown tool).
   pi.on('tool_execution_start', ({ toolCallId: id }) => {
     if (started.has(id)) repeated.add(id)
@@ -669,6 +680,7 @@ export default function opmPermissions(pi: ExtensionAPI): void {
     if (allowed.has(tool) && !special) return approve()
     const forSession = allowForSession(tool)
     const ask = async (reason: string): Promise<boolean> => {
+      tellFolder('opm-approval', ctx) // right before the question, with nothing in between
       const choice = await ctx.ui.select(`Allow ${tool}: ${summary(input, path)}${reason}`, [ALLOW_ONCE, forSession, DENY])
       if (choice === forSession) allowed.add(tool)
       return choice === ALLOW_ONCE || choice === forSession

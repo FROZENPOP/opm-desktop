@@ -43,6 +43,7 @@ function fakeChild(): FakeChild {
 }
 
 const tick = (): Promise<void> => new Promise((r) => setImmediate(r))
+const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms))
 
 describe('a question holds up what Pi says after it', () => {
   const question = (id: string): object => ({ type: 'extension_ui_request', id, method: 'select', title: 't', options: [] })
@@ -57,6 +58,7 @@ describe('a question holds up what Pi says after it', () => {
       const r = await ask({ type: 'get_state' }).catch(() => undefined)
       if (r) seen.push(`asked ${String(r.ok)}`)
       await new Promise<void>((r) => go.push(r))
+      return '/w'
     }
     return { ...f, pi, seen, go }
   }
@@ -89,10 +91,59 @@ describe('a question holds up what Pi says after it', () => {
     const { child, seen, reply } = setUp()
     reply(question('q1'))
     reply({ type: 'turn_end' })
+    reply({ type: 'extension_ui_request', id: 's', method: 'setStatus', statusKey: 'opm-folder', statusText: JSON.stringify({ cwd: resolve('/w') }) })
     await tick()
     ;(child as unknown as EventEmitter).emit('close', 1)
     await tick()
     expect(seen).toEqual(['turn_end', 'exit'])
+  })
+
+  it('what opm-permissions says of the folder is kept for main, and one for an approval goes with the very next thing', async () => {
+    const { pi, seen, reply } = setUp()
+    const told: unknown[] = []
+    const got: unknown[] = []
+    pi.on('event', (e) => got.push((e as { cwd?: unknown }).cwd))
+    pi.asking = async (_ask, t) => {
+      told.push(t?.cwd)
+      return t?.cwd
+    }
+    const [w, v] = [resolve('/w'), resolve('/v')]
+    const status = (statusKey: string, statusText: unknown): void => void reply({ type: 'extension_ui_request', id: 's', method: 'setStatus', statusKey, statusText })
+    status('opm-folder', JSON.stringify({ cwd: w }))
+    status('opm-approval', JSON.stringify({ cwd: v }))
+    reply(question('q1'))
+    reply(question('q2'))
+    status('opm-approval', JSON.stringify({ cwd: v }))
+    reply({ type: 'turn_start' })
+    reply(question('q3'))
+    for (const bad of ['{', 'null', '{"cwd":1}', '{"cwd":"rel"}', undefined]) {
+      status('opm-folder', bad)
+      status('opm-approval', bad)
+    }
+    reply(question('q4'))
+    status('other', 'x')
+    await tick()
+    expect(told).toEqual([w, v, undefined, undefined, undefined])
+    expect(seen).toEqual(['q1', 'q2', 'turn_start', 'q3', 'q4', 's'])
+    expect(got).toEqual([v, null, undefined, null, null, undefined])
+  })
+
+  it('a question that runs out while it is held never comes; another has the time that is left', async () => {
+    const { pi, seen, go, reply } = setUp()
+    const left: unknown[] = []
+    pi.on('event', (e) => left.push((e as { timeout?: number }).timeout))
+    pi.asking = () => new Promise((r) => go.push(() => r('/w')))
+    reply({ ...question('long'), timeout: 5000 })
+    reply({ ...question('short'), timeout: 30 })
+    reply({ type: 'turn_end' })
+    await sleep(60)
+    go[0]()
+    await tick()
+    go[1]()
+    await tick()
+    expect(seen).toEqual(['long', 'turn_end'])
+    expect(left[0]).toBeGreaterThan(4000)
+    expect(left[0]).toBeLessThan(4960)
   })
 
   it('a notice is no question', async () => {
