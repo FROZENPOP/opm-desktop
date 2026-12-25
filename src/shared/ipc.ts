@@ -141,16 +141,18 @@ export interface SessionChange {
   what: 'renamed' | 'archived' | 'unarchived' | 'deleted'
   /** With 'renamed'. */
   name?: string
-  /** With 'renamed' and a key, and without a name: the open session runs in this folder now, because Pi went on in
-   * another conversation. null when the folder isn't known: then nothing may name the one before. Comes before any
-   * question Pi asks from there. */
+  /** With 'renamed' and a key, and without a name: Pi went on in another conversation, `file`, and the open session runs
+   * in this folder now, which may be the same as before. null when the folder isn't known: then nothing may name the one
+   * before. Comes before any question Pi asks from there. */
   cwd?: string | null
 }
 
 export interface PiApi {
   open(opts: OpenOptions): Promise<{ key: SessionKey }>
   close(key: SessionKey): Promise<void>
-  send<T = unknown>(key: SessionKey, command: RpcCommandInput): Promise<RpcResult<T>>
+  /** `on`: the file of the conversation that is shown. A message (prompt, steer, follow_up) is refused when Pi went on in
+   * another one. */
+  send<T = unknown>(key: SessionKey, command: RpcCommandInput, on?: string): Promise<RpcResult<T>>
   onEvent(cb: (key: SessionKey, event: PiEvent) => void): () => void
   onExit(cb: (key: SessionKey, info: ExitInfo) => void): () => void
   listSessions(): Promise<SessionList>

@@ -257,15 +257,17 @@ export const usePiStore = create<PiStore>()((set, get) => {
   const fail = (key: SessionKey, message: string): void =>
     patch(key, (s) => (s.status === 'exited' ? { ...s, actionError: message } : { ...s, error: message }))
 
-  /** Send a command; a failure lands in the session (see fail) instead of being thrown. */
-  const send = async <T>(key: SessionKey, command: RpcCommandInput): Promise<RpcResult<T>> => {
+  /** Send a command; a failure lands in the session (see fail) instead of being thrown. `on`: the file it is for; when
+   * another one is shown by then, the failure isn't of that one. */
+  const send = async <T>(key: SessionKey, command: RpcCommandInput, on?: string): Promise<RpcResult<T>> => {
+    const shown = switchesOf(key)
     let r: RpcResult<T>
     try {
-      r = await api().send<T>(key, command)
+      r = await (on === undefined ? api().send<T>(key, command) : api().send<T>(key, command, on))
     } catch (e) {
       r = { ok: false, error: errorMessage(e) }
     }
-    if (!r.ok) fail(key, r.error)
+    if (!r.ok && (on === undefined || switchesOf(key) === shown)) fail(key, r.error)
     return r
   }
 
@@ -385,7 +387,7 @@ export const usePiStore = create<PiStore>()((set, get) => {
   const sendMessage = async (key: SessionKey, command: RpcCommandInput, on = switchesOf(key)): Promise<RpcResult<unknown>> => {
     if (unlevelled.has(key) && !(await levelled(key))) return { ok: false, error: 'No permission level.' }
     if (switchesOf(key) !== on) return { ok: false, error: 'Pi went on in another conversation.' }
-    return send(key, command)
+    return send(key, command, get().sessions[key]?.sessionFile) // main knows of a switch first
   }
 
   /** The same, counted while it is under way: Pi may start a run on it before the window hears of one. */

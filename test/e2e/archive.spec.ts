@@ -1,7 +1,7 @@
 // Archive in OPM Desktop's own window, and what a phone does to sessions while the window is open: the real app and the
 // real server on 127.0.0.1, the fake Pi, and a folder of the test's as the Trash or Recycle Bin.
 import { _electron as electron, expect, test, type ElectronApplication, type Locator, type Page } from '@playwright/test'
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, utimesSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, renameSync, rmSync, utimesSync, writeFileSync } from 'node:fs'
 import { createServer } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
@@ -75,6 +75,7 @@ const slowBy = (dir: string, ms: number): void => writeFileSync(join(dir, 'slow'
 // "Landed elsewhere" is on "blog one" from then on, whose messages come after `messagesMs`. One named
 // "Slipped away" doesn't have that name when it is asked. A new session has a file then. A message with "on the blog"
 // has it on "blog one" too, before it asks anything; while <dir>/refuse is there, Pi refuses messages, 2.5 s late.
+// With <dir>/hop, an extension takes it to the `file` in it, and opm-permissions says so.
 // Once <dir>/moved is there, Pi is on "blog one", by itself and without a word.
 // With <dir>/told, a question comes with the `cwd` in it, as opm-permissions says it, and with the `title` in it.
 async function launch(dir = temp(), slow = false, messagesMs = 0): Promise<Rig> {
@@ -85,9 +86,19 @@ async function launch(dir = temp(), slow = false, messagesMs = 0): Promise<Rig> 
   let pi = resolve('test/fake-pi/fake-pi.mjs')
   if (slow) {
     slowBy(dir, 0)
-    const slowPi = `import { existsSync, readFileSync } from 'node:fs'
+    const slowPi = `import { existsSync, readFileSync, rmSync } from 'node:fs'
 const write = process.stdout.write.bind(process.stdout)
 let moved = false
+let to = ${JSON.stringify(join(dir, 'sessions', 'Session-2.jsonl'))}
+setInterval(() => {
+  const hop = ${JSON.stringify(join(dir, 'hop'))}
+  if (!existsSync(hop)) return
+  const statusText = readFileSync(hop, 'utf8')
+  rmSync(hop)
+  to = JSON.parse(statusText).file
+  moved = true
+  write(JSON.stringify({ type: 'extension_ui_request', id: 'hop', method: 'setStatus', statusKey: 'opm-folder', statusText }) + '\\n')
+}, 50).unref()
 process.stdout.write = (line, ...rest) => {
   if (existsSync(${JSON.stringify(join(dir, 'moved'))})) moved = true
   if (line.includes('session_info_changed') && line.includes('Landed elsewhere')) moved = true
@@ -104,7 +115,7 @@ process.stdout.write = (line, ...rest) => {
   }
   if (moved && line.includes('"command":"get_state"')) {
     const m = JSON.parse(line)
-    m.data.sessionFile = ${JSON.stringify(join(dir, 'sessions', 'Session-2.jsonl'))}
+    m.data.sessionFile = to
     line = JSON.stringify(m) + '\\n'
   }
   if (line.includes('"command":"get_state"') && line.includes('Slipped away')) {
@@ -771,6 +782,27 @@ test('archived after its Pi went elsewhere unseen: the archived one is what was 
   await box(win).fill('hello there')
   await box(win).press('Enter')
   await expect(win.getByRole('log')).toContainText('hello there')
+  expect(r.errors).toEqual([])
+})
+
+test('Pi goes to another conversation in the same folder: that one is shown, with the message being typed kept for its own', async () => {
+  const r = await launch(temp(), true)
+  const { win } = r
+  await open(win, 'shop one')
+  await box(win).fill('only for shop one')
+  const next = join(r.dir, 'hop.next')
+  writeFileSync(next, JSON.stringify({ cwd: join(r.dir, 'work', 'shop'), file: join(r.dir, 'sessions', 'Session-1.jsonl') }))
+  renameSync(next, join(r.dir, 'hop')) // whole at once
+  await expect(win.getByRole('log')).toContainText('An old question')
+  await expect(win.getByRole('log')).not.toContainText('Read shop one.')
+  await expect(box(win)).toHaveValue('')
+  await expect(win.getByText(/^Pi went on in another conversation, which is shown here now/)).toBeVisible()
+  await win.screenshot({ path: 'test-results/screens/same-folder.png' })
+  await box(win).fill('for shop two')
+  await box(win).press('Enter')
+  await expect(win.getByRole('log')).toContainText('for shop two')
+  await open(win, 'shop one')
+  await expect(box(win)).toHaveValue('only for shop one')
   expect(r.errors).toEqual([])
 })
 

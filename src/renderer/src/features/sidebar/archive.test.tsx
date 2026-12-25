@@ -636,6 +636,38 @@ describe('from the phone', () => {
     expect(window.pi.renameSession).not.toHaveBeenCalled()
   })
 
+  it('to another one in the same folder: shown at once, and what was being typed stays with its own', async () => {
+    hold()
+    await show(true)
+    await user.type(box(), 'only for the first')
+    send.mockImplementation(() => new Promise(() => {})) // before Pi has answered anything
+    act(() => tell({ file: A, key: 'k', what: 'renamed', cwd: 'C:\\work\\alpha' }))
+    expect(usePiStore.getState().sessions.k).toMatchObject({ sessionFile: A, cwd: 'C:\\work\\alpha' })
+    expect(box()).toHaveValue('')
+    expect(screen.getByText(new RegExp(says.slice(0, 40)))).toBeInTheDocument()
+    expect(takeDraft(undefined, B).draft?.text).toBe('only for the first')
+    act(() => usePiStore.getState().dropSession('k')) // what was never answered ends here
+  })
+
+  it.each(['prompt', 'steer', 'followUp'] as const)('a %s says which conversation it is for; refused because Pi is in another, it is back with its own, and the new one shows no error', async (how) => {
+    hold({ messages: [{ role: 'user', content: 'before', timestamp: 1 }] as never })
+    await show(true)
+    const type = { prompt: 'prompt', steer: 'steer', followUp: 'follow_up' }[how]
+    send.mockImplementation(async (_k: string, c: { type: string; message?: string }) => {
+      if (c.message === 'only for the first') {
+        tell({ file: A, key: 'k', what: 'renamed', cwd: 'C:\\work\\alpha' }) // main's word comes before its answer
+        return { ok: false, error: 'Not there.' }
+      }
+      return { ok: true, data: c.type === 'get_messages' ? { messages: [] } : c.type === 'get_commands' ? { commands: [] } : c.type === 'get_state' ? { sessionFile: A } : { disposition: 'handled' } }
+    })
+    await act(() => sendFrom(usePiStore.getState().sessions.k, { text: 'only for the first', attachments: [] }, () => usePiStore.getState()[how]('k', 'only for the first')))
+    expect(send.mock.calls.filter(([, c]) => c.type === type && c.message === 'only for the first')).toEqual([['k', { type, message: 'only for the first' }, 'c:/s/--a--/2.jsonl']])
+    expect(usePiStore.getState().sessions.k.sessionFile).toBe(A)
+    expect(usePiStore.getState().sessions.k.error).toBeUndefined()
+    expect(box()).toHaveValue('')
+    expect(takeDraft(undefined, B).draft?.text).toBe('only for the first')
+  })
+
   // What main says of a refused rename, in its order, before the call rejects.
   it.each([
     ['it has another one', [{ file: B, what: 'renamed', name: 'Its own' }], 'Its own'],

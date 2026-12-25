@@ -803,7 +803,8 @@ describe('Pi went to another session unseen', () => {
       await expect(asked).rejects.toThrow('This session went on in another conversation just then, and the new name may be on that one. Look at both.')
       expect([names(a), names(b), access.get(key)?.sessionFile]).toEqual([when === 'after', when === 'before', b])
       // Without a key: the window still shows this file, but the session with that key is on the other one.
-      expect(changes()).toEqual([when === 'before' ? { file: b, key, what: 'renamed', name: 'N' } : { file: a, key: undefined, what: 'renamed', name: 'N' }])
+      // First that Pi went on there, then the name.
+      expect(changes()).toEqual([{ file: b, key, what: 'renamed', cwd: expect.any(String) }, when === 'before' ? { file: b, key, what: 'renamed', name: 'N' } : { file: a, key: undefined, what: 'renamed', name: 'N' }])
       // Both phones: the open row is the other conversation now, under the name it has.
       await vi.waitFor(() => {
         for (const p of r.phones) expect(lastList(p)?.find((s) => s.open)?.title).toBe(when === 'before' ? 'N' : `About ${from}-b.jsonl`)
@@ -866,6 +867,7 @@ describe('Pi went to another session unseen', () => {
       pis[i].file = a
       await access.manage.learn(key)
     }
+    h.toWindow = []
     // The second one's row: not the one main would find first.
     const id = r.host.remoteIdOf(keys[1])!
     const before = [await r.ask<{ sessions: RemoteSession[] }>({ t: 'sessions' }), await r.ask<{ sessions: RemoteSession[] }>({ t: 'sessions' }, 1)]
