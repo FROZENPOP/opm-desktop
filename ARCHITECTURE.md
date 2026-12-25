@@ -513,7 +513,7 @@ Owner decision 2026-12-22: the app also runs on Apple Silicon Macs (macOS 13+), 
 
 - `npm run dist` builds for the machine it runs on: `dist/OPM-Desktop-Setup.exe` on Windows, `dist/OPM-Desktop-mac-arm64.dmg` on macOS (`dist:win` and `dist:mac` name one). Same bundle ID and extension layout. The whole app is ad-hoc signed (`codesign --verify --deep --strict` passes): Apple Silicon refuses a broken signature. Hardened runtime is off, since it needs a real certificate. `NSMicrophoneUsageDescription` says what the microphone is for.
 - `npm run test:packaged` covers the app built on the current platform.
-- **CI** runs typecheck, lint and unit tests on Windows and macOS, and e2e on macOS.
+- **CI** (owner decision 2026-12-25: every test that can run on a Mac here runs there, not on GitHub) runs typecheck, lint, unit tests and the remote-control and Archive e2e tests on Windows. The macOS gate (typecheck, lint, unit, e2e, dist, packaged) and the iPhone app's tests (Xcode) run on a maintainer's Mac before a merge. Only the release workflow runs the macOS jobs on GitHub.
 - **Release workflow**, on a `v*` tag: builds both installers from the tagged commit on GitHub's Windows and macOS runners, runs the gate and the packaged tests on each, and attaches both to one **draft** release. It fails if the tag and the `package.json` version differ. A person publishes the draft. `OPM-Desktop-Setup.exe` keeps its name, because the README links to `releases/latest/download/`.
 - Docs cover both platforms, including opening an app that isn't notarized (System Settings > Privacy & Security > Open Anyway).
 
@@ -587,7 +587,7 @@ Same identity as the desktop: its tokens, light and dark, its quiet tone, blue a
 | 2 | `rc-desktop`: Settings > Remote control, the Allow dialog, sessions opened by the phone, answered dialogs | frontend | `src/renderer/*`, its e2e specs |
 | 3 | `ios-approve-new`: approvals, starting a session, choosing a model | frontend | `ios/.../NewSession`, `ios/.../Approvals` |
 | 3 | `ios-changes-media`: code changes, dictation, photos | frontend | `ios/.../Changes`, `ios/.../Composer` |
-| 4 | `ios-store`: icon, privacy details, App Store text and screenshots, setup guide, CI | builder | `ios/store/*`, `docs/*`, `.github/*` |
+| 4 | `ios-store`: icon, privacy details, App Store text and screenshots, setup guide | builder | `ios/store/*`, `docs/*` |
 
 `rc-host` and `ios-core` run together. The architect owns `src/shared/remote.ts` and the fixtures' shapes. A security review of `rc-host` is part of its merge gate.
 

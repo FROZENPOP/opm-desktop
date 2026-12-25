@@ -41,7 +41,7 @@ npm run dev
 
 - **TypeScript strict.** No `any` (use `unknown` and narrow), no `@ts-ignore`, no `eslint-disable`.
 - **Tests with every change.** Unit tests sit beside the code as `*.test.ts(x)`; user-visible behaviour also gets an e2e test in `test/e2e`. A bug fix comes with a test that fails without the fix.
-- **Both systems.** The app runs on Windows and macOS, and a change for one must not change the other. CI runs the unit tests on both and the e2e tests on macOS. A test of something only one system has is skipped on the other, never removed.
+- **Both systems.** The app runs on Windows and macOS, and a change for one must not change the other. CI runs the unit tests and the remote-control and Archive e2e tests on Windows; a maintainer runs the whole macOS gate on a Mac before merging, and the iPhone app's tests in Xcode. A test of something only one system has is skipped on the other, never removed.
 - **Security stays on.** `contextIsolation`, `sandbox` and no `nodeIntegration` in the renderer; the preload exposes only narrow functions; Markdown never renders raw HTML; links open in the system browser only after an `http(s)` check. The app itself makes no network calls (Pi does, through its extensions).
 - **Errors are visible.** Never swallow an error: show it where the person will see it, in words they can act on.
 - **No new dependencies** without discussing it in the issue first; the standard library and what's already installed usually cover it.
