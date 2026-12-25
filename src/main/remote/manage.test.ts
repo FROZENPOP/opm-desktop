@@ -69,9 +69,9 @@ const { registerIpc, closeAll } = await import('../ipc')
 const window = { isDestroyed: () => false, isFocused: () => true, webContents: { send: (...a: [string, ...unknown[]]) => h.toWindow.push(a) } }
 // Each test is an app of its own: the archive is read again, as after a restart.
 const boot = (): ReturnType<typeof registerIpc> => {
-  const access = registerIpc(() => window as never, undefined, undefined, undefined, (p) => trash(p))
-  access.hub.setMaxListeners(0)
-  return access
+  // The app registers once: what an earlier test registered would act on this one's sessions too.
+  access?.hub.removeAllListeners()
+  return registerIpc(() => window as never, undefined, undefined, undefined, (p) => trash(p))
 }
 let access: ReturnType<typeof registerIpc>
 const ipc = <T>(channel: string, ...args: unknown[]): Promise<T> => Promise.resolve(h.handlers.get(channel)!({}, ...args)) as Promise<T>
