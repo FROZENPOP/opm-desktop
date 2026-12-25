@@ -81,10 +81,10 @@ function useSettled(): {
 const STYLE_BY_INDEX = ['primary', 'secondary', 'danger'] as const
 
 /**
- * One extension dialog (select, confirm, input, editor). Esc or Cancel answers `cancelled: true`. An approval names `cwd`,
- * the folder its command runs in; undefined when that isn't known.
+ * One extension dialog (select, confirm, input, editor). Esc or Cancel answers `cancelled: true`. An approval names
+ * the folder its command runs in: the request's own, never the session's, which may be another one by then.
  */
-export function DialogCard({ sessionKey, dialog, cwd }: { sessionKey: string; dialog: DialogRequest; cwd?: string }): React.JSX.Element {
+export function DialogCard({ sessionKey, dialog }: { sessionKey: string; dialog: DialogRequest }): React.JSX.Element {
   const remove = usePending((s) => s.remove)
   const [text, setText] = useState(
     dialog.method === 'editor' ? (dialog.prefill ?? '') : ''
@@ -218,7 +218,7 @@ export function DialogCard({ sessionKey, dialog, cwd }: { sessionKey: string; di
       </div>
       {approval && (
         <p id={folderId} className={styles.message}>
-          {cwd === undefined ? UNKNOWN_FOLDER : `In ${cwd}`}
+          {dialog.cwd ? `In ${dialog.cwd}` : UNKNOWN_FOLDER}
         </p>
       )}
       {body}

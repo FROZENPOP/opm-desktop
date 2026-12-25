@@ -871,7 +871,7 @@ describe('from the phone', () => {
     expect(usePiStore.getState().sessions.k.sessionFile).toBe(C)
   })
 
-  it('the folder follows Pi: the header, and an approval asked right after; a question from the folder it left goes at once', async () => {
+  it('the folder follows Pi in the header; an approval names the one it came with; a question from the folder Pi left goes at once', async () => {
     hold()
     render(
       <>
@@ -879,10 +879,10 @@ describe('from the phone', () => {
         <Conversation controls={null} dialog={<ExtensionUiCard />} />
       </>
     )
-    const asks = (id: string, method: 'select' | 'confirm', title: string): void =>
-      events.forEach((f) => f('k', { type: 'extension_ui_request', id, method, title, message: '', options: ['Allow once', 'Allow bash for this session', 'Deny'] } as PiEvent))
+    const asks = (id: string, method: 'select' | 'confirm', title: string, cwd?: string | null): void =>
+      events.forEach((f) => f('k', { type: 'extension_ui_request', id, method, title, cwd, message: '', options: ['Allow once', 'Allow bash for this session', 'Deny'] } as PiEvent))
     const card = (): HTMLElement | null => screen.queryByRole('dialog')
-    act(() => asks('old', 'confirm', 'Go on in alpha?'))
+    act(() => asks('old', 'confirm', 'Go on in alpha?', 'C:\\work\\alpha'))
     expect(card()).toHaveTextContent('Go on in alpha?')
     // All in one go, as main sends them.
     act(() => {
@@ -890,17 +890,26 @@ describe('from the phone', () => {
       expect(usePending.getState().dialogs.k).toBeUndefined() // before main withdraws it
     })
     expect(card()).toBeNull()
-    act(() => asks('new', 'select', 'Allow bash: rm -rf build'))
+    act(() => asks('new', 'select', 'Allow bash: rm -rf build', 'C:\\work\\beta'))
     expect(card()).toHaveTextContent(/^Allow bash: rm -rf buildIn C:\\work\\beta/)
     expect(card()).toHaveAccessibleDescription('In C:\\work\\beta')
     expect(screen.getByTestId('session-folder')).toHaveTextContent('C:\\work\\beta')
     act(() => tell({ file: C, key: 'k', what: 'renamed', cwd: null }))
-    expect(card()).toHaveTextContent('rm -rf buildFolder not known')
     expect(screen.getByTestId('session-folder')).toHaveTextContent('Folder not known')
-    expect(document.body).not.toHaveTextContent('beta')
+    expect(card()).toHaveTextContent('In C:\\work\\beta') // its own, still
     act(() => tell({ file: C, key: 'k', what: 'renamed', cwd: 'C:/work/beta/' })) // written another way
-    expect(card()).toHaveTextContent('In C:/work/beta/')
+    expect(card()).toHaveTextContent('In C:\\work\\beta')
     expect(usePiStore.getState().sessions.k.name).not.toBe('')
+    act(() => usePending.getState().remove('k', 'new'))
+    // Without a folder of its own the session's never stands in for it, now or later.
+    for (const [id, cwd] of [['a', null], ['b', undefined]] as const) {
+      act(() => asks(id, 'select', 'Allow bash: ls', cwd))
+      expect(card()).toHaveTextContent(/^Allow bash: lsFolder not known/)
+      expect(card()).toHaveAccessibleDescription('Folder not known')
+      act(() => tell({ file: C, key: 'k', what: 'renamed', cwd: `C:\\work\\${id}` }))
+      expect(card()).toHaveTextContent('Folder not known')
+      act(() => usePending.getState().remove('k', id))
+    }
   })
 
   it("the folder of a session the window doesn't have yet is not given to another one on the same file", () => {

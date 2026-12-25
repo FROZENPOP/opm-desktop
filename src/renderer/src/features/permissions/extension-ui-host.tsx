@@ -13,7 +13,7 @@ import styles from './toasts.module.css'
  * session's toasts. The dialog card itself is ExtensionUiCard, rendered by chat above the composer.
  */
 export function ExtensionUiHost(): React.JSX.Element | null {
-  useEffect(() => onExtensionUiRequest((key, request) => usePending.getState().add(key, request, usePiStore.getState().sessions[key]?.cwd)), [])
+  useEffect(() => onExtensionUiRequest((key, request) => usePending.getState().add(key, request)), [])
   // Answered on the phone: its card and its count of approvals waiting go.
   useEffect(() => window.pi.onDialogSettled?.((key, id) => usePending.getState().remove(key, id)), [])
 

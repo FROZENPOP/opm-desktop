@@ -75,6 +75,7 @@ const slowBy = (dir: string, ms: number): void => writeFileSync(join(dir, 'slow'
 // "Landed elsewhere" is on "blog one" from then on, whose messages come after `messagesMs`. One named
 // "Slipped away" doesn't have that name when it is asked. A new session has a file then. A message with "on the blog"
 // has it on "blog one" too, before it asks anything; while <dir>/refuse is there, Pi refuses messages, 2.5 s late.
+// With <dir>/told, a question comes with the folder in it, as opm-permissions says it.
 async function launch(dir = temp(), slow = false, messagesMs = 0): Promise<Rig> {
   if (!existsSync(join(dir, 'sessions'))) seed(dir)
   const trash = join(dir, 'trash')
@@ -92,6 +93,10 @@ process.stdout.write = (line, ...rest) => {
   if (line.includes('"disposition":"started"') && existsSync(${JSON.stringify(join(dir, 'refuse'))})) {
     const { id, type, command } = JSON.parse(line)
     return void setTimeout(() => write(JSON.stringify({ id, type, command, success: false, error: 'Not now.' }) + '\\n'), 2500)
+  }
+  if (line.includes('"extension_ui_request"') && existsSync(${JSON.stringify(join(dir, 'told'))})) {
+    const statusText = JSON.stringify({ cwd: readFileSync(${JSON.stringify(join(dir, 'told'))}, 'utf8') })
+    write(JSON.stringify({ type: 'extension_ui_request', id: 'told', method: 'setStatus', statusKey: 'opm-approval', statusText }) + '\\n')
   }
   if (moved && line.includes('"command":"get_state"')) {
     const m = JSON.parse(line)
@@ -477,12 +482,22 @@ test('an approval names the folder its command runs in: the new one after Pi wen
   const folder = win.getByTestId('session-folder')
   const [shop, blog] = ['shop', 'blog'].map((f) => join(r.dir, 'work', f))
   const card = win.getByRole('dialog', { name: /^Allow bash/ })
+  const pictures = async (name: string): Promise<void> => {
+    for (const source of ['light', 'dark'] as const) {
+      await theme(r, source)
+      await win.setViewportSize({ width: 1100, height: 800 })
+      await win.screenshot({ path: `test-results/screens/folder-${name}-${source}.png` })
+      await win.setViewportSize({ width: 360, height: 640 })
+      await win.screenshot({ path: `test-results/screens/folder-${name}-phone-${source}.png` })
+    }
+    await win.setViewportSize({ width: 1100, height: 800 })
+  }
   await open(win, 'shop one')
   await expect(folder).toHaveText(shop)
   await box(win).fill('select: here')
   await box(win).press('Enter')
   await expect(card).toContainText(`In ${shop}`)
-  await win.screenshot({ path: 'test-results/screens/folder-known.png' })
+  await pictures('known')
   await win.waitForTimeout(600) // the card's buttons do nothing at first
   await card.getByRole('button', { name: 'Allow once' }).click()
   await expect(card).toHaveCount(0)
@@ -514,16 +529,19 @@ test('an approval names the folder its command runs in: the new one after Pi wen
   await expect(folder).toHaveText('Folder not known')
   expect(await card.innerText()).not.toContain(blog)
   slowBy(r.dir, 0)
-  for (const source of ['light', 'dark'] as const) {
-    await theme(r, source)
-    await win.setViewportSize({ width: 1100, height: 800 })
-    await win.screenshot({ path: `test-results/screens/folder-unknown-${source}.png` })
-    await win.setViewportSize({ width: 360, height: 640 })
-    await win.screenshot({ path: `test-results/screens/folder-unknown-phone-${source}.png` })
-  }
-  await win.setViewportSize({ width: 1100, height: 800 })
-  await expect(card).toContainText(`In ${blog}`, { timeout: 12_000 }) // once it is known again
-  await expect(folder).toHaveText(blog)
+  await pictures('unknown')
+  await expect(folder).toHaveText(blog, { timeout: 12_000 }) // once it is known again
+  await expect(card).toContainText('Folder not known') // it wasn't when this was asked
+  await card.getByRole('button', { name: 'Allow once' }).click()
+  await expect(win.getByRole('button', { name: 'Stop', exact: true })).toHaveCount(0)
+
+  // Pi itself says where the command runs: another folder than the session's file names.
+  const told = join(r.dir, 'work', 'told')
+  writeFileSync(join(r.dir, 'told'), told)
+  await box(win).fill('select: there')
+  await box(win).press('Enter')
+  await expect(card).toContainText(`In ${told}`)
+  await expect(folder).toHaveText(told)
   expect(r.errors).toEqual([])
 })
 
