@@ -554,7 +554,7 @@ test('an approval at 360x480, at any zoom: a long command and folder can be read
   const card = win.getByRole('dialog', { name: /^Allow bash/ })
   const command = `Allow bash: echo אבג; ${Array.from({ length: 30 }, (_, i) => `echo ${i} >> notes.txt`).join(' && ')}`
   const folders = [
-    `/${'x'.repeat(249)}`,
+    `/${'M'.repeat(249)}`,
     `/C:\\Users\\Some One\\${'My Documents\\'.repeat(20)}`.slice(0, 250),
     `/home/אבג/مرحبا\\דהו/\u202eppa/efas\u202c/evil\n/ok`
   ]
@@ -571,14 +571,20 @@ test('an approval at 360x480, at any zoom: a long command and folder can be read
       const lines = await card.locator(':scope > :first-child').evaluate((t) => t.clientHeight / parseFloat(getComputedStyle(t).lineHeight))
       expect(Math.abs((lines % 1) - 0.5), `${where}: the command ends on half a line`).toBeLessThan(0.1)
       /** Is this point of the card's `part` on screen, with nothing over it? */
-      const seen = (part: string, end: 'start' | 'end' | 'middle'): Promise<boolean> =>
+      const look = (part: string, end: 'start' | 'end' | 'middle'): Promise<{ seen: boolean; at: { x: number; y: number }; is: string }> =>
         card.evaluate((c, [part, end]) => {
           const el = part === 'title' ? c.firstElementChild! : part === 'folder' ? c.querySelector('p')! : [...c.querySelectorAll('button')].find((b) => b.textContent === part)!
           const b = el.getBoundingClientRect()
           const y = end === 'start' ? b.top + 5 : end === 'end' ? b.bottom - 5 : (b.top + b.bottom) / 2
-          if (part === 'folder' && end === 'end' && el.scrollTop + el.clientHeight < el.scrollHeight - 1) return false // it scrolls too
-          return el.contains(document.elementFromPoint(b.left + 5, y))
+          const more = part === 'folder' && end === 'end' && el.scrollTop + el.clientHeight < el.scrollHeight - 2 // it scrolls too
+          const on = document.elementFromPoint(b.left + 5, y)
+          // Where a person would point to scroll to it: at what is seen of it, or else at the card.
+          const box = b.top < innerHeight - 10 && b.bottom > 60 ? b : c.getBoundingClientRect()
+          const at = { x: box.left + 30, y: (Math.max(box.top, 50) + Math.min(box.bottom, innerHeight)) / 2 }
+          const is = JSON.stringify({ at, y, innerHeight, top: b.top, bottom: b.bottom, scroll: [el.scrollTop, el.clientHeight, el.scrollHeight], on: on?.className })
+          return { seen: !more && el.contains(on), at, is }
         }, [part, end])
+      const seen = async (part: string, end: 'start' | 'end' | 'middle'): Promise<boolean> => (await look(part, end)).seen
       expect(await seen('title', 'start'), `${where}: it starts at its beginning`).toBe(true)
       expect(await card.locator('p').evaluate((p) => p.scrollWidth <= p.clientWidth), where).toBe(true)
       for (const b of await card.getByRole('button').all()) expect(await b.evaluate((e) => e.scrollHeight <= e.clientHeight), `${where}: its text is in the button`).toBe(true)
@@ -611,16 +617,16 @@ test('an approval at 360x480, at any zoom: a long command and folder can be read
         expect(a.x < g.x, `${where}: a command's letters stay in their order`).toBe(true)
         if (zoom === 1) await win.screenshot({ path: 'test-results/screens/card-right-to-left.png' })
       }
-      // By the wheel, as a person does; over the long command first, which scrolls too.
+      // By the wheel, as a person does; over the folder too, which may scroll itself.
       const wheelTo = async (part: string, end: 'start' | 'end' | 'middle'): Promise<void> => {
-        const b = (await card.boundingBox())!
-        await win.mouse.move(b.x + 30, Math.max(b.y, 60) + 30)
         await expect(async () => {
-          if (await seen(part, end)) return
-          await win.mouse.wheel(0, 60)
-          await win.waitForTimeout(30)
-          expect(await seen(part, end), `${where}: ${part} ${end}`).toBe(true)
-        }).toPass({ timeout: 10_000, intervals: [10] })
+          const { seen, at, is } = await look(part, end)
+          if (!seen) {
+            await win.mouse.move(at.x, at.y)
+            await win.mouse.wheel(0, 60)
+          }
+          expect(seen, `${where}: ${part} ${end} ${is}`).toBe(true)
+        }).toPass({ timeout: 10_000, intervals: [30] })
       }
       for (const end of ['start', 'end'] as const) await wheelTo('folder', end)
       for (const name of ['Allow once', 'Allow for session', 'Deny']) await wheelTo(name, 'middle')
