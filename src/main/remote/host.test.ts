@@ -136,11 +136,8 @@ function setup(opts: SetupOptions = {}): Harness {
       onOpened?.(key)
       return { key }
     },
-    async close(key) {
-      if (sessions.delete(key)) hub.emit('closed', key)
-    },
     async abandon(key) {
-      await deps.close(key)
+      if (sessions.delete(key)) hub.emit('closed', key)
     },
     claimAnswer: (key, id) => !answered.has(`${key}:${id}`) && (answered.add(`${key}:${id}`), true),
     async listSessions() {
@@ -193,7 +190,10 @@ function setup(opts: SetupOptions = {}): Harness {
     throw new Error(`${req.t} did not fail`)
   }
   const emit = (key: string, e: PiEvent): void => void hub.emit('event', key, e)
-  const sentByWindow = (key: string, cmd: RpcCommandInput, r: RpcResult<unknown> = { ok: true, data: { disposition: 'handled' } }): void => void hub.emit('sent', key, cmd, r)
+  const sentByWindow = (key: string, cmd: RpcCommandInput, r: RpcResult<unknown> = { ok: true, data: { disposition: 'handled' } }): void => {
+    hub.emit('sending', key, cmd)
+    hub.emit('sent', key, cmd, r)
+  }
   return { starting, host, hub, sessions, window, folders, conn, ask, fails, emit, sentByWindow, windowOpens, answered, onNextPi: (f) => void (nextPi = f) }
 }
 
@@ -265,7 +265,9 @@ describe('slash commands from the phone', () => {
     // A path is not a command (a second slash), nor is a slash alone or later in the text.
     await t.ask(c, { t: 'send', id: '5', session: id, text: '/Users/owner/proj/a.ts is wrong', mode: 'prompt' })
     await t.ask(c, { t: 'send', id: '6', session: id, text: 'run /compact please', mode: 'prompt' })
-    expect(pi.inputs.map((x) => [x.type, x.message])).toEqual([
+    // Before each of them the level goes in again; the phone's own text is all else that reached Pi.
+    const own = pi.inputs.filter((x, i) => !(i % 2 === 0 && x.message === '/opm-permissions ask'))
+    expect(own.map((x) => [x.type, x.message])).toEqual([
       ['prompt', 'hello'],
       ['steer', 'and the tests'],
       ['follow_up', 'then summarize'],
@@ -314,7 +316,8 @@ describe('a session the phone opens', () => {
     await Promise.all([watch, send])
     expect(c.pushes[0]).toMatchObject({ t: 'snapshot', session: s.id })
     expect(pi.inputs).toEqual([
-      { type: 'prompt', message: '/opm-permissions read-only' },
+      { type: 'prompt', message: '/opm-permissions read-only' }, // as it opened
+      { type: 'prompt', message: '/opm-permissions read-only' }, // before the message
       { type: 'prompt', message: 'go on' }
     ])
   })
@@ -324,16 +327,15 @@ describe('a session the phone opens', () => {
     const w = t.windowOpens()
     t.sentByWindow(w.key, { type: 'prompt', message: '/opm-permissions full' })
     t.sentByWindow(w.key, { type: 'prompt', message: '/opm-permissions ask' })
-    // A level Pi refused, or took as a prompt for the model, is not the window's level; nor is an unknown one.
-    t.sentByWindow(w.key, { type: 'prompt', message: '/opm-permissions full' }, { ok: true, data: { disposition: 'started' } })
+    // The window saves the owner's choice before it sends it, so it counts even where one Pi refused it.
+    t.sentByWindow(w.key, { type: 'prompt', message: '/opm-permissions read-only' }, { ok: false, error: 'no' })
     t.sentByWindow(w.key, { type: 'prompt', message: '/opm-permissions everything' })
-    t.sentByWindow(w.key, { type: 'prompt', message: '/opm-permissions full' }, { ok: false, error: 'no' })
     const pis: ScriptedPi[] = []
     t.onNextPi((pi) => pis.push(pi))
     const c = t.conn()
     const { sessions } = (await t.ask(c, { t: 'sessions', id: '1' })) as { sessions: { id: string; title: string }[] }
     await t.ask(c, { t: 'watch', id: '2', session: sessions.find((x) => x.title === 'Fix the build')!.id })
-    expect(pis[0].inputs).toEqual([{ type: 'prompt', message: '/opm-permissions ask' }])
+    expect(pis[0].inputs).toEqual([{ type: 'prompt', message: '/opm-permissions read-only' }])
   })
 
   it('is made read-only, explicitly, until main has heard a level', async () => {
@@ -346,12 +348,13 @@ describe('a session the phone opens', () => {
     expect(pis[0].inputs).toEqual([{ type: 'prompt', message: '/opm-permissions read-only' }])
   })
 
-  it('takes the level the window told main over any seen in passing, before or after; only the four levels count', async () => {
+  it("takes the owner's last choice, told to main or sent to another session; only the four levels count", async () => {
     const t = make({ disk })
     const w = t.windowOpens()
-    t.sentByWindow(w.key, { type: 'prompt', message: '/opm-permissions full' })
-    t.host.setLevel('auto-edit')
-    t.sentByWindow(w.key, { type: 'prompt', message: '/opm-permissions full' })
+    t.host.setLevel('full')
+    // Not yet answered by Pi: it counts from the moment the window sends it.
+    t.hub.emit('sending', w.key, { type: 'prompt', message: '/opm-permissions auto-edit' })
+    t.hub.emit('sending', w.key, { type: 'prompt', message: '/opm-permissions everything' })
     for (const bad of ['everything', '', 'full ', 'FULL', undefined, null, 3, ['full'], { level: 'full' }]) expect(() => t.host.setLevel(bad)).toThrow(/one of/)
     const pis: ScriptedPi[] = []
     t.onNextPi((pi) => pis.push(pi))
@@ -375,7 +378,7 @@ describe('a session the phone opens', () => {
     pis[0].hold.clear()
     pis[0].held.get('prompt')!()
     await Promise.all([watch, send])
-    expect(pis[0].inputs.map((x) => x.message)).toEqual(['/opm-permissions full', '/opm-permissions read-only', 'go'])
+    expect(pis[0].inputs.map((x) => x.message)).toEqual(['/opm-permissions full', '/opm-permissions read-only', '/opm-permissions read-only', 'go'])
   })
 
   it('closes when Pi has no such command: its ok only means the text went to the model', async () => {
@@ -890,7 +893,7 @@ describe('a session is used only once it has taken the level (review 3)', () => 
     await tick()
     const c = t.conn()
     await t.ask(c, { t: 'send', id: '1', session: t.host.remoteIdOf(early.key)!, text: 'hi', mode: 'prompt' })
-    expect(early.pi.inputs).toHaveLength(1)
+    expect(levels(early.pi)).toEqual(['/opm-permissions ask', 'hi'])
     const nid = t.host.remoteIdOf(never.key)!
     await t.ask(c, { t: 'watch', id: '2', session: nid }) // looking is fine
     const e = await t.fails(c, { t: 'send', id: '3', session: nid, text: 'hi', mode: 'prompt' })
@@ -1072,9 +1075,9 @@ describe('Fork and Clone in the window (review 14)', () => {
     await tick(5)
     expect(w.pi.inputs).toEqual([])
     w.pi.file = '/Users/owner/.pi/y.jsonl'
-    t.sentByWindow(w.key, { type: 'clone' }, { ok: true, data: { cancelled: false } })
+    t.hub.emit('sent', w.key, { type: 'clone' }, { ok: true, data: { cancelled: false } })
     await send
-    expect(levels(w.pi)).toEqual(['/opm-permissions read-only', 'go'])
+    expect(levels(w.pi)).toEqual(['/opm-permissions read-only', '/opm-permissions read-only', 'go'])
   })
 
   it('moved while remote control was off: the level is sent again before the phone can use it', async () => {
@@ -1087,7 +1090,7 @@ describe('Fork and Clone in the window (review 14)', () => {
     t.host.start()
     await tick()
     await t.ask(t.conn(), { t: 'send', id: '1', session: t.host.remoteIdOf(w.key)!, text: 'go', mode: 'prompt' })
-    expect(levels(w.pi)).toEqual(['/opm-permissions read-only', 'go'])
+    expect(levels(w.pi)).toEqual(['/opm-permissions read-only', '/opm-permissions read-only', 'go'])
   })
 
   it('a cancelled fork changes nothing the phone sees', async () => {
@@ -1098,6 +1101,234 @@ describe('Fork and Clone in the window (review 14)', () => {
     expect(c.pushes.map((p) => p.t)).toEqual(['snapshot'])
     await t.ask(c, { t: 'send', id: '1', session: id, text: 'go', mode: 'prompt' })
     expect(pi.inputs.at(-1)?.message).toBe('go')
+  })
+})
+
+describe("an extension of the owner's that forks or reloads Pi itself", () => {
+  /** A Pi whose level can fall back, noting the level each message ran at. */
+  function noting(pi: ScriptedPi): { level: string; ran: string[] } {
+    const s = { level: 'read-only', ran: [] as string[] }
+    const send = pi.send.bind(pi)
+    pi.send = async (cmd, mark) => {
+      const text = String(cmd.message ?? '')
+      if (text.startsWith('/opm-permissions ')) s.level = text.split(' ')[1]
+      else if (cmd.message !== undefined) s.ran.push(`${text} at ${s.level}`)
+      return send(cmd, mark)
+    }
+    return s
+  }
+
+  it("a reload, which Pi doesn't tell of, never lets a message run at Pi's own default", async () => {
+    const t = make()
+    const { key, pi, id, c } = await watching(t)
+    t.host.setLevel('read-only')
+    t.sentByWindow(key, { type: 'prompt', message: '/opm-permissions read-only' })
+    const s = noting(pi)
+    for (const mode of ['prompt', 'steer', 'followUp'] as const) {
+      s.level = 'ask' // reloaded, no event
+      await t.ask(c, { t: 'send', id: mode, session: id, text: mode, mode })
+    }
+    expect(s.ran).toEqual(['prompt at read-only', 'steer at read-only', 'followUp at read-only'])
+  })
+
+  it('without our extension after it the message is refused, and the level taken later lets the phone in again', async () => {
+    const t = make()
+    const { key, pi, id, c } = await watching(t)
+    pi.levels = false
+    const send = (n: string): RemoteRequest => ({ t: 'send', id: n, session: id, text: n, mode: 'prompt' })
+    expect((await t.fails(c, send('one'))).message).toMatch(/couldn't take the computer's permission level/)
+    await t.fails(c, send('two'))
+    expect(pi.inputs.map((x) => x.message)).toEqual(['/opm-permissions ask']) // tried once, not before every message
+    pi.levels = true
+    t.sentByWindow(key, { type: 'prompt', message: '/opm-permissions ask' })
+    await t.ask(c, send('three'))
+    expect(pi.inputs.at(-1)?.message).toBe('three')
+  })
+
+  it("a fork shows as another file when the window's command ends: the level goes in at once, and the phone moves along", async () => {
+    const t = make()
+    const w = t.windowOpens('/Users/owner/proj', '/Users/owner/.pi/x.jsonl')
+    t.sentByWindow(w.key, { type: 'prompt', message: '/opm-permissions read-only' })
+    await tick()
+    const c = t.conn()
+    const id = t.host.remoteIdOf(w.key)!
+    await t.ask(c, { t: 'watch', id: '1', session: id })
+    w.pi.file = t.sessions.get(w.key)!.sessionFile = '/Users/owner/.pi/y.jsonl' // ipc.ts asks get_state
+    t.sentByWindow(w.key, { type: 'prompt', message: '/their-fork' })
+    await tick(5)
+    expect(levels(w.pi)).toEqual(['/opm-permissions read-only'])
+    expect(c.pushes.map((p) => p.t)).toEqual(['snapshot', 'snapshot'])
+    expect(t.host.remoteIdOf(w.key)).toBe(id)
+  })
+
+  it("the window's own level right after a fork, or any other command of its, is not taken for another move", async () => {
+    const t = make()
+    const w = t.windowOpens('/Users/owner/proj', '/Users/owner/.pi/x.jsonl')
+    t.sentByWindow(w.key, { type: 'prompt', message: '/opm-permissions read-only' })
+    await tick()
+    const c = t.conn()
+    await t.ask(c, { t: 'watch', id: '1', session: t.host.remoteIdOf(w.key)! })
+    const level = (): void => t.sentByWindow(w.key, { type: 'prompt', message: '/opm-permissions read-only' })
+    t.hub.emit('sending', w.key, { type: 'clone' })
+    w.pi.file = t.sessions.get(w.key)!.sessionFile = '/Users/owner/.pi/y.jsonl'
+    t.sentByWindow(w.key, { type: 'clone' }, { ok: true, data: { cancelled: false } })
+    level()
+    await tick(5)
+    level()
+    // Moved outside a command: the host learns it when the run settles, ipc.ts not yet.
+    w.pi.file = '/Users/owner/.pi/z.jsonl'
+    t.emit(w.key, { type: 'agent_settled' })
+    await tick(5)
+    const moves = levels(w.pi).length
+    t.sentByWindow(w.key, { type: 'set_model', provider: 'fake', modelId: 'text-only' }, { ok: true, data: TEXT_MODEL })
+    await tick(5)
+    expect(moves).toBe(2) // the clone and the later move, each once
+    expect(levels(w.pi)).toHaveLength(moves)
+  })
+})
+
+describe('a Fork while the level is on its way to Pi', () => {
+  it('the message was meant for the old conversation: it never goes, and one sent after goes at the level', async () => {
+    const t = make()
+    const { key, pi, id, c } = await watching(t)
+    pi.hold.add('prompt')
+    const failed = t.fails(c, { t: 'send', id: '1', session: id, text: 'old', mode: 'prompt' })
+    await tick()
+    t.hub.emit('sending', key, { type: 'clone' })
+    expect(await failed).toMatchObject({ code: 'failed', message: expect.stringMatching(/another conversation.*wasn't sent/) })
+    const send = t.ask(c, { t: 'send', id: '2', session: id, text: 'go', mode: 'prompt' })
+    pi.hold.clear()
+    pi.held.get('prompt')!()
+    await tick(5)
+    expect(levels(pi)).toEqual(['/opm-permissions ask'])
+    t.hub.emit('sent', key, { type: 'clone' }, { ok: true, data: { cancelled: false } })
+    await send
+    expect(levels(pi).slice(-2)).toEqual(['/opm-permissions ask', 'go'])
+    expect(levels(pi)).toHaveLength(4) // the first, one for the move, one for the message
+  })
+})
+
+describe('an extension moves Pi while a message waits', () => {
+  it('noticed when the command ends: the message never goes', async () => {
+    const t = make()
+    const w = t.windowOpens('/Users/owner/proj', '/Users/owner/.pi/x.jsonl')
+    await tick()
+    const c = t.conn()
+    const id = t.host.remoteIdOf(w.key)!
+    await t.ask(c, { t: 'watch', id: '0', session: id })
+    t.sentByWindow(w.key, { type: 'prompt', message: '/opm-permissions ask' })
+    w.pi.hold.add('prompt')
+    const failed = t.fails(c, { t: 'send', id: '1', session: id, text: 'old', mode: 'prompt' })
+    await tick()
+    w.pi.hold.clear()
+    t.sessions.get(w.key)!.sessionFile = '/Users/owner/.pi/y.jsonl'
+    t.sentByWindow(w.key, { type: 'prompt', message: '/their-fork' }, { ok: true, data: { disposition: 'handled' } })
+    w.pi.held.get('prompt')!()
+    expect((await failed).message).toMatch(/another conversation.*wasn't sent/)
+    await tick(5)
+    expect(levels(w.pi)).not.toContain('old')
+  })
+})
+
+describe("a phone's messages to one session", () => {
+  const go = (text: string, session: string, more: object = {}): RemoteRequest => ({ t: 'send', id: text, session, text, mode: 'prompt', ...more }) as RemoteRequest
+  /** Every level answer waits until let go. */
+  function slowLevels(pi: ScriptedPi): { next(): Promise<void> } {
+    const waiting: (() => void)[] = []
+    const send = pi.send.bind(pi)
+    pi.send = async (cmd, mark) => {
+      const r = send(cmd, mark)
+      if (String(cmd.message).startsWith('/opm-permissions ')) await new Promise<void>((go) => waiting.push(go))
+      return (await r) as never
+    }
+    return { next: async () => (waiting.shift()?.(), tick(1)) }
+  }
+
+  it('one that fails, for whatever reason, does not hold up the next', async () => {
+    const t = make({ levelMs: 40 })
+    const { pi, id, c } = await watching(t)
+    pi.model = TEXT_MODEL
+    t.sentByWindow([...t.sessions.keys()][0], { type: 'set_model' }, { ok: true, data: TEXT_MODEL })
+    const png = { images: [{ data: 'iVBORw0KGgo=', mimeType: 'image/png' }] }
+    const refused = t.fails(c, go('with an image', id, png))
+    const second = t.ask(c, go('two', id))
+    expect((await refused).message).toMatch(/doesn't take images/)
+    await second
+    // Pi never answers the level of the first: it fails in time, and one sent later goes at once.
+    const l = slowLevels(pi)
+    const late = t.fails(c, go('three', id))
+    await tick(25)
+    const next = t.ask(c, go('four', id))
+    expect((await late).message).toMatch(/in time/)
+    await tick(1)
+    await l.next() // the old answer: too late for its message
+    await l.next()
+    await next
+    expect(levels(pi).filter((m) => !String(m).startsWith('/'))).toEqual(['two', 'four'])
+  })
+
+  it('all waiting for a Pi that answers nothing fail in the one time limit, not one after another', async () => {
+    const t = make({ levelMs: 40 })
+    const { pi, id, c } = await watching(t)
+    slowLevels(pi)
+    const started = Date.now()
+    await Promise.all(['a', 'b', 'c', 'd', 'e'].map((x) => t.fails(c, go(x, id))))
+    expect(Date.now() - started).toBeLessThan(120)
+    await tick(20)
+    expect(levels(pi).filter((m) => !String(m).startsWith('/'))).toEqual([])
+  })
+
+  it('wait only for each other: not for another phone or another session', async () => {
+    const t = make()
+    const { pi, id, c } = await watching(t)
+    const other = await watching(t)
+    const l = slowLevels(pi)
+    const first = t.ask(c, go('one', id))
+    await t.ask(c, go('elsewhere', other.id))
+    const phone2 = t.ask(t.conn('ph-2'), go('from another phone', id))
+    await tick(1)
+    expect(levels(pi)).toHaveLength(2) // both levels are on their way at once
+    await l.next()
+    await l.next()
+    await Promise.all([first, phone2])
+  })
+})
+
+describe('a Pi that does not answer the level', () => {
+  const go = (id: string, session: string): RemoteRequest => ({ t: 'send', id, session, text: `go ${id}`, mode: 'prompt' })
+
+  it('the phone hears so in time, the message never goes, not even when Pi answers later, and it can try again', async () => {
+    const t = make({ levelMs: 30 })
+    const { pi, id, c } = await watching(t)
+    pi.hold.add('prompt')
+    expect((await t.fails(c, go('1', id))).message).toMatch(/didn't confirm the computer's permission level in time/)
+    pi.hold.clear()
+    pi.held.get('prompt')!()
+    await tick(5)
+    expect(levels(pi)).toEqual(['/opm-permissions ask'])
+    await t.ask(c, go('2', id))
+    expect(levels(pi)).toEqual(['/opm-permissions ask', '/opm-permissions ask', 'go 2'])
+  })
+
+  it('off meanwhile: the request ends too, and nothing goes', async () => {
+    const t = make({ levelMs: 30 })
+    const { pi, id, c } = await watching(t)
+    pi.hold.add('prompt')
+    const failed = t.fails(c, go('1', id))
+    await tick()
+    t.host.stop()
+    pi.held.get('prompt')!()
+    await failed
+    expect(levels(pi)).toEqual(['/opm-permissions ask'])
+  })
+
+  it('a saved session the phone opens is closed then', async () => {
+    const t = make({ levelMs: 30, disk: [saved('a')] })
+    const c = t.conn()
+    const id = await idOf(t, c, 'a')
+    t.onNextPi((pi) => pi.hold.add('prompt'))
+    expect((await t.fails(c, { t: 'watch', id: '1', session: id })).message).toMatch(/couldn't take the computer's permission level/)
+    expect(t.sessions.size).toBe(0)
   })
 })
 

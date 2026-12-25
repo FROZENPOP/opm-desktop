@@ -196,9 +196,9 @@ describe('connections', () => {
       await c.request('hello', { protocol: 1, app: '1', token: `bad${i}` })
       await c.closed
     }
-    await expect(t.connect()).rejects.toThrow('HTTP 429')
+    await expect(t.connect()).rejects.toThrow(/ECONNRESET|socket hang up/)
     t.clock.add(59_000)
-    await expect(t.connect()).rejects.toThrow('HTTP 429')
+    await expect(t.connect()).rejects.toThrow(/ECONNRESET|socket hang up/)
     t.clock.add(1_001)
     const ok = await t.connect()
     expect(ok.ws.readyState).toBe(WebSocket.OPEN)
@@ -477,6 +477,41 @@ describe('before a connection authenticates (review 4, 7, 10)', () => {
     idle.push(await t.connect())
     await expect(t.connect()).rejects.toThrow(/ECONNRESET|socket hang up/)
     expect(t.server.connections()).toHaveLength(REMOTE_LIMITS.connections)
+  })
+
+  it("a blocked address holds none of them, not even with a connection that says nothing", async () => {
+    let blocked = true
+    const t = await setup({ failures: { blocked: () => blocked, fail: () => {}, succeed: () => {} } })
+    for (let i = 0; i < PENDING_PER_ADDRESS; i++) {
+      const s = createConnection(t.server.port, '127.0.0.1')
+      s.on('error', () => {})
+      const closed = new Promise<boolean>((r) => s.once('close', () => r(true)))
+      expect(await Promise.race([closed, new Promise<boolean>((r) => setTimeout(() => r(false), 500))])).toBe(true)
+    }
+    blocked = false
+    expect((await t.connect()).ws.readyState).toBe(WebSocket.OPEN)
+  })
+
+  it('a phone removed while its pairing is being saved is not let in', async () => {
+    let saved: () => void = () => {}
+    const store = createRemoteStore({ file: 'f', readFile: async () => '', writeFile: () => new Promise((r) => (saved = r)) })
+    const load = store.load()
+    const settle = setInterval(() => saved(), 1) // whatever loading writes
+    await load
+    clearInterval(settle)
+    const t = await setup({ store })
+    const c = await t.connect()
+    const reply = c.request('pair', { protocol: 1, app: '1', code: t.codes.make(), phone: 'P' })
+    await vi.waitFor(() => expect(store.get().phones).toHaveLength(1))
+    const { id } = store.get().phones[0]
+    const removed = store.removePhone(id)
+    t.server.drop(id, RemoteClose.removed) // as Remove does: nothing to drop yet
+    const go = setInterval(() => saved(), 1)
+    await removed
+    expect(await reply).toMatchObject({ t: 'error', code: 'denied' })
+    expect((await c.closed).code).toBe(RemoteClose.removed)
+    clearInterval(go)
+    expect(t.server.connections()).toEqual([])
   })
 
   it('a connection that never becomes a WebSocket is closed after 5 s too', async () => {

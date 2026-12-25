@@ -1,16 +1,12 @@
 import { randomUUID } from 'node:crypto'
 import { createReadStream } from 'node:fs'
 import { access, appendFile, mkdir, readdir, readFile, realpath, rename, rm, stat, writeFile } from 'node:fs/promises'
-import { homedir } from 'node:os'
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { shell } from 'electron'
 import type { MoveResult, SessionList, SessionSummary } from '../../shared/ipc'
+import { sessionsRoot } from './root'
 
-/** Pi's sessions directory: PI_CODING_AGENT_SESSION_DIR, else <PI_CODING_AGENT_DIR or ~/.pi/agent>/sessions. */
-export function sessionsRoot(env: NodeJS.ProcessEnv = process.env): string {
-  if (env.PI_CODING_AGENT_SESSION_DIR) return resolve(env.PI_CODING_AGENT_SESSION_DIR)
-  return join(env.PI_CODING_AGENT_DIR ? resolve(env.PI_CODING_AGENT_DIR) : join(homedir(), '.pi', 'agent'), 'sessions')
-}
+export { sessionsRoot }
 
 type Summary = Omit<SessionSummary, 'updatedAt'>
 const cache = new Map<string, { mtime: number; size: number; summary: Summary | null }>()

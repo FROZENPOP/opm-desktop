@@ -61,7 +61,7 @@ export interface Connection {
 }
 
 export interface ServerDeps {
-  store: Pick<RemoteStore, 'findByToken' | 'addPhone' | 'touch'>
+  store: Pick<RemoteStore, 'get' | 'findByToken' | 'addPhone' | 'touch'>
   codes: PairingCodes
   failures: FailureBlock
   computer(): RemoteComputer
@@ -141,7 +141,7 @@ export async function startServer(host: string, port: number, deps: ServerDeps):
   http.on('connection', (socket) => {
     const address = socket.remoteAddress ?? ''
     const same = [...pending.values()].filter((p) => p.address === address).length
-    if (closing || !deps.peerAllowed(address) || pending.size >= PENDING || same >= PENDING_PER_ADDRESS) {
+    if (closing || !deps.peerAllowed(address) || deps.failures.blocked(address) || pending.size >= PENDING || same >= PENDING_PER_ADDRESS) {
       socket.destroy()
       return
     }
@@ -160,6 +160,7 @@ export async function startServer(host: string, port: number, deps: ServerDeps):
     if (!p) return socket.destroy()
     // A browser always sends Origin; the phone app never does. No page on any site can reach the server.
     if (req.headers.origin !== undefined || req.headers['sec-websocket-origin'] !== undefined) return refuse(socket, 403, 'Forbidden')
+    // Blocked since it connected; from then on it is refused above.
     if (deps.failures.blocked(p.address)) return refuse(socket, 429, 'Too Many Requests')
     // Counted here, before the WebSocket sees the bytes: it would hold a frame of up to 20 MB for us.
     const count = (chunk: Buffer): void => {
@@ -378,7 +379,13 @@ export async function startServer(host: string, port: number, deps: ServerDeps):
         return shut(1011, 'Not saved')
       }
       const { phone, token } = added
-      if (closing || ws.readyState !== ws.OPEN || full()) return
+      if (closing || ws.readyState !== ws.OPEN) return
+      if (!deps.store.get().phones.some((x) => x.id === phone.id)) {
+        // Removed while it was being saved: there was no connection to drop yet.
+        send(ws, { t: 'error', id: req.id, code: 'denied', message: 'This phone was removed on the computer.' })
+        return shut(RemoteClose.removed, 'Removed')
+      }
+      if (full()) return
       conn = connected(phone)
       send(ws, { t: 'ok', id: req.id, data: { token, protocol: REMOTE_PROTOCOL, computer: deps.computer() } })
     }

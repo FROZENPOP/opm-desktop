@@ -15,7 +15,9 @@ import {
   type SessionList,
   type SessionSummary
 } from '../../shared/ipc'
+import { MOVES } from '../pi/moves'
 import { type RemoteFolder, type RemoteModel, type RemotePush, type RemoteRequest, type RemoteSession } from '../../shared/remote'
+import { fileKey } from '../sessions/file-key'
 import { reasonOf } from './errors'
 import { Feed } from './feed'
 import { IdMap, isPiModel, ModelRegistry, randomId, type PiModel } from './ids'
@@ -46,8 +48,7 @@ export interface HostDeps {
   /** The window's open path. `onOpened` isn't called when a session on that file is open or opening already: its key
    * is returned, and one Pi runs on the file. */
   open(opts: OpenOptions, onOpened: (key: SessionKey) => void): Promise<{ key: SessionKey }>
-  close(key: SessionKey): Promise<void>
-  /** Closes a session the phone was opening, unless the window asked for the same one meanwhile. */
+  /** Closes a session the phone was opening, unless the window uses it too. The only way to close one from here. */
   abandon(key: SessionKey): Promise<void>
   claimAnswer(key: SessionKey, id: string): boolean
   listSessions(): Promise<SessionList>
@@ -77,8 +78,7 @@ interface Job {
 /** Resolved once the session has taken the computer's permission level; until then nothing from the phone reaches it. */
 interface Gate {
   passed: Promise<void>
-  /** Opened or failed. */
-  settled: boolean
+  state: 'shut' | 'open' | 'failed'
   open(): void
   fail(e: unknown): void
 }
@@ -88,7 +88,8 @@ interface Live {
   cwd: string
   pi: PiLike
   remoteId: string
-  sessionFile?: string
+  /** The key of the file Pi writes to (fileKey), once known. */
+  file?: string
   /** Events that came while the projection is being built. */
   buffer?: PiEvent[]
   projection?: Projection
@@ -113,6 +114,11 @@ interface OpenDialog {
 const isObj = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v)
 const LEVEL = /^\/opm-permissions (\S+)$/
 const isLevel = (v: unknown): v is PermissionLevel => PERMISSION_LEVELS.some((l) => l === v)
+/** The level a command of the window sets. */
+const levelIn = (cmd: RpcCommandInput): PermissionLevel | undefined => {
+  const level = cmd.type === 'prompt' && typeof cmd.message === 'string' ? LEVEL.exec(cmd.message)?.[1] : undefined
+  return isLevel(level) ? level : undefined
+}
 /** Pi ran the message as a command. It answers ok to an unknown command too, but then as a prompt for the model. */
 const handled = (r: RpcResult<unknown>): boolean => r.ok && isObj(r.data) && r.data.disposition === 'handled'
 const DISK_MS = 3000
@@ -122,8 +128,6 @@ const LEVEL_MS = 10_000
 const FILES_MS = 3000
 /** Saved sessions one phone may be opening at the same time: each starts a Pi. */
 const MAX_OPENING = 4
-/** The commands that move a running Pi to another conversation and file; its extensions start again there. */
-const MOVES = new Set(['fork', 'clone', 'new_session', 'switch_session'])
 
 function makeGate(): Gate {
   let open: () => void = () => {}
@@ -135,13 +139,13 @@ function makeGate(): Gate {
   passed.catch(() => {}) // whoever waits hears it; nobody may be waiting
   const gate: Gate = {
     passed,
-    settled: false,
+    state: 'shut',
     open: () => {
-      gate.settled = true
+      if (gate.state === 'shut') gate.state = 'open'
       open()
     },
     fail: (e) => {
-      gate.settled = true
+      if (gate.state === 'shut') gate.state = 'failed'
       fail(e)
     }
   }
@@ -149,13 +153,28 @@ function makeGate(): Gate {
 }
 /** Shuts it again; one that is still shut stays, with the requests waiting at it. */
 const shut = (l: { gate: Gate }): void => {
-  if (l.gate.settled) l.gate = makeGate()
+  if (l.gate.state !== 'shut') l.gate = makeGate()
 }
 
 const ENDED = (): RemoteError => new RemoteError('not-found', 'This session has ended.')
 const STOPPED = (): RemoteError => new RemoteError('failed', 'Remote control was turned off on the computer, or this phone was removed.')
+const NO_LEVEL_YET = "This session hasn't taken the computer's permission level, so the phone can't use it yet."
+/** Why a message that was still waiting here never goes to Pi. */
+const UNSENT = {
+  stop: "The session was stopped before this message reached Pi, so it wasn't sent.",
+  move: "The session went on in another conversation before this message reached Pi, so it wasn't sent.",
+  compact: "The conversation was compacted on the computer before this message reached Pi, so it wasn't sent.",
+  ended: "This session has ended, so the message wasn't sent.",
+  off: "Remote control was turned off on the computer, or this phone was removed, so the message wasn't sent."
+}
 const check = (job: Job): void => {
   if (job.stopped) throw STOPPED()
+}
+
+interface Waiting {
+  phone: string
+  key: SessionKey
+  cancel(why: string): void
 }
 
 export class RemoteHost {
@@ -167,10 +186,10 @@ export class RemoteHost {
   /** The last list that could be read. */
   private lastList: SessionSummary[] = []
   private diskById = new Map<string, SessionSummary>()
-  /** The level the window told main it has saved (setLevel). */
-  private toldLevel?: PermissionLevel
-  /** The last level the window sent to a session, for when it told main none. */
-  private seenLevel?: PermissionLevel
+  /** The owner's last choice, from setLevel or from the window's command to a session, whichever came last. */
+  private level?: PermissionLevel
+  /** Counts the choices. */
+  private choices = 0
   /** Sessions being opened for phones, by file or start, with the requests waiting for each. */
   private opening = new Map<string, { jobs: Set<Job>; run: Promise<Live> }>()
   /** Of those, the ones already registered: their gate opens when the level this host applies is in. */
@@ -184,6 +203,14 @@ export class RemoteHost {
   private moving = new Set<SessionKey>()
   private dialogs = new Map<SessionKey, Map<string, OpenDialog>>()
   private jobs = new Set<Job>()
+  /** The last message of each phone to each session that has not gone to Pi yet. */
+  private turns = new Map<string, Promise<void>>()
+  /** Every message from a phone that has not gone to Pi yet: what ends the run or the session cancels it. */
+  private waiting = new Set<Waiting>()
+  /** Stops from a phone whose abort has not gone to Pi yet: a later message goes after it. */
+  private stops = new Map<SessionKey, Promise<unknown>>()
+  /** Sessions a phone's message went to since the queue was last cleared. */
+  private queued = new Set<SessionKey>()
   private on = false
   private sessionsTimer?: NodeJS.Timeout
   private lastSessions = new WeakMap<Connection, string>()
@@ -200,6 +227,17 @@ export class RemoteHost {
     // Permission levels and open dialogs are followed from the app's start, on or off: turning remote control on later
     // must not forget a stricter level the window sent, nor a question already waiting.
     deps.hub.on('sending', (key, cmd) => {
+      // Counted before Pi gets it: whatever this host sends later is then never an older choice than the window's.
+      const level = levelIn(cmd)
+      if (level) this.chose(level)
+      if (cmd.type === 'clear_queue') this.queued.delete(key)
+      // Each of these ends the run in Pi. What a phone still has waiting was meant for that run.
+      if (cmd.type === 'abort') {
+        this.unsend(UNSENT.stop, (w) => w.key === key)
+        // The window's Stop is clear_queue, then abort, and Pi keeps its queue on abort: clear what came in between.
+        if (this.queued.delete(key)) void this.live.get(key)?.pi.send({ type: 'clear_queue' }).catch(() => {}) // Pi died: its exit is reported
+      } else if (cmd.type === 'compact') this.unsend(UNSENT.compact, (w) => w.key === key)
+      else if (MOVES.has(cmd.type)) this.unsend(UNSENT.move, (w) => w.key === key)
       if (!MOVES.has(cmd.type)) return
       this.moving.add(key)
       if (this.levelled.delete(key)) this.lostLevel.add(key)
@@ -208,14 +246,13 @@ export class RemoteHost {
     })
     deps.hub.on('sent', (key, cmd, r) => {
       if (MOVES.has(cmd.type)) this.moving.delete(key)
-      const level = cmd.type === 'prompt' && typeof cmd.message === 'string' && handled(r) ? LEVEL.exec(cmd.message)?.[1] : undefined
-      if (!isLevel(level)) return
-      this.seenLevel = level
-      if (!this.moving.has(key)) this.tookLevel(key)
+      if (levelIn(cmd) && handled(r) && !this.moving.has(key)) this.tookLevel(key)
     })
     deps.hub.on('event', (key, e) => this.followDialogs(key, e))
     deps.hub.on('answered', (key, id) => this.dialogDone(key, id))
     const gone = (key: SessionKey): void => {
+      this.unsend(UNSENT.ended, (w) => w.key === key)
+      this.queued.delete(key)
       for (const id of [...(this.dialogs.get(key)?.keys() ?? [])]) this.dialogDone(key, id)
       this.levelled.delete(key)
       this.lostLevel.delete(key)
@@ -255,18 +292,26 @@ export class RemoteHost {
   private tookLevel(key: SessionKey): void {
     this.levelled.add(key)
     this.lostLevel.delete(key)
-    if (!this.phoneOpening.has(key)) this.live.get(key)?.gate.open()
+    const l = this.live.get(key)
+    if (!l || this.phoneOpening.has(key)) return
+    if (l.gate.state === 'failed') l.gate = makeGate()
+    l.gate.open()
   }
 
-  /** The window's saved level, from the window itself; it wins over any level seen on its way to a session. */
+  /** The window's saved level, from the window itself. */
   setLevel(level: unknown): void {
     if (!isLevel(level)) throw new Error(`A permission level is one of: ${PERMISSION_LEVELS.join(', ')}.`)
-    this.toldLevel = level
+    this.chose(level)
+  }
+
+  private chose(level: PermissionLevel): void {
+    this.level = level
+    this.choices++
   }
 
   /** What a session the phone opens gets: never looser than the window's, so read-only until main has heard one. */
   private phoneLevel(): PermissionLevel {
-    return this.toldLevel ?? this.seenLevel ?? 'read-only'
+    return this.level ?? 'read-only'
   }
 
   /** Remote control turned on: every open session gets a projection, and so does every one opened from now on. */
@@ -291,6 +336,7 @@ export class RemoteHost {
    */
   stop(): void {
     this.on = false
+    this.unsend(UNSENT.off, () => true)
     for (const j of this.jobs) j.stopped = true
     this.opening.clear()
     for (const off of this.off.splice(0)) off()
@@ -302,6 +348,7 @@ export class RemoteHost {
 
   /** The phone was removed: the same, for what it asked for. */
   removed(phoneId: string): void {
+    this.unsend(UNSENT.off, (w) => w.phone === phoneId)
     for (const j of this.jobs) if (j.phone === phoneId) j.stopped = true
   }
 
@@ -395,34 +442,69 @@ export class RemoteHost {
    * The file this session is saved in. The phone may know that file already, from the list: one id for both. When a
    * running Pi moves to another file (Fork, Clone), the phone's id moves with it, and the old file gets a new one.
    */
-  private linkFile(l: Live, file: string | undefined): void {
-    if (!file || l.sessionFile === file) return
+  private linkFile(l: Live, path: string | undefined): void {
+    const file = path && fileKey(path)
+    if (!file || l.file === file) return
     const known = this.sessionIds.idOf(`file:${file}`)
-    if (l.sessionFile !== undefined) {
-      this.sessionIds.unbind(`file:${l.sessionFile}`)
+    if (l.file !== undefined) {
+      this.sessionIds.unbind(`file:${l.file}`)
       this.diskById.delete(l.remoteId)
       this.disk = undefined
     }
-    if (known && !l.feed && l.sessionFile === undefined) {
+    if (known && !l.feed && l.file === undefined) {
       l.remoteId = known
       this.sessionIds.bind(`key:${l.key}`, known)
     } else {
       if (known && known !== l.remoteId) this.diskById.delete(known)
       this.sessionIds.bind(`file:${file}`, l.remoteId)
     }
-    l.sessionFile = file
+    l.file = file
   }
 
-  /** Sends the computer's level to a session that lost it, before the phone can use the session again. */
+  /** Sends the computer's level to a session that lost it, or may have, before the phone can use the session again. */
   private async relevel(l: Live): Promise<void> {
     let applied: PermissionLevel | undefined
     while (applied !== this.phoneLevel()) {
       applied = this.phoneLevel()
       const r = await this.sendLevel(l.pi, applied)
       if (this.live.get(l.key) !== l || this.moving.has(l.key)) return
-      if (!handled(r)) return l.gate.fail(new RemoteError('failed', "This session couldn't take the computer's permission level, so the phone can't use it."))
+      if (!handled(r)) return void this.unusable(l)
     }
     this.tookLevel(l.key)
+  }
+
+  /** Pi doesn't take a level: nothing from the phone gets in until the window's does. */
+  private unusable(l: Live): RemoteError {
+    const err = new RemoteError('failed', "This session couldn't take the computer's permission level, so the phone can't use it.")
+    this.levelled.delete(l.key)
+    shut(l)
+    l.gate.fail(err)
+    return err
+  }
+
+  /**
+   * Runs `act` in a session that is at the owner's level. An extension the owner installed can fork or reload Pi, and
+   * the level is Pi's own default again after either. A fork shows as another file in get_state, without an event; a
+   * reload shows nowhere (checked with Pi 1.8.0). So the level goes in again every time. It then holds for the whole
+   * run: Pi refuses to reload during one, and a fork ends it.
+   *
+   * `act` runs in the same tick as the check that the level Pi confirmed is still the owner's choice, and Pi takes
+   * commands in order, so a choice made later also reaches Pi later. Waits as long as Pi does: the caller has the
+   * time limit, and marks the job stopped.
+   */
+  private async atLevel<T>(id: string, job: Job, act: (l: Live) => Promise<T>): Promise<T> {
+    for (;;) {
+      const l = await this.ready(id, job)
+      const { gate } = l
+      const choice = this.choices
+      const r = await this.sendLevel(l.pi, this.phoneLevel())
+      check(job)
+      if (l.exit || this.live.get(l.key) !== l) throw ENDED()
+      // The owner chose again, or Pi moved: from the start.
+      if (this.choices !== choice || l.gate !== gate) continue
+      if (!handled(r)) throw this.unusable(l)
+      return act(l)
+    }
   }
 
   private sendLevel(pi: PiLike, level: PermissionLevel): Promise<RpcResult<unknown>> {
@@ -449,7 +531,7 @@ export class RemoteHost {
           const file = r.ok ? r.data?.sessionFile : undefined
           if (typeof file === 'string' && this.live.get(l.key) === l) {
             // Another file: a command of an extension moved Pi, which the window's own commands don't show.
-            if (l.sessionFile !== undefined && l.sessionFile !== file && !this.moving.has(l.key)) this.moved(l)
+            if (l.file !== undefined && l.file !== fileKey(file) && !this.moving.has(l.key)) this.movedUnseen(l)
             else this.linkFile(l, file)
           }
           this.sessionsChanged()
@@ -465,7 +547,19 @@ export class RemoteHost {
     if (this.levelled.delete(l.key)) this.lostLevel.add(l.key)
     shut(l)
     if (this.lostLevel.has(l.key)) void this.relevel(l)
+    this.linkFile(l, this.deps.get(l.key)?.sessionFile) // known already after a command of the window
     this.rebuild(l)
+  }
+
+  /** An extension moved Pi, noticed only now. */
+  private movedUnseen(l: Live): void {
+    this.unsend(UNSENT.move, (w) => w.key === l.key)
+    this.moved(l)
+  }
+
+  /** The phone is told these waiting messages weren't sent, and none of them goes to Pi later. */
+  private unsend(why: string, which: (w: Waiting) => boolean): void {
+    for (const w of [...this.waiting]) if (which(w)) w.cancel(why)
   }
 
   private onExit(key: SessionKey, info: ExitInfo): void {
@@ -512,6 +606,9 @@ export class RemoteHost {
       return
     }
     if (!r.ok) return
+    // Another file after a command ran: an extension moved Pi. Only then has ipc.ts just asked which file it is.
+    const file = cmd.type === 'prompt' && handled(r) ? this.deps.get(key)?.sessionFile : undefined
+    if (l?.file !== undefined && file !== undefined && l.file !== fileKey(file) && !this.moving.has(key)) return this.movedUnseen(l)
     if (cmd.type === 'set_model') {
       if (l?.projection && l.feed) l.feed.push(l.projection.modelChanged(r.data))
     }
@@ -541,14 +638,14 @@ export class RemoteHost {
     }
     this.disk = { at: this.now(), list: r.sessions }
     this.lastList = r.sessions
-    this.diskById = new Map(r.sessions.map((s) => [this.sessionIds.id(`file:${s.file}`, true), s]))
+    this.diskById = new Map(r.sessions.map((s) => [this.sessionIds.id(`file:${fileKey(s.file)}`, true), s]))
     return r.sessions
   }
 
   private sessionList(disk: SessionSummary[]): RemoteSession[] {
     const out = new Map<string, RemoteSession>()
     for (const s of disk) {
-      const id = this.sessionIds.id(`file:${s.file}`, true)
+      const id = this.sessionIds.id(`file:${fileKey(s.file)}`, true)
       out.set(id, { id, title: s.name || s.firstPrompt || 'New session', folder: basename(s.cwd) || s.cwd, updatedAt: Math.round(s.updatedAt), open: false, status: 'idle', waiting: 0 })
     }
     for (const l of this.live.values()) {
@@ -627,14 +724,14 @@ export class RemoteHost {
     let l = this.byRemote(id)
     if (!l) {
       // Which files the open sessions are on is known once their Pi has said so.
-      const unknown = [...this.live.values()].filter((x) => !x.sessionFile && !x.exit)
+      const unknown = [...this.live.values()].filter((x) => !x.file && !x.exit)
       if (unknown.length) await Promise.race([Promise.allSettled(unknown.map((x) => x.ready)), new Promise((r) => setTimeout(r, FILES_MS).unref())])
       if (!this.byRemote(id) && !this.diskById.has(id)) await this.diskList(true)
       check(job)
       l = this.byRemote(id)
       const s = this.diskById.get(id)
       if (!l && !s) throw new RemoteError('not-found', 'This session is no longer on the computer.')
-      if (!l && s) l = await this.openForPhone(s.file, { cwd: s.cwd, sessionFile: s.file }, job)
+      if (!l && s) l = await this.openForPhone(fileKey(s.file), { cwd: s.cwd, sessionFile: s.file }, job)
     }
     if (!l) throw ENDED()
     if (this.phoneOpening.has(l.key)) await l.gate.passed
@@ -682,7 +779,7 @@ export class RemoteHost {
       if (mine) await this.levelOrClose(key, wanted)
     } finally {
       this.phoneOpening.delete(key)
-      if (this.levelled.has(key)) this.live.get(key)?.gate.open()
+      if (this.levelled.has(key)) this.tookLevel(key)
     }
     const l = this.live.get(key)
     if (!l) throw wanted() ? ENDED() : STOPPED()
@@ -696,10 +793,11 @@ export class RemoteHost {
     let applied: PermissionLevel | undefined
     while (wanted() && applied !== this.phoneLevel()) {
       applied = this.phoneLevel()
-      if (handled(await this.sendLevel(pi, applied))) continue
-      const err = new RemoteError('failed', "The session couldn't take the computer's permission level, so it was closed.")
-      this.live.get(key)?.gate.fail(err)
-      await this.deps.close(key).catch(() => {})
+      const r = await this.inTime(this.sendLevel(pi, applied), 'late').catch(() => undefined)
+      if (r && handled(r)) continue
+      const l = this.live.get(key)
+      const err = l ? this.unusable(l) : ENDED()
+      await this.deps.abandon(key).catch(() => {}) // open in the window too, it stays, and the gate keeps the phone out
       throw err
     }
     if (!wanted()) {
@@ -766,14 +864,8 @@ export class RemoteHost {
       }
       case 'send':
         return this.send(req, job)
-      case 'stop': {
-        const l = await this.ready(req.session, job)
-        await l.pi.send({ type: 'clear_queue' })
-        check(job)
-        const r = await l.pi.send({ type: 'abort' })
-        if (!r.ok) throw new RemoteError('failed', scrub(r.error, this.deps.home))
-        return {}
-      }
+      case 'stop':
+        return this.stopRun(req.session, job)
       case 'setModel': {
         const l = await this.ready(req.session, job)
         const m = this.models.pi(req.model)
@@ -821,13 +913,18 @@ export class RemoteHost {
     return l
   }
 
-  private async pass(gate: Gate): Promise<void> {
+  private pass(gate: Gate): Promise<void> {
+    return this.inTime(gate.passed, NO_LEVEL_YET)
+  }
+
+  /** What `p` gives, or `failed` with this sentence when it takes too long. */
+  private async inTime<T>(p: Promise<T>, message: string | (() => string)): Promise<T> {
     let timer: NodeJS.Timeout | undefined
     const late = new Promise<never>((_, reject) => {
-      timer = setTimeout(() => reject(new RemoteError('failed', "This session hasn't taken the computer's permission level, so the phone can't use it yet.")), this.deps.levelMs ?? LEVEL_MS)
+      timer = setTimeout(() => reject(new RemoteError('failed', typeof message === 'string' ? message : message())), this.deps.levelMs ?? LEVEL_MS)
     })
     try {
-      await Promise.race([gate.passed, late])
+      return await Promise.race([p, late])
     } finally {
       clearTimeout(timer)
     }
@@ -879,7 +976,7 @@ export class RemoteHost {
         const r = await l.pi.send({ type: 'set_model', provider: m.provider, modelId: m.id })
         await this.unlessStopped(l, job)
         if (!r.ok) {
-          await this.deps.close(l.key).catch(() => {})
+          await this.deps.abandon(l.key).catch(() => {})
           throw new RemoteError('failed', `The model couldn't be chosen: ${scrub(r.error, this.deps.home)}`)
         }
         if (l.projection && l.feed) l.feed.push(l.projection.modelChanged(isPiModel(r.data) ? r.data : m))
@@ -902,12 +999,79 @@ export class RemoteHost {
     if (isSlashCommand(req.text)) throw new RemoteError('invalid', SLASH_REFUSED)
     const images = req.images ?? []
     if (!req.text.trim() && !images.length) throw new RemoteError('invalid', 'The message is empty.')
-    const l = await this.ready(req.session, job)
-    if (images.length && l.projection?.state().model?.images === false) throw new RemoteError('invalid', "This model doesn't take images.")
     const type = req.mode === 'prompt' ? 'prompt' : req.mode === 'steer' ? 'steer' : 'follow_up'
     const cmd: RpcCommandInput = { type, message: req.text }
     if (images.length) cmd.images = images.map((i) => ({ type: 'image', data: i.data, mimeType: i.mimeType }))
-    const r = await l.pi.send(cmd)
+    const r = await this.inTurn(req.session, job, async (l) => {
+      if (images.length && l.projection?.state().model?.images === false) throw new RemoteError('invalid', "This model doesn't take images.")
+      this.queued.add(l.key)
+      return { answer: l.pi.send(cmd) }
+    }).then((x) => x.answer)
+    if (!r.ok) throw new RemoteError('failed', scrub(r.error, this.deps.home))
+    return {}
+  }
+
+  /**
+   * `act` at the owner's level (atLevel), after this phone's earlier messages to the session have gone to Pi or failed.
+   * The time limit counts from here, so a message the phone was told of as failed never goes later, however many wait.
+   */
+  private async inTurn<T>(id: string, job: Job, act: (l: Live) => Promise<T>): Promise<T> {
+    const { key } = this.openOnly(id)
+    const queue = `${job.phone} ${key}`
+    const before = [this.turns.get(queue), this.stops.get(key)]
+    let done: () => void = () => {}
+    const turn = new Promise<void>((r) => (done = r))
+    this.turns.set(queue, turn)
+    let cancel: Waiting['cancel'] = () => {}
+    const cancelled = new Promise<never>((_, reject) => {
+      cancel = (why) => {
+        job.stopped = true
+        reject(new RemoteError('failed', why))
+      }
+    })
+    const w: Waiting = { phone: job.phone, key, cancel }
+    this.waiting.add(w)
+    const run = async (): Promise<T> => {
+      await Promise.all(before)
+      check(job)
+      return this.atLevel(id, job, (l) => {
+        this.waiting.delete(w) // on its way to Pi, in this same tick
+        return act(l)
+      })
+    }
+    try {
+      return await this.inTime(Promise.race([run(), cancelled]), () => {
+        job.stopped = true
+        return this.byRemote(id)?.gate.state === 'shut' ? NO_LEVEL_YET : "Pi didn't confirm the computer's permission level in time, so the message wasn't sent. Try again."
+      })
+    } finally {
+      this.waiting.delete(w)
+      done()
+      if (this.turns.get(queue) === turn) this.turns.delete(queue)
+    }
+  }
+
+  /** Stop: no message that came before it goes to Pi any more, from any phone, and one that comes after goes after it. */
+  private async stopRun(id: string, job: Job): Promise<object> {
+    const { key } = this.openOnly(id)
+    this.unsend(UNSENT.stop, (w) => w.key === key)
+    let sent: () => void = () => {}
+    const all = Promise.all([this.stops.get(key), new Promise<void>((r) => (sent = r))])
+    this.stops.set(key, all)
+    void all.then(() => {
+      if (this.stops.get(key) === all) this.stops.delete(key)
+    })
+    let abort: Promise<RpcResult<unknown>>
+    try {
+      const l = await this.ready(id, job)
+      await l.pi.send({ type: 'clear_queue' })
+      check(job)
+      this.queued.delete(key)
+      abort = l.pi.send({ type: 'abort' })
+    } finally {
+      sent()
+    }
+    const r = await abort
     if (!r.ok) throw new RemoteError('failed', scrub(r.error, this.deps.home))
     return {}
   }
