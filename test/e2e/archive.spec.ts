@@ -169,18 +169,18 @@ test('archive by keyboard, Undo, the Archived group, search, a restart, and the 
   const r = await launch()
   const { win } = r
   await expect(group(win, 'Archived')).toHaveCount(0)
-  expect(await inside(win, 'shop')).toEqual(['shop one', 'shop two'])
+  await expect.poll(() => inside(win, 'shop')).toEqual(['shop one', 'shop two'])
 
   // By keyboard alone: the menu, Archive, and Undo has the focus.
   expect(await (await menu(win, 'shop one')).getByRole('menuitem').allInnerTexts()).toEqual(['Rename', 'Archive', 'Move to folder…', 'Delete'])
   await win.keyboard.press('ArrowDown')
   await win.keyboard.press('Enter')
   await expect(undo(win)).toBeFocused()
-  expect(await inside(win, 'shop')).toEqual(['shop two'])
+  await expect.poll(() => inside(win, 'shop')).toEqual(['shop two'])
   await expect(group(win, 'Archived').getByRole('button')).toHaveText(/^Archived\s*1$/)
   await win.keyboard.press('Enter')
   await expect(row(win, 'shop one')).toBeFocused()
-  expect(await inside(win, 'shop')).toEqual(['shop one', 'shop two'])
+  await expect.poll(() => inside(win, 'shop')).toEqual(['shop one', 'shop two'])
   await expect(group(win, 'Archived')).toHaveCount(0)
   await expect(undo(win)).toHaveCount(0)
 
@@ -196,17 +196,18 @@ test('archive by keyboard, Undo, the Archived group, search, a restart, and the 
   await expect(sidebar(win).getByRole('region').last()).toHaveAccessibleName('Archived')
   await expect(row(win, 'shop one')).toHaveCount(0)
   await sidebar(win).getByRole('searchbox').fill('one')
-  expect([await inside(win, 'blog'), await inside(win, 'Archived')]).toEqual([['blog one'], ['shop one']])
+  await expect.poll(() => inside(win, 'blog')).toEqual(['blog one'])
+  await expect.poll(() => inside(win, 'Archived')).toEqual(['shop one'])
   await sidebar(win).getByRole('searchbox').fill('')
 
   // Opened to read, it stays there, with its draft; the message brings it back.
   await openArchived(win)
   await open(win, 'shop one')
   await expect(box(win)).toHaveValue('not sent yet')
-  expect(await inside(win, 'Archived')).toEqual(['shop one'])
+  await expect.poll(() => inside(win, 'Archived')).toEqual(['shop one'])
   await box(win).press('Enter')
   await expect(group(win, 'Archived')).toHaveCount(0)
-  expect(await inside(win, 'shop')).toEqual(['shop one', 'shop two'])
+  await expect.poll(() => inside(win, 'shop')).toEqual(['shop one', 'shop two'])
   await expect(win.getByRole('button', { name: 'Stop', exact: true })).toHaveCount(0)
 
   await choose(win, 'blog one', 'Archive')
@@ -251,7 +252,7 @@ test('a session that works or waits for an answer cannot be archived; a refusal 
   await expect(sidebar(win).getByRole('alert')).toHaveText(/^Couldn't archive “shop one”: .+/)
   await expect(box(win)).toHaveValue('my draft')
   await expect(box(win)).toBeEnabled()
-  expect(await inside(win, 'shop')).toEqual(['shop one', 'shop two'])
+  await expect.poll(() => inside(win, 'shop')).toEqual(['shop one', 'shop two'])
   await expect(undo(win)).toHaveCount(0)
 })
 
@@ -270,7 +271,7 @@ test('what a phone does shows at once: renamed, archived, brought back, deleted;
   await expect(row(win, 'Cart totals')).toBeVisible({ timeout: 1000 })
   await phone.ask('archive', { session: two })
   await expect(group(win, 'Archived')).toBeVisible({ timeout: 1000 })
-  expect(await inside(win, 'shop')).toEqual(['shop one'])
+  await expect.poll(() => inside(win, 'shop')).toEqual(['shop one'])
   await phone.ask('unarchive', { session: two })
   await expect(group(win, 'Archived')).toHaveCount(0, { timeout: 1000 })
   await phone.ask('delete', { session: blog })
