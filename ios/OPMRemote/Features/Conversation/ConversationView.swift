@@ -37,7 +37,7 @@ struct ConversationView: View {
                             .padding(.horizontal, 20)
                             .background(Palette.bg)
                     }
-                    if let note = model.answerNote, note.session == sessionID { AnswerNoteView(note: note) }
+                    if store.asked == nil, let note = model.answerNote, note.session == sessionID { AnswerNoteView(note: note) }
                     if let dialog = store.asked {
                         // Another turn is another card: nothing of the last one, a finger on it included, carries over.
                         AskCard(store: store, dialog: dialog, turn: store.turn, taps: taps)
@@ -67,8 +67,12 @@ struct ConversationView: View {
         .toolbar {
             ToolbarItem(placement: .principal) { header }
         }
+        .toolbarBackground(Palette.bg, for: .navigationBar)
+        .toolbarBackgroundVisibility(.visible, for: .navigationBar)
+        .scrollEdgeEffectHidden(true, for: .top)
         .safeAreaInset(edge: .top, spacing: 0) {
             VStack(spacing: 0) {
+                Rectangle().fill(Palette.border).frame(height: 1)
                 WaitingBanner()
                 ConnectionBanner()
             }
@@ -79,6 +83,8 @@ struct ConversationView: View {
             guard waitsForSomethingElse, (try? await Task.sleep(for: .seconds(2))) != nil else { return }
             askedThere = true
         }
+        // Over a newer question, the line about the last one would read as if it were about this one.
+        .onChange(of: store?.asked?.id) { _, asked in if asked != nil { model.answerNote = nil } }
         .onAppear { model.open(sessionID) }
         .onDisappear { model.close(sessionID) }
     }
@@ -230,10 +236,11 @@ struct ConversationView: View {
         i == count - 1 && (store.state?.status.isBusy ?? false)
     }
 
-    /// Consecutive tool rows share their hairlines, as in the design.
+    /// One line above and one below a run of tools, none between them, as in the design.
     private func toolEdges(_ rows: [Row], _ i: Int) -> ToolEdges {
         guard case .tool = rows[i].item else { return [] }
-        var edges: ToolEdges = [.bottom]
+        var edges: ToolEdges = []
+        if i == rows.count - 1 || !rows[i + 1].isTool { edges.insert(.bottom) }
         if i == 0 || !rows[i - 1].isTool { edges.insert(.top) }
         return edges
     }
@@ -346,22 +353,16 @@ struct ThinkingRow: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
             Button { open.toggle() } label: {
-                HStack(spacing: 6) {
-                    Text(label)
-                    Image(systemName: open ? "chevron.up" : "chevron.down")
-                        .font(.caption)
-                        .accessibilityHidden(true)
-                }
-                .font(.subheadline)
-                .foregroundStyle(Palette.muted)
-                .frame(minHeight: Metrics.target)
-                .contentShape(Rectangle())
-                .accessibilityElement(children: .ignore)
-                .accessibilityLabel(label)
+                Text(label)
+                    .font(.subheadline)
+                    .foregroundStyle(Palette.muted)
+                    .frame(minHeight: Metrics.target)
+                    .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
             .accessibilityValue(open ? String(localized: "Shown") : String(localized: "Hidden"))
             .accessibilityHint("Shows or hides the thinking")
+            .padding(.vertical, -12) // a full target, in the space a line of text takes
             if open {
                 Text(text)
                     .font(.subheadline)
@@ -507,7 +508,7 @@ struct ConnectionBanner: View {
             .padding(.horizontal, 20)
             .padding(.vertical, 8)
             .frame(maxWidth: .infinity)
-            .background(Palette.bgSunken)
+            .background(Palette.bgSunken, ignoresSafeAreaEdges: [])
             .overlay(alignment: .bottom) { Rectangle().fill(Palette.border).frame(height: 1) }
             .accessibilityElement(children: .combine)
             .accessibilityIdentifier("connectionBanner")

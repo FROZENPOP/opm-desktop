@@ -2,8 +2,8 @@ import SwiftUI
 import UIKit
 
 /// Text drawn exactly as it is, for something a person is about to allow: every character in its order from left to
-/// right, whatever script it is in, never hyphenated, and nothing invisible left invisible. Code breaks at any character, as
-/// in a terminal; words stay whole in the rest.
+/// right, whatever script it is in, never hyphenated, and nothing invisible left invisible.
+/// A line ends at a word where it can; where the text itself starts a new line, a mark says so.
 struct ExactText: View {
     let text: VisibleText
     var code = true
@@ -36,7 +36,7 @@ private struct ExactLabel: UIViewRepresentable {
     }
 
     func updateUIView(_ label: UILabel, context: Context) {
-        label.attributedText = Self.attributed(pieces, font: Self.font(code: code, typeSize), code: code)
+        label.attributedText = Self.attributed(pieces, font: Self.font(code: code, typeSize))
     }
 
     func sizeThatFits(_ proposal: ProposedViewSize, uiView: UILabel, context: Context) -> CGSize? {
@@ -51,14 +51,14 @@ private struct ExactLabel: UIViewRepresentable {
         return code ? .monospacedSystemFont(ofSize: points, weight: .regular) : .systemFont(ofSize: points)
     }
 
-    static func attributed(_ pieces: [VisibleText.Piece], font: UIFont, code: Bool) -> NSAttributedString {
+    static func attributed(_ pieces: [VisibleText.Piece], font: UIFont) -> NSAttributedString {
         let out = NSMutableAttributedString()
         let paragraph = NSMutableParagraphStyle()
-        paragraph.lineBreakMode = code ? .byCharWrapping : .byWordWrapping
+        paragraph.lineBreakMode = .byWordWrapping
         paragraph.baseWritingDirection = .leftToRight
         paragraph.alignment = .left
         paragraph.hyphenationFactor = 0
-        paragraph.lineSpacing = 2
+        paragraph.lineSpacing = 3
         let base: [NSAttributedString.Key: Any] = [
             .font: font, .foregroundColor: UIColor(Palette.text), .paragraphStyle: paragraph, .ligature: 0,
             // Overridden to left to right, so Hebrew or Arabic letters can't reorder a command either.
@@ -85,7 +85,7 @@ private struct ExactLabel: UIViewRepresentable {
 extension ExactText {
     /// What the labels draw, for tests.
     static func drawn(_ text: VisibleText) -> [NSAttributedString] {
-        text.parts().map { ExactLabel.attributed($0, font: .systemFont(ofSize: 15), code: true) }
+        text.parts().map { ExactLabel.attributed($0, font: .systemFont(ofSize: 15)) }
     }
 }
 #endif

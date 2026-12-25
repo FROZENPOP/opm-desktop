@@ -13,9 +13,9 @@ struct ChoiceRow: View {
     var body: some View {
         HStack(spacing: 12) {
             Image(systemName: icon)
-                .font(.system(size: min(icons, 23)))
+                .font(.system(size: min(icons, 20)))
                 .foregroundStyle(Palette.muted)
-                .frame(width: 30)
+                .frame(width: 24)
                 .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 1) {
                 Text(title).font(.body.weight(.medium)).foregroundStyle(Palette.text)

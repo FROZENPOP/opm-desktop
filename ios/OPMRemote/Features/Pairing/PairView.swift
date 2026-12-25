@@ -10,7 +10,7 @@ struct PairView: View {
     @State private var lastCode: String?
 
     var body: some View {
-        ScrollView {
+        UpperScroll {
             VStack(alignment: .leading, spacing: 0) {
                 switch model.pairing {
                 case .idle: intro
@@ -23,9 +23,7 @@ struct PairView: View {
             }
             .frame(maxWidth: 560, alignment: .leading)
             .frame(maxWidth: .infinity)
-            .padding(.top, 24)
         }
-        .scrollBounceBehavior(.basedOnSize)
         .background(Palette.bg)
         .safeAreaInset(edge: .bottom) { buttons }
         .sheet(isPresented: $showScanner) {
@@ -64,7 +62,7 @@ struct PairView: View {
                 .padding(.top, 8)
                 .accessibilityAddTraits(.isHeader)
             Text("Follow and steer the models running in OPM Desktop on your own computer.")
-                .font(.title3)
+                .font(.body)
                 .foregroundStyle(Palette.muted)
             if let notice = model.notice {
                 Label(notice, systemImage: "exclamationmark.circle")
@@ -80,6 +78,10 @@ struct PairView: View {
                      String(localized: "In OPM Desktop, open Settings, then Remote control."))
                 step(3, String(localized: "Scan the code it shows"),
                      String(localized: "Then choose Allow on your computer."))
+                Button { showPaste = true } label: { Text("Paste the code instead").textTarget() }
+                    .accessibilityIdentifier("pasteCode")
+                    .padding(.leading, 44)
+                    .padding(.top, -20)
             }
             .padding(.top, 24)
         }
@@ -117,7 +119,6 @@ struct PairView: View {
             }
         }
         .padding(.horizontal, 24)
-        .padding(.top, 80)
         .accessibilityElement(children: .combine)
     }
 
@@ -138,7 +139,6 @@ struct PairView: View {
                 .accessibilityIdentifier("pairFailureMessage")
         }
         .padding(.horizontal, 24)
-        .padding(.top, 80)
     }
 
     private func icon(_ kind: PairingFailure.Kind) -> String {
@@ -157,13 +157,13 @@ struct PairView: View {
             switch model.pairing {
             case .idle:
                 Button { showScanner = true } label: {
-                    Label("Scan code", systemImage: "qrcode.viewfinder")
+                    HStack(spacing: 10) {
+                        LineIcon.scan.drawn().accessibilityHidden(true)
+                        Text("Scan code")
+                    }
                 }
                 .buttonStyle(WideButtonStyle(primary: true))
                 .accessibilityIdentifier("scanCode")
-                Button("Paste a code") { showPaste = true }
-                    .buttonStyle(WideButtonStyle(primary: false))
-                    .accessibilityIdentifier("pasteCode")
                 if isFirstScreen {
                     Button("Try the demo") { model.startDemo() }
                         .buttonStyle(WideButtonStyle(primary: false))

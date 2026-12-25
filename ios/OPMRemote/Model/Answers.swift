@@ -1,4 +1,4 @@
-import Foundation
+import SwiftUI
 
 /// How a question of the open session stands on this phone.
 struct AskState: Equatable {
@@ -89,6 +89,9 @@ extension AppModel {
 
     private func say(_ text: String, _ store: ConversationStore) {
         guard conversation === store else { return }
+        AccessibilityNotification.Announcement(text).post()
+        // With the next question already on screen, it would read as if that one were answered.
+        guard store.asked == nil else { return }
         answerNote = AnswerNote(session: store.session, text: text)
     }
 

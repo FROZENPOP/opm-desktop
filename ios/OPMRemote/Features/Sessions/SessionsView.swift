@@ -10,10 +10,10 @@ struct SessionsView: View {
 
     var body: some View {
         List {
-            StatusLine()
-                .listRowSeparator(.hidden)
-                .listRowBackground(Palette.bg)
-                .listRowInsets(EdgeInsets(top: 0, leading: 20, bottom: 8, trailing: 20))
+            header
+                .plainRow(EdgeInsets(top: 4, leading: 20, bottom: 14, trailing: 20))
+            search
+                .plainRow(EdgeInsets(top: 0, leading: 20, bottom: 6, trailing: 20))
             ForEach(model.closed) { closed in
                 ClosedSessionCard(closed: closed) { model.dismissClosed(closed.id) }
                     .listRowSeparator(.hidden)
@@ -27,13 +27,17 @@ struct SessionsView: View {
         .listStyle(.plain)
         .scrollContentBackground(.hidden)
         .background(Palette.bg)
-        .navigationTitle("Sessions")
-        .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always), prompt: "Search")
+        .environment(\.defaultMinListRowHeight, 1)
+        .scrollDismissesKeyboard(.immediately)
+        .navigationTitle("Sessions") // what the way back is called
+        .toolbar(.hidden, for: .navigationBar)
         // The waiting sessions are first in the list; once they may be out of sight, this says so instead.
         .onScrollGeometryChange(for: Bool.self) { $0.contentOffset.y + $0.contentInsets.top > 60 } action: { _, down in scrolled = down }
         .safeAreaInset(edge: .top, spacing: 0) {
             if scrolled || !query.isEmpty { WaitingBanner() }
         }
+        // Rows that scroll away go under the status bar, not behind its clock.
+        .overlay(alignment: .top) { Color.clear.frame(height: 0).background(Palette.bg, ignoresSafeAreaEdges: .top) }
         .safeAreaInset(edge: .bottom, spacing: 0) {
             Button { showNew = true } label: { Label("New session", systemImage: "plus") }
                 .buttonStyle(WideButtonStyle(primary: true))
@@ -45,16 +49,53 @@ struct SessionsView: View {
                 .background(Palette.bg)
         }
         .refreshable { await model.loadSessions() }
-        .toolbar {
-            ToolbarItem(placement: .topBarTrailing) {
-                Button { showSettings = true } label: {
-                    Image(systemName: "slider.horizontal.3")
-                        .foregroundStyle(Palette.text)
-                }
+    }
+
+    private var header: some View {
+        HStack(spacing: 12) {
+            VStack(alignment: .leading, spacing: 4) {
+                Text("Sessions")
+                    .font(.largeTitle.bold())
+                    .foregroundStyle(Palette.text)
+                    .accessibilityAddTraits(.isHeader)
+                StatusLine()
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            Button { showSettings = true } label: { LineIcon.sliders.drawn() }
+                .buttonStyle(CircleButtonStyle())
                 .accessibilityLabel("Settings")
                 .accessibilityIdentifier("settings")
+        }
+    }
+
+    private var search: some View {
+        HStack(spacing: 9) {
+            Image(systemName: "magnifyingglass")
+                .foregroundStyle(Palette.muted)
+                .accessibilityHidden(true)
+            TextField("Search", text: $query)
+                .foregroundStyle(Palette.text)
+                .autocorrectionDisabled()
+                .textInputAutocapitalization(.never)
+                .submitLabel(.search)
+                .accessibilityLabel("Search sessions")
+                .accessibilityIdentifier("searchSessions")
+            if !query.isEmpty {
+                Button { query = "" } label: {
+                    Image(systemName: "xmark.circle.fill")
+                        .foregroundStyle(Palette.muted)
+                        .frame(width: Metrics.target, height: Metrics.target)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.borderless)
+                .accessibilityLabel("Clear search")
+                .padding(.trailing, -14)
             }
         }
+        .font(.body)
+        .padding(.horizontal, 14)
+        .frame(minHeight: Metrics.target)
+        .background(Palette.raised, in: RoundedRectangle(cornerRadius: 13))
     }
 
     @ViewBuilder
@@ -69,19 +110,20 @@ struct SessionsView: View {
                 message(String(localized: "Nothing matches “\(query)”"), nil, icon: "magnifyingglass")
             } else {
                 ForEach(groups, id: \.folder) { group in
-                    Section {
-                        ForEach(group.sessions) { s in
-                            NavigationLink(value: s.id) { SessionRow(session: s) }
-                                .listRowBackground(Palette.bg)
-                                .listRowSeparator(.hidden)
-                                .listRowInsets(EdgeInsets(top: 0, leading: 20, bottom: 0, trailing: 16))
-                                .accessibilityIdentifier("session-\(s.id)")
-                        }
-                    } header: {
-                        Label(group.folder, systemImage: "folder")
-                            .font(.footnote.weight(.semibold))
-                            .foregroundStyle(Palette.muted)
-                            .textCase(nil)
+                    HStack(spacing: 8) {
+                        Image(systemName: "folder").accessibilityHidden(true)
+                        Text(group.folder)
+                    }
+                    .font(.footnote.weight(.semibold))
+                    .foregroundStyle(Palette.muted)
+                    .accessibilityElement(children: .combine)
+                    .accessibilityAddTraits(.isHeader)
+                    .plainRow(EdgeInsets(top: 16, leading: 20, bottom: 4, trailing: 20))
+                    ForEach(group.sessions) { s in
+                        NavigationLink(value: s.id) { SessionRow(session: s) }
+                            .navigationLinkIndicatorVisibility(.hidden)
+                            .plainRow(EdgeInsets(top: 0, leading: 20, bottom: 0, trailing: 20))
+                            .accessibilityIdentifier("session-\(s.id)")
                     }
                 }
             }
@@ -132,6 +174,13 @@ struct SessionsView: View {
             by[s.folder, default: []].append(s)
         }
         return order.map { Group(folder: $0, sessions: by[$0] ?? []) }
+    }
+}
+
+private extension View {
+    /// A row with these margins and nothing of the list's own.
+    func plainRow(_ insets: EdgeInsets) -> some View {
+        listRowInsets(insets).listRowSeparator(.hidden).listRowBackground(Palette.bg)
     }
 }
 

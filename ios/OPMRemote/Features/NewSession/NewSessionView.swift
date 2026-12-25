@@ -168,13 +168,13 @@ struct NewSessionView: View {
     }
 
     private var line: some View {
-        Rectangle().fill(Palette.border).frame(height: 1).padding(.leading, 42).padding(.trailing, -16)
+        Rectangle().fill(Palette.border).frame(height: 1).padding(.leading, 36).padding(.trailing, -16)
     }
 
     private func moreRow(_ title: String, id: String, icon: String = "ellipsis", action: @escaping () -> Void) -> some View {
         Button(action: action) {
             HStack(spacing: 12) {
-                Image(systemName: icon).dynamicTypeSize(...DynamicTypeSize.xxxLarge).frame(width: 30).accessibilityHidden(true)
+                Image(systemName: icon).dynamicTypeSize(...DynamicTypeSize.xxxLarge).frame(width: 24).accessibilityHidden(true)
                 Text(title).frame(maxWidth: .infinity, alignment: .leading)
             }
             .foregroundStyle(Palette.accent)
@@ -190,13 +190,13 @@ struct NewSessionView: View {
     private var canStart: Bool { folder != nil && model.isConnected && !model.isStarting }
 
     private var composer: some View {
-        HStack(alignment: .bottom, spacing: 8) {
+        VStack(alignment: .trailing, spacing: 4) {
             TextField("What should we work on?", text: $message, axis: .vertical)
                 .font(.body)
                 .foregroundStyle(Palette.text)
                 .lineLimit(1...4)
                 .focused($typing)
-                .frame(minHeight: Metrics.target)
+                .padding(.top, 2)
                 .accessibilityLabel("First message, optional")
                 .accessibilityIdentifier("firstMessage")
             Button {
@@ -216,7 +216,8 @@ struct NewSessionView: View {
         }
         .padding(.leading, 16)
         .padding(.trailing, 8)
-        .padding(.vertical, 8)
+        .padding(.top, 12)
+        .padding(.bottom, 6)
         .background(Palette.raised, in: RoundedRectangle(cornerRadius: Metrics.composerRadius))
         .overlay(RoundedRectangle(cornerRadius: Metrics.composerRadius).strokeBorder(Palette.border))
         .padding(.horizontal, 12)

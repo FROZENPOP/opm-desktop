@@ -56,6 +56,59 @@ struct PromptMark: Shape {
     }
 }
 
+/// Lines on a 24 by 24 grid, as the approved screens draw their icons.
+struct LineIcon: Shape {
+    var lines: [[CGPoint]]
+    var circles: [CGPoint] = []
+
+    /// Settings: two sliders.
+    static let sliders = LineIcon(lines: [[.init(x: 4, y: 7), .init(x: 14, y: 7)], [.init(x: 18, y: 7), .init(x: 20, y: 7)],
+                                          [.init(x: 4, y: 17), .init(x: 6, y: 17)], [.init(x: 10, y: 17), .init(x: 20, y: 17)]],
+                                  circles: [.init(x: 16, y: 7), .init(x: 8, y: 17)])
+    /// Scan: a frame's corners and the line across.
+    static let scan = LineIcon(lines: [[.init(x: 4, y: 8), .init(x: 4, y: 4), .init(x: 8, y: 4)], [.init(x: 16, y: 4), .init(x: 20, y: 4), .init(x: 20, y: 8)],
+                                       [.init(x: 20, y: 16), .init(x: 20, y: 20), .init(x: 16, y: 20)], [.init(x: 8, y: 20), .init(x: 4, y: 20), .init(x: 4, y: 16)],
+                                       [.init(x: 4, y: 12), .init(x: 20, y: 12)]])
+
+    func path(in rect: CGRect) -> Path {
+        var path = Path()
+        for line in lines { path.addLines(line) }
+        for c in circles { path.addEllipse(in: CGRect(x: c.x - 2, y: c.y - 2, width: 4, height: 4)) }
+        let s = min(rect.width, rect.height) / 24
+        return path.applying(CGAffineTransform(translationX: rect.midX - 12 * s, y: rect.midY - 12 * s).scaledBy(x: s, y: s))
+    }
+
+    func drawn(_ size: CGFloat = 20) -> some View {
+        stroke(style: StrokeStyle(lineWidth: 1.8 * size / 24, lineCap: .round, lineJoin: .round)).frame(width: size, height: size)
+    }
+}
+
+extension VerticalAlignment {
+    private enum Upper: AlignmentID {
+        static func defaultValue(in d: ViewDimensions) -> CGFloat { d.height / 2.4 }
+    }
+    /// A little above the middle: of the room left over, 1 part goes above and 1.4 below.
+    static let upper = VerticalAlignment(Upper.self)
+}
+
+/// Placed a little above the middle, and scrolling when there is no room to spare.
+struct UpperScroll<Content: View>: View {
+    @ViewBuilder var content: Content
+    @State private var room: CGFloat = 0
+
+    var body: some View {
+        ScrollView {
+            content
+                .padding(.vertical, 24)
+                .frame(maxWidth: .infinity, minHeight: room, alignment: Alignment(horizontal: .leading, vertical: .upper))
+        }
+        .scrollBounceBehavior(.basedOnSize)
+        .onScrollGeometryChange(for: CGFloat.self) { $0.containerSize.height - $0.contentInsets.top - $0.contentInsets.bottom } action: { _, height in
+            room = height
+        }
+    }
+}
+
 /// The full-width buttons of the Pair and Offline screens.
 struct WideButtonStyle: ButtonStyle {
     var primary: Bool

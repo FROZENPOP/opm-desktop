@@ -110,7 +110,9 @@ extension XCUIApplication {
     /// Opens a session, scrolling the list to it first (at large text sizes it may be off screen).
     func openSession(_ id: String) {
         let row = buttons["session-\(id)"]
-        for i in 0..<10 where !(row.exists && row.isHittable) {
+        // The middle of the row, where the tap goes, has to be clear of the button over the list's end.
+        let edge = buttons["newSession"]
+        for i in 0..<10 where !(row.exists && row.isHittable && (!edge.exists || row.frame.midY < edge.frame.minY)) {
             // Up to the top first, then down the list.
             if i < 3 { collectionViews.firstMatch.swipeDown() } else { collectionViews.firstMatch.swipeUp() }
         }

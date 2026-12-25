@@ -1,7 +1,7 @@
 import SwiftUI
 
 /// What Pi asks, in place of the message box until it is answered. The buttons come after the whole text: a long
-/// command has to be scrolled past to reach them.
+/// command has to be scrolled past to allow it. Only the one that refuses is always in reach.
 struct AskCard: View {
     @Environment(AppModel.self) private var model
     @Environment(\.dynamicTypeSize) private var typeSize
@@ -19,26 +19,35 @@ struct AskCard: View {
     private var ready: Bool { store.live && model.isConnected && ask.phase != .sending }
 
     var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 14) {
-                if let approval { tool(approval) } else { question }
-                whose
-                status
-                VStack(spacing: 9) {
-                    if let approval { choices(approval) } else { answers }
+        VStack(spacing: 0) {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 14) {
+                    if let approval { tool(approval) } else { question }
+                    whose
+                    status
+                    VStack(spacing: 9) {
+                        if let approval { choices(approval) } else { answers }
+                    }
+                    .disabled(!ready)
+                    .opacity(ready ? 1 : 0.45)
                 }
+                .padding(.horizontal, 16)
+                .padding(.top, 20)
+                .padding(.bottom, 9)
+                .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height = $0 }
+            }
+            .scrollBounceBehavior(.basedOnSize)
+            .onScrollGeometryChange(for: Bool.self) { $0.contentSize.height - $0.visibleRect.maxY > 24 } action: { _, below in more = below }
+            .frame(maxHeight: max(height, 1)) // or the room there is, if that is less
+            .overlay(alignment: .bottom) { if more { moreBelow } }
+            refusal
                 .disabled(!ready)
                 .opacity(ready ? 1 : 0.45)
-            }
-            .padding(.horizontal, 16)
-            .padding(.top, 20)
-            .padding(.bottom, 16)
-            .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height = $0 }
+                .padding(.horizontal, 16)
+                .padding(.top, more ? 9 : 0)
+                .padding(.bottom, 16)
+                .overlay(alignment: .top) { if more { Rectangle().fill(Palette.border).frame(height: 1) } }
         }
-        .scrollBounceBehavior(.basedOnSize)
-        .onScrollGeometryChange(for: Bool.self) { $0.contentSize.height - $0.visibleRect.maxY > 24 } action: { _, below in more = below }
-        .frame(maxHeight: max(height, 1)) // or the room there is, if that is less
-        .overlay(alignment: .bottom) { if more { moreBelow } }
         .background(Palette.raised)
         .clipShape(RoundedRectangle(cornerRadius: 26))
         .overlay(RoundedRectangle(cornerRadius: 26).strokeBorder(Palette.border))
@@ -218,9 +227,20 @@ struct AskCard: View {
                : String(localized: "Allow \(VisibleText(approval.tool).plain) for this session")) { send(.value(approval.session)) }
             .buttonStyle(AskButtonStyle(kind: .plain))
             .accessibilityIdentifier("allowSession")
-        Button("Deny") { send(.value(approval.deny)) }
-            .buttonStyle(AskButtonStyle(kind: .deny))
-            .accessibilityIdentifier("deny")
+    }
+
+    /// Under the scrolling part, so it never takes scrolling to say no.
+    @ViewBuilder
+    private var refusal: some View {
+        if let approval {
+            Button("Deny") { send(.value(approval.deny)) }
+                .buttonStyle(AskButtonStyle(kind: .deny))
+                .accessibilityIdentifier("deny")
+        } else {
+            Button("Cancel") { send(.cancelled) }
+                .buttonStyle(AskButtonStyle(kind: .quiet))
+                .accessibilityIdentifier("askCancel")
+        }
     }
 
     @ViewBuilder
@@ -247,9 +267,6 @@ struct AskCard: View {
             field(title, placeholder: "", lines: 3...(typeSize.isAccessibilitySize ? 6 : 10))
             submit
         }
-        Button("Cancel") { send(.cancelled) }
-            .buttonStyle(AskButtonStyle(kind: .quiet))
-            .accessibilityIdentifier("askCancel")
     }
 
     private var draft: Binding<String> {
@@ -329,7 +346,6 @@ struct AnswerNoteView: View {
             .background(Palette.bg)
             .accessibilityIdentifier("answerNote")
             .task(id: note.id) {
-                AccessibilityNotification.Announcement(note.text).post()
                 try? await Task.sleep(for: .seconds(6))
                 if !Task.isCancelled, model.answerNote?.id == note.id { model.answerNote = nil }
             }
@@ -360,7 +376,7 @@ struct WaitingBanner: View {
                 .padding(.horizontal, 20)
                 .padding(.vertical, 8)
                 .frame(maxWidth: .infinity, minHeight: Metrics.target)
-                .background(Palette.raised)
+                .background(Palette.raised, ignoresSafeAreaEdges: [])
                 .overlay(alignment: .bottom) { Rectangle().fill(Palette.border).frame(height: 1) }
                 .contentShape(Rectangle())
             }

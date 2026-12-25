@@ -52,6 +52,8 @@ final class ApprovalUITests: XCTestCase {
         app.waitForQuestion("line 1 of")
         XCTAssertEqual(app.askCommand.label, command, "every line, to the last")
         XCTAssertFalse(app.buttons["allowOnce"].isHittable, "not before the end of the command")
+        XCTAssertFalse(app.buttons["allowSession"].isHittable)
+        XCTAssertTrue(app.buttons["deny"].isHittable, "no takes no scrolling")
         let button = app.scrollCard(to: "allowOnce")
         XCTAssertLessThanOrEqual(app.askCommand.frame.maxY, button.frame.minY, "the command's end is above the button")
         button.tap()
@@ -166,7 +168,7 @@ final class ApprovalUITests: XCTestCase {
 
         FakeRemote.control("/ask?session=s-2", body: FakeRemote.approval("q-2", "npm run build"))
         app.waitForQuestion("npm run build")
-        XCTAssertTrue(waitGone(app.descendants(matching: .any)["answerNote"], 8), "the note goes by itself")
+        XCTAssertFalse(app.descendants(matching: .any)["answerNote"].exists, "not over a newer question")
         FakeRemote.control("/fail?t=answer&code=already-answered&message=Already%20answered")
         app.buttons["allowOnce"].tap()
         XCTAssertTrue(note("Answered on your computer", app), "already-answered reads the same")
@@ -251,8 +253,9 @@ final class ApprovalUITests: XCTestCase {
         app.navigationBars.buttons.firstMatch.tap()
 
         // From a search.
-        app.searchFields.firstMatch.tap()
-        app.searchFields.firstMatch.typeText("photos")
+        let search = app.descendants(matching: .any)["searchSessions"].firstMatch
+        search.tap()
+        search.typeText("photos")
         XCTAssertTrue(banner.waitForExistence(timeout: 5))
         banner.tap()
         app.waitForQuestion("npm test")
@@ -293,6 +296,7 @@ final class ApprovalUITests: XCTestCase {
     func testAtTheLargestTextSize() {
         let app = openApproval(extra: ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"])
         let width = app.windows.firstMatch.frame.width
+        XCTAssertTrue(app.buttons["deny"].isHittable, "no takes no scrolling")
         for id in ["allowOnce", "allowSession", "deny"] {
             let b = app.scrollCard(to: id)
             XCTAssertGreaterThanOrEqual(b.frame.minX, 0)

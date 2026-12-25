@@ -162,7 +162,6 @@ enum Inline {
         for run in out.runs {
             if let intent = run.inlinePresentationIntent, intent.contains(.code) {
                 out[run.range].font = codeFont
-                out[run.range].backgroundColor = Palette.bgSunken
             }
             if let url = run.link {
                 if ["http", "https"].contains(url.scheme?.lowercased() ?? "") {
@@ -174,6 +173,75 @@ enum Inline {
             }
         }
         return out
+    }
+}
+
+/// Marks inline code, for `ChipRenderer` to draw its chip behind.
+struct CodeChip: TextAttribute {}
+
+/// Draws a rounded chip behind each piece of inline code, one per line it runs over. An attributed string's own
+/// background colour has square corners and no margin.
+struct ChipRenderer: TextRenderer {
+    static let margin: CGFloat = 5
+
+    var displayPadding: EdgeInsets { EdgeInsets(top: 0, leading: Self.margin, bottom: 0, trailing: Self.margin) }
+
+    func draw(layout: Text.Layout, in context: inout GraphicsContext) {
+        for line in layout {
+            var chip: CGRect?
+            func close() {
+                guard let rect = chip else { return }
+                // The margin after it is already in the text (`Inline.text`).
+                let drawn = CGRect(x: rect.minX - Self.margin, y: rect.minY - 1, width: rect.width + Self.margin, height: rect.height + 2)
+                context.fill(Path(roundedRect: drawn, cornerRadius: 5), with: .color(Palette.bgSunken))
+                chip = nil
+            }
+            for run in line {
+                if run[CodeChip.self] != nil {
+                    let rect = run.typographicBounds.rect
+                    chip = chip?.union(rect) ?? rect
+                } else {
+                    close()
+                }
+            }
+            close()
+        }
+        for line in layout { context.draw(line) }
+    }
+}
+
+extension Inline {
+    /// The string as text, its inline code in chips.
+    @ViewBuilder
+    static func text(_ string: AttributedString) -> some View {
+        if string.runs.contains(where: { isCode($0.inlinePresentationIntent) }) {
+            chipped(string).textRenderer(ChipRenderer())
+        } else {
+            Text(string)
+        }
+    }
+
+    private static func isCode(_ intent: InlinePresentationIntent?) -> Bool { intent?.contains(.code) ?? false }
+
+    private static func chipped(_ string: AttributedString) -> Text {
+        var pieces: [Text] = []
+        let runs = Array(string.runs[\.inlinePresentationIntent])
+        for (i, (intent, range)) in runs.enumerated() {
+            var piece = AttributedString(string[range])
+            // Room for the chip's margins: after the character before it, and after its own last one.
+            if isCode(intent) || (i + 1 < runs.count && isCode(runs[i + 1].0)) {
+                let last = piece.index(beforeCharacter: piece.endIndex)
+                piece[last...].kern = ChipRenderer.margin
+            }
+            pieces.append(isCode(intent) ? Text(piece).customAttribute(CodeChip()) : Text(piece))
+        }
+        // Joined in halves, so that many pieces don't nest deeply.
+        func join(_ part: ArraySlice<Text>) -> Text {
+            guard part.count > 1 else { return part.first ?? Text(verbatim: "") }
+            let middle = part.startIndex + part.count / 2
+            return Text("\(join(part[..<middle]))\(join(part[middle...]))")
+        }
+        return join(pieces[...])
     }
 }
 
@@ -214,13 +282,13 @@ struct MarkdownView: View, Equatable {
     private func view(_ block: MarkdownBlock, last: Bool) -> some View {
         switch block {
         case let .heading(level, text):
-            Text(withCursor(Inline.render(text), last))
+            Inline.text(withCursor(Inline.render(text), last))
                 .font(level == 1 ? .title2.bold() : level == 2 ? .title3.bold() : .headline)
                 .foregroundStyle(Palette.text)
                 .accessibilityAddTraits(.isHeader)
                 .padding(.top, 4)
         case .paragraph(let text):
-            Text(withCursor(Inline.render(text), last))
+            Inline.text(withCursor(Inline.render(text), last))
                 .font(.body)
                 .foregroundStyle(Palette.text)
                 .lineSpacing(3)
@@ -231,7 +299,7 @@ struct MarkdownView: View, Equatable {
                         Text(item.marker)
                             .foregroundStyle(Palette.muted)
                             .monospacedDigit()
-                        Text(withCursor(Inline.render(item.text), last && j == items.count - 1))
+                        Inline.text(withCursor(Inline.render(item.text), last && j == items.count - 1))
                             .foregroundStyle(Palette.text)
                             .frame(maxWidth: .infinity, alignment: .leading)
                     }
@@ -243,7 +311,7 @@ struct MarkdownView: View, Equatable {
         case let .code(language, text):
             CodeBlock(language: language, text: text)
         case .quote(let text):
-            Text(withCursor(Inline.render(text), last))
+            Inline.text(withCursor(Inline.render(text), last))
                 .font(.body)
                 .foregroundStyle(Palette.muted)
                 .padding(.leading, 12)
@@ -290,7 +358,7 @@ struct TableBlock: View {
             Grid(alignment: .leading, horizontalSpacing: 0, verticalSpacing: 0) {
                 GridRow {
                     ForEach(Array(header.enumerated()), id: \.offset) { _, cell in
-                        Text(Inline.render(cell)).font(.subheadline.weight(.semibold)).cellPadding()
+                        Inline.text(Inline.render(cell)).font(.subheadline.weight(.semibold)).cellPadding()
                     }
                 }
                 .background(Palette.bgSunken)
@@ -298,7 +366,7 @@ struct TableBlock: View {
                     Divider().gridCellUnsizedAxes(.horizontal)
                     GridRow {
                         ForEach(0..<header.count, id: \.self) { c in
-                            Text(Inline.render(c < row.count ? row[c] : "")).font(.subheadline).cellPadding()
+                            Inline.text(Inline.render(c < row.count ? row[c] : "")).font(.subheadline).cellPadding()
                         }
                     }
                 }
