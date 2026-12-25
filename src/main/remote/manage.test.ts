@@ -852,6 +852,22 @@ it('what went wrong is told without the path', async () => {
   }
 })
 
+it('a home folder with a space in its name goes whole, in what the Trash says and in what Pi says', async () => {
+  const [a, b] = [session('a.jsonl'), session('b.jsonl')]
+  const home = process.platform === 'win32' ? 'C:\\Users\\Jo Smith' : '/Users/Jo Smith'
+  vi.stubEnv(process.platform === 'win32' ? 'USERPROFILE' : 'HOME', home)
+  trash = () => Promise.reject(new Error(`No access to ${home}`))
+  await expect(ipc(Channels.deleteSession, a)).rejects.toThrow(/: No access to ~$/)
+  await windowOpens(b)
+  const r = remote()
+  pis[0].naming = {
+    before: () => {
+      throw new Error('No access to /home') // the home folder of the host here
+    }
+  }
+  await expect(r.ask({ t: 'rename', session: await r.id(b), name: 'N' })).rejects.toMatchObject({ code: 'failed', message: 'No access to ~' })
+})
+
 describe('the Trash', () => {
   it('that fails leaves the file, tells the phone why, and tells the window its Pi stopped', async () => {
     const a = session('a.jsonl')
