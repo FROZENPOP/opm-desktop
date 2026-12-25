@@ -653,6 +653,7 @@ test('/export saves through the Save dialog and offers Show in folder; cancel do
 
   await command(win, 'hello')
   await expect(win.getByRole('log').getByText(/All done/)).toBeVisible()
+  await expect(win.getByRole('button', { name: 'Send' })).toBeVisible() // the run has settled: Pi gives the last finished reply
   await command(win, '/copy')
   await expect(notice(win, 'Copied the last reply')).toBeVisible()
   expect(await host<string[]>('copied')).toEqual([expect.stringContaining('All done')])
