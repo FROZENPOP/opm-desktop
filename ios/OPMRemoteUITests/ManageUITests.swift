@@ -48,7 +48,16 @@ final class ManageUITests: XCTestCase {
         edge(y)
         XCTAssertTrue(list(app), "from the edge, over code")
 
-        // From plain text, with the keyboard up, the draft is kept.
+        // From plain text, in the middle of the page.
+        app.openSession("s-3")
+        let plain = text(containing: "Some plain text", in: app)
+        XCTAssertTrue(plain.waitForExistence(timeout: 10))
+        for _ in 0..<4 where !plain.isHittable { app.transcript.swipeDown() }
+        let start = left.withOffset(CGVector(dx: 90, dy: plain.frame.midY))
+        start.press(forDuration: 0.05, thenDragTo: start.withOffset(CGVector(dx: 270, dy: 0)))
+        XCTAssertTrue(list(app), "from plain text")
+
+        // With the keyboard up, the draft is kept.
         app.openSession("s-3")
         XCTAssertTrue(app.messageField.waitForExistence(timeout: 10))
         app.messageField.tap()
@@ -99,8 +108,8 @@ final class ManageUITests: XCTestCase {
         app.pullIn(40, y: row.midY)
         Thread.sleep(forTimeInterval: 0.6)
         XCTAssertTrue(app.buttons["newSession"].exists && !app.buttons["Archive"].exists)
-        // From further in it is the row's own swipe.
-        app.pullIn(200, from: 60, y: row.midY)
+        // From a little further in it is the row's own swipe.
+        app.pullIn(200, from: 12, y: row.midY)
         XCTAssertTrue(app.buttons["Archive"].firstMatch.waitForExistence(timeout: 3))
         XCTAssertFalse(app.transcript.exists)
         // With a row open the edge is the row's.

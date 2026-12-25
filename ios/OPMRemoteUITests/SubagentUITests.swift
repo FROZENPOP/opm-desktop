@@ -183,10 +183,17 @@ final class SubagentUITests: XCTestCase {
         FakeRemote.control("/put?session=g-start", body: [["op": "put", "item": ["id": "run", "kind": "tool", "name": "bash", "title": "npm test", "state": "running", "startedAgo": 90]]])
         func time() -> String { app.staticTexts.matching(NSPredicate(format: "label MATCHES '1m [0-9]+s'")).firstMatch.label }
         XCTAssertTrue(app.buttons["Run npm test, running"].waitForExistence(timeout: 5))
+        func seconds(_ clock: String) -> Int {
+            let n = clock.split(separator: " ").compactMap { Int($0.dropLast()) }
+            return n.count == 2 ? n[0] * 60 + n[1] : -1
+        }
+        let before = seconds(time())
+        XCTAssertGreaterThanOrEqual(before, 90)
         app.navigationBars.buttons.firstMatch.tap()
         XCTAssertTrue(app.buttons["newSession"].waitForExistence(timeout: 5))
         app.openSession("g-start")
         XCTAssertTrue(app.buttons["Run npm test, running"].waitForExistence(timeout: 5))
+        XCTAssertGreaterThan(seconds(time()), before, "it went on meanwhile")
         app.buttons["stop"].tap()
         XCTAssertTrue(app.buttons["Run npm test, stopped"].waitForExistence(timeout: 5))
         XCTAssertFalse(app.buttons["Run npm test, failed"].exists)
