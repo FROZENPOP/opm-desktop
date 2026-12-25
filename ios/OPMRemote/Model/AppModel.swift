@@ -1,3 +1,4 @@
+import Accessibility
 import Foundation
 import Observation
 
@@ -46,6 +47,8 @@ final class AppModel {
         var backoff = Backoff()
         /// After catching up, how long a message whose reply was lost may take to show.
         var confirmGrace: Duration = .milliseconds(1500)
+        /// How long Send takes no taps after a stop put messages back in the box.
+        var returnGrace: Duration = .seconds(1)
         /// Unreachable this long: the Offline screen.
         var offlineAfter: Double = 30
         var heartbeat: Duration = .seconds(15)
@@ -78,6 +81,9 @@ final class AppModel {
     var drafts: [String: String] = [:]
     var composerError: String?
     private(set) var sending = false
+    /// Sessions with a stop on its way, or whose box a stop has just put messages back into. Nothing is sent from them:
+    /// a tap meant for Stop, or for what was typed, must not send what came back.
+    private(set) var returning: Set<String> = []
     /// What the computer in use can do beyond the first version, from its last hello.
     private(set) var features: Set<String> = []
     /// Try again was tapped and hasn't come to anything yet.
@@ -529,7 +535,7 @@ final class AppModel {
         let session = store.session
         let draft = drafts[session] ?? ""
         let text = draft.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !text.isEmpty, !sending, !confirming else { return }
+        guard !text.isEmpty, !sending, !confirming, !returning.contains(session) else { return }
         guard text.count <= Remote.Limits.text else {
             composerError = String(localized: "That message is too long to send.")
             return
@@ -549,7 +555,7 @@ final class AppModel {
             guard era == sentIn else { return }
             composerError = nil
             // Keep anything typed while it was sending.
-            if drafts[session] == draft { drafts[session] = "" }
+            took(draft, from: session)
         } catch let error as RemoteError {
             guard era == sentIn else { return }
             if case .server(_, let message) = error {
@@ -577,7 +583,7 @@ final class AppModel {
     private func checkUnconfirmed(_ store: ConversationStore) {
         guard let u = unconfirmed[store.session], u.arrived(in: store) else { return }
         unconfirmed[store.session] = nil
-        if drafts[store.session] == u.draft { drafts[store.session] = "" }
+        took(u.draft, from: store.session)
         composerError = nil
     }
 
@@ -599,8 +605,9 @@ final class AppModel {
     }
 
     func stop() async {
-        guard let store = conversation, let conn = connection else { return }
+        guard let store = conversation, let conn = connection, returning.insert(store.session).inserted else { return }
         let sentIn = era
+        defer { if era == sentIn { release(store.session) } }
         do {
             let queued = try await conn.request(Requests.Stop(session: store.session)).queued
             if era == sentIn { giveBack(queued, to: store.session) }
@@ -616,6 +623,25 @@ final class AppModel {
         let blank = draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         guard !queued.isEmpty else { return }
         drafts[session] = (queued + (blank ? [] : [draft])).joined(separator: "\n\n")
+        if conversation?.session == session {
+            AccessibilityNotification.Announcement(queued.count == 1 ? String(localized: "A message that was waiting is back in the message box")
+                : String(localized: "\(queued.count) messages that were waiting are back in the message box")).post()
+        }
+    }
+
+    /// Send comes where Stop was, so a second tap on Stop lands on it: it takes no taps for a moment after.
+    private func release(_ session: String) {
+        guard !(drafts[session] ?? "").isEmpty else { returning.remove(session); return }
+        Task {
+            try? await Task.sleep(for: settings.returnGrace)
+            returning.remove(session)
+        }
+    }
+
+    /// The message was sent: it leaves the box, and what a stop put before it meanwhile stays.
+    private func took(_ draft: String, from session: String) {
+        guard let now = drafts[session] else { return }
+        if now == draft { drafts[session] = "" } else if now.hasSuffix("\n\n" + draft) { drafts[session] = String(now.dropLast(draft.count + 2)) }
     }
 
     // MARK: Pairing

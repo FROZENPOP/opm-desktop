@@ -128,8 +128,8 @@ struct ComposerView: View {
                             .frame(width: Metrics.target, height: Metrics.target)
                             .background(Palette.accent, in: Circle())
                     }
-                    .disabled(!hasText || model.sending || model.confirming || !model.isConnected)
-                    .opacity(!hasText || model.confirming || !model.isConnected ? 0.45 : 1)
+                    .disabled(!hasText || model.sending || model.confirming || returning || !model.isConnected)
+                    .opacity(!hasText || model.confirming || returning || !model.isConnected ? 0.45 : 1)
                     .accessibilityLabel(sendLabel)
                     .accessibilityHint(model.isConnected ? "" : String(localized: "Not connected"))
                     .accessibilityIdentifier("send")
@@ -138,6 +138,8 @@ struct ComposerView: View {
         }
         .frame(maxWidth: .infinity, alignment: .trailing)
     }
+
+    private var returning: Bool { model.returning.contains(store.session) }
 
     private var sendLabel: String {
         guard busy else { return String(localized: "Send") }

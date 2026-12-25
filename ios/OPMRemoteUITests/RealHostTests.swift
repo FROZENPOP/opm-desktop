@@ -45,6 +45,9 @@ final class RealHostTests: XCTestCase {
             || text(containing: "Steering", in: app).waitForExistence(timeout: 5), "the queued steering message")
         app.buttons["stop"].tap()
         XCTAssertTrue(waitGone(app.buttons["stop"], 15), "stopped")
+        // What was still queued is back in the box, in sight. It isn't sent; here it is wiped.
+        XCTAssertEqual(app.messageField.value as? String, "and be brief")
+        app.messageField.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: 12))
 
         // Pi asks, in the words of the permission extension; the phone answers, and Pi goes on with that answer.
         say("select: x", app)
@@ -147,6 +150,7 @@ final class RealHostTests: XCTestCase {
         let field = app.textFields["messageField"].firstMatch.exists ? app.textFields["messageField"] : app.textViews["messageField"]
         field.tap()
         field.typeText(text)
+        XCTAssertEqual(field.value as? String, text, "nothing else goes with it")
         app.buttons["send"].tap()
     }
 }

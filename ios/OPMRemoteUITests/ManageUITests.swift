@@ -327,6 +327,27 @@ final class ManageUITests: XCTestCase {
         XCTAssertEqual(app.messageField.value as? String, "Use metres\n\nThen the docs\n\nand a draft")
     }
 
+    /// Send comes where Stop was, and the queued message comes back into the box: tapping Stop twice sends nothing.
+    func testTappingStopTwiceSendsNothing() {
+        FakeRemote.control("/scene?v=subagents")
+        let app = XCUIApplication.paired()
+        app.openSession("g-chain")
+        XCTAssertTrue(app.messageField.waitForExistence(timeout: 10))
+        FakeRemote.control("/hold?session=g-chain")
+        app.messageField.tap()
+        app.messageField.typeText("Use metres")
+        app.buttons["send"].tap()
+        XCTAssertTrue(OPMRemoteUITests.text(containing: "Use metres", in: app).waitForExistence(timeout: 5))
+        Thread.sleep(forTimeInterval: 0.5)
+        app.buttons["stop"].coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).doubleTap()
+        XCTAssertTrue(waitGone(app.buttons["stop"], 5))
+        XCTAssertEqual(app.messageField.value as? String, "Use metres", "in sight, in the box")
+        XCTAssertEqual(FakeRemote.requests("send").count, 1)
+        XCTAssertEqual(FakeRemote.requests("stop").count, 1)
+        Thread.sleep(forTimeInterval: 1.5)
+        XCTAssertTrue(app.buttons["send"].isEnabled)
+    }
+
     // MARK: D. Archived
 
     func testArchivedSessions() {

@@ -182,6 +182,53 @@ import Testing
         m.suspend()
     }
 
+    /// Send comes where Stop was: what a stop puts back is never sent by a tap that was already on its way.
+    @Test func whatCameBackIsNotSentByTheNextTap() async throws {
+        let h = try await Self.scene("subagents")
+        let m = h.model
+        _ = try await Self.control("/hold?session=g-chain")
+        m.open("g-chain")
+        try await Self.eventually(5, "loaded") { m.conversation?.live == true && m.conversation?.isLoaded == true }
+        m.drafts["g-chain"] = "Use metres"
+        await m.send(.steer)
+        #expect(m.drafts["g-chain"] == "")
+        _ = try await Self.control("/slow?t=stop&ms=300")
+        m.drafts["g-chain"] = "typed"
+        let stop = Task { await m.stop() }
+        try await Task.sleep(for: .milliseconds(100))
+        await m.send() // the stop is on its way
+        await m.stop() // and a second one asks nothing
+        await stop.value
+        #expect(m.drafts["g-chain"] == "Use metres\n\ntyped")
+        await m.send() // the second half of a double tap
+        #expect(m.drafts["g-chain"] == "Use metres\n\ntyped")
+        #expect(try await Self.sent("send").count == 1)
+        #expect(try await Self.sent("stop").count == 1)
+        // A moment later it sends what is in the box, all of it in sight.
+        try await Self.eventually(3, "Send works again") { m.returning.isEmpty }
+        await m.send()
+        #expect(try await Self.sent("send").last?["text"] as? String == "Use metres\n\ntyped")
+        #expect(m.drafts["g-chain"] == "")
+        m.suspend()
+    }
+
+    /// Stopped while a message was being sent: the message leaves the box, what came back stays.
+    @Test func aMessageBeingSentIsNotLeftBehindWhatCameBack() async throws {
+        let h = try await Self.scene("subagents")
+        let m = h.model
+        _ = try await Self.control("/hold?session=g-chain")
+        m.open("g-chain")
+        try await Self.eventually(5, "loaded") { m.conversation?.live == true && m.conversation?.isLoaded == true }
+        _ = try await Self.control("/slow?t=send&ms=400")
+        m.drafts["g-chain"] = "on its way"
+        let send = Task { await m.send(.steer) }
+        try await Task.sleep(for: .milliseconds(100))
+        m.giveBack(["Use metres"], to: "g-chain")
+        await send.value
+        #expect(m.drafts["g-chain"] == "Use metres")
+        m.suspend()
+    }
+
     // MARK: The way back in
 
     @Test func onlyTheSessionLastLeftIsThereToGoBackTo() async throws {

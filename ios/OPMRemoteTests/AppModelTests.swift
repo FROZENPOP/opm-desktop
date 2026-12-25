@@ -241,6 +241,9 @@ import Testing
 
         await m.stop()
         try await Self.eventually(5, "stopped") { m.conversation?.state?.status == .idle }
+        // What was queued is back in the box; Send takes no taps for a moment after.
+        #expect(m.drafts["s-1"] == "Use metric\n\nThen update the README")
+        try await Self.eventually(3, "Send works again") { m.returning.isEmpty }
 
         // A slash command: the computer's sentence, as it is, and the text stays.
         m.drafts["s-1"] = "/opm-permissions full"
