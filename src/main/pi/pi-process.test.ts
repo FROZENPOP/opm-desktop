@@ -91,6 +91,7 @@ describe('a question holds up what Pi says after it', () => {
     const { child, seen, reply } = setUp()
     reply(question('q1'))
     reply({ type: 'turn_end' })
+    reply({ type: 'extension_ui_request', id: 's', method: 'setStatus', statusKey: 'opm-folder', statusText: JSON.stringify({ cwd: resolve('/w') }) })
     await tick()
     ;(child as unknown as EventEmitter).emit('close', 1)
     await tick()

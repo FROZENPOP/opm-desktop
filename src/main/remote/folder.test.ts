@@ -362,6 +362,27 @@ it('what Pi says of the folder while it opens holds from the start; a way there 
   const { key } = await opens()
   expect([heard(), folders()]).toEqual([[B, 'q1'], [B]])
   expect(await ipc(Channels.getEnvironment, key)).toMatchObject({ cwd: B })
+  // Opened on a file, and run elsewhere from the start.
+  const file = saved('a.jsonl', A)
+  hops = undefined
+  early = [starts(B, file)]
+  const other = await opens(file)
+  expect(await ipc(Channels.getEnvironment, other.key)).toMatchObject({ cwd: B })
+})
+
+it('what was said of one conversation is not taken for the next', async () => {
+  const { pi } = await opens(saved('a.jsonl', A))
+  pi.says(starts(A, pi.file))
+  await sleep(20)
+  h.toWindow = []
+  // Another extension asks before opm-permissions has started there.
+  pi.file = saved('b.jsonl', B)
+  pi.says(approval('q1'))
+  await sleep(40)
+  pi.file = join(sessions, 'c.jsonl')
+  pi.says(approval('q2'), starts(B, pi.file), approval('q3'))
+  await sleep(60)
+  expect([heard(), folders()]).toEqual([[B, 'q1', null, 'q2', B, 'q3'], [B, null, B]])
 })
 
 it('a question still open when Pi goes to another folder is cancelled and taken off window and phone', async () => {
