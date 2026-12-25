@@ -30,11 +30,15 @@ interface Launched {
   sent: () => Sent[]
   folder: string
   sessions: string
+  /** The file `save` wrote. */
+  saved: string
 }
 
-async function launch(env: Record<string, string> = {}): Promise<Launched> {
+/** `save` writes a saved session before the app starts: the sidebar may read the folder only once. */
+async function launch(env: Record<string, string> = {}, save?: (folder: string, sessions: string) => string): Promise<Launched> {
   const folder = temp()
   const sessions = temp()
+  const saved = save?.(folder, sessions) ?? ''
   const log = join(temp(), 'messages.log')
   app = await electron.launch({
     args: [resolve('out/main/index.js'), `--user-data-dir=${temp()}`],
@@ -62,7 +66,7 @@ async function launch(env: Record<string, string> = {}): Promise<Launched> {
           .filter(Boolean)
           .map((l) => JSON.parse(l) as Sent)
       : []
-  return { app, win, errors, sent, folder, sessions }
+  return { app, win, errors, sent, folder, sessions, saved }
 }
 
 /** A fresh session in the (mocked) chosen folder. */
@@ -165,8 +169,7 @@ test('the slash list shows the app commands first; /help lists them and the shor
 })
 
 test('/help scrolls to its last shortcut in a short window; /tree and the quit question stay whole and centred', async () => {
-  const { app: a, win, errors, folder, sessions } = await launch({ FAKE_PI_DELTA_MS: '100' })
-  seed(folder, sessions)
+  const { app: a, win, errors } = await launch({ FAKE_PI_DELTA_MS: '100' }, seed)
   await resumeSeeded(win)
   const sizes = [
     { name: 'desktop', width: 1100, height: 600 },
@@ -369,7 +372,7 @@ test('/help scrolls from the keyboard, from the dialog and from Close; Tab, Esc 
 })
 
 /** A saved session that branches at every level, 30 deep, with long messages; the current point is the deepest one. */
-function seedDeep(folder: string, sessions: string): void {
+function seedDeep(folder: string, sessions: string): string {
   const dir = join(sessions, 'deep')
   mkdirSync(dir, { recursive: true })
   const at = new Date(Date.UTC(2026, 11, 9, 10)).toISOString()
@@ -380,12 +383,13 @@ function seedDeep(folder: string, sessions: string): void {
     entries.push(user(`x${i}`, `u${i - 1}`, `Dropped ${i} ${'unbroken'.repeat(40)}`))
     entries.push(user(`u${i}`, `u${i - 1}`, `Level ${i}${long}`))
   }
-  writeFileSync(join(dir, '2026-12-09T10-00-00-000Z_deep.jsonl'), entries.map((e) => JSON.stringify(e)).join('\n') + '\n')
+  const file = join(dir, '2026-12-09T10-00-00-000Z_deep.jsonl')
+  writeFileSync(file, entries.map((e) => JSON.stringify(e)).join('\n') + '\n')
+  return file
 }
 
 test('/tree stays inside the window from 360 px, with long messages and deep branches; every row and Fork stay reachable', async () => {
-  const { app: a, win, errors, folder, sessions } = await launch()
-  seedDeep(folder, sessions)
+  const { app: a, win, errors } = await launch({}, seedDeep)
   await rows(win, /Deep session/).click()
   await expect(win.getByRole('log').getByText(/^Level 30/)).toBeVisible()
   await command(win, '/tree')
@@ -474,8 +478,7 @@ test('the quit question shows the whole focus ring on Cancel and Quit, light and
 })
 
 test('rename: header title matches the sidebar; /rename, /name, a header click and a row double-click all rename', async () => {
-  const { win, errors, folder, sessions } = await launch()
-  seed(folder, sessions)
+  const { win, errors } = await launch({}, seed)
   await resumeSeeded(win)
   const header = win.getByRole('main').getByRole('textbox', { name: 'Session name' })
   await expect(header).toHaveValue('Plan the parser')
@@ -510,8 +513,7 @@ test('rename: header title matches the sidebar; /rename, /name, a header click a
 })
 
 test('a double-click on a closed row opens it and keeps the rename field until the user ends it', async () => {
-  const { win, errors, folder, sessions } = await launch()
-  seed(folder, sessions)
+  const { win, errors } = await launch({}, seed)
   await rows(win, /Plan the parser/).dblclick()
   await expect(win.getByRole('log').getByText('Tests written.')).toBeVisible() // the open has settled
   const rowInput = sidebar(win).getByRole('textbox', { name: 'Session name' })
@@ -547,8 +549,7 @@ test('/compact passes its instructions and shows the result line; session comman
 })
 
 test('/fork continues in a new file from the picked message; /clone copies; /reload restarts Pi; the original stays', async () => {
-  const { app: a, win, errors, folder, sessions } = await launch()
-  const original = seed(folder, sessions)
+  const { app: a, win, errors, sessions, saved: original } = await launch({}, seed)
   const before = readFileSync(original, 'utf8')
   await resumeSeeded(win)
 
@@ -585,8 +586,7 @@ test('/fork continues in a new file from the picked message; /clone copies; /rel
 })
 
 test('a fork or clone an extension cancels says so and changes nothing', async () => {
-  const { win, errors, folder, sessions } = await launch({ FAKE_PI_CANCEL_FORK: '1' })
-  seed(folder, sessions)
+  const { win, errors } = await launch({ FAKE_PI_CANCEL_FORK: '1' }, seed)
   await resumeSeeded(win)
   await command(win, '/fork')
   await win.getByRole('listbox', { name: 'Fork from a message' }).getByRole('option', { name: 'Plan the parser' }).click()
@@ -600,8 +600,7 @@ test('a fork or clone an extension cancels says so and changes nothing', async (
 })
 
 test('/tree shows the branches, the current point and Fork from here on current-branch user messages', async () => {
-  const { app: a, win, errors, folder, sessions } = await launch()
-  seed(folder, sessions)
+  const { app: a, win, errors } = await launch({}, seed)
   await resumeSeeded(win)
   await command(win, '/tree')
   const tree = win.getByRole('dialog', { name: 'Session tree' })
@@ -747,8 +746,7 @@ test.describe('macOS keys', () => {
   test.skip(process.platform !== 'darwin', 'macOS only')
 
   test('Ctrl keeps its text-field keys in the composer, and nothing on screen says Ctrl', async () => {
-    const { app: a, win, errors, folder, sessions } = await launch()
-    seed(folder, sessions)
+    const { app: a, win, errors } = await launch({}, seed)
     await resumeSeeded(win)
     const caret = (): Promise<number> => box(win).evaluate((t: HTMLTextAreaElement) => t.selectionStart)
     await box(win).fill('hello world')
