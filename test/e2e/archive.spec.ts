@@ -790,6 +790,7 @@ test('Pi goes to another conversation in the same folder: that one is shown, wit
   const { win } = r
   await open(win, 'shop one')
   await box(win).fill('only for shop one')
+  const news = win.evaluate(() => new Promise<string | undefined>((done) => window.pi.onSessionChanged!((c) => done(c.key))))
   const next = join(r.dir, 'hop.next')
   writeFileSync(next, JSON.stringify({ cwd: join(r.dir, 'work', 'shop'), file: join(r.dir, 'sessions', 'Session-1.jsonl') }))
   renameSync(next, join(r.dir, 'hop')) // whole at once
@@ -798,9 +799,13 @@ test('Pi goes to another conversation in the same folder: that one is shown, wit
   await expect(box(win)).toHaveValue('')
   await expect(win.getByText(/^Pi went on in another conversation, which is shown here now/)).toBeVisible()
   await win.screenshot({ path: 'test-results/screens/same-folder.png' })
+  // One for the conversation before, as from a window that hasn't heard of it yet: main doesn't pass it on.
+  const late = await win.evaluate(([key, file]) => window.pi.send(key!, { type: 'prompt', message: 'too late' }, file), [await news, join(r.dir, 'sessions', 'Session-0.jsonl')])
+  expect(late.ok).toBe(false)
   await box(win).fill('for shop two')
   await box(win).press('Enter')
   await expect(win.getByRole('log')).toContainText('for shop two')
+  await expect(win.getByRole('log')).not.toContainText('too late')
   await open(win, 'shop one')
   await expect(box(win)).toHaveValue('only for shop one')
   expect(r.errors).toEqual([])
