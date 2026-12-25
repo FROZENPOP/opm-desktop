@@ -73,6 +73,15 @@ const held = ({ key, file }: { key?: SessionKey; file: string }): SessionKey | u
   return Object.values(sessions).find((s) => file && s.sessionFile && samePath(s.sessionFile) === samePath(file))?.key
 }
 
+/** The session that main has just archived or deleted, when the window still has it: its Pi has ended. Or main found that
+ * Pi in another conversation and let it be: then that one is shown instead, and nothing is left to take away. */
+async function stillOn(file: string): Promise<SessionKey | undefined> {
+  const st = usePiStore.getState()
+  const key = held({ file })
+  if (key !== undefined && st.sessions[key].status !== 'exited') await st.refreshState(key)
+  return held({ file }) === key ? key : undefined
+}
+
 /**
  * Archives the session, or throws with the reason and leaves everything as it was: main refuses a working session,
  * saves the mark and closes the Pi in one step, so the window closes nothing before that.
@@ -84,7 +93,7 @@ export async function archiveSession(s: SessionSummary): Promise<void> {
   try {
     await asOwn(s.file, 'archived', async () => {
       await window.pi.archiveSession!(s.file, true)
-      archived(held(s), s.file)
+      archived(await stillOn(s.file), s.file)
     })
     // Its Pi is closed, but the session isn't archived.
     if (broughtBack.has(file)) throw new Error('It was brought back at once, by a message in it or from your phone.')
@@ -101,15 +110,10 @@ export async function archiveSession(s: SessionSummary): Promise<void> {
  */
 export async function deleteSession(file: string): Promise<void> {
   await window.pi.deleteSession(file)
-  const key = held({ file })
+  const key = await stillOn(file)
   if (key !== undefined) {
-    const st = usePiStore.getState()
-    // Its Pi has ended. Or main found that Pi in another conversation: that one is shown instead.
-    if (st.sessions[key].status !== 'exited') await st.refreshState(key)
-    if (held({ file }) === key) {
-      takeDraft(key, file)
-      st.dropSession(key)
-    }
+    takeDraft(key, file)
+    usePiStore.getState().dropSession(key)
   }
   takeDraft(undefined, file) // one it was archived with
   if (isUndo(file)) forgetUndo()

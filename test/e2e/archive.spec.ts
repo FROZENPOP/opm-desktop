@@ -75,6 +75,7 @@ const slowBy = (dir: string, ms: number): void => writeFileSync(join(dir, 'slow'
 // "Landed elsewhere" is on "blog one" from then on, whose messages come after `messagesMs`. One named
 // "Slipped away" doesn't have that name when it is asked. A new session has a file then. A message with "on the blog"
 // has it on "blog one" too, before it asks anything; while <dir>/refuse is there, Pi refuses messages, 2.5 s late.
+// Once <dir>/moved is there, Pi is on "blog one", by itself and without a word.
 // With <dir>/told, a question comes with the `cwd` in it, as opm-permissions says it, and with the `title` in it.
 async function launch(dir = temp(), slow = false, messagesMs = 0): Promise<Rig> {
   if (!existsSync(join(dir, 'sessions'))) seed(dir)
@@ -88,6 +89,7 @@ async function launch(dir = temp(), slow = false, messagesMs = 0): Promise<Rig> 
 const write = process.stdout.write.bind(process.stdout)
 let moved = false
 process.stdout.write = (line, ...rest) => {
+  if (existsSync(${JSON.stringify(join(dir, 'moved'))})) moved = true
   if (line.includes('session_info_changed') && line.includes('Landed elsewhere')) moved = true
   if (line.includes('"message_start"') && line.includes('on the blog')) moved = true
   if (line.includes('"disposition":"started"') && existsSync(${JSON.stringify(join(dir, 'refuse'))})) {
@@ -752,6 +754,23 @@ test('an open session moved to another folder keeps the message being typed, its
   await expect(win.getByRole('log')).toContainText('half a thought')
   await expect(box(win)).toHaveValue('')
   await expect(chips).toHaveCount(0)
+  expect(r.errors).toEqual([])
+})
+
+test('archived after its Pi went elsewhere unseen: the archived one is what was pointed at, and that Pi is shown where it is', async () => {
+  const r = await launch(temp(), true)
+  const { win } = r
+  await open(win, 'shop one')
+  writeFileSync(join(r.dir, 'moved'), '')
+  await choose(win, 'shop one', 'Archive')
+  await expect.poll(() => inside(win, 'shop')).toEqual(['shop two'])
+  await expect(win.getByRole('log')).toContainText('An old question')
+  await openArchived(win)
+  await expect.poll(() => inside(win, 'Archived')).toEqual(['shop one'])
+  // It is the same Pi, and it answers.
+  await box(win).fill('hello there')
+  await box(win).press('Enter')
+  await expect(win.getByRole('log')).toContainText('hello there')
   expect(r.errors).toEqual([])
 })
 

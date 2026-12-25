@@ -838,6 +838,28 @@ describe('from the phone', () => {
     expect(box()).toHaveValue(back)
   })
 
+  it('archived after its Pi went elsewhere unseen: that Pi stays in view with its question, and the archived one is what was pointed at', async () => {
+    hold()
+    await show(true)
+    await user.type(box(), 'half a thought')
+    // Main asks Pi, finds it on the other one, and archives only the file.
+    archiveSession.mockImplementationOnce(async (file, on) => void mark(file, on))
+    send.mockImplementation(async (_k: string, c: { type: string }) => ({
+      ok: true,
+      data: c.type === 'get_messages' ? { messages: [{ role: 'user', content: 'the other one', timestamp: 1 }] } : c.type === 'get_commands' ? { commands: [] } : { sessionFile: C, sessionName: 'Two' }
+    }))
+    await pick(/^middle one/, 'Archive')
+    await screen.findByText('the other one')
+    ask() // from there
+    expect(usePiStore.getState().sessions.k).toMatchObject({ sessionFile: C, name: 'Two' })
+    expect(usePiStore.getState().activeKey).toBe('k')
+    expect(usePending.getState().dialogs.k).toHaveLength(1)
+    expect(close).not.toHaveBeenCalled()
+    await waitFor(() => expect(groups()).toContain('alpha: Newest'))
+    expect(box()).toHaveValue('')
+    expect(takeDraft(undefined, B).draft?.text).toBe('half a thought') // for when it is brought back
+  })
+
   it('a refused delete says why, and leaves the session open, in front, with its run and its unsent message', async () => {
     hold({ status: 'running' })
     await show(true)
@@ -1055,6 +1077,7 @@ describe('an open session is moved to another folder', () => {
   let bad: string[]
   beforeEach(() => {
     let n = 1
+    for (const k of ['k2', 'k3', 'k4']) usePiStore.getState().setDraft(k, false)
     opened = []
     bad = []
     Object.assign(window.pi, {
