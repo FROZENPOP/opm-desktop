@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import { EventEmitter } from 'node:events'
 import { existsSync, realpathSync, statSync } from 'node:fs'
-import { isAbsolute, join, resolve } from 'node:path'
+import { isAbsolute, join } from 'node:path'
 import { app, BrowserWindow, clipboard, dialog, ipcMain, Notification, shell, type WebContents } from 'electron'
 import {
   Channels,
@@ -19,6 +19,7 @@ import { startPi, type PiProcess } from './pi/pi-process'
 import { createNotifier, type Notifier, type ShowNotification } from './pi/notifications'
 import { isHeadless } from './web-preferences'
 import { deleteSession, listSessions, moveSession, renameSession } from './sessions'
+import { fileKey } from './sessions/file-key'
 import { isNetworkPath, readFile, readImage } from './files'
 import { transcribe, voiceStatus } from './voice'
 import { getEnvironment } from './env'
@@ -214,7 +215,7 @@ export function registerIpc(
     } finally {
       if (child) starting.delete(child)
     }
-    const s: Open = { pi, cwd: opts.cwd, sessionFile: sessionFile && resolve(sessionFile), window: !onOpened }
+    const s: Open = { pi, cwd: opts.cwd, sessionFile, window: !onOpened }
     open.set(key, s)
     sessionHub.emit('opened', key)
     // The name for notifications (later renames arrive as session_info_changed), and a new session's file.
@@ -223,7 +224,7 @@ export function registerIpc(
       (r) => {
         if (!r.ok) return
         notifier.setName(key, r.data?.sessionName)
-        if (typeof r.data?.sessionFile === 'string') s.sessionFile ??= resolve(r.data.sessionFile)
+        if (typeof r.data?.sessionFile === 'string') s.sessionFile ??= r.data.sessionFile
       },
       () => {}
     )
@@ -251,8 +252,8 @@ export function registerIpc(
   const starts = new Map<string, { run: Promise<{ key: SessionKey }>; window: boolean }>()
   const openOnce = async (opts: OpenOptions, onOpened?: (key: SessionKey) => void): Promise<{ key: SessionKey }> => {
     if (typeof opts?.sessionFile !== 'string') return openPath(opts, onOpened)
-    const file = resolve(opts.sessionFile)
-    const onFile = (): [SessionKey, Open] | undefined => [...open].find(([, s]) => s.sessionFile === file)
+    const file = fileKey(opts.sessionFile)
+    const onFile = (): [SessionKey, Open] | undefined => [...open].find(([, s]) => s.sessionFile !== undefined && fileKey(s.sessionFile) === file)
     // Whether a Fork under way leaves this file shows when it ends: an extension can cancel it.
     for (let s = onFile()?.[1]; s?.moving; s = onFile()?.[1]) await s.moving
     const running = onFile()?.[0]
@@ -275,7 +276,7 @@ export function registerIpc(
   const learnFile = async (s: Open): Promise<void> => {
     const r = await s.pi.send<{ sessionFile?: string }>({ type: 'get_state' }).catch(() => undefined) // Pi died: its exit is reported
     const file = r?.ok ? r.data?.sessionFile : undefined
-    s.sessionFile = typeof file === 'string' ? resolve(file) : undefined
+    s.sessionFile = typeof file === 'string' ? file : undefined
   }
 
   const closePath = async (key: SessionKey): Promise<void> => {
