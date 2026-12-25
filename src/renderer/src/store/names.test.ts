@@ -72,6 +72,12 @@ describe('an open session', () => {
     expect(await b).toEqual({ ok: false, error: 'No.' })
   })
 
+  it("main's news that the file has no name after all takes the name away", () => {
+    named('A')
+    st().adoptName('k', '')
+    expect(st().sessions.k.name).toBeUndefined()
+  })
+
   it("the window's late answer doesn't replace a name the phone set meanwhile", async () => {
     void st().renameSession('k', 'A')
     named('A')

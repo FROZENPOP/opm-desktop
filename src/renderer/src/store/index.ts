@@ -190,7 +190,7 @@ const goingOn = new Map<SessionKey, Promise<unknown>>()
 
 /** Told right before a session shows another conversation because its Pi went there by itself. `saved`: the one it leaves
  * can be opened again; a new one that nothing was said in can't. */
-type SwitchListener = (s: SessionState, to: string, saved: boolean) => void
+type SwitchListener = (s: SessionState, saved: boolean) => void
 const switchListeners = new Set<SwitchListener>()
 export function onSwitch(cb: SwitchListener): () => void {
   switchListeners.add(cb)
@@ -248,7 +248,7 @@ export const usePiStore = create<PiStore>()((set, get) => {
     const s = get().sessions[key]
     if (!s) return
     const saved = s.sessionFile !== undefined && !(fresh.has(key) && s.messages.length === 0)
-    for (const f of switchListeners) f(s, file, saved)
+    for (const f of switchListeners) f(s, saved)
     fresh.delete(key)
     moves.delete(key) // asked for in the one before
     unread.set(key, ++clock)

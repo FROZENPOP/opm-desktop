@@ -428,6 +428,17 @@ describe('at most one empty session', () => {
     expect(pi.deleteSession).not.toHaveBeenCalled()
   })
 
+  it('left while its messages are asked for again: it may have some, so it is kept', async () => {
+    const saved = await st().openSession({ cwd: 'C:/w', sessionFile: 'C:/sessions/another.jsonl' })
+    const key = (await st().openSession({ cwd: 'C:/w' }))!
+    const answers = vi.mocked(pi.send).getMockImplementation()!
+    vi.mocked(pi.send).mockImplementation((k, cmd) => (cmd.type === 'get_messages' ? new Promise(() => {}) : answers(k, cmd)) as never)
+    void st().refreshState(key, true)
+    st().setActive(saved)
+    await new Promise((r) => setTimeout(r))
+    expect(pi.close).not.toHaveBeenCalled()
+  })
+
   it('one whose Pi has messages the window knows nothing of is kept', async () => {
     goesTo('e1', OLD, async () => [])
     await st().openSession({ cwd: 'C:/w' })

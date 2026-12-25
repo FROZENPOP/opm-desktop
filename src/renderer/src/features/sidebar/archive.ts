@@ -3,7 +3,7 @@ import { create } from 'zustand'
 import type { SessionChange, SessionKey, SessionSummary } from '../../../../shared/ipc'
 import { onSwitch, usePiStore, type SessionState } from '../../store'
 import { sessionTitle } from '../chat/builtins'
-import { draftFor, keepDraft, takeDraft, type Draft } from '../chat/drafts'
+import { keepDraft, takeDraft, type Draft } from '../chat/drafts'
 import { sayGone, seenGone, unsayGone, type Gone } from '../chat/gone'
 import { rowTitle, samePath } from './sessions'
 
@@ -161,13 +161,12 @@ function onChange(c: SessionChange): void {
 }
 
 /** Pi goes to another conversation: an unsent message stays with the one it was written for, or is given back. */
-function onSwitched(s: SessionState, to: string, saved: boolean): void {
+function onSwitched(s: SessionState, saved: boolean): void {
   const front = s.key === usePiStore.getState().activeKey
   const from = s.sessionFile!
   const title = sessionTitle({ ...s, name: undefined }) // the name may be the other one's already
   const kept = saved && keepDraft(s.key, from, title)
   const { draft } = saved ? {} : takeDraft(s.key, from)
-  usePiStore.getState().setDraft(s.key, draftFor(s.key, to) !== undefined)
   if (front || draft) sayGone({ file: from, title, what: 'left', kept, lost: draft && lostOf(draft) })
 }
 
