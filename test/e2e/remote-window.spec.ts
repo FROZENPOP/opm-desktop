@@ -181,6 +181,7 @@ test('Settings turns it on, the code on screen scans in both themes, Allow pairs
   await win.screenshot({ path: 'test-results/screens/remote-off-light.png' })
   await toggle.click()
   await expect(toggle).toHaveAttribute('aria-checked', 'true')
+  await expect(settings(win).getByText(/Windows/)).toHaveCount(process.platform === 'win32' ? 1 : 0)
 
   await theme(app, 'light')
   const text = await scan(win)

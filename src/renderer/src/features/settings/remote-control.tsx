@@ -1,5 +1,6 @@
 import { useId, useRef, useState } from 'react'
 import type { RemoteHostState } from '../../../../shared/ipc'
+import { isMac } from '../../platform'
 import { errorMessage } from '../../store'
 import { useKeepFocus } from './keep-focus'
 import { PairedPhones } from './paired-phones'
@@ -113,6 +114,13 @@ export function RemoteControl(): React.JSX.Element {
         </div>
       )}
       {on && state?.status === 'on' && <PairingCode key={`${state.host}:${state.port}`} phones={info?.phones ?? []} />}
+      {/* No there leaves a rule that blocks the phone even where Tailscale allows it, and the app can't see it. */}
+      {on && state?.status === 'on' && !isMac && (
+        <p className={styles.note}>
+          If Windows asks about network access, choose Allow. If your phone can&apos;t connect, allow OPM Desktop in Windows Security,
+          under Firewall &amp; network protection.
+        </p>
+      )}
       {on && state && state.status !== 'on' && state.status !== 'off' && (
         <div role="status" className={styles.card}>
           <div className={styles.cardText}>

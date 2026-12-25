@@ -76,6 +76,14 @@ p.muted {
   transform: translateX(18px);
 }
 
+/* A Windows contrast theme paints every background the same: the thumb would be gone. */
+@media (forced-colors: active) {
+  .thumb,
+  .switch[aria-checked='true'] .thumb {
+    background: ButtonText;
+  }
+}
+
 .card {
   display: flex;
   flex-wrap: wrap;
