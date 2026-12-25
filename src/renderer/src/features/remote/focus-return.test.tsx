@@ -6,6 +6,7 @@ import userEvent, { type UserEvent } from '@testing-library/user-event'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { PiApi, RemotePairRequest } from '../../../../shared/ipc'
 import { emptySession, usePiStore } from '../../store'
+import { QuitDialog } from '../chat/quit-dialog'
 import { ExtensionUiCard } from '../permissions'
 import { usePending } from '../permissions/pending'
 import { VoiceButton } from '../voice'
@@ -83,6 +84,43 @@ describe('over an approval card', () => {
     expect(respond).toHaveBeenCalledOnce()
   })
 
+  /** A whole click by hand, as the browser sends it. */
+  const press = (el: Element): boolean => fireEvent.pointerDown(el) && fireEvent.mouseDown(el, { detail: 1 })
+  const letGo = (el: Element): void => {
+    fireEvent.pointerUp(el)
+    fireEvent.mouseUp(el, { detail: 1 })
+    fireEvent.click(el, { detail: 1 })
+  }
+
+  it.each([0, 10, 100, 300, AFTER_MS - 1])('the request ends by itself: a click %i ms later approves nothing, a later one does', (ms) => {
+    act(() => ended('1'))
+    wait(ms)
+    const allow = button('Allow for session')
+    expect(press(allow)).toBe(false)
+    wait(AFTER_MS) // however long the button is held
+    letGo(allow)
+    expect(respond).not.toHaveBeenCalled()
+    press(allow)
+    letGo(allow)
+    expect(respond).toHaveBeenCalledOnce()
+  })
+
+  it('a press that began on the dialog approves nothing when it lets go over the card, however late', () => {
+    fireEvent.pointerDown(within(screen.getByRole('alertdialog')).getByRole('button', { name: 'Allow' }))
+    act(() => ended('1'))
+    wait(AFTER_MS * 3)
+    letGo(button('Allow once'))
+    expect(respond).not.toHaveBeenCalled()
+  })
+
+  it('the guard and the focus are there the moment the dialog is gone, before any effect could run', () => {
+    ended('1') // no act: nothing else is flushed
+    expect(screen.queryByRole('alertdialog')).toBeNull()
+    expect(card()).toHaveFocus()
+    fireEvent.click(button('Allow once'), { detail: 1 })
+    expect(respond).not.toHaveBeenCalled()
+  })
+
   it('a card that the phone answered meanwhile leaves the focus to the message box', async () => {
     act(() => usePending.getState().remove('a', 'x'))
     await user.keyboard('{Enter}')
@@ -134,6 +172,46 @@ it('right after an Enter in the dialog another one does nothing, and other keys 
   await user.click(button('Deny'))
   await user.keyboard('{Enter}')
   expect(onEnter).toHaveBeenCalledOnce()
+})
+
+it('the request ends by itself: Enter does not send the draft just then, and other typing arrives whole', async () => {
+  const onEnter = vi.fn()
+  render(
+    <>
+      <textarea aria-label="Message" onKeyDown={(e) => e.key === 'Enter' && onEnter()} />
+      <PairRequestHost />
+    </>
+  )
+  await user.type(box(), 'half')
+  pair()
+  act(() => ended('1'))
+  await user.keyboard('{Enter} a draft{Enter}')
+  expect(box()).toHaveValue('half a draft')
+  expect(onEnter).not.toHaveBeenCalled()
+  wait(AFTER_MS)
+  await user.keyboard('{Enter}')
+  expect(onEnter).toHaveBeenCalledOnce()
+})
+
+it('over the quit question: Space on Deny and Space again does not quit', async () => {
+  const quit = vi.fn()
+  render(
+    <>
+      <textarea aria-label="Message" />
+      <QuitDialog running={1} onQuit={quit} onClose={() => {}} />
+      <PairRequestHost />
+    </>
+  )
+  button('Quit').focus()
+  pair()
+  wait(ARM_MS)
+  await user.keyboard(' ')
+  expect(screen.getAllByRole('alertdialog')).toHaveLength(1)
+  expect(screen.getByRole('alertdialog')).toHaveFocus()
+  await user.keyboard(' ')
+  wait(AFTER_MS)
+  await user.keyboard(' {Enter}')
+  expect(quit).not.toHaveBeenCalled()
 })
 
 it('never goes back to a button outside a dialog', async () => {

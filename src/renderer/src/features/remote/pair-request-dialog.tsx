@@ -9,7 +9,16 @@ export const ARM_MS = 700
 export const QUIET_MS = 500
 
 /** One phone's request. Deny has the focus (FocusReturn gives it back); Esc denies. Only the buttons answer it, and only main's word ends it. */
-export function PairRequestDialog({ request, waiting }: { request: RemotePairRequest; waiting: number }): React.JSX.Element {
+export function PairRequestDialog({
+  request,
+  waiting,
+  onAnswer
+}: {
+  request: RemotePairRequest
+  waiting: number
+  /** Tells main. Rejects when that failed. */
+  onAnswer: (allow: boolean) => Promise<void>
+}): React.JSX.Element {
   const [armed, setArmed] = useState(false)
   const [sent, setSent] = useState(false)
   const [error, setError] = useState<string>()
@@ -39,7 +48,7 @@ export function PairRequestDialog({ request, waiting }: { request: RemotePairReq
     setSent(true)
     setError(undefined)
     try {
-      await window.pi.answerRemotePair?.(request.id, allow)
+      await onAnswer(allow)
     } catch (e) {
       setSent(false)
       setError(`Couldn't send your answer: ${errorMessage(e)}`)

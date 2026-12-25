@@ -343,6 +343,81 @@ test('a request over an approval, then one during hold to talk: Enter twice appr
   await expect(box(win)).toBeFocused()
 })
 
+test('the request ends by itself at 360x480: a click meant for it does not reach the approval underneath, nor Enter the draft', async () => {
+  const r = await launch()
+  const { win } = r
+  await openInWindow(r)
+  await win.evaluate(() => window.pi.setRemote!(true))
+  await win.setViewportSize({ width: 360, height: 480 })
+  await send(win, 'select: go')
+  const card = win.getByRole('dialog', { name: 'Allow bash: rm -rf build?' })
+  await expect(card).toBeVisible()
+  const allow = card.getByRole('button', { name: 'Allow for session' })
+
+  /** A request that is up, with the mouse where the card's Allow is, on the dialog. Ending it waits until it is gone. */
+  const upOverAllow = async (): Promise<{ end: () => Promise<void> }> => {
+    const code = JSON.parse((await win.evaluate(() => window.pi.remotePairingCode!())).qr) as PairingCode
+    const client = await connect(r)
+    void askToPair(client, code.code, 'Test iPhone')
+    await expect(allowDialog(win).getByRole('button', { name: 'Allow' })).toBeEnabled()
+    const [over, under] = [(await allowDialog(win).boundingBox())!, (await allow.boundingBox())!]
+    const x = under.x + under.width / 2
+    const y = Math.max(over.y, under.y) + 3
+    expect(y, 'the dialog lies over the card').toBeLessThan(Math.min(over.y + over.height, under.y + under.height))
+    await win.mouse.move(x, y)
+    return {
+      end: async () => {
+        const gone = win.evaluate(
+          () =>
+            new Promise<void>((done) => {
+              const up = (): boolean => [...document.querySelectorAll('[role=alertdialog]')].some((d) => d.textContent?.includes('to control OPM Desktop'))
+              new MutationObserver((_m, o) => {
+                if (!up()) {
+                  o.disconnect()
+                  done()
+                }
+              }).observe(document.body, { childList: true, subtree: true })
+            })
+        )
+        client.close()
+        await gone
+      }
+    }
+  }
+
+  for (const later of [0, 100, 300]) {
+    const { end } = await upOverAllow()
+    await end()
+    await win.waitForTimeout(later)
+    await win.mouse.down()
+    await win.mouse.up()
+    await win.waitForTimeout(300)
+    await expect(card, `${later} ms`).toBeVisible()
+  }
+  // Pressed on the dialog, let go on the card long after.
+  const held = await upOverAllow()
+  await win.mouse.down()
+  await held.end()
+  await win.waitForTimeout(700)
+  await win.mouse.up()
+  await win.waitForTimeout(300)
+  await expect(card).toBeVisible()
+
+  // The keys: Enter waits, the rest arrives.
+  await box(win).fill('half')
+  const sent = messages(r).length
+  await (await upOverAllow()).end()
+  await win.keyboard.press('Enter')
+  await win.keyboard.type(' a draft')
+  await expect(box(win)).toHaveValue('half a draft')
+  expect(messages(r)).toHaveLength(sent)
+
+  // After that a click is a click.
+  await win.waitForTimeout(600)
+  await allow.click()
+  await expect(card).toHaveCount(0)
+})
+
 test("a phone's session appears without taking the window over; approvals can be answered from either side", async () => {
   const r = await launch({ level: 'auto-edit' })
   const { win } = r

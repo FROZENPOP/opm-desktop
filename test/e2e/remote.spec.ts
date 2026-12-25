@@ -101,14 +101,14 @@ async function openInWindow(app: ElectronApplication, win: Page): Promise<string
 
 /** Pairs a phone, answering Allow at the window. */
 async function pair(r: Rig, win: Page): Promise<{ client: RemoteClient; token: string }> {
-  await win.evaluate(() => {
-    window.pi.onRemotePairRequest!((req) => void window.pi.answerRemotePair!(req.id, true))
-  })
+  await expect(win.getByRole('button', { name: 'Settings' })).toBeVisible() // the page has loaded: it can show the dialog
   const { qr } = await win.evaluate(() => window.pi.remotePairingCode!())
   const code = JSON.parse(qr) as PairingCode
   expect(code).toMatchObject({ v: 1, host: '127.0.0.1', port: r.port })
   const client = await connect(r)
-  const reply = await client.request('pair', { protocol: 1, app: '1.0', code: code.code, phone: 'Test iPhone' })
+  const asked = client.request('pair', { protocol: 1, app: '1.0', code: code.code, phone: 'Test iPhone' })
+  await win.getByRole('alertdialog').getByRole('button', { name: 'Allow' }).click()
+  const reply = await asked
   expect(reply.t).toBe('ok')
   return { client, token: (reply as { data: { token: string } }).data.token }
 }
