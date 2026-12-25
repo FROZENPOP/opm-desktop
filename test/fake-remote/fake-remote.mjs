@@ -22,7 +22,12 @@
 //   /close?code=N         closes every connection with code N (4001 unauthorized, 4002 removed, 4003 off)
 //   /protocol?v=N         the protocol this computer speaks from now on
 //   /end?session=ID       the session ends (an `ended` push)
-//   /restart              the computer's app restarted: cuts every connection, new epochs, new ids in s-big
+//   /restart              the computer's app restarted: cuts every connection; session, folder and dialog ids are new
+//                         (s-1 becomes s-1-r1, then s-1-r2) and an old one answers not-found
+//   /renumber?session=ID  the session keeps its id but starts over: a new epoch, new item ids; cuts every connection
+//   /fail?t=TYPE          the next request of that type fails: "Pi stopped responding. Try again in a moment."
+//   /lose?t=TYPE&done=1   cuts the connection instead of answering the next request of that type, after doing it
+//                         (done=1) or without doing it (done=0)
 //   /reset                everything back to the start
 //   GET /requests         every request received, as JSON, oldest first
 import { readFileSync } from 'node:fs'
@@ -54,6 +59,9 @@ let sims
 let requests
 let epochCounter = 0
 let restarts = 0
+let runs // how often each session started over
+let failNext
+let loseNext
 
 function reset() {
   for (const sim of sims?.values() ?? []) stopTimers(sim)
@@ -61,6 +69,9 @@ function reset() {
   protocol = 1
   requests = []
   restarts = 0
+  runs = {}
+  failNext = new Set()
+  loseNext = new Map()
   sims = new Map()
   if (process.env.FAKE_REMOTE_BIG === '1') {
     replies.sessions.sessions.unshift({
@@ -71,26 +82,39 @@ function reset() {
 
 // ---- Sessions: one simulation per session, shared by every connection, running whether or not a phone watches.
 
+/** The id without the run of the app it belongs to: s-1-r2 is the fixtures' s-1. */
+const baseId = (id) => id.replace(/-r\d+$/, '')
+
+/** A new run of the app hands out new ids for everything the phone can name. */
+function renameIds() {
+  const next = (id) => `${baseId(id)}-r${restarts}`
+  for (const s of replies.sessions.sessions) s.id = next(s.id)
+  for (const f of replies.folders.folders) f.id = next(f.id)
+  replies.start.session = next(replies.start.session)
+}
+
 function newSim(id) {
-  const snap = id === 's-1' ? fixture('snapshot-live.json') : id === 's-2' ? fixture('snapshot-approval.json') : null
+  const base = baseId(id)
+  const run = restarts + (runs[id] ?? 0)
+  const snap = base === 's-1' ? fixture('snapshot-live.json') : base === 's-2' ? fixture('snapshot-approval.json') : null
   const meta = replies.sessions.sessions.find((s) => s.id === id)
   const sim = {
     id,
-    epoch: snap?.epoch ?? `e-${id}-${++epochCounter}`,
+    epoch: snap && !run ? snap.epoch : `e-${id}-${++epochCounter}`,
     seq: 0,
     state: snap?.state ?? {
       title: meta.title, folder: meta.folder, status: meta.status === 'running' ? 'running' : 'idle',
       model: replies.models.models[0], queue: { steering: [], followUp: [] }
     },
     items: snap?.items ?? [],
-    dialogs: snap?.dialogs ?? [],
+    dialogs: (snap?.dialogs ?? []).map((d) => (restarts ? { ...d, id: `${d.id}-r${restarts}` } : d)),
     buffer: [],
     timers: new Set(),
     streaming: null,
     started: false
   }
-  if (id === 's-big') {
-    for (let i = 0; i < 400; i++) sim.items.push(bigItem(i))
+  if (base === 's-big') {
+    for (let i = 0; i < 400; i++) sim.items.push(bigItem(i, run))
   } else if (!snap) {
     sim.items.push({ id: `${id}-u1`, kind: 'user', text: meta.title, images: [] })
     sim.items.push({ id: `${id}-t1`, kind: 'text', markdown: 'Done. Everything it asked for is in place, and the tests pass.' })
@@ -98,14 +122,13 @@ function newSim(id) {
   return sim
 }
 
-const bigId = (i) => (restarts ? `b${restarts}-${i}` : `b-${i}`)
-
-function bigItem(i) {
-  if (i % 10 === 0) return { id: bigId(i), kind: 'user', text: `Question number ${i / 10 + 1}: what changed in step ${i}?`, images: [] }
-  if (i % 10 === 3) return { id: bigId(i), kind: 'tool', name: 'bash', title: `npm test -- step ${i}`, state: 'done', seconds: 1.4, output: `✓ step ${i}\n` }
-  if (i % 10 === 5) return { id: bigId(i), kind: 'thinking', text: `Thinking about step ${i}.`, seconds: 3 }
+function bigItem(i, run) {
+  const id = run ? `b${run}-${i}` : `b-${i}`
+  if (i % 10 === 0) return { id, kind: 'user', text: `Question number ${i / 10 + 1}: what changed in step ${i}?`, images: [] }
+  if (i % 10 === 3) return { id, kind: 'tool', name: 'bash', title: `npm test -- step ${i}`, state: 'done', seconds: 1.4, output: `✓ step ${i}\n` }
+  if (i % 10 === 5) return { id, kind: 'thinking', text: `Thinking about step ${i}.`, seconds: 3 }
   return {
-    id: bigId(i), kind: 'text',
+    id, kind: 'text',
     markdown: `### Step ${i}\n\nThe change in **step ${i}** keeps \`windChill()\` honest:\n\n- it reads the input\n- it checks the range\n\n\`\`\`ts\nexport const step${i} = (x: number) => x * ${i} // a fairly long line that has to scroll sideways on a phone\n\`\`\``
   }
 }
@@ -179,14 +202,14 @@ function snapshot(s) {
 function start(s) {
   if (s.started) return
   s.started = true
-  if (s.id === 's-1') {
+  if (baseId(s.id) === 's-1') {
     let at = 0
     for (const line of live) {
       at += line.after
       schedule(s, at, () => emit(s, structuredClone(line.msg.ops)))
     }
   }
-  if (s.id === 's-big') bigStream(s, 0)
+  if (baseId(s.id) === 's-big') bigStream(s, 0)
 }
 
 function bigStream(s, n) {
@@ -276,7 +299,7 @@ function onConnection(ws) {
       return
     }
     requests.push(req)
-    const ok = (out = {}) => c.send({ t: 'ok', id: req.id, data: out })
+    let ok = (out = {}) => c.send({ t: 'ok', id: req.id, data: out })
     const fail = (code, message) => c.send({ t: 'error', id: req.id, code, message })
     if (!c.authed) {
       if (req.t !== 'hello' && req.t !== 'pair') return ws.close(4001)
@@ -299,12 +322,22 @@ function onConnection(ws) {
         ok({ ...replies.pair, protocol })
       })
     }
+    if (failNext.delete(req.t)) return fail('failed', 'Pi stopped responding. Try again in a moment.')
+    if (loseNext.has(req.t)) {
+      const done = loseNext.get(req.t)
+      loseNext.delete(req.t)
+      if (!done) return ws.terminate()
+      ok = () => ws.terminate()
+    }
     handle(c, req, ok, fail)
   })
 }
 
 function handle(c, req, ok, fail) {
   const known = (id) => replies.sessions.sessions.some((s) => s.id === id)
+  const needsSession = ['watch', 'history', 'send', 'stop', 'setModel', 'answer', 'changes', 'image'].includes(req.t)
+  if (needsSession && !known(req.session)) return fail('not-found', 'That session is gone.')
+  if (req.t === 'start' && !replies.folders.folders.some((f) => f.id === req.folder)) return fail('not-found', 'That folder is gone.')
   switch (req.t) {
     case 'sessions':
       c.wantsSessions = true
@@ -314,7 +347,6 @@ function handle(c, req, ok, fail) {
     case 'models':
       return ok(replies.models)
     case 'watch': {
-      if (!known(req.session)) return fail('not-found', 'That session is gone.')
       const s = sim(req.session)
       c.watching = s.id
       ok()
@@ -331,7 +363,6 @@ function handle(c, req, ok, fail) {
       c.watching = null
       return ok()
     case 'history': {
-      if (!known(req.session)) return fail('not-found', 'That session is gone.')
       const s = sim(req.session)
       const at = s.items.findIndex((it) => it.id === req.before)
       if (at <= 0) return ok({ items: [], more: false })
@@ -339,7 +370,6 @@ function handle(c, req, ok, fail) {
       return ok({ items: s.items.slice(from, at), more: from > 0 })
     }
     case 'send': {
-      if (!known(req.session)) return fail('not-found', 'That session is gone.')
       const s = sim(req.session)
       if (typeof req.text !== 'string' || !['prompt', 'steer', 'followUp'].includes(req.mode)) return fail('invalid', 'That message can’t be sent.')
       if (COMMAND.test(req.text.replace(LEADING, ''))) return fail('invalid', 'Commands can’t be run from the phone.')
@@ -366,7 +396,6 @@ function handle(c, req, ok, fail) {
       return
     }
     case 'stop': {
-      if (!known(req.session)) return fail('not-found', 'That session is gone.')
       const s = sim(req.session)
       ok()
       if (s.state.status !== 'running') return
@@ -434,7 +463,22 @@ const control = createServer((req, res) => {
       for (const s of sims.values()) stopTimers(s)
       sims = new Map()
       restarts++
+      renameIds()
       for (const c of conns) c.ws.terminate()
+      return done()
+    case '/renumber': {
+      const id = url.searchParams.get('session')
+      if (sims.has(id)) stopTimers(sims.get(id))
+      sims.delete(id)
+      runs[id] = (runs[id] ?? 0) + 1
+      for (const c of conns) c.ws.terminate()
+      return done()
+    }
+    case '/fail':
+      failNext.add(url.searchParams.get('t'))
+      return done()
+    case '/lose':
+      loseNext.set(url.searchParams.get('t'), url.searchParams.get('done') === '1')
       return done()
     case '/reset':
       reset()

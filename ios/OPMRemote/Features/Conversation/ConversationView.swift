@@ -24,10 +24,19 @@ struct ConversationView: View {
                 // overshoots by the height of a bottom inset.
                 VStack(spacing: 0) {
                     transcript(store)
+                    if let problem = store.problem {
+                        ProblemView(message: problem) { model.watchAgain() }
+                            .padding(.horizontal, 20)
+                            .background(Palette.bg)
+                    }
                     if store.ended == nil { ComposerView(store: store, onSend: { position.scrollTo(edge: .bottom) }) }
                 }
             } else if let ended = store?.ended {
                 ContentUnavailableView("Session ended", systemImage: "stop.circle", description: Text(ended))
+            } else if let problem = store?.problem {
+                ProblemView(message: problem) { model.watchAgain() }
+                    .padding(20)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
             } else {
                 ProgressView("Loading the conversation…")
                     .foregroundStyle(Palette.muted)
@@ -82,7 +91,10 @@ struct ConversationView: View {
         ScrollView {
             LazyVStack(alignment: .leading, spacing: 14) {
                 Color.clear.frame(height: 4)
-                if store.more {
+                if store.more, let problem = store.olderProblem {
+                    ProblemView(message: problem) { Task { await loadOlder(store) } }
+                        .padding(.horizontal, 20)
+                } else if store.more {
                     HStack {
                         Spacer()
                         ProgressView().accessibilityLabel("Loading older messages")
@@ -173,7 +185,7 @@ struct ConversationView: View {
     private func loadOlder(_ store: ConversationStore) async {
         let keep = store.rows.first?.id
         await model.loadOlder()
-        if let keep { position.scrollTo(id: keep, anchor: .top) }
+        if let keep, store.rows.first?.id != keep { position.scrollTo(id: keep, anchor: .top) }
     }
 
     private func isStreaming(_ store: ConversationStore, _ i: Int, _ count: Int) -> Bool {
@@ -227,6 +239,35 @@ struct RowView: View {
                 .foregroundStyle(tone == "error" ? Palette.danger : Palette.muted)
                 .accessibilityIdentifier("note")
         }
+    }
+}
+
+extension RemoteItem.Tool {
+    /// The output without the line breaks at its end, which would show as empty lines; nil when nothing is left.
+    var shownOutput: String? {
+        guard let output, let last = output.lastIndex(where: { !$0.isNewline }) else { return nil }
+        return String(output[...last])
+    }
+}
+
+/// What the computer said went wrong, and another try.
+struct ProblemView: View {
+    var message: String
+    var retry: () -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            Label(message, systemImage: "exclamationmark.circle")
+                .font(.subheadline)
+                .foregroundStyle(Palette.danger)
+                .fixedSize(horizontal: false, vertical: true)
+                .accessibilityIdentifier("problem")
+            Button(action: retry) {
+                Text("Try again").textTarget()
+            }
+                .accessibilityIdentifier("problemTryAgain")
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 }
 
@@ -333,9 +374,9 @@ struct ToolRow: View {
             .buttonStyle(.plain)
             .accessibilityValue(!hasOutput ? "" : open ? String(localized: "Shown") : String(localized: "Hidden"))
             .accessibilityHint(hasOutput ? String(localized: "Shows or hides the output") : "")
-            if open, let output = tool.output {
+            if open, let output = tool.shownOutput {
                 ScrollView(.horizontal) {
-                    Text(output.isEmpty ? " " : output)
+                    Text(output)
                         .font(.code)
                         .foregroundStyle(Palette.text)
                         .fixedSize(horizontal: true, vertical: false)
@@ -356,7 +397,7 @@ struct ToolRow: View {
         Rectangle().fill(Palette.border).frame(height: 1)
     }
 
-    private var hasOutput: Bool { !(tool.output ?? "").isEmpty }
+    private var hasOutput: Bool { tool.shownOutput != nil }
 
     private var verb: String {
         switch tool.name {

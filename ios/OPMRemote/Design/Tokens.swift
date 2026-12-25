@@ -88,6 +88,16 @@ struct CircleButtonStyle: ButtonStyle {
     }
 }
 
+extension View {
+    /// A button's label that is only words: they take taps in their whole 44 points of height, not just on the letters.
+    func textTarget() -> some View {
+        font(.subheadline.weight(.semibold))
+            .foregroundStyle(Palette.accent)
+            .frame(minWidth: Metrics.target, minHeight: Metrics.target, alignment: .leading)
+            .contentShape(Rectangle())
+    }
+}
+
 extension Font {
     static let code = Font.system(.footnote, design: .monospaced)
 }

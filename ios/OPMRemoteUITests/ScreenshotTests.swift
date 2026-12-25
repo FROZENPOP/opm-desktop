@@ -32,6 +32,41 @@ final class ScreenshotTests: XCTestCase {
         walk("dark", extra: ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"], suffix: "-ax")
     }
 
+    func testTroubleDark() { trouble("dark", extra: []) }
+    func testTroubleLight() { trouble("light", extra: []) }
+    func testTroubleLargestText() {
+        trouble("dark", extra: ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"], suffix: "-ax")
+    }
+
+    /// What the screens say when a session won't open, a message may be lost, and the computer's app restarted.
+    private func trouble(_ appearance: String, extra: [String], suffix: String = "") {
+        let tag = "\(appearance)\(suffix)"
+        let app = XCUIApplication.fresh(appearance: appearance, extra: extra)
+        app.launch()
+        app.pair()
+        app.waitForSessions()
+        FakeRemote.control("/fail?t=watch")
+        app.openSession("s-3")
+        let again = app.buttons["problemTryAgain"]
+        XCTAssertTrue(again.waitForExistence(timeout: 10))
+        shot(app, "8-wont-open-\(tag)")
+        again.tap()
+
+        let field = app.descendants(matching: .any)["messageField"].firstMatch
+        XCTAssertTrue(field.waitForExistence(timeout: 10))
+        FakeRemote.control("/lose?t=send&done=0")
+        field.tap()
+        field.typeText("Add an install section")
+        app.buttons["send"].tap()
+        XCTAssertTrue(text(containing: "may not have been sent", in: app).waitForExistence(timeout: 15))
+        shot(app, "9-may-not-be-sent-\(tag)")
+
+        FakeRemote.control("/restart")
+        XCTAssertTrue(app.staticTexts["closedSession"].waitForExistence(timeout: 15))
+        shot(app, "10-session-closed-\(tag)")
+        app.terminate()
+    }
+
     private func walk(_ appearance: String, extra: [String], suffix: String = "") {
         let tag = "\(appearance)\(suffix)"
         let app = XCUIApplication.fresh(offlineAfter: 3, appearance: appearance, extra: extra)

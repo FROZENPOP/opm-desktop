@@ -147,9 +147,56 @@ try {
   // An unknown request still gets one reply.
   assert.equal((await phone.request('frobnicate')).t, 'error')
 
+  // A request that fails once, and an answer lost with the connection, after doing the work or without it.
+  const signIn = async () => {
+    const x = await connect()
+    await x.request('hello', { protocol: 1, app: '1.0', token: paired.data.token })
+    return x
+  }
+  const users = async (x, session) => {
+    await x.request('watch', { session })
+    return (await x.next((m) => m.t === 'snapshot')).items.filter((i) => i.kind === 'user').map((i) => i.text)
+  }
+  await control('/fail?t=watch')
+  assert.equal((await phone.request('watch', { session: 's-3' })).code, 'failed')
+  assert.equal((await phone.request('watch', { session: 's-3' })).t, 'ok')
+  for (const done of [1, 0]) {
+    await control(`/lose?t=send&done=${done}`)
+    const x = await signIn()
+    x.ws.send(JSON.stringify({ t: 'send', id: 'lost', session: 's-3', text: `Lost ${done}`, mode: 'prompt' }))
+    assert.notEqual(await x.closed, 1000)
+    assert.equal(x.inbox.some((m) => m.id === 'lost'), false)
+    const y = await signIn()
+    assert.equal((await users(y, 's-3')).includes(`Lost ${done}`), done === 1)
+    y.ws.close()
+  }
+
+  // Started over under the same id: a new epoch.
+  const same = await signIn()
+  await same.request('watch', { session: 's-1' })
+  const first = await same.next((m) => m.t === 'snapshot')
+  await control('/renumber?session=s-1')
+  await same.closed
+  const renumbered = await signIn()
+  await renumbered.request('watch', { session: 's-1', epoch: first.epoch, after: first.seq })
+  assert.notEqual((await renumbered.next((m) => m.t === 'snapshot')).epoch, first.epoch)
+
+  // Restarted: every id is new, and an old one reaches nothing.
+  await control('/restart')
+  await renumbered.closed
+  const after = await signIn()
+  const list = (await after.request('sessions')).data.sessions
+  assert.ok(list.length === 6 && list.every((s) => s.id.endsWith('-r1')))
+  assert.ok((await after.request('folders')).data.folders.every((f) => f.id.endsWith('-r1')))
+  for (const t of ['watch', 'history', 'send', 'stop', 'answer', 'setModel', 'changes'])
+    assert.equal((await after.request(t, { session: 's-2', dialog: 'd-1', before: 'x', text: 'x', mode: 'prompt' })).code, 'not-found')
+  assert.equal((await after.request('start', { folder: 'f-1' })).code, 'not-found')
+  await after.request('watch', { session: 's-2-r1' })
+  assert.equal((await after.next((m) => m.t === 'snapshot')).dialogs[0].id, 'd-1-r1')
+
   // Lost connection.
   await control('/drop')
-  assert.notEqual(await phone.closed, 1000)
+  assert.notEqual(await after.closed, 1000)
   process.stdout.write('fake-remote: all checks passed\n')
 } finally {
   p.kill()

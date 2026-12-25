@@ -26,6 +26,10 @@ final class ConversationStore {
     private(set) var dialogs: [RemoteDialog] = []
     /// Set when the computer says the session ended.
     private(set) var ended: String?
+    /// The computer couldn't open or continue this session: its sentence. Watching again clears it.
+    var problem: String?
+    /// The same for older items.
+    var olderProblem: String?
     /// Goes up on every change, so the view can follow the end.
     private(set) var revision = 0
 
@@ -55,6 +59,8 @@ final class ConversationStore {
         more = snap.more
         dialogs = snap.dialogs
         ended = nil
+        problem = nil
+        olderProblem = nil
         reindex()
         revision += 1
     }

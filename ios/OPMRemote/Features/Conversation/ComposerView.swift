@@ -24,12 +24,19 @@ struct ComposerView: View {
             if let error = model.composerError {
                 HStack(alignment: .top, spacing: 8) {
                     Image(systemName: "exclamationmark.circle").accessibilityHidden(true)
-                    Text(error).frame(maxWidth: .infinity, alignment: .leading)
-                    Button { model.composerError = nil } label: { Image(systemName: "xmark") }
-                        .frame(width: Metrics.target, height: Metrics.target)
+                    Text(error)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        // The whole sentence: the transcript gives way, not this.
+                        .fixedSize(horizontal: false, vertical: true)
+                    Button { model.composerError = nil } label: {
+                        Image(systemName: "xmark")
+                            .frame(width: Metrics.target, height: Metrics.target)
+                            .contentShape(Rectangle())
+                    }
                         .accessibilityLabel("Dismiss")
                 }
                 .font(.subheadline)
+                .dynamicTypeSize(...DynamicTypeSize.accessibility2) // leaves room for the box and the keyboard
                 .foregroundStyle(Palette.danger)
                 .accessibilityElement(children: .combine)
                 .accessibilityIdentifier("composerError")
@@ -104,14 +111,12 @@ struct ComposerView: View {
                         onSend()
                         Task { await model.send(mode) }
                     } label: {
-                        Image(systemName: "arrow.up")
-                            .font(.body.weight(.semibold))
-                            .foregroundStyle(Palette.onAccent)
+                        SendArrow()
                             .frame(width: Metrics.target, height: Metrics.target)
                             .background(Palette.accent, in: Circle())
                     }
-                    .disabled(!hasText || model.sending || !model.isConnected)
-                    .opacity(!hasText || !model.isConnected ? 0.45 : 1)
+                    .disabled(!hasText || model.sending || model.confirming || !model.isConnected)
+                    .opacity(!hasText || model.confirming || !model.isConnected ? 0.45 : 1)
                     .accessibilityLabel(sendLabel)
                     .accessibilityHint(model.isConnected ? "" : String(localized: "Not connected"))
                     .accessibilityIdentifier("send")
@@ -155,5 +160,15 @@ struct ComposerView: View {
         .background(Palette.raised, in: Capsule())
         .overlay(Capsule().strokeBorder(Palette.border))
         .accessibilityElement(children: .combine)
+    }
+}
+
+/// Sized to its 44-point circle: past xxxLarge it would spill out.
+struct SendArrow: View {
+    var body: some View {
+        Image(systemName: "arrow.up")
+            .font(.body.weight(.semibold))
+            .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
+            .foregroundStyle(Palette.onAccent)
     }
 }

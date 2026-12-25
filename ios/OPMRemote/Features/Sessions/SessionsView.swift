@@ -12,8 +12,16 @@ struct SessionsView: View {
                 .listRowSeparator(.hidden)
                 .listRowBackground(Palette.bg)
                 .listRowInsets(EdgeInsets(top: 0, leading: 20, bottom: 8, trailing: 20))
+            ForEach(model.closed) { closed in
+                ClosedSessionCard(closed: closed) { model.dismissClosed(closed.id) }
+                    .listRowSeparator(.hidden)
+                    .listRowBackground(Palette.bg)
+                    .listRowInsets(EdgeInsets(top: 4, leading: 20, bottom: 8, trailing: 20))
+            }
             content
         }
+        // The card is at the top: a list left scrolled down starts there again.
+        .id(model.closed.first?.id)
         .listStyle(.plain)
         .scrollContentBackground(.hidden)
         .background(Palette.bg)
@@ -63,8 +71,7 @@ struct SessionsView: View {
         } else if let error = model.sessionsError {
             VStack(alignment: .leading, spacing: 12) {
                 Text(error).foregroundStyle(Palette.danger)
-                Button("Try again") { Task { await model.loadSessions() } }
-                    .frame(minHeight: Metrics.target)
+                Button { Task { await model.loadSessions() } } label: { Text("Try again").textTarget() }
             }
             .listRowBackground(Palette.bg)
             .listRowSeparator(.hidden)
@@ -108,6 +115,63 @@ struct SessionsView: View {
             by[s.folder, default: []].append(s)
         }
         return order.map { Group(folder: $0, sessions: by[$0] ?? []) }
+    }
+}
+
+/// A session that went away on the computer while the phone showed it, with the message that was still in its box.
+struct ClosedSessionCard: View {
+    var closed: ClosedSession
+    var dismiss: () -> Void
+
+    static func title(_ closed: ClosedSession) -> String {
+        guard let title = closed.title else { return String(localized: "The session was closed on the computer.") }
+        return String(localized: "“\(title)” was closed on the computer.")
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(alignment: .top, spacing: 8) {
+                Text(Self.title(closed))
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(Palette.text)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.top, 12)
+                    .accessibilityIdentifier("closedSession")
+                Button(action: dismiss) {
+                    Image(systemName: "xmark")
+                        .dynamicTypeSize(...DynamicTypeSize.xxxLarge) // stays inside its target
+                        .foregroundStyle(Palette.muted)
+                        .frame(width: Metrics.target, height: Metrics.target)
+                        .contentShape(Rectangle())
+                }
+                .accessibilityLabel("Dismiss")
+                .accessibilityIdentifier("dismissClosed")
+            }
+            if let unsent = closed.unsent {
+                Text(closed.maybeSent ? "This message may not have been sent:" : "This message wasn’t sent:")
+                    .font(.subheadline)
+                    .foregroundStyle(Palette.muted)
+                Text(unsent)
+                    .font(.body)
+                    .foregroundStyle(Palette.text)
+                    .textSelection(.enabled)
+                    .accessibilityIdentifier("unsentMessage")
+                Button { UIPasteboard.general.string = unsent } label: { Text("Copy message").textTarget() }
+                    .accessibilityIdentifier("copyUnsent")
+            } else {
+                Text("If it’s still in the list, open it again to go on.")
+                    .font(.subheadline)
+                    .foregroundStyle(Palette.muted)
+                    .padding(.bottom, 12)
+            }
+        }
+        .buttonStyle(.borderless) // in a list row, each button takes only its own taps
+        .padding(.leading, 14)
+        .padding(.trailing, 4)
+        .background(Palette.raised, in: RoundedRectangle(cornerRadius: Metrics.radius))
+        .overlay(RoundedRectangle(cornerRadius: Metrics.radius).strokeBorder(Palette.border))
+        .accessibilityElement(children: .contain)
     }
 }
 

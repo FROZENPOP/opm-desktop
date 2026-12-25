@@ -83,8 +83,8 @@ final class ConnectionUITests: XCTestCase {
 
     private func hellos() -> Int { FakeRemote.requests().filter { $0["t"] as? String == "hello" }.count }
 
-    /// The computer's app restarts: the conversation comes back numbered anew, with other ids, and shows its end.
-    func testComputerRestartsAndTheConversationReturnsAtItsEnd() {
+    /// The conversation starts over under the same id, numbered anew and with other item ids: it shows its end.
+    func testAConversationThatStartsOverReturnsAtItsEnd() {
         let app = XCUIApplication.fresh()
         app.launch()
         app.pair()
@@ -97,7 +97,7 @@ final class ConnectionUITests: XCTestCase {
                 XCTAssertTrue(app.buttons["jumpToLatest"].waitForExistence(timeout: 3))
             }
             let before = hellos()
-            FakeRemote.control("/restart")
+            FakeRemote.control("/renumber?session=s-big")
             let back = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
                 MainActor.assumeIsolated { self.hellos() > before }
             }, object: nil)
@@ -107,6 +107,87 @@ final class ConnectionUITests: XCTestCase {
             let last = app.scrollViews["transcript"].staticTexts.matching(NSPredicate(format: "label BEGINSWITH 'word'")).firstMatch
             XCTAssertTrue(last.exists && last.isHittable, "the streaming answer is in view")
         }
+    }
+
+    /// OPM Desktop restarts, so the session's id is gone: back to the list, which says so and keeps the message.
+    func testAfterARestartTheListSaysTheSessionWasClosed() {
+        let app = XCUIApplication.fresh()
+        app.launch()
+        app.pair()
+        app.waitForSessions()
+        // From a list scrolled down: the card at its top has to come into view.
+        app.collectionViews.firstMatch.swipeUp()
+        app.buttons["session-s-3"].tap()
+        XCTAssertTrue(text(containing: "the tests pass", in: app).waitForExistence(timeout: 10))
+        field(app).tap()
+        field(app).typeText("Add an install section")
+        FakeRemote.control("/restart")
+        let card = app.staticTexts["closedSession"]
+        XCTAssertTrue(card.waitForExistence(timeout: 15))
+        XCTAssertTrue(card.isHittable, "in view")
+        XCTAssertEqual(card.label, "“Write the README” was closed on the computer.")
+        XCTAssertEqual(app.staticTexts["unsentMessage"].label, "Add an install section")
+        XCTAssertTrue(app.buttons["copyUnsent"].exists)
+        app.buttons["dismissClosed"].tap()
+        XCTAssertTrue(waitGone(card, 5))
+        app.openSession("s-3-r1")
+        XCTAssertTrue(text(containing: "the tests pass", in: app).waitForExistence(timeout: 10))
+    }
+
+    func testASessionThatWontOpenSaysWhyAndOpensOnTryAgain() {
+        let app = XCUIApplication.fresh()
+        app.launch()
+        app.pair()
+        app.waitForSessions()
+        FakeRemote.control("/fail?t=watch")
+        app.openSession("s-3")
+        XCTAssertTrue(app.staticTexts["Pi stopped responding. Try again in a moment."].waitForExistence(timeout: 10))
+        app.buttons["problemTryAgain"].tap()
+        XCTAssertTrue(text(containing: "the tests pass", in: app).waitForExistence(timeout: 10))
+        XCTAssertFalse(app.buttons["problemTryAgain"].exists)
+    }
+
+    /// The answer to Send is lost with the connection, after the computer took the message.
+    func testAMessageWithALostAnswerIsNotLeftInTheBox() {
+        let app = XCUIApplication.fresh()
+        app.launch()
+        app.pair()
+        app.waitForSessions()
+        app.openSession("s-3")
+        XCTAssertTrue(text(containing: "the tests pass", in: app).waitForExistence(timeout: 10))
+        FakeRemote.control("/lose?t=send&done=1")
+        field(app).tap()
+        field(app).typeText("Add an install section")
+        app.buttons["send"].tap()
+        XCTAssertTrue(text(containing: "You said", in: app).waitForExistence(timeout: 15))
+        // Empty, the box shows a placeholder: which one depends on whether the answer is still running.
+        XCTAssertTrue(["Message", "Steer this run…"].contains(field(app).value as? String ?? ""), "\(field(app).value ?? "")")
+        XCTAssertEqual(FakeRemote.requests().filter { $0["t"] as? String == "send" }.count, 1)
+    }
+
+    func testPairingFromTheDemoStaysWithTheRealComputer() {
+        let app = XCUIApplication.fresh()
+        app.launch()
+        app.buttons["tryDemo"].tap()
+        XCTAssertTrue(app.buttons["session-demo-1"].waitForExistence(timeout: 10))
+        // Twice: pairing with the same computer again also ends on its list.
+        for _ in 0..<2 {
+            app.buttons["settings"].tap()
+            app.buttons["pairAnother"].tap()
+            XCTAssertTrue(app.buttons["pasteCode"].waitForExistence(timeout: 5))
+            app.pair()
+            XCTAssertTrue(app.buttons["session-s-3"].waitForExistence(timeout: 15))
+            XCTAssertTrue(waitGone(app.buttons["scanCode"], 5), "the pairing sheet closes")
+        }
+        let before = hellos()
+        FakeRemote.control("/drop")
+        let back = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            MainActor.assumeIsolated { self.hellos() > before }
+        }, object: nil)
+        XCTAssertEqual(XCTWaiter.wait(for: [back], timeout: 10), .completed)
+        XCTAssertTrue(app.buttons["session-s-3"].waitForExistence(timeout: 5))
+        XCTAssertFalse(app.buttons["session-demo-1"].exists)
+        XCTAssertFalse(app.descendants(matching: .any)["demoBanner"].exists)
     }
 
     /// Sending from further up goes to the end, where the message and its answer appear.

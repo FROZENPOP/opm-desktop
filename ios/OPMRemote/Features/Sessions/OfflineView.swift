@@ -72,9 +72,15 @@ struct OfflineView: View {
     }
 
     private var detail: String {
+        Self.detail(blocked: blocked, note: model.linkNote, lastConnected: model.lastConnected)
+    }
+
+    nonisolated static func detail(blocked: String?, note: String?, lastConnected: Date?) -> String {
         if let blocked { return blocked }
+        // Why, when it's known.
+        if let note { return note }
         let keeps = String(localized: "Anything already running there keeps going.")
-        if let last = model.lastConnected {
+        if let last = lastConnected {
             return String(localized: "Last connected \(RelativeTime.long(last)). \(keeps)")
         }
         return keeps

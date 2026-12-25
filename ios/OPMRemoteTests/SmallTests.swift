@@ -133,3 +133,25 @@ import Testing
         return 0.2126 * f(r) + 0.7152 * f(g) + 0.0722 * f(b)
     }
 }
+
+@Suite struct RowTests {
+    @Test func outputEndsAtItsLastLine() {
+        func shown(_ s: String?) -> String? { RemoteItem.Tool(id: "t", name: "bash", title: "x", state: "done", output: s).shownOutput }
+        #expect(shown("one\ntwo\n") == "one\ntwo")
+        #expect(shown("one\r\n\r\n") == "one")
+        #expect(shown("\n  one\n\ntwo") == "\n  one\n\ntwo") // only the end
+        #expect(shown("\n") == nil && shown("") == nil && shown(nil) == nil)
+    }
+
+    /// The largest square inside the 44-point circle is 31 points wide.
+    @MainActor @Test(arguments: DynamicTypeSize.allCases) func theSendArrowStaysInItsCircle(_ size: DynamicTypeSize) {
+        let arrow = UIHostingController(rootView: SendArrow().dynamicTypeSize(size)).sizeThatFits(in: CGSize(width: 500, height: 500))
+        #expect(arrow.width > 8 && arrow.width <= 31 && arrow.height <= 31, "\(arrow)")
+    }
+
+    @Test func offlineSaysWhyWhenItIsKnown() {
+        #expect(OfflineView.detail(blocked: "Update OPM Remote.", note: "Locked", lastConnected: nil) == "Update OPM Remote.")
+        #expect(OfflineView.detail(blocked: nil, note: "Locked", lastConnected: Date()) == "Locked")
+        #expect(OfflineView.detail(blocked: nil, note: nil, lastConnected: Date()).contains("Last connected"))
+    }
+}

@@ -1,4 +1,5 @@
 import Foundation
+import OSLog
 import Security
 import Synchronization
 import Testing
@@ -76,7 +77,7 @@ import Testing
         #expect(h.model.pairing == .idle)
 
         // The Keychain, this device only, not synced.
-        #expect(keychain.token(for: "c-1") == Self.token)
+        #expect(try keychain.token(for: "c-1") == Self.token)
         #expect(keychain.accessibility(for: "c-1") == (kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly as String))
         // Never in defaults (which go into backups) or the logs.
         let everything = h.defaults.dictionaryRepresentation().map { "\($0.key)=\(String(describing: $0.value))" }.joined()
@@ -136,7 +137,7 @@ import Testing
         try await Self.control("/close?code=4002")
         try await Self.eventually(5, "forgotten") { h.model.current == nil }
         #expect(h.model.notice?.contains("removed this phone") == true)
-        #expect(h.tokens.token(for: "c-1") == nil)
+        #expect(try h.tokens.token(for: "c-1") == nil)
         #expect(h.model.computers.isEmpty)
     }
 
@@ -277,7 +278,232 @@ import Testing
         m.suspend()
     }
 
+    // MARK: When the computer or the phone says no
+
+    private static let refusal = "Pi stopped responding. Try again in a moment."
+
+    @Test func aSessionTheComputerCantOpenSaysWhyAndCanBeTriedAgain() async throws {
+        let h = try await Self.paired()
+        let m = h.model
+        try await Self.control("/fail?t=watch")
+        m.open("s-3")
+        try await Self.eventually(5, "the computer's sentence") { m.conversation?.problem == Self.refusal }
+        #expect(m.conversation?.isLoaded == false)
+        m.watchAgain()
+        try await Self.eventually(5, "snapshot") { m.conversation?.isLoaded == true }
+        #expect(m.conversation?.problem == nil)
+
+        // The same when an open conversation can't be picked up again.
+        try await Self.control("/fail?t=watch")
+        try await Self.control("/drop")
+        try await Self.eventually(5, "the computer's sentence, loaded") { m.conversation?.problem == Self.refusal }
+        #expect(m.conversation?.isLoaded == true)
+        m.watchAgain()
+        try await Self.eventually(5, "watching again") { m.conversation?.problem == nil }
+        m.suspend()
+    }
+
+    @Test func olderHistoryThatFailsSaysWhyAndCanBeTriedAgain() async throws {
+        let h = try await Self.paired()
+        let m = h.model
+        m.open("s-big")
+        try await Self.eventually(5, "snapshot") { m.conversation?.isLoaded == true }
+        try await Self.control("/fail?t=history")
+        await m.loadOlder()
+        #expect(m.conversation?.olderProblem == Self.refusal && m.conversation?.more == true)
+        await m.loadOlder()
+        #expect(m.conversation?.olderProblem == nil)
+        #expect(m.conversation?.rows.first?.id == "b-100")
+        m.suspend()
+    }
+
+    // MARK: A message whose answer got lost
+
+    private static func sends() async throws -> [[String: Any]] {
+        (try JSONSerialization.jsonObject(with: try await control("/requests")) as? [[String: Any]] ?? []).filter { $0["t"] as? String == "send" }
+    }
+
+    private static func said(_ text: String, _ m: AppModel) -> Int {
+        m.conversation?.items.filter { if case .user(_, text, _) = $0 { true } else { false } }.count ?? 0
+    }
+
+    @Test func aMessageThatArrivedLeavesTheBoxThoughItsAnswerWasLost() async throws {
+        let h = try await Self.paired()
+        let m = h.model
+        m.open("s-3")
+        try await Self.eventually(5, "snapshot") { m.conversation?.isLoaded == true }
+        try await Self.control("/lose?t=send&done=1")
+        m.drafts["s-3"] = "Add an install section"
+        await m.send()
+        #expect(m.confirming || m.drafts["s-3"] == "")
+        // Pressing Send while it isn't known does nothing.
+        await m.send()
+        try await Self.eventually(10, "found in the conversation") { m.drafts["s-3"] == "" }
+        #expect(m.composerError == nil && !m.confirming)
+        #expect(Self.said("Add an install section", m) == 1)
+        #expect(try await Self.sends().count == 1)
+        m.suspend()
+    }
+
+    @Test func aSteeringMessageThatArrivedIsFoundInTheQueue() async throws {
+        let h = try await Self.paired()
+        let m = h.model
+        m.open("s-big")
+        try await Self.eventually(5, "snapshot") { m.conversation?.state?.status == .running }
+        try await Self.control("/lose?t=send&done=1")
+        m.drafts["s-big"] = "Use metric"
+        await m.send()
+        try await Self.eventually(10, "found") { m.drafts["s-big"] == "" }
+        #expect(m.composerError == nil)
+        #expect(try await Self.sends().count == 1)
+        m.suspend()
+    }
+
+    @Test func aMessageThatDidNotArriveStaysAndIsNotSentAgainByItself() async throws {
+        let h = try await Self.paired()
+        let m = h.model
+        m.open("s-3")
+        try await Self.eventually(5, "snapshot") { m.conversation?.isLoaded == true }
+        // The same words were said before: that copy doesn't count.
+        m.drafts["s-3"] = "Go on"
+        await m.send()
+        try await Self.eventually(15, "idle") { m.conversation?.state?.status == .idle && Self.said("Go on", m) == 1 }
+        try await Self.control("/lose?t=send&done=0")
+        m.drafts["s-3"] = "Go on"
+        await m.send()
+        try await Self.eventually(10, "said so") { m.composerError?.contains("may not have been sent") == true }
+        #expect(m.drafts["s-3"] == "Go on")
+        #expect(try await Self.sends().count == 2)
+        // Sending it again is the person's choice, and works.
+        #expect(!m.confirming)
+        await m.send()
+        #expect(m.drafts["s-3"] == "" && m.composerError == nil)
+        try await Self.eventually(5, "there") { Self.said("Go on", m) == 2 }
+        m.suspend()
+    }
+
+    // MARK: The Keychain
+
+    @Test func aPairingThatCantBeSavedSaysSo() async throws {
+        let h = try await Self.harness(tokens: TroubledTokens(failSaves: true))
+        await h.model.pair(with: Self.code())
+        guard case .failed(let failure) = h.model.pairing else { Issue.record("still \(h.model.pairing)"); return }
+        #expect(failure.kind == .other && failure.message.contains("Keychain"))
+        #expect(h.model.current == nil && h.model.computers.isEmpty)
+    }
+
+    @Test func aLockedPhoneKeepsItsPairing() async throws {
+        let tokens = TroubledTokens()
+        let h = try await Self.harness(tokens: tokens)
+        let m = h.model
+        await m.pair(with: Self.code())
+        try await Self.eventually(5, "sessions") { m.sessions != nil }
+        m.suspend()
+        tokens.failReads = true
+        m.reconnectNow()
+        try await Self.eventually(5, "retrying") { if case .reconnecting = m.link { true } else { m.current == nil } }
+        #expect(m.current?.id == "c-1" && m.computers.count == 1 && m.notice == nil)
+        #expect(m.linkNote?.contains("Unlock") == true)
+        // Unlocked: the same pairing works on.
+        tokens.failReads = false
+        try await Self.eventually(5, "back") { m.link == .connected }
+        #expect(m.linkNote == nil)
+        m.suspend()
+    }
+
+    // MARK: Away for a while
+
+    @Test func oneFailedTryAfterALongTimeAwayIsNotOffline() async throws {
+        let h = try await Self.paired(1)
+        let m = h.model
+        try await Self.control("/down")
+        try await Self.eventually(3, "reconnecting") { if case .reconnecting = m.link { true } else { false } }
+        m.suspend()
+        try await Task.sleep(for: .milliseconds(1300))
+        m.reconnectNow()
+        try await Self.eventually(3, "the first failure") { m.link == .reconnecting(attempt: 1) || m.link == .offline }
+        #expect(m.link == .reconnecting(attempt: 1))
+        // Still unreachable: Offline after its usual time.
+        try await Self.eventually(5, "offline") { m.link == .offline }
+        m.suspend()
+    }
+
+    // MARK: OPM Desktop restarts: new ids
+
+    @Test func afterARestartTheOldSessionIsClosedAndItsMessageKept() async throws {
+        let h = try await Self.paired()
+        let m = h.model
+        m.drafts["s-4"] = "By month, not by day"
+        m.open("s-3")
+        try await Self.eventually(5, "snapshot") { m.conversation?.isLoaded == true }
+        m.drafts["s-3"] = "Add an install section"
+        try await Self.control("/restart")
+        try await Self.eventually(10, "closed") { m.closed.contains { $0.session == "s-3" } }
+        #expect(m.conversation == nil)
+        #expect(m.closed.first?.title == "Write the README" && m.closed.first?.unsent == "Add an install section")
+        #expect(m.closed.first?.maybeSent == false)
+        // What was typed in a session that wasn't open isn't lost either.
+        #expect(m.closed.contains { $0.title == "Group photos by month" && $0.unsent == "By month, not by day" })
+        #expect(m.closed.count == 2 && m.drafts["s-3"] == nil && m.drafts["s-4"] == nil)
+        // The list has the new ids, and they work.
+        try await Self.eventually(5, "the new list") { m.sessions?.contains { $0.id == "s-3-r1" } == true }
+        m.open("s-3-r1")
+        try await Self.eventually(5, "snapshot") { m.conversation?.isLoaded == true }
+        for c in m.closed { m.dismissClosed(c.id) }
+        #expect(m.closed.isEmpty)
+        m.suspend()
+    }
+
+    @Test func aMessageLostInARestartMayHaveBeenSent() async throws {
+        let h = try await Self.paired()
+        let m = h.model
+        m.open("s-3")
+        try await Self.eventually(5, "snapshot") { m.conversation?.isLoaded == true }
+        try await Self.control("/lose?t=send&done=0")
+        m.drafts["s-3"] = "Add an install section"
+        await m.send()
+        try await Self.control("/restart")
+        try await Self.eventually(10, "closed") { m.closed.first?.session == "s-3" }
+        #expect(m.closed.first?.unsent == "Add an install section" && m.closed.first?.maybeSent == true)
+        m.suspend()
+    }
+
     // MARK: Demo (criterion 7)
+
+    @Test func pairingFromTheDemoLeavesNothingOfItBehind() async throws {
+        let h = try await Self.harness()
+        let m = h.model
+        m.startDemo()
+        try await Self.eventually(5, "demo sessions") { m.sessions?.count == 5 }
+        m.open(DemoData.liveID)
+        m.drafts[DemoData.liveID] = "Typed in the demo"
+        await m.pair(with: Self.code())
+        try await Self.eventually(5, "real sessions") { m.sessions?.contains { $0.id == "s-1" } == true }
+        #expect(!m.isDemo && m.drafts.isEmpty && m.conversation == nil)
+        // After a drop, and after the background, it is still the real computer.
+        for away in [false, true] {
+            if away { m.suspend(); m.reconnectNow() } else { try await Self.control("/drop") }
+            try await Self.eventually(5, "lost") { m.link != .connected }
+            try await Self.eventually(5, "back") { m.link == .connected }
+            await m.loadSessions()
+            #expect(m.sessions?.contains { $0.id == "s-1" } == true)
+            #expect(m.sessions?.contains { $0.id.hasPrefix("demo") } == false)
+        }
+        m.suspend()
+    }
+
+    @Test func switchingFromTheDemoToAPairedComputerConnectsToIt() async throws {
+        let h = try await Self.paired()
+        let m = h.model
+        m.startDemo()
+        try await Self.eventually(5, "demo sessions") { m.sessions?.contains { $0.id == DemoData.liveID } == true }
+        m.drafts[DemoData.liveID] = "Typed in the demo"
+        m.switchTo("c-1")
+        #expect(!m.isDemo && m.sessions == nil && m.drafts.isEmpty)
+        try await Self.eventually(5, "the real sessions") { m.sessions != nil && m.link == .connected }
+        #expect(m.sessions?.contains { $0.id == "s-1" } == true)
+        m.suspend()
+    }
 
     @Test func theDemoRunsWithNoNetwork() async throws {
         let m = AppModel(factory: UnreachableFactory(), tokens: MemoryTokens(), defaults: UserDefaults(suiteName: "opm-demo-\(UUID())")!)
@@ -296,6 +522,70 @@ import Testing
         }
         m.exitDemo()
         #expect(!m.isDemo && m.current == nil)
+    }
+}
+
+/// A Keychain that refuses, as on a locked phone.
+final class TroubledTokens: TokenStore, @unchecked Sendable {
+    private let store = MemoryTokens()
+    private let lock = NSLock()
+    private let failSaves: Bool
+    private var readsFail = false
+
+    init(failSaves: Bool = false) { self.failSaves = failSaves }
+
+    var failReads: Bool {
+        get { lock.withLock { readsFail } }
+        set { lock.withLock { readsFail = newValue } }
+    }
+
+    func token(for computer: String) throws -> String? {
+        if failReads { throw KeychainError(status: errSecInteractionNotAllowed) }
+        return store.token(for: computer)
+    }
+
+    func save(_ token: String, for computer: String) throws {
+        if failSaves { throw KeychainError(status: errSecNotAvailable) }
+        try store.save(token, for: computer)
+    }
+
+    func remove(for computer: String) { store.remove(for: computer) }
+    func removeAll() { store.removeAll() }
+}
+
+@Suite struct KeychainTests {
+    @Test func onlyNotFoundMeansNoToken() throws {
+        #expect(try Keychain.token(status: errSecItemNotFound, data: nil) == nil)
+        #expect(try Keychain.token(status: errSecSuccess, data: Data("t".utf8)) == "t")
+        for status in [errSecInteractionNotAllowed, errSecNotAvailable, errSecAuthFailed] {
+            #expect(throws: KeychainError(status: status)) { try Keychain.token(status: status, data: nil) }
+        }
+    }
+
+    @Test func savingAgainReplacesTheToken() throws {
+        let keychain = Keychain(service: "com.frozenpop.opmremote.test.\(UUID().uuidString)")
+        defer { keychain.removeAll() }
+        #expect(try keychain.token(for: "c") == nil)
+        try keychain.save("one", for: "c")
+        try keychain.save("two", for: "c")
+        #expect(try keychain.token(for: "c") == "two")
+        #expect(keychain.accessibility(for: "c") == (kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly as String))
+    }
+}
+
+@Suite struct LogTests {
+    /// What the system log stores says which parts are private.
+    @Test func aComputersAddressIsPrivateInTheSystemLog() throws {
+        let host = "host-\(UUID().uuidString)"
+        let start = Date()
+        Log.info("connecting to", address: host)
+        let entries = try OSLogStore(scope: .currentProcessIdentifier)
+            .getEntries(at: OSLogStore(scope: .currentProcessIdentifier).position(date: start.addingTimeInterval(-1)))
+            .compactMap { $0 as? OSLogEntryLog }
+            .filter { $0.subsystem == "com.frozenpop.opmremote" && $0.composedMessage.hasPrefix("connecting to") }
+        let entry = try #require(entries.last)
+        #expect(entry.formatString.contains("private"), "\(entry.formatString)")
+        #expect(!entries.contains { $0.formatString.contains(host) })
     }
 }
 

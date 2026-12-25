@@ -79,6 +79,8 @@ struct MainView: View {
                             ConversationView(sessionID: id)
                         }
                 }
+                // Another computer, or out of the demo: nothing typed or scrolled in the last one stays.
+                .id(model.era)
                 if model.link == .offline || isBlocked {
                     OfflineView(showSettings: $showSettings, showPairing: $showPairing)
                         .transition(.opacity)
@@ -98,9 +100,14 @@ struct MainView: View {
                     }
             }
         }
-        .onChange(of: model.current?.id) {
+        .onChange(of: model.era) {
             showPairing = false
             path = []
+        }
+        .onChange(of: model.closed) { old, new in
+            guard let latest = new.first, !old.contains(latest) else { return }
+            path.removeAll { $0 == latest.session }
+            AccessibilityNotification.Announcement(ClosedSessionCard.title(latest)).post()
         }
         .onChange(of: model.link) { old, new in
             let name = model.current?.name ?? ""
