@@ -5,6 +5,7 @@ import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'nod
 import { shell } from 'electron'
 import type { MoveResult, SessionList, SessionSummary } from '../../shared/ipc'
 import { isNetworkPath } from '../files'
+import { firstChars } from '../text'
 import { sessionsRoot } from './root'
 
 export { sessionsRoot }
@@ -57,7 +58,7 @@ async function summarize(file: string): Promise<Summary | null> {
     } else if (!header.firstPrompt && line.includes('"user"')) {
       const e = parse(line)
       const trimmed = (e ? userText(e) : undefined)?.trim().replace(/\s+/g, ' ')
-      if (trimmed) header.firstPrompt = trimmed.slice(0, 120)
+      if (trimmed) header.firstPrompt = firstChars(trimmed, 120)
     }
     return true
   }

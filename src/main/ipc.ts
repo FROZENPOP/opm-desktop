@@ -25,6 +25,7 @@ import { fileKey } from './sessions/file-key'
 import { createSessionManager, isLooking, type SessionManager } from './sessions/manage'
 import { isNetworkPath, readFile, readImage } from './files'
 import { transcribe, voiceStatus } from './voice'
+import { firstChars } from './text'
 import { getEnvironment } from './env'
 import { getInstructions, readInstructionsFile, setInstructions } from './instructions'
 import type { Theme } from './theme/theme'
@@ -128,12 +129,11 @@ export function refuseNetworkFolder(cwd: string, realpath: (p: string) => string
 
 /** A Windows-safe file name for `<title>.html`: no reserved characters, at most 100 characters, never empty. */
 export function htmlFileName(title: unknown): string {
-  const base = (typeof title === 'string' ? title : '')
+  const plain = (typeof title === 'string' ? title : '')
     .replace(/[<>:"/\\|?*\p{Cc}]/gu, ' ')
     .replace(/\s+/g, ' ')
     .trim()
-    .slice(0, 100)
-    .replace(/[. ]+$/, '')
+  const base = firstChars(plain, 100).replace(/[. ]+$/, '')
   return `${base || 'session'}.html`
 }
 

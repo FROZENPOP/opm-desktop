@@ -14,6 +14,7 @@ import {
   type RemoteStatus,
   type RemoteSubagentDetail
 } from '../../shared/remote'
+import { lastChars, shorten, withoutHalf } from '../text'
 import { countLines, editLines, editPath, groupChanges, type FileEdit } from './changes'
 import { isPiModel, type PiModel } from './ids'
 import { readCall, readHelpers, subagentActivity, subagentDetail, subagentRows, type CallState, type Helper, type SubagentCall } from './subagents'
@@ -40,11 +41,7 @@ export function contentText(content: unknown): string {
     .join('\n')
 }
 
-const lastChars = (s: string, n: number): string => (s.length > n ? s.slice(s.length - n) : s)
-const oneLine = (s: string, max = 200): string => {
-  const line = s.replace(/\s+/g, ' ').trim()
-  return line.length > max ? `${line.slice(0, max - 1)}…` : line
-}
+const oneLine = (s: string, max = 200): string => shorten(s.replace(/\s+/g, ' ').trim(), max)
 
 /**
  * A path as the phone shows it: relative inside the session folder, the home folder as ~, and written as the computer
@@ -234,6 +231,7 @@ export class Projection {
   private tps?: number
   private queue: RemoteState['queue'] = { steering: [], followUp: [] }
   private stateJson = ''
+  private half?: { id: string; unit: string }
   private cwd: string | undefined
   private readonly home: string
   private readonly modelOf: (m: PiModel) => RemoteModel
@@ -498,9 +496,14 @@ export class Projection {
   }
 
   /** Adds to a text or thinking item. Items are never changed in place: the ops already sent hold the old ones. */
-  private append(key: string, text: string): void {
+  private append(key: string, delta: string): void {
     const item = this.get(key)
-    if (!item || !text) return
+    if (!item) return
+    // The half of a character that ends one piece goes out with the other half, in the next.
+    const all = (this.half?.id === item.id ? this.half.unit : '') + delta
+    const text = withoutHalf(all)
+    this.half = text === all ? undefined : { id: item.id, unit: all.slice(text.length) }
+    if (!text) return
     const at = this.index.get(item.id)!
     if (item.kind === 'text') this.list[at] = { ...item, markdown: item.markdown + text }
     else if (item.kind === 'thinking') this.list[at] = { ...item, text: item.text + text }
@@ -841,7 +844,7 @@ export class Projection {
   /** New output of a running tool: appended when it extends what the phone has and still fits, else put whole. */
   private streamOutput(t: ToolRec): void {
     const r = isObj(t.result) ? t.result : undefined
-    const full = contentText(r?.content)
+    const full = withoutHalf(contentText(r?.content))
     if (full === t.shown) return
     const id = this.keys.get(t.key)
     const max = REMOTE_LIMITS.outputChars
@@ -944,7 +947,7 @@ export function scrub(text: string, home: string): string {
   const first = text.split('\n').find((l) => l.trim())?.trim() ?? ''
   const h = home.replace(/[\\/]+$/, '')
   const out = h ? first.split(h).join('~') : first
-  return out.length > 300 ? `${out.slice(0, 299)}…` : out
+  return shorten(out, 300)
 }
 
 /** Applies ops the way the phone does: the reference the tests hold the projection to. */

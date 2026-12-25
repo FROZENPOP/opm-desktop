@@ -408,6 +408,37 @@ describe('projection of hand-written events Pi sends and the fake Pi does not', 
     expect(ops[0]).toMatchObject({ op: 'put', item: { output: 'y'.repeat(8000) } })
   })
 
+  it('an emoji that comes in halves goes out whole, in text, thinking and output', () => {
+    const p = fresh('/p')
+    const [one, two] = ['\ud83d', '\ude00']
+    const sent: string[] = []
+    let copy: RemoteItem[] = []
+    const hears = (e: PiEvent, t: number): void => {
+      const ops = p.apply(e, t)
+      sent.push(JSON.stringify(ops))
+      copy = applyOps(copy, [], ops).items
+    }
+    const update = (type: string, contentIndex: number, delta?: string): PiEvent => ({ type: 'message_update', usage, assistantMessageEvent: { type, contentIndex, delta } })
+    hears({ type: 'message_start', message: assistant(1, [], { stopReason: 'pending' }) }, 1)
+    hears(update('thinking_start', 0), 2)
+    for (const d of ['hm ' + one, two + '!']) hears(update('thinking_delta', 0, d), 3)
+    hears(update('text_start', 1), 4)
+    for (const d of ['a', one, two, 'b', one]) hears(update('text_delta', 1, d), 5)
+    expect(copy.map((i) => (i.kind === 'text' ? i.markdown : i.kind === 'thinking' ? i.text : i.kind))).toEqual(['hm 😀!', 'a😀b'])
+    hears({ type: 'tool_execution_start', toolCallId: 't', toolName: 'bash', args: { command: 'x' } }, 6)
+    for (const text of ['c' + one, 'c' + one + two, 'c😀d']) hears({ type: 'tool_execution_update', toolCallId: 't', toolName: 'bash', args: { command: 'x' }, partialResult: { content: [{ type: 'text', text }] } }, 7)
+    expect(copy.at(-1)).toMatchObject({ kind: 'tool', output: 'c😀d' })
+    expect(copy).toEqual(p.items())
+    expect(sent.join('')).not.toMatch(/\\ud/)
+  })
+
+  it('text cut to its end or its start keeps whole characters', () => {
+    const p = fresh('/p')
+    p.apply({ type: 'tool_execution_start', toolCallId: 't', toolName: 'bash', args: { command: 'y'.repeat(198) + '😀 and more' } }, 1)
+    p.apply({ type: 'tool_execution_end', toolCallId: 't', toolName: 'bash', result: { content: [{ type: 'text', text: '😀' + 'z'.repeat(7999) }] }, isError: false }, 2)
+    expect(p.items()).toMatchObject([{ title: 'y'.repeat(198) + '…', output: 'z'.repeat(7999) }])
+  })
+
   it('dialogs of every kind, text in full, and gone when answered, settled or Pi exits', () => {
     const p = fresh('/p')
     const long = 'x'.repeat(50_000)

@@ -158,6 +158,34 @@ describe('pairing over the connection', () => {
   })
 })
 
+describe('half a character, from Pi or a file', () => {
+  it('never leaves for the phone: in a list, a message, an approval, a reply and an error', async () => {
+    const half = 'x\ud83d'
+    const t = await setup({
+      handle: async (_c, req) => {
+        if (req.t === 'stop') throw new RemoteError('failed', half)
+        return { title: half, whole: '😀 \\ud83d' }
+      }
+    })
+    const { client } = await t.paired()
+    const raw: string[] = []
+    client.ws.on('message', (d) => raw.push(String(d)))
+    const c = t.server.connections()[0]
+    const row = { id: 's', title: half, folder: 'f', updatedAt: 1, open: true, status: 'idle' as const, waiting: 0 }
+    const update = { t: 'update' as const, session: 's', epoch: 'e', seq: 1 }
+    c.push(JSON.stringify({ t: 'sessions', sessions: [row] }))
+    c.push(JSON.stringify({ ...update, ops: [{ op: 'put', item: { id: 'i', kind: 'text', markdown: half } }] }))
+    c.push(JSON.stringify({ ...update, ops: [{ op: 'dialog', dialog: { id: 'd', kind: 'select', title: half } }] }))
+    expect(await client.request('sessions')).toMatchObject({ t: 'ok', data: { title: 'x\ufffd', whole: '😀 \\ud83d' } })
+    expect(await client.request('stop', { session: 's' })).toMatchObject({ t: 'error', message: 'x\ufffd' })
+    expect(raw).toHaveLength(5)
+    for (const text of raw) {
+      expect(text).toContain('x\ufffd')
+      expect(text.replaceAll('\\\\', '')).not.toMatch(/\\ud[89a-f]/)
+    }
+  })
+})
+
 describe('connections', () => {
   it('refuses an upgrade with an Origin header (a browser page)', async () => {
     const t = await setup()

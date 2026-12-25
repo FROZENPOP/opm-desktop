@@ -1,3 +1,4 @@
+import { firstChars } from '../text'
 import { scrub } from './projection'
 
 /**
@@ -40,7 +41,7 @@ function homeless(text: string, home: string): string {
 export function withoutPaths(text: string, file?: string, home = ''): string {
   const name = file?.split(/[\\/]/).pop()
   const without = (t: string, known?: string): string => (known ? t.split(known).join('the file') : t)
-  const t = homeless(without(without(text.slice(0, 1000), file && `file://${file}`), file), home)
+  const t = homeless(without(without(firstChars(text, 1000), file && `file://${file}`), file), home)
     .replace(/\b(E[A-Z0-9]{2,}): ([^,\n]+), [^\n]*/g, '$2 ($1)') // Node's own: the reason, then the call and its paths
     .replace(QUOTED, 'the file')
     .replace(PATH, (p) => `the file${/[)\]>},.;:!?]*$/.exec(p)![0]}`)
@@ -52,5 +53,5 @@ const IN_TITLE = new RegExp(String.raw`${START}\S*`, 'giu')
 /** A session's title inside such a sentence: whole, but only the end of a path in it, so its row can still be found. A
  * single word behind a slash is a command (/review), not a path. */
 export function titleWithoutPaths(title: string, home = ''): string {
-  return homeless(title.slice(0, 1000), home).replace(IN_TITLE, (p) => (/^\/[^\\/]*$/.test(p) ? p : `…/${/([^\\/]*)[\\/]*$/.exec(p)![1]}`))
+  return homeless(firstChars(title, 1000), home).replace(IN_TITLE, (p) => (/^\/[^\\/]*$/.test(p) ? p : `…/${/([^\\/]*)[\\/]*$/.exec(p)![1]}`))
 }

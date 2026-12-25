@@ -68,6 +68,11 @@ beforeEach(() => {
 afterEach(() => rmSync(root, { recursive: true, force: true }))
 
 describe('listSessions', () => {
+  it('cuts a long first prompt between characters', async () => {
+    write('p', 'a.jsonl', [header('a', 'C:\\a'), msg('m1', null, 'user', 'x'.repeat(119) + '😀 and more')], 1000)
+    expect((await listSessions(root))[0].firstPrompt).toBe('x'.repeat(119))
+  })
+
   it('returns summaries newest first, with the latest name and the first prompt', async () => {
     const long = 'x'.repeat(200)
     const a = write('--C--proj-a--', '1_a.jsonl', [

@@ -8,6 +8,7 @@ import type { MoveResult, RpcCommandInput, RpcResult, SessionChange, SessionKey,
 import type { HubEvents } from '../remote/host'
 import { withoutPaths } from '../remote/errors'
 import { DIALOG_METHODS } from '../remote/projection'
+import { shorten } from '../text'
 import { checked, deleteSession, folderIn, MissingFile, moveSession, renameSession, scanSessions, sessionDirFor, summaryOf } from '.'
 import type { Archive } from './archive'
 import { fileKey } from './file-key'
@@ -22,7 +23,7 @@ export class SessionBusy extends Error {
 /** Open sessions that don't answer, by the titles their rows have. */
 export class NotAnswering extends Error {
   constructor(readonly titles: string[]) {
-    const short = titles.slice(0, 3).map((t) => `“${t.length > 60 ? `${t.slice(0, 59)}…` : t}”`)
+    const short = titles.slice(0, 3).map((t) => `“${shorten(t, 60)}”`)
     const [dont, them] = titles.length > 1 ? ["don't answer", 'them'] : ["doesn't answer", 'it']
     super(
       `Nothing was changed: ${short.join(', ')} ${dont}, and this session may be open there by now. Close ${them} in OPM Desktop on the computer first.`

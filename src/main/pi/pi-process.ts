@@ -5,6 +5,7 @@ import { delimiter, join } from 'node:path'
 import { StringDecoder } from 'node:string_decoder'
 import type { ExitInfo, ExtensionUiResponse, PiEvent, RpcCommandInput, RpcResult } from '../../shared/ipc'
 import { DIALOG_METHODS } from '../remote/projection'
+import { lastChars } from '../text'
 
 const STDERR_TAIL = 4096
 const CLOSE_TIMEOUT_MS = 5000
@@ -193,7 +194,7 @@ export class PiProcess extends EventEmitter<PiProcessEvents> {
   }
 
   private appendStderr(text: string): void {
-    this.stderrTail = (this.stderrTail + text).slice(-STDERR_TAIL)
+    this.stderrTail = lastChars(this.stderrTail + text, STDERR_TAIL)
   }
 
   private onRecord(record: unknown): void {
