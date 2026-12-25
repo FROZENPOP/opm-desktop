@@ -54,6 +54,9 @@ it.each([
   ['Moved /Users/me/a.txt but kept /Users/me/b.jsonl here', 'Moved the file but kept the file here'],
   ['No access to /Users/me/a.txt, so look at b.jsonl', 'No access to the file, so look at b.jsonl'],
   ['No access to /Users/me/dir so please look at b.jsonl', 'No access to the file so please look at b.jsonl'],
+  ['No access to /Users/me/a.txt see b.jsonl', 'No access to the file see b.jsonl'],
+  ['No access to /Users/me/dir, see b.jsonl', 'No access to the file, see b.jsonl'],
+  ['No access to /Users/me/dir or /Users/me/b.jsonl here', 'No access to the file or the file here'],
   ['No access to /Users/Some Big One/x.jsonl now', 'No access to the file now'],
   ['No access to /Users/Some One/two words more.jsonl now', 'No access to the file now'],
   ['“known.jsonl” is in use', 'the file is in use']
