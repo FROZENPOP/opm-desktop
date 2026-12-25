@@ -303,7 +303,7 @@ export function registerIpc(
     get: (key) => open.get(key),
     keys: () => [...open.keys()],
     starting: (file) => starts.get(file)?.run,
-    closing: () => Promise.all(closing.values()),
+    closing: () => (closing.size ? Promise.all(closing.values()) : undefined),
     close: (key, why) => {
       leaving.set(key, undefined)
       return closePath(key, why)
