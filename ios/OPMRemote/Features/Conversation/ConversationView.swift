@@ -28,7 +28,10 @@ struct ConversationView: View {
                 // The composer sits below the transcript, not in its safe area: a scroll view that holds on to its end
                 // overshoots by the height of a bottom inset.
                 VStack(spacing: 0) {
+                    // The card takes the room it needs and scrolls when that isn't enough; the transcript gets the rest.
                     transcript(store)
+                        .frame(minHeight: store.asked == nil ? nil : leastTranscript)
+                        .layoutPriority(store.asked == nil ? 0 : -1)
                     if let problem = store.problem {
                         ProblemView(message: problem) { model.watchAgain() }
                             .padding(.horizontal, 20)
@@ -37,12 +40,14 @@ struct ConversationView: View {
                     if let note = model.answerNote, note.session == sessionID { AnswerNoteView(note: note) }
                     if let dialog = store.asked {
                         // Another turn is another card: nothing of the last one, a finger on it included, carries over.
-                        AskCard(store: store, dialog: dialog, turn: store.turn, taps: taps, maxHeight: cardHeight)
+                        AskCard(store: store, dialog: dialog, turn: store.turn, taps: taps)
                             .id(store.turn)
                     } else if store.ended == nil {
                         ComposerView(store: store, onSend: { position.scrollTo(edge: .bottom) })
                     }
                 }
+                // The room there is, whatever is in it.
+                .frame(minHeight: 0, maxHeight: .infinity, alignment: .bottom)
                 .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height = $0 }
                 .background(TouchWatch(taps: taps))
             } else if let ended = store?.ended {
@@ -79,8 +84,8 @@ struct ConversationView: View {
     }
 
     /// Room for some of the conversation above the card, unless the text is so large that the card needs it all.
-    private var cardHeight: CGFloat {
-        height > 420 && !typeSize.isAccessibilitySize ? height - 120 : height
+    private var leastTranscript: CGFloat {
+        height > 420 && !typeSize.isAccessibilitySize ? 120 : 0
     }
 
     private var waitsForSomethingElse: Bool {

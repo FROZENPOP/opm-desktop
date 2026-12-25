@@ -7,13 +7,15 @@ struct ChoiceRow: View {
     var detail: String
     var chosen: Bool
     var working = false
+    /// Grows with the text, but stays an icon beside it.
+    @ScaledMetric(relativeTo: .body) private var icons: CGFloat = 17
 
     var body: some View {
         HStack(spacing: 12) {
             Image(systemName: icon)
+                .font(.system(size: min(icons, 23)))
                 .foregroundStyle(Palette.muted)
-                .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
-                .frame(width: 24)
+                .frame(width: 30)
                 .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 1) {
                 Text(title).font(.body.weight(.medium)).foregroundStyle(Palette.text)
@@ -122,7 +124,9 @@ struct ModelSheet: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button("Close") { dismiss() }.accessibilityIdentifier("modelClose")
+                    Button { dismiss() } label: { Image(systemName: "xmark").foregroundStyle(Palette.text) }
+                        .accessibilityLabel("Close")
+                        .accessibilityIdentifier("modelClose")
                 }
             }
             .safeAreaInset(edge: .top, spacing: 0) { WaitingBanner() }

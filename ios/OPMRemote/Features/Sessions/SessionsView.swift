@@ -37,7 +37,6 @@ struct SessionsView: View {
         .safeAreaInset(edge: .bottom, spacing: 0) {
             Button { showNew = true } label: { Label("New session", systemImage: "plus") }
                 .buttonStyle(WideButtonStyle(primary: true))
-                .dynamicTypeSize(...DynamicTypeSize.accessibility3) // it stays over the list, so it leaves it room
                 .disabled(!model.isConnected)
                 .opacity(model.isConnected ? 1 : 0.45)
                 .accessibilityIdentifier("newSession")

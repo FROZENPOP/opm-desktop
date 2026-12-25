@@ -66,9 +66,12 @@ import UIKit
         let parts = visible.parts()
         #expect(parts.flatMap { $0 }.map(VisibleText.drawn).joined() == visible.pieces.map(VisibleText.drawn).joined())
         for p in parts {
-            #expect(p.filter { $0 == .lineEnd }.count <= 20)
-            #expect(p.map(VisibleText.drawn).joined().count <= 440)
+            #expect(p.filter { $0 == .lineEnd }.count <= 15)
+            #expect(p.map(VisibleText.drawn).joined().count <= 640)
         }
+        // Only a line longer than a part is broken inside.
+        let commands = (0..<60).map { "echo \"step \($0) of the release script\" && ./scripts/step-\($0).sh" }.joined(separator: "\n")
+        #expect(VisibleText(commands).parts().dropLast().allSatisfy { $0.last == .lineEnd })
         // And the labels hold the same, from left to right whatever the script.
         let drawn = ExactText.drawn(VisibleText("rm \u{5D0}\u{5D1} ../x"))
         #expect(drawn.map(\.string).joined() == "rm \u{5D0}\u{5D1} ../x")

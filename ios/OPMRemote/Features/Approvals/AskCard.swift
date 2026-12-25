@@ -9,7 +9,6 @@ struct AskCard: View {
     let dialog: RemoteDialog
     let turn: Int
     let taps: TapGuard
-    let maxHeight: CGFloat
 
     @State private var height: CGFloat = 0
     @State private var more = false
@@ -38,7 +37,7 @@ struct AskCard: View {
         }
         .scrollBounceBehavior(.basedOnSize)
         .onScrollGeometryChange(for: Bool.self) { $0.contentSize.height - $0.visibleRect.maxY > 24 } action: { _, below in more = below }
-        .frame(height: min(max(height, 1), max(maxHeight, 160)))
+        .frame(maxHeight: max(height, 1)) // or the room there is, if that is less
         .overlay(alignment: .bottom) { if more { moreBelow } }
         .background(Palette.raised)
         .clipShape(RoundedRectangle(cornerRadius: 26))

@@ -126,8 +126,8 @@ struct VisibleText: Equatable, Sendable {
     }
 
     /// The text in parts small enough to draw: a single label past some thousands of points comes out blank. Nothing is
-    /// left out; a part ends at the end of a line where it can.
-    func parts(lines: Int = 20, characters: Int = 400) -> [[Piece]] {
+    /// left out. A part ends with a line, and inside one only when that line alone is longer than `characters`.
+    func parts(lines: Int = 15, characters: Int = 600) -> [[Piece]] {
         var out: [[Piece]] = []
         var part: [Piece] = []
         var ends = 0
@@ -138,7 +138,9 @@ struct VisibleText: Equatable, Sendable {
             ends = 0
             count = 0
         }
-        for piece in pieces {
+        for (i, piece) in pieces.enumerated() {
+            // At the start of a line: does it still fit?
+            if count > 0, pieces[i - 1] == .lineEnd, count + lineLength(from: i, upTo: characters) > characters { close() }
             switch piece {
             case .plain(let s):
                 var rest = Substring(s)
@@ -161,6 +163,16 @@ struct VisibleText: Equatable, Sendable {
         }
         close()
         return out
+    }
+
+    /// How long the line that starts at this piece is as drawn, or more than `most`.
+    private func lineLength(from start: Int, upTo most: Int) -> Int {
+        var n = 0
+        for piece in pieces[start...] {
+            if piece == .lineEnd || n > most { break }
+            n += Self.drawn(piece).count
+        }
+        return n
     }
 }
 

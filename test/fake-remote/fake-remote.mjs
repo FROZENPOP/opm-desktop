@@ -38,7 +38,8 @@
 //   /models?n=N           the computer has N models
 //   /slow?t=TYPE&ms=N     every request of that type is answered N ms late from now on (start: the session comes then)
 //   /reset                everything back to the start
-//   GET /requests         every request received, as JSON, oldest first
+//   GET /requests         every request received, as JSON, oldest first; `at` is when, in milliseconds
+//   GET /asked            when each question was last asked, by its id, in the same milliseconds
 import { readFileSync } from 'node:fs'
 import { createServer } from 'node:http'
 import { WebSocketServer } from 'ws'
@@ -66,6 +67,7 @@ let replies
 let protocol
 let sims
 let requests
+let asked
 let epochCounter = 0
 let restarts = 0
 let runs // how often each session started over
@@ -80,6 +82,7 @@ function reset() {
   replies = fixture('replies.json')
   protocol = 1
   requests = []
+  asked = {}
   restarts = 0
   runs = {}
   failNext = new Map()
@@ -185,7 +188,10 @@ function emit(s, ops) {
       else if (it?.kind === 'tool') it.output = (it.output ?? '') + op.text
     } else if (op.op === 'drop') s.items = s.items.filter((it) => it.id !== op.id)
     else if (op.op === 'state') s.state = op.state
-    else if (op.op === 'dialog') s.dialogs = [...s.dialogs.filter((d) => d.id !== op.dialog.id), op.dialog]
+    else if (op.op === 'dialog') {
+      s.dialogs = [...s.dialogs.filter((d) => d.id !== op.dialog.id), op.dialog]
+      asked[op.dialog.id] = Date.now()
+    }
     else if (op.op === 'dialogGone') {
       s.dialogs = s.dialogs.filter((d) => d.id !== op.id)
       s.gone.add(op.id)
@@ -337,7 +343,7 @@ function onConnection(ws) {
       ws.close(4001)
       return
     }
-    requests.push(req)
+    requests.push({ ...req, at: Date.now() })
     let ok = (out = {}) => c.send({ t: 'ok', id: req.id, data: out })
     const fail = (code, message) => c.send({ t: 'error', id: req.id, code, message })
     if (!c.authed) {
@@ -633,6 +639,8 @@ function command(url, res, text) {
       return done()
     case '/requests':
       return done(requests)
+    case '/asked':
+      return done(asked)
     default:
       res.writeHead(404)
       res.end()

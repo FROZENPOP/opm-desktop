@@ -2,7 +2,8 @@ import SwiftUI
 import UIKit
 
 /// Text drawn exactly as it is, for something a person is about to allow: every character in its order from left to
-/// right, whatever script it is in, lines broken anywhere rather than hyphenated, and nothing invisible left invisible.
+/// right, whatever script it is in, never hyphenated, and nothing invisible left invisible. Code breaks at any character, as
+/// in a terminal; words stay whole in the rest.
 struct ExactText: View {
     let text: VisibleText
     var code = true
@@ -29,14 +30,13 @@ private struct ExactLabel: UIViewRepresentable {
     func makeUIView(context: Context) -> UILabel {
         let label = UILabel()
         label.numberOfLines = 0
-        label.lineBreakMode = .byCharWrapping
         label.isAccessibilityElement = false
         label.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         return label
     }
 
     func updateUIView(_ label: UILabel, context: Context) {
-        label.attributedText = Self.attributed(pieces, font: Self.font(code: code, typeSize))
+        label.attributedText = Self.attributed(pieces, font: Self.font(code: code, typeSize), code: code)
     }
 
     func sizeThatFits(_ proposal: ProposedViewSize, uiView: UILabel, context: Context) -> CGSize? {
@@ -51,10 +51,10 @@ private struct ExactLabel: UIViewRepresentable {
         return code ? .monospacedSystemFont(ofSize: points, weight: .regular) : .systemFont(ofSize: points)
     }
 
-    static func attributed(_ pieces: [VisibleText.Piece], font: UIFont) -> NSAttributedString {
+    static func attributed(_ pieces: [VisibleText.Piece], font: UIFont, code: Bool) -> NSAttributedString {
         let out = NSMutableAttributedString()
         let paragraph = NSMutableParagraphStyle()
-        paragraph.lineBreakMode = .byCharWrapping
+        paragraph.lineBreakMode = code ? .byCharWrapping : .byWordWrapping
         paragraph.baseWritingDirection = .leftToRight
         paragraph.alignment = .left
         paragraph.hyphenationFactor = 0
@@ -85,7 +85,7 @@ private struct ExactLabel: UIViewRepresentable {
 extension ExactText {
     /// What the labels draw, for tests.
     static func drawn(_ text: VisibleText) -> [NSAttributedString] {
-        text.parts().map { ExactLabel.attributed($0, font: .systemFont(ofSize: 15)) }
+        text.parts().map { ExactLabel.attributed($0, font: .systemFont(ofSize: 15), code: true) }
     }
 }
 #endif

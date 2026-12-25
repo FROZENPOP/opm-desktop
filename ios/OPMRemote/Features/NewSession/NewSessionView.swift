@@ -168,13 +168,13 @@ struct NewSessionView: View {
     }
 
     private var line: some View {
-        Rectangle().fill(Palette.border).frame(height: 1).padding(.leading, 36).padding(.trailing, -16)
+        Rectangle().fill(Palette.border).frame(height: 1).padding(.leading, 42).padding(.trailing, -16)
     }
 
     private func moreRow(_ title: String, id: String, icon: String = "ellipsis", action: @escaping () -> Void) -> some View {
         Button(action: action) {
             HStack(spacing: 12) {
-                Image(systemName: icon).dynamicTypeSize(...DynamicTypeSize.xxxLarge).frame(width: 24).accessibilityHidden(true)
+                Image(systemName: icon).dynamicTypeSize(...DynamicTypeSize.xxxLarge).frame(width: 30).accessibilityHidden(true)
                 Text(title).frame(maxWidth: .infinity, alignment: .leading)
             }
             .foregroundStyle(Palette.accent)
