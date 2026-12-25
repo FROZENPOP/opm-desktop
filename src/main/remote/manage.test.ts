@@ -481,6 +481,17 @@ describe('Pi went to another session unseen', () => {
     if (t === 'rename') expect(names(b)).toBe(true)
   })
 
+  it('a move in the middle of a run shows when the run ends', async () => {
+    const { a, b, r, id, pi } = await setUp()
+    pi.emitPi({ type: 'agent_start' })
+    await sleep(10)
+    pi.file = b
+    pi.emitPi({ type: 'agent_settled' })
+    await sleep(20)
+    expect(await r.code({ t: 'delete', session: id })).toBe('ok')
+    expect([existsSync(a), trashed()]).toEqual([true, ['b.jsonl']])
+  })
+
   it('while the archive is being saved: the mark comes off again and it stays open', async () => {
     const { b, key, r, id, pi } = await setUp()
     h.saving = () => {

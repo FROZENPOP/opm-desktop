@@ -5,6 +5,7 @@ import { EventEmitter } from 'node:events'
 import { afterEach, describe, expect, it } from 'vitest'
 import type { ExitInfo, ExtensionUiResponse, OpenOptions, PiEvent, RpcCommandInput, RpcResult, SessionKey, SessionSummary } from '../../shared/ipc'
 import type { RemotePush, RemoteRequest } from '../../shared/remote'
+import type { Target } from '../sessions/manage'
 import { RemoteHost, type HostDeps, type HubEvents, type PiLike } from './host'
 import { RemoteError, ThenReply, type Connection } from './server'
 import { SLASH_REFUSED } from './slash'
@@ -92,6 +93,8 @@ interface Entry {
 }
 
 interface Harness {
+  /** What `manage` was asked to act on. */
+  managed: Target[]
   host: RemoteHost
   hub: EventEmitter<HubEvents>
   sessions: Map<SessionKey, Entry>
@@ -120,11 +123,13 @@ function setup(opts: SetupOptions = {}): Harness {
   const folders = new Set(opts.folders ?? ['/Users/owner/proj', '/Users/owner/other'])
   /** Sets up the next Pi the open path makes, before it is used. */
   let nextPi: (pi: ScriptedPi) => void = () => {}
+  const managed: Target[] = []
+  const note = async (t: Target): Promise<void> => void managed.push(t)
   const deps: HostDeps = {
     hub,
     get: (key) => sessions.get(key),
     // What it does is in sessions/manage.test.ts, and through the real registerIpc in remote/manage.test.ts.
-    manage: { rename: async () => {}, archive: async () => {}, unarchive: async () => {}, remove: async () => {}, sending: (_key, _cmd, send) => send(), alsoBusy: () => {}, onChanged: () => {} },
+    manage: { rename: note, archive: note, unarchive: note, remove: note, sending: (_key, _cmd, send) => send(), alsoBusy: () => {}, onChanged: () => {} },
     keys: () => [...sessions.keys()],
     async open(o: OpenOptions, onOpened) {
       if (opts.openFails) throw new Error(opts.openFails)
@@ -209,7 +214,7 @@ function setup(opts: SetupOptions = {}): Harness {
     if (cmd.message !== undefined && r.ok && file !== undefined) hub.emit('file', key, file)
     hub.emit('sent', key, cmd, r)
   }
-  return { starting, host, hub, sessions, window, folders, conn, ask, fails, emit, sentByWindow, windowOpens, answered, onNextPi: (f) => void (nextPi = f) }
+  return { managed, starting, host, hub, sessions, window, folders, conn, ask, fails, emit, sentByWindow, windowOpens, answered, onNextPi: (f) => void (nextPi = f) }
 }
 
 const hosts: RemoteHost[] = []
@@ -1246,6 +1251,18 @@ describe('an extension moves Pi while a message waits', () => {
     await tick(5)
     expect(levels(w.pi)).not.toContain('old')
   })
+})
+
+it.each(['archive', 'delete', 'rename'] as const)('%s names the file its row shows, not one Pi went to since', async (t) => {
+  const h = make()
+  const w = h.windowOpens('/Users/owner/proj', '/Users/owner/.pi/x.jsonl')
+  await tick()
+  const c = h.conn()
+  const id = h.host.remoteIdOf(w.key)!
+  await h.ask(c, { t: 'watch', id: '0', session: id })
+  h.sessions.get(w.key)!.sessionFile = '/Users/owner/.pi/y.jsonl' // the row hasn't heard yet
+  await h.ask(c, { t, id: '1', session: id, name: 'N' } as RemoteRequest)
+  expect(h.managed).toEqual([{ key: w.key, file: '/Users/owner/.pi/x.jsonl' }])
 })
 
 describe("a phone's messages to one session", () => {

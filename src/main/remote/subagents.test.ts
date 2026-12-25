@@ -277,6 +277,7 @@ describe('hostile lines take no time', () => {
     ['backticks', `${'`'.repeat(N)}x`],
     ['backticks with text', '`a'.repeat(N)],
     ['cancelled, then spaces', `Cancelled: ${' '.repeat(N)}x`],
+    ['cancelled, spaces, another line', `Cancelled: ${' '.repeat(N)}\nx`],
     ['cancelled many times', 'Cancelled: '.repeat(N)],
     ['cancelled lines', `${'\nCancelled: '.repeat(N)}\n\nx`]
   ]
