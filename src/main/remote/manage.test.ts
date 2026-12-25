@@ -570,7 +570,7 @@ describe('Pi went to another session unseen', () => {
       pis[1].slow = {}
       pis[1].mute = true // as silent as a frozen one, without the wait
       const before = [a, b, c].map((f) => readFileSync(f, 'utf8'))
-      const why = "Nothing was changed: “About b.jsonl” doesn't answer, and this session may be open there by now. Stop or close it first."
+      const why = "Nothing was changed: “About b.jsonl” doesn't answer, and this session may be open there by now. Close it in OPM Desktop on the computer first."
       for (const session of [id, idc]) await expect(r.ask({ t: 'delete', session })).rejects.toMatchObject({ code: 'failed', message: why })
       await expect(ipc(Channels.deleteSession, c)).rejects.toThrow(why)
       await expect(ipc(Channels.moveSession, c, dir)).rejects.toThrow(why)
@@ -604,6 +604,80 @@ describe('Pi went to another session unseen', () => {
       await closing
     })
 
+    it.each(['the session itself', 'another one'])('closed while it is asked, %s: nothing is taken away before its Pi is gone', async (which) => {
+      const { a, r, id } = await frozen()
+      // Its Pi still runs when the wait for its answer is over.
+      const n = which === 'another one' ? 1 : 0
+      pis[1].slow = {}
+      pis[n].slow = { get_state: 200, close: 700 }
+      const alive: boolean[] = []
+      trash = async (p) => {
+        alive.push(pis[n].exit === undefined)
+        renameSync(p, join(dir, 'trash', basename(p)))
+      }
+      const deleting = r.ask({ t: 'delete', session: id })
+      await sleep(50)
+      const closing = ipc(Channels.close, access.keys()[n])
+      await deleting
+      await closing
+      expect([alive, existsSync(a)]).toEqual([[false], false])
+      // The same for a move, whose file is written anew.
+      const [c, d] = [session('c.jsonl'), session('d.jsonl')]
+      const key = await windowOpens(d)
+      const last = pis.length - 1
+      await sleep(50)
+      pis[last].slow = { get_state: 200, close: 700 }
+      trash = async (p) => {
+        alive.push(pis[last].exit === undefined)
+        renameSync(p, join(dir, 'trash', basename(p)))
+      }
+      const moving = ipc(Channels.moveSession, c, dir)
+      await sleep(50)
+      void ipc(Channels.close, key)
+      await moving
+      expect(alive).toEqual([false, false])
+    })
+
+    it('one opened while the others are asked is asked too', async () => {
+      const { a, r, id } = await frozen()
+      const c = session('c.jsonl')
+      pis[1].slow.get_state = 600
+      const deleting = r.ask({ t: 'delete', session: id })
+      await sleep(50)
+      await windowOpens(c)
+      await sleep(50)
+      pis[2].mute = true
+      await expect(deleting).rejects.toMatchObject({ message: expect.stringContaining('“About c.jsonl” doesn') as string })
+      expect([existsSync(a), pis.map((p) => p.closed)]).toEqual([true, [false, false, false]])
+    })
+
+    it('a title that reads like an error or is a path reaches the phone so that its row can be found; the window has it whole', async () => {
+      const { b, r, id } = await frozen()
+      pis[1].slow = {}
+      const why = (t: string): string => `Nothing was changed: “${t}” doesn't answer, and this session may be open there by now. Close it in OPM Desktop on the computer first.`
+      for (const [title, told] of [
+        ['Fix EACCES: permission denied, open x', 'Fix EACCES: permission denied, open x'],
+        ['/srv/shop/notes.md', '…/notes.md']
+      ]) {
+        pis[1].mute = false
+        await ipc(Channels.renameSession, b, title)
+        pis[1].mute = true
+        await expect(r.ask({ t: 'delete', session: id })).rejects.toMatchObject({ code: 'failed', message: why(told) })
+        await expect(ipc(Channels.deleteSession, session('c.jsonl'))).rejects.toThrow(why(title))
+      }
+      // Three long ones, which make more than the 300 characters an error of Pi may have.
+      pis[1].mute = false
+      await ipc(Channels.renameSession, b, 'x'.repeat(80))
+      for (const f of ['d.jsonl', 'e.jsonl']) {
+        const file = session(f)
+        await windowOpens(file)
+        await ipc(Channels.renameSession, file, 'x'.repeat(80))
+      }
+      await sleep(20)
+      for (const p of pis.slice(1)) p.mute = true
+      await expect(r.ask({ t: 'delete', session: id })).rejects.toMatchObject({ message: expect.stringMatching(/Close them in OPM Desktop on the computer first\.$/) as string })
+    }, 15_000)
+
     it('several are all named, each in few words; one with nothing said in it as its row is', async () => {
       const { b } = await frozen()
       pis[1].slow = {}
@@ -611,7 +685,7 @@ describe('Pi went to another session unseen', () => {
       await windowOpens()
       await sleep(20)
       for (const p of pis.slice(1)) p.mute = true
-      await expect(ipc(Channels.deleteSession, session('c.jsonl'))).rejects.toThrow(`Nothing was changed: “Long ${'x'.repeat(54)}…”, “New session” don't answer, and this session may be open there by now. Stop or close them first.`)
+      await expect(ipc(Channels.deleteSession, session('c.jsonl'))).rejects.toThrow(`Nothing was changed: “Long ${'x'.repeat(54)}…”, “New session” don't answer, and this session may be open there by now. Close them in OPM Desktop on the computer first.`)
     }, 15_000)
 
     it('one that left its file: a rename asks everyone before it writes there itself', async () => {

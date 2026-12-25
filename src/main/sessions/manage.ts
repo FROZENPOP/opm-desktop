@@ -19,6 +19,17 @@ export class SessionBusy extends Error {
   }
 }
 
+/** Open sessions that don't answer, by the titles their rows have. */
+export class NotAnswering extends Error {
+  constructor(readonly titles: string[]) {
+    const short = titles.slice(0, 3).map((t) => `“${t.length > 60 ? `${t.slice(0, 59)}…` : t}”`)
+    const [dont, them] = titles.length > 1 ? ["don't answer", 'them'] : ["doesn't answer", 'it']
+    super(
+      `Nothing was changed: ${short.join(', ')} ${dont}, and this session may be open there by now. Close ${them} in OPM Desktop on the computer first.`
+    )
+  }
+}
+
 /** Pi writes a session's file with its first message. */
 export class NoFileYet extends Error {
   constructor() {
@@ -60,8 +71,8 @@ export interface ManageDeps {
   keys(): SessionKey[]
   /** The open path starting a Pi on this file right now. */
   starting(file: string): Promise<unknown> | undefined
-  /** Until every Pi that was told to close is gone. */
-  closing(): Promise<unknown>
+  /** Until every Pi that was told to close is gone; undefined when none is closing. */
+  closing(): Promise<unknown> | undefined
   /** Forgets the session in the same tick, and resolves once its Pi is gone. The window hears of that Pi's end from
    * `leaving` only. */
   close(key: SessionKey, why: 'archived' | 'deleted'): Promise<void>
@@ -223,12 +234,10 @@ export function createSessionManager(deps: ManageDeps): SessionManager {
       keys.map(async (k) => {
         const file = deps.get(k)?.sessionFile
         const s = file === undefined ? undefined : await summaryOf(file, root())
-        const title = s?.name ?? s?.firstPrompt ?? 'New session'
-        return `“${title.length > 60 ? `${title.slice(0, 59)}…` : title}”`
+        return s?.name ?? s?.firstPrompt ?? 'New session'
       })
     )
-    const [who, them] = titles.length > 1 ? [`${titles.slice(0, 3).join(', ')} don't answer`, 'them'] : [`${titles[0]} doesn't answer`, 'it']
-    return new Error(`Nothing was changed: ${who}, and this session may be open there by now. Stop or close ${them} first.`)
+    return new NotAnswering(titles)
   }
 
   /** A run starts: the session it runs in isn't put away any more. */
@@ -319,16 +328,26 @@ export function createSessionManager(deps: ManageDeps): SessionManager {
       return key()
     }
     const asked = async (needAll: boolean): Promise<SessionKey | undefined> => {
-      if (needAll) await deps.closing() // one that was closed for not answering may still wake up until it is gone
+      const heard = new Set<SessionKey>()
+      const unheard = (): SessionKey[] => {
+        const mine = own()
+        return deps.keys().filter((k) => !mine.includes(k) && !heard.has(k))
+      }
       // Another Pi may have gone to this file unseen; the one on it is asked last, so its answer is the freshest. One
       // that doesn't answer is waited for whatever it did so far: an extension can run its own command, and so move
       // Pi, at any time and without a word to us.
-      const first = own()
-      const rest = deps.keys().filter((k) => !first.includes(k))
-      const said = await Promise.all(rest.map(learned))
-      const quiet = rest.filter((k, i) => !said[i] && deps.get(k))
-      if (needAll && quiet.length) throw await silent(quiet)
-      return ownConfirmed()
+      for (;;) {
+        // One that was closed for not answering may still wake up until it is gone.
+        if (needAll) for (let going = deps.closing(); going; going = deps.closing()) await going
+        const rest = unheard()
+        const said = await Promise.all(rest.map(learned))
+        const quiet = rest.filter((k, i) => !said[i] && deps.get(k))
+        if (needAll && quiet.length) throw await silent(quiet)
+        for (const k of rest) heard.add(k)
+        const k = await ownConfirmed()
+        // Closed or opened while the others were asked: that one is waited for, or asked, too.
+        if (!needAll || (!deps.closing() && !unheard().length)) return k
+      }
     }
     return locked(name, async () => {
       if (file !== undefined) await deps.starting(name)?.catch(() => {}) // whoever opens it hears why it failed
