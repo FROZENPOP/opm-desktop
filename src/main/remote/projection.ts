@@ -1,6 +1,6 @@
 // The phone's view of one open session (ARCHITECTURE.md v13, Protocol: Projection). Built from Pi's `get_messages`
-// and `get_state` when it starts, then from Pi's events. No I/O, no clock and no randomness: time comes in as `now`,
-// so the same inputs always give the same items and ops, and tests can replay recorded runs step by step.
+// and `get_state` when it starts, then from Pi's events. No I/O, no clock and no randomness: time comes in as `now`
+// and ids from `newId`, so the same inputs always give the same items and ops, and tests can replay recorded runs step by step.
 import {
   REMOTE_LIMITS,
   type RemoteDialog,
@@ -21,7 +21,9 @@ const str = (v: unknown): string | undefined => (typeof v === 'string' ? v : und
 const num = (v: unknown): number | undefined => (typeof v === 'number' && Number.isFinite(v) ? v : undefined)
 
 const EXITED_MID_RUN = 'Pi exited before this finished.'
-const DIALOG_METHODS = new Set(['select', 'confirm', 'input', 'editor'])
+const STOPPED = 'Stopped.'
+/** The requests that wait for an answer. */
+export const DIALOG_METHODS = new Set(['select', 'confirm', 'input', 'editor'])
 
 /** The text blocks of a message's content (a string, or blocks), joined with new lines. */
 export function contentText(content: unknown): string {
@@ -93,7 +95,8 @@ interface ToolRec {
   key: string
   name: string
   args: unknown
-  state: 'running' | 'done' | 'error'
+  /** `stopped`: it never got a result and never will. */
+  state: 'running' | 'done' | 'error' | 'stopped'
   /** What the tool reported so far, or its result. */
   result?: unknown
   seconds?: number
@@ -115,6 +118,8 @@ export interface ProjectionInit {
   state: unknown
   /** The phone's model for one of Pi's, with main's id. */
   modelOf: (m: PiModel) => RemoteModel
+  /** A new id that names nothing else, now or later (dialogs and images). */
+  newId: (prefix: string) => string
 }
 
 export interface Snapshot {
@@ -133,15 +138,15 @@ export class Projection {
   /** The assistant message streaming now: its timestamp (unknown when it started before this projection) and blocks. */
   private streaming?: { tag: string; blocks: Map<number, string> }
   private nextTag = 1
+  /** The tool calls of the last finished assistant message. */
+  private lastCalls = new Set<string>()
   /** The user (or other non-assistant) message started but not ended. */
   private open?: { role: string; key: string }
   private thinkingStart = new Map<string, number>()
   private images = new Map<string, { data: string; mimeType: string }>()
-  private nextImage = 1
   private dialogs = new Map<string, DialogRec>()
   /** Dialogs that were asked and are gone (answered here or on the computer, or no longer asked). */
   private gone = new Set<string>()
-  private nextDialog = 1
   private nextNote = 1
   private out: RemoteOp[] = []
   private name?: string
@@ -156,16 +161,20 @@ export class Projection {
   private readonly cwd: string
   private readonly home: string
   private readonly modelOf: (m: PiModel) => RemoteModel
+  private readonly newId: (prefix: string) => string
 
   constructor(init: ProjectionInit) {
     this.cwd = init.cwd
     this.home = init.home
     this.modelOf = init.modelOf
+    this.newId = init.newId
     const st = isObj(init.state) ? init.state : {}
     this.name = str(st.sessionName)?.trim() || undefined
     this.status = st.isCompacting === true ? 'compacting' : st.isStreaming === true ? 'running' : 'idle'
     this.setPiModel(st.model)
     for (const m of init.messages) this.message(m, undefined)
+    // Calls without a result, from a session whose Pi died or was stopped: only a run going on now can still end one.
+    this.stopTools(this.status === 'idle' ? undefined : this.lastCalls)
     this.out = []
     this.stateJson = JSON.stringify(this.state())
   }
@@ -205,6 +214,11 @@ export class Projection {
 
   openDialogs(): RemoteDialog[] {
     return [...this.dialogs.values()].map((d) => d.dialog)
+  }
+
+  /** Pi's ids of the open dialogs. */
+  openPiIds(): string[] {
+    return [...this.dialogs.values()].map((d) => d.piId)
   }
 
   /** Pi's id for a dialog the phone names, while it is open. */
@@ -362,6 +376,7 @@ export class Projection {
         return
       case 'agent_settled':
         this.status = live('idle')
+        this.stopTools()
         this.dropDialogs() // as the window does: a dialog left open when the run ends is not answered any more
         return
       case 'message_start':
@@ -444,7 +459,7 @@ export class Projection {
         const id = str(m.toolCallId)
         if (!id) return
         const t = this.tool(id, str(m.toolName) ?? 'tool', undefined)
-        if (t.state === 'running' || t.result === undefined) {
+        if (t.state === 'running' || t.state === 'stopped' || t.result === undefined) {
           t.result = { content: m.content, details: m.details }
           t.state = m.isError === true ? 'error' : 'done'
         }
@@ -480,7 +495,7 @@ export class Projection {
     if (!prev && Array.isArray(m.content)) {
       images = m.content.flatMap((b): RemoteImageRef[] => {
         if (!isObj(b) || b.type !== 'image' || typeof b.data !== 'string' || typeof b.mimeType !== 'string') return []
-        const id = `img-${this.nextImage++}`
+        const id = this.newId('img-')
         this.images.set(id, { data: b.data, mimeType: b.mimeType })
         return [{ id, mimeType: b.mimeType }]
       })
@@ -586,7 +601,10 @@ export class Projection {
     }
     content.forEach((b, i) => this.block(i, b, 'end'))
     this.streaming = undefined
+    this.lastCalls = new Set(content.flatMap((b) => (isObj(b) && b.type === 'toolCall' && typeof b.id === 'string' ? [b.id] : [])))
     const stop = m.stopReason
+    // Pi runs no call of a message that was stopped or failed; those that streamed end with it.
+    if (stop === 'error' || stop === 'aborted') this.stopTools()
     if (stop === 'error') this.note(scrub(str(m.errorMessage) ?? 'The model returned an error.', this.home), 'error', `a:${tag}:end`)
     else if (stop === 'aborted') this.note('Stopped.', 'info', `a:${tag}:end`)
     else if (stop === 'length') this.note('The reply reached its length limit.', 'info', `a:${tag}:end`)
@@ -627,6 +645,15 @@ export class Projection {
       t.args = args
     }
     return t
+  }
+
+  /** Running calls end as stopped, except those named: nothing will report on them any more. */
+  private stopTools(except?: Set<string>): void {
+    for (const [id, t] of this.tools) {
+      if (t.state !== 'running' || except?.has(id)) continue
+      t.state = 'stopped'
+      this.putTool(t)
+    }
   }
 
   private toolEvent(e: Rec): void {
@@ -680,13 +707,15 @@ export class Projection {
     const fileTool = t.name === 'edit' || t.name === 'write'
     let output = outputOverride ?? this.outputOf(t)
     if (fileTool && t.state === 'done' && outputOverride === undefined) output = ''
+    // The protocol has no `stopped`: an error that says so, after the output so far.
+    if (t.state === 'stopped') output += `${output ? '\n' : ''}${STOPPED}`
     output = lastChars(output, REMOTE_LIMITS.outputChars)
     const item: RemoteItem = {
       id: this.idFor(t.key),
       kind: 'tool',
       name: t.name,
       title: toolTitle(t.name, t.args, this.cwd, this.home),
-      state: t.state
+      state: t.state === 'stopped' ? 'error' : t.state
     }
     if (t.seconds !== undefined) item.seconds = t.seconds
     if (output) item.output = output
@@ -709,7 +738,7 @@ export class Projection {
     }
     if (!DIALOG_METHODS.has(method)) return
     for (const d of this.dialogs.values()) if (d.piId === piId) return
-    const id = `d-${this.nextDialog++}`
+    const id = this.newId('d-')
     const title = str(e.title) ?? ''
     let dialog: RemoteDialog
     if (method === 'select') {

@@ -71,3 +71,13 @@ export function listenAddress(env: NodeJS.ProcessEnv, isPackaged: boolean, inter
   if (!isPackaged && env.OPM_REMOTE_HOST === '127.0.0.1') return { ok: true, host: '127.0.0.1' }
   return tailscaleAddress(interfaces)
 }
+
+/**
+ * Whether a peer may connect to the server listening on `host`. Tailscale gives every device an address in its own
+ * ranges, so anything else reached the port another way. Only the development switch listens on 127.0.0.1.
+ */
+export function peerAllowed(peer: string, host: string): boolean {
+  const address = peer.replace(/^::ffff:/i, '')
+  if (host === '127.0.0.1') return address === '127.0.0.1'
+  return isCgnat(address) || isTailscaleV6(address)
+}

@@ -27,6 +27,10 @@ import type { Theme } from './theme/theme'
 export interface Open {
   pi: PiProcess
   cwd: string
+  /** The file it was opened on; unknown for a new session, and after Fork or Clone. */
+  sessionFile?: string
+  /** The window asked for it (the phone may have too). */
+  window?: boolean
 }
 
 const open = new Map<SessionKey, Open>()
@@ -37,6 +41,8 @@ const sessionHub = new EventEmitter<{
   event: [SessionKey, PiEvent]
   exit: [SessionKey, ExitInfo]
   closed: [SessionKey]
+  /** A command the window is about to send. */
+  sending: [SessionKey, RpcCommandInput]
   /** A command the window sent and Pi's answer. */
   sent: [SessionKey, RpcCommandInput, RpcResult<unknown>]
   /** The window answered a dialog. */
@@ -66,6 +72,8 @@ export interface SessionAccess {
   keys(): SessionKey[]
   open(opts: OpenOptions, onOpened?: (key: SessionKey) => void): Promise<{ key: SessionKey }>
   close(key: SessionKey): Promise<void>
+  /** Closes a session the phone was opening, unless the window asked for the same one meanwhile. */
+  abandon(key: SessionKey): Promise<void>
   claimAnswer(key: SessionKey, id: string): boolean
 }
 // Set by registerIpc; closeAll clears it.
@@ -198,11 +206,12 @@ export function registerIpc(
       })
     } catch (e) {
       notifier.remove(key)
+      sessionHub.emit('closed', key) // its dialogs, if it asked any, are gone
       throw e
     } finally {
       if (child) starting.delete(child)
     }
-    open.set(key, { pi, cwd: opts.cwd })
+    open.set(key, { pi, cwd: opts.cwd, sessionFile, window: !onOpened })
     sessionHub.emit('opened', key)
     // The name for notifications; later renames arrive as session_info_changed.
     // A Pi that dies before answering rejects this; its exit is reported through onExit.
@@ -228,7 +237,27 @@ export function registerIpc(
     onOpened?.(key)
     return { key }
   }
-  ipcMain.handle(Channels.open, (_e, opts: OpenOptions) => openPath(opts))
+
+  // One Pi per session file, whichever side asks first: the other gets the same key, also while it is still starting.
+  // `onOpened` is the phone's; without it the window asks, and then the session is the window's to close.
+  const starts = new Map<string, { run: Promise<{ key: SessionKey }>; window: boolean }>()
+  const openOnce = async (opts: OpenOptions, onOpened?: (key: SessionKey) => void): Promise<{ key: SessionKey }> => {
+    const file = opts?.sessionFile
+    if (typeof file !== 'string') return openPath(opts, onOpened)
+    const running = [...open].find(([, s]) => s.sessionFile === file)?.[0]
+    const start = starts.get(file) ?? { run: running ? Promise.resolve({ key: running }) : openPath(opts, onOpened), window: false }
+    if (!onOpened) start.window = true
+    if (!running) starts.set(file, start)
+    try {
+      const r = await start.run
+      const s = open.get(r.key)
+      if (s && start.window) s.window = true
+      return r
+    } finally {
+      if (starts.get(file) === start) starts.delete(file)
+    }
+  }
+  ipcMain.handle(Channels.open, (_e, opts: OpenOptions) => openOnce(opts))
 
   const closePath = async (key: SessionKey): Promise<void> => {
     const s = open.get(key)
@@ -238,12 +267,18 @@ export function registerIpc(
     if (s) sessionHub.emit('closed', key)
     if (s) await closePi(s.pi)
   }
+  const abandon = async (key: SessionKey): Promise<void> => {
+    if (!open.get(key)?.window) await closePath(key)
+  }
   ipcMain.handle(Channels.close, (_e, key: SessionKey) => closePath(key))
 
   ipcMain.handle(Channels.send, async (_e, key: SessionKey, command: RpcCommandInput): Promise<RpcResult<unknown>> => {
     const s = open.get(key)
     if (!s) return { ok: false, error: 'This session is not running.' }
     if (typeof command?.type !== 'string') return { ok: false, error: 'Command needs a type.' }
+    sessionHub.emit('sending', key, command)
+    // Pi goes on in another file; get_state says which.
+    if (command.type === 'fork' || command.type === 'clone') s.sessionFile = undefined
     let r: RpcResult<unknown>
     try {
       r = await s.pi.send(command)
@@ -352,7 +387,7 @@ export function registerIpc(
     ipcMain.handle(Channels.getTheme, () => theme.get())
     ipcMain.handle(Channels.setTheme, (_e, mode: unknown) => theme.set(mode))
   }
-  return { hub: sessionHub, get: (key) => open.get(key), keys: () => [...open.keys()], open: openPath, close: closePath, claimAnswer }
+  return { hub: sessionHub, get: (key) => open.get(key), keys: () => [...open.keys()], open: openOnce, close: closePath, abandon, claimAnswer }
 }
 
 /** Close every Pi child (stdin EOF, then kill after 5 s) and wait until all are gone, those already closing included. */

@@ -2,7 +2,8 @@
 // Electron objects come in through deps, so this is tested with fakes.
 import type { RemoteHostState, RemoteInfo, RemotePairingCode, RemotePairRequest } from '../../shared/ipc'
 import { REMOTE_PORT, REMOTE_PROTOCOL, RemoteClose, type PairingCode, type RemoteComputer } from '../../shared/remote'
-import { listenAddress, type Interfaces } from './address'
+import { listenAddress, peerAllowed, type Interfaces } from './address'
+import { reasonOf } from './errors'
 import { createFailureBlock } from './guards'
 import { CODE_MS, createPairingCodes, type RemoteStore } from './pairing'
 import { startServer, type Connection, type RemoteServer, type ServerDeps } from './server'
@@ -21,6 +22,8 @@ export interface ControlDeps {
   host: {
     start(): void
     stop(): void
+    /** This phone was removed: what it asked for has no effect any more. */
+    removed(phoneId: string): void
     handle: ServerDeps['handle']
     caughtUp(c: Connection): void
     sessionsChanged(): void
@@ -81,16 +84,19 @@ export function createRemoteControl(deps: ControlDeps): RemoteControl {
     return {
       state,
       computerName: deps.computer().name,
-      phones: deps.store.get().phones.map((p) => ({ id: p.id, name: p.name, pairedAt: p.pairedAt, lastConnected: p.lastConnected, connected: live.has(p.id) }))
+      phones: deps.store.get().phones.map((p) => ({ id: p.id, name: p.name, pairedAt: p.pairedAt, lastConnected: p.lastConnected, connected: live.has(p.id) })),
+      unsaved: deps.store.unsaved()
     }
   }
   const changed = (): void => deps.window.changed(info())
+  deps.store.onUnsaved(changed)
 
   const serverDeps: ServerDeps = {
     store: deps.store,
     codes,
     failures,
     computer: deps.computer,
+    peerAllowed: (address) => listeningOn !== undefined && peerAllowed(address, listeningOn),
     handle: (c, req) => deps.host.handle(c, req),
     caughtUp: (c) => deps.host.caughtUp(c),
     changed: () => {
@@ -133,12 +139,13 @@ export function createRemoteControl(deps: ControlDeps): RemoteControl {
       return
     }
     try {
-      server = await (deps.listen ?? startServer)(host, port, serverDeps)
       listeningOn = host
+      server = await (deps.listen ?? startServer)(host, port, serverDeps)
       state = { status: 'on', host, port: server.port }
       writeCode()
     } catch (e) {
-      state = (e as NodeJS.ErrnoException).code === 'EADDRINUSE' ? { status: 'port-in-use', port } : { status: 'no-tailscale' }
+      listeningOn = undefined
+      state = (e as NodeJS.ErrnoException).code === 'EADDRINUSE' ? { status: 'port-in-use', port } : { status: 'failed', host, port, reason: reasonOf(e) }
     }
   }
 
@@ -174,11 +181,12 @@ export function createRemoteControl(deps: ControlDeps): RemoteControl {
     timer = undefined
     for (const done of [...asks.values()]) done(false)
     codes.clear()
+    // First, so a request still in progress has no effect while the connections close.
+    if (enabled) deps.host.stop()
+    enabled = false
     if (server) await server.close(code)
     server = undefined
     listeningOn = undefined
-    if (enabled) deps.host.stop()
-    enabled = false
     if (blocker !== undefined) deps.power.stop(blocker)
     blocker = undefined
     state = { status: 'off' }
@@ -208,6 +216,7 @@ export function createRemoteControl(deps: ControlDeps): RemoteControl {
       if (typeof id !== 'string') throw new Error('A phone id must be a string.')
       // Its connection goes first, so nothing it sends after this moment is handled.
       server?.drop(id, RemoteClose.removed)
+      deps.host.removed(id)
       await deps.store.removePhone(id)
       changed()
     },
@@ -215,6 +224,7 @@ export function createRemoteControl(deps: ControlDeps): RemoteControl {
     async shutdown() {
       shuttingDown = true
       await serial(() => turnOff(RemoteClose.off))
+      await deps.store.flush()
     },
     busy: () => server !== undefined || blocker !== undefined,
     connections: () => server?.connections() ?? []

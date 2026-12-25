@@ -1,25 +1,36 @@
 // Opaque ids main hands out and the phone sends back. Paths and Pi's own names never travel as ids.
+import { randomBytes } from 'node:crypto'
 
-/** Two-way map from a value's key to a short id, stable for the app's run. */
+/**
+ * A new id. Random and never reused, in this run of the app or another: an id the phone kept can only name what it
+ * was made for, or nothing.
+ */
+export const randomId = (prefix: string): string => prefix + randomBytes(12).toString('base64url')
+
+/** Two-way map from a value's key to its id, stable for the app's run. */
 export class IdMap<V> {
   private byId = new Map<string, V>()
   private byKey = new Map<string, string>()
-  private next = 1
   constructor(private prefix: string) {}
 
   id(key: string, value: V): string {
     let id = this.byKey.get(key)
     if (!id) {
-      id = `${this.prefix}${this.next++}`
+      id = randomId(this.prefix)
       this.byKey.set(key, id)
     }
     this.byId.set(id, value)
     return id
   }
 
-  /** Another key for an existing id. */
-  alias(key: string, id: string): void {
-    if (!this.byKey.has(key)) this.byKey.set(key, id)
+  /** Makes `key` name an existing id, whatever it named before. */
+  bind(key: string, id: string): void {
+    this.byKey.set(key, id)
+  }
+
+  /** The key gets a new id the next time it is asked for one. */
+  unbind(key: string): void {
+    this.byKey.delete(key)
   }
 
   get(id: string): V | undefined {

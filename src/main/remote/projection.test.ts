@@ -78,7 +78,13 @@ const prompt = (text: string) => async (pi: PiProcess, until: (m: (e: PiEvent) =
 }
 
 const models = new ModelRegistry()
-const fresh = (cwd: string, messages: unknown[] = [], state: unknown = {}): Projection => new Projection({ cwd, home: HOME, messages, state, modelOf: (m) => models.remote(m) })
+/** Ids in the order they are asked for, so a run's items compare; the app gives random ones. */
+const counting = (): ((prefix: string) => string) => {
+  const next: Record<string, number> = {}
+  return (prefix) => `${prefix}${(next[prefix] = (next[prefix] ?? 0) + 1)}`
+}
+const fresh = (cwd: string, messages: unknown[] = [], state: unknown = {}): Projection =>
+  new Projection({ cwd, home: HOME, messages, state, modelOf: (m) => models.remote(m), newId: counting() })
 
 /**
  * Replays a recording. At every step the ops turn the phone's copy into exactly the projection's state; and through a
@@ -430,5 +436,56 @@ describe('projection of hand-written events Pi sends and the fake Pi does not', 
     expect(p.history('i-4', 2)).toEqual({ items: [{ id: 'i-2', kind: 'user', text: 'm1', images: [] }, { id: 'i-3', kind: 'user', text: 'm2', images: [] }], more: true })
     expect(p.history('i-2', 5)).toEqual({ items: [{ id: 'i-1', kind: 'user', text: 'm0', images: [] }], more: false })
     expect(p.history('nope')).toBeUndefined()
+  })
+})
+
+describe('a tool call that never gets a result ends (review 13)', () => {
+  const call = (id: string): unknown => ({ type: 'toolCall', id, name: 'bash', arguments: { command: `run ${id}` } })
+  const tools = (p: Projection): unknown[] => p.items().flatMap((i) => (i.kind === 'tool' ? [[i.title, i.state, i.output]] : []))
+  const stream = (p: Projection, id: string): void => {
+    p.apply({ type: 'agent_start' }, 1)
+    p.apply({ type: 'message_start', message: { role: 'assistant', content: [], timestamp: 1 } }, 1)
+    p.apply({ type: 'message_update', assistantMessageEvent: { type: 'toolcall_start', contentIndex: 0, id, toolName: 'bash' } }, 1)
+  }
+
+  for (const stopReason of ['aborted', 'error']) {
+    it(`when its arguments were streaming and the message ended as ${stopReason}`, () => {
+      const p = fresh('/w')
+      stream(p, 'c1')
+      expect(tools(p)).toEqual([['', 'running', undefined]])
+      p.apply({ type: 'message_end', message: { role: 'assistant', content: [call('c1')], stopReason, timestamp: 1 } }, 2)
+      expect(tools(p)).toEqual([['run c1', 'error', 'Stopped.']])
+      expect(p.summary().activity).toBeUndefined()
+      // A result that comes after all is what counts.
+      p.apply({ type: 'message_end', message: { role: 'toolResult', toolCallId: 'c1', toolName: 'bash', content: [{ type: 'text', text: 'late' }] } }, 3)
+      expect(tools(p)).toEqual([['run c1', 'done', 'late']])
+    })
+  }
+
+  it('when the run settles without it', () => {
+    const p = fresh('/w')
+    stream(p, 'c1')
+    p.apply({ type: 'message_end', message: { role: 'assistant', content: [call('c1')], stopReason: 'toolUse', timestamp: 1 } }, 2)
+    p.apply({ type: 'tool_execution_start', toolCallId: 'c1', toolName: 'bash', args: { command: 'run c1' } }, 3)
+    p.apply({ type: 'tool_execution_update', toolCallId: 'c1', toolName: 'bash', partialResult: { content: [{ type: 'text', text: 'half' }] } }, 4)
+    expect(tools(p)).toEqual([['run c1', 'running', 'half']])
+    p.apply({ type: 'agent_settled' }, 5)
+    expect(tools(p)).toEqual([['run c1', 'error', 'half\nStopped.']])
+  })
+
+  it('in a session read from disk whose Pi died mid-tool; in one still running, only its last calls can go on', () => {
+    const messages = [
+      { role: 'assistant', content: [call('old')], stopReason: 'toolUse', timestamp: 1 },
+      { role: 'user', content: 'again', timestamp: 2 },
+      { role: 'assistant', content: [call('new')], stopReason: 'toolUse', timestamp: 3 }
+    ]
+    expect(tools(fresh('/w', messages))).toEqual([
+      ['run old', 'error', 'Stopped.'],
+      ['run new', 'error', 'Stopped.']
+    ])
+    expect(tools(fresh('/w', messages, { isStreaming: true }))).toEqual([
+      ['run old', 'error', 'Stopped.'],
+      ['run new', 'running', undefined]
+    ])
   })
 })

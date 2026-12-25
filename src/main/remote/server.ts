@@ -12,14 +12,22 @@ import {
   type RemoteMessage,
   type RemoteRequest
 } from '../../shared/remote'
+import { reasonOf } from './errors'
 import { createRateLimit, type FailureBlock } from './guards'
-import type { PairingCodes, PairedPhone, RemoteStore } from './pairing'
+import { cleanName, type PairingCodes, type PairedPhone, type RemoteStore } from './pairing'
 import { parseRequest } from './requests'
 
 export const AUTH_MS = 5000
+/** Before it authenticates, a connection is read this far and no further. */
+export const FIRST_BYTES = 8 * 1024
+/** Connections that haven't authenticated: in all, and from one address. They have no part of the phones' four. */
+export const PENDING = 16
+export const PENDING_PER_ADDRESS = 4
+/** A connection that answered nothing since the last ping is dead, and is dropped at the next. */
+export const PING_MS = 30_000
 /** Past this much unsent data a connection gets no more pushes until it drains (then a fresh snapshot). */
 export const LAG_BYTES = 4 * 1024 * 1024
-/** Past this much it is closed: a phone that doesn't read can't make main's memory grow. */
+/** Past this much it is closed, replies included: a phone that doesn't read can't make main's memory grow. */
 export const DROP_BYTES = 48 * 1024 * 1024
 
 /** An error the phone sees: a code and a sentence it shows as it is. */
@@ -47,8 +55,8 @@ export interface Connection {
   watching?: string
   /** It asked for `sessions`, so it gets the list whenever it changes. */
   wantsSessions: boolean
-  /** Sends a push (JSON text); skipped while the phone is behind. Replies always go. */
-  push(json: string): void
+  /** Sends a push (JSON text). False when it was skipped because the phone is behind; caughtUp follows later. */
+  push(json: string): boolean
   readonly lagging: boolean
 }
 
@@ -57,6 +65,8 @@ export interface ServerDeps {
   codes: PairingCodes
   failures: FailureBlock
   computer(): RemoteComputer
+  /** Whether a device at this address may connect at all. */
+  peerAllowed(address: string): boolean
   /** Asks the person at the computer; false when they chose Don't allow, nobody answered, or `signal` aborted. */
   askAllow(phone: string, signal: AbortSignal): Promise<boolean>
   handle(conn: Connection, req: RemoteRequest): Promise<unknown>
@@ -65,6 +75,16 @@ export interface ServerDeps {
   /** A lagging connection drained: send it what it needs to catch up. */
   caughtUp(conn: Connection): void
   authMs?: number
+  pingMs?: number
+}
+
+/** A TCP connection that hasn't authenticated. */
+interface Pending {
+  address: string
+  bytes: number
+  /** Set once it is a WebSocket: counts a failure and closes it. */
+  refuse?: () => void
+  timer: NodeJS.Timeout
 }
 
 interface Conn extends Connection {
@@ -83,8 +103,17 @@ export interface RemoteServer {
   close(code?: number): Promise<void>
 }
 
-const send = (ws: WebSocket, msg: RemoteMessage | string): void => {
-  if (ws.readyState === ws.OPEN) ws.send(typeof msg === 'string' ? msg : JSON.stringify(msg))
+/** The one way anything is sent, so what a phone leaves unread is bounded whatever it asked for. */
+const send = (ws: WebSocket, msg: RemoteMessage | string): boolean => {
+  if (ws.readyState !== ws.OPEN) return false
+  const json = typeof msg === 'string' ? msg : JSON.stringify(msg)
+  const unread = ws.bufferedAmount
+  if (unread > 0 && unread + Buffer.byteLength(json) > DROP_BYTES) {
+    ws.terminate()
+    return false
+  }
+  ws.send(json)
+  return true
 }
 
 function refuse(socket: Duplex, status: number, text: string): void {
@@ -97,9 +126,11 @@ export async function startServer(host: string, port: number, deps: ServerDeps):
   const authMs = deps.authMs ?? AUTH_MS
   const conns = new Set<Conn>()
   const sockets = new Set<WebSocket>()
+  const pending = new Map<Duplex, Pending>()
+  let closing = false
   let nextId = 1
 
-  const http: Server = createServer((_req, res) => {
+  const http: Server = createServer({ maxHeaderSize: FIRST_BYTES }, (_req, res) => {
     res.writeHead(426, { Connection: 'close' }).end()
   })
   http.headersTimeout = 5000
@@ -107,44 +138,87 @@ export async function startServer(host: string, port: number, deps: ServerDeps):
   http.maxHeadersCount = 50
   const wss = new WebSocketServer({ noServer: true, maxPayload: REMOTE_LIMITS.messageBytes, perMessageDeflate: false, clientTracking: false })
 
-  http.on('upgrade', (req: IncomingMessage, socket: Duplex, head: Buffer) => {
-    socket.on('error', () => {})
-    const address = req.socket.remoteAddress ?? ''
-    // A browser always sends Origin; the phone app never does. No page on any site can reach the server.
-    if (req.headers.origin !== undefined || req.headers['sec-websocket-origin'] !== undefined) return refuse(socket, 403, 'Forbidden')
-    if (deps.failures.blocked(address)) return refuse(socket, 429, 'Too Many Requests')
-    wss.handleUpgrade(req, socket, head, (ws) => accept(ws, address))
-  })
-
-  function accept(ws: WebSocket, address: string): void {
-    ws.on('error', () => {})
-    if (sockets.size >= REMOTE_LIMITS.connections) {
-      ws.close(RemoteClose.tooMany, 'Too many connections')
-      setTimeout(() => ws.terminate(), 1000).unref()
+  http.on('connection', (socket) => {
+    const address = socket.remoteAddress ?? ''
+    const same = [...pending.values()].filter((p) => p.address === address).length
+    if (closing || !deps.peerAllowed(address) || pending.size >= PENDING || same >= PENDING_PER_ADDRESS) {
+      socket.destroy()
       return
     }
+    const p: Pending = { address, bytes: 0, timer: setTimeout(() => (p.refuse ? p.refuse() : socket.destroy()), authMs) }
+    p.timer.unref()
+    pending.set(socket, p)
+    socket.once('close', () => {
+      clearTimeout(p.timer)
+      pending.delete(socket)
+    })
+  })
+
+  http.on('upgrade', (req: IncomingMessage, socket: Duplex, head: Buffer) => {
+    socket.on('error', () => {})
+    const p = pending.get(socket)
+    if (!p) return socket.destroy()
+    // A browser always sends Origin; the phone app never does. No page on any site can reach the server.
+    if (req.headers.origin !== undefined || req.headers['sec-websocket-origin'] !== undefined) return refuse(socket, 403, 'Forbidden')
+    if (deps.failures.blocked(p.address)) return refuse(socket, 429, 'Too Many Requests')
+    // Counted here, before the WebSocket sees the bytes: it would hold a frame of up to 20 MB for us.
+    const count = (chunk: Buffer): void => {
+      p.bytes += chunk.length
+      if (p.bytes > FIRST_BYTES) p.refuse?.()
+    }
+    socket.on('data', count)
+    wss.handleUpgrade(req, socket, head, (ws) =>
+      accept(ws, p, () => {
+        clearTimeout(p.timer)
+        socket.off('data', count)
+        pending.delete(socket)
+      })
+    )
+  })
+
+  function accept(ws: WebSocket, p: Pending, authenticated: () => void): void {
+    const address = p.address
+    ws.on('error', () => {})
     sockets.add(ws)
     let conn: Conn | undefined
     let pairing: AbortController | undefined
     let first = true
-    const fail = (): void => deps.failures.fail(address)
+    // One failure at most, whichever way it ends; none when it did nothing wrong (`excused`).
+    let judged = false
+    const fail = (): void => {
+      if (!judged) deps.failures.fail(address)
+      judged = true
+    }
+    const excused = (): void => void (judged = true)
     const shut = (code: number, reason: string): void => {
       if (ws.readyState === ws.OPEN || ws.readyState === ws.CONNECTING) ws.close(code, reason)
       setTimeout(() => ws.terminate(), 1000).unref()
     }
-    const auth = setTimeout(() => {
-      if (!conn && !pairing) {
-        fail()
-        ws.terminate()
-      }
-    }, authMs)
-    auth.unref()
+    p.refuse = () => {
+      fail()
+      ws.terminate()
+    }
+
+    let heard = true
+    let unread = 0
+    const beat = setInterval(() => {
+      const now = ws.bufferedAmount
+      // A slow phone that is still reading is alive: its pong waits behind what it reads.
+      if (!heard && now >= unread) return ws.terminate()
+      heard = false
+      unread = now
+      if (ws.readyState === ws.OPEN) ws.ping()
+    }, deps.pingMs ?? PING_MS)
+    beat.unref()
+    ws.on('pong', () => (heard = true))
+    ws.on('ping', () => (heard = true))
     const limit = createRateLimit(REMOTE_LIMITS.requestsPerSecond)
 
     ws.on('close', () => {
-      clearTimeout(auth)
+      clearInterval(beat)
       pairing?.abort()
       sockets.delete(ws)
+      if (!conn && !closing) fail()
       if (conn) {
         conn.closed = true
         conns.delete(conn)
@@ -153,7 +227,12 @@ export async function startServer(host: string, port: number, deps: ServerDeps):
     })
 
     ws.on('message', (data: RawData, isBinary: boolean) => {
-      if (isBinary) return shut(1003, 'Text frames only')
+      heard = true
+      if (closing || ws.readyState !== ws.OPEN) return
+      if (isBinary) {
+        if (!conn) fail()
+        return shut(1003, 'Text frames only')
+      }
       const text = Array.isArray(data) ? Buffer.concat(data).toString('utf8') : Buffer.from(data as ArrayBuffer).toString('utf8')
       if (first) {
         first = false
@@ -186,8 +265,7 @@ export async function startServer(host: string, port: number, deps: ServerDeps):
         .then(
           (data) => {
             if (data instanceof ThenReply) {
-              send(ws, { t: 'ok', id, data: data.data ?? {} })
-              if (!c.closed) data.after()
+              if (send(ws, { t: 'ok', id, data: data.data ?? {} }) && !c.closed) data.after()
             } else {
               send(ws, { t: 'ok', id, data: data ?? {} })
             }
@@ -199,7 +277,7 @@ export async function startServer(host: string, port: number, deps: ServerDeps):
     })
 
     function connected(phone: PairedPhone): Conn {
-      clearTimeout(auth)
+      authenticated()
       const c: Conn = {
         id: nextId++,
         ws,
@@ -210,9 +288,7 @@ export async function startServer(host: string, port: number, deps: ServerDeps):
         wantsSessions: false,
         lagging: false,
         push(json) {
-          if (c.closed) return
-          if (ws.bufferedAmount > DROP_BYTES) return ws.terminate()
-          if (c.lagging) return
+          if (c.closed || c.lagging) return false
           if (ws.bufferedAmount > LAG_BYTES) {
             c.lagging = true
             const poll = setInterval(() => {
@@ -223,9 +299,9 @@ export async function startServer(host: string, port: number, deps: ServerDeps):
               deps.caughtUp(c)
             }, 200)
             poll.unref()
-            return
+            return false
           }
-          send(ws, json)
+          return send(ws, json)
         }
       }
       conns.add(c)
@@ -235,19 +311,26 @@ export async function startServer(host: string, port: number, deps: ServerDeps):
       return c
     }
 
+    /** The phones' connections are all taken: this one is told so and closed. */
+    function full(): boolean {
+      if (conns.size < REMOTE_LIMITS.connections) return false
+      shut(RemoteClose.tooMany, 'Too many connections')
+      return true
+    }
+
     async function authenticate(text: string): Promise<void> {
-      const p = parseRequest(text)
-      const req = p.ok ? p.req : undefined
+      const parsed = parseRequest(text)
+      const req = parsed.ok ? parsed.req : undefined
       if (!req || (req.t !== 'hello' && req.t !== 'pair')) {
         fail()
-        if (!p.ok && p.id) send(ws, { t: 'error', id: p.id, code: 'unauthorized', message: 'Pair this phone first.' })
+        if (!parsed.ok && parsed.id) send(ws, { t: 'error', id: parsed.id, code: 'unauthorized', message: 'Pair this phone first.' })
         return shut(RemoteClose.unauthorized, 'Authenticate first')
       }
       const version = (protocol: number): RemoteErrorCode | undefined =>
         protocol < REMOTE_PROTOCOL ? 'update-phone' : protocol > REMOTE_PROTOCOL ? 'update-computer' : undefined
       const old = version(req.protocol)
       if (old) {
-        clearTimeout(auth)
+        excused()
         send(ws, {
           t: 'error',
           id: req.id,
@@ -263,6 +346,8 @@ export async function startServer(host: string, port: number, deps: ServerDeps):
           send(ws, { t: 'error', id: req.id, code: 'unauthorized', message: 'This phone is no longer paired. Pair it again.' })
           return shut(RemoteClose.unauthorized, 'Unknown token')
         }
+        excused()
+        if (full()) return
         conn = connected(phone)
         send(ws, { t: 'ok', id: req.id, data: { protocol: REMOTE_PROTOCOL, computer: deps.computer() } })
         return
@@ -272,17 +357,28 @@ export async function startServer(host: string, port: number, deps: ServerDeps):
         send(ws, { t: 'error', id: req.id, code: 'code-expired', message: 'This code was used, is wrong or is too old. Show a new one on the computer.' })
         return shut(RemoteClose.unauthorized, 'Bad code')
       }
-      clearTimeout(auth)
+      excused()
+      clearTimeout(p.timer)
+      if (full()) return
       pairing = new AbortController()
-      const allowed = await deps.askAllow(req.phone, pairing.signal).catch(() => false)
+      const name = cleanName(req.phone) ?? 'iPhone'
+      const allowed = await deps.askAllow(name, pairing.signal).catch(() => false)
       if (pairing.signal.aborted) return
       pairing = undefined
       if (!allowed) {
         send(ws, { t: 'error', id: req.id, code: 'denied', message: "The computer didn't allow this phone." })
         return shut(1000, 'Denied')
       }
-      const { phone, token } = await deps.store.addPhone(req.phone)
-      if (ws.readyState !== ws.OPEN) return
+      if (full()) return
+      let added: { phone: PairedPhone; token: string }
+      try {
+        added = await deps.store.addPhone(name)
+      } catch (e) {
+        send(ws, { t: 'error', id: req.id, code: 'failed', message: `The computer couldn't save the pairing: ${reasonOf(e)}.` })
+        return shut(1011, 'Not saved')
+      }
+      const { phone, token } = added
+      if (closing || ws.readyState !== ws.OPEN || full()) return
       conn = connected(phone)
       send(ws, { t: 'ok', id: req.id, data: { token, protocol: REMOTE_PROTOCOL, computer: deps.computer() } })
     }
@@ -313,6 +409,8 @@ export async function startServer(host: string, port: number, deps: ServerDeps):
       deps.changed()
     },
     async close(code = RemoteClose.off) {
+      closing = true
+      const closed = new Promise<void>((resolve) => http.close(() => resolve())) // nothing new from here on
       for (const c of conns) c.closed = true
       conns.clear()
       const all = [...sockets]
@@ -324,7 +422,6 @@ export async function startServer(host: string, port: number, deps: ServerDeps):
       ])
       for (const ws of all) ws.terminate()
       sockets.clear()
-      const closed = new Promise<void>((resolve) => http.close(() => resolve()))
       http.closeAllConnections()
       await closed
     }

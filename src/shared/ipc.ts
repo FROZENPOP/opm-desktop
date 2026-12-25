@@ -84,6 +84,8 @@ export type RemoteHostState =
   | { status: 'no-tailscale' }
   /** On, but another program holds the port; tried again every 10 s. */
   | { status: 'port-in-use'; port: number }
+  /** On, but listening failed for another reason, a phrase such as "permission denied (EACCES)"; tried again too. */
+  | { status: 'failed'; host: string; port: number; reason: string }
 
 export interface RemotePhoneInfo {
   id: string
@@ -98,6 +100,11 @@ export interface RemoteInfo {
   phones: RemotePhoneInfo[]
   /** The name the phone shows for this computer. */
   computerName: string
+  /**
+   * The last change (a phone removed, on or off) holds, but couldn't be saved, and why: "no space left on device
+   * (ENOSPC)". Until this goes, quitting would bring back what was saved before; saving is tried again on its own.
+   */
+  unsaved?: string
 }
 
 /** A pairing code to show as a QR code: `qr` is the JSON text of a PairingCode (src/shared/remote.ts). */

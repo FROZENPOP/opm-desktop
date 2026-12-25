@@ -29,6 +29,7 @@ interface SetupOptions {
   ifaces?: Interfaces
   stored?: string
   listenError?: string
+  listenMessage?: string
 }
 
 interface Harness {
@@ -44,11 +45,14 @@ interface Harness {
   pairEnded: string[]
   codeFiles: string[]
   setIfaces(i: Interfaces): void
+  /** Set: writing the file fails with it. */
+  writes: { error?: Error }
 }
 
 function setup(opts: SetupOptions = {}): Harness {
   let ifaces = opts.ifaces ?? TS('100.101.102.103')
   const files = new Map<string, string>(opts.stored ? [['/r.json', opts.stored]] : [])
+  const writes: Harness['writes'] = {}
   const store = createRemoteStore({
     file: '/r.json',
     readFile: async (p) => {
@@ -56,7 +60,10 @@ function setup(opts: SetupOptions = {}): Harness {
       if (v === undefined) throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' })
       return v
     },
-    writeFile: async (p, d) => void files.set(p, d)
+    writeFile: async (p, d) => {
+      if (writes.error) throw writes.error
+      files.set(p, d)
+    }
   })
   const servers: FakeServer[] = []
   const blockers = new Set<number>()
@@ -75,6 +82,7 @@ function setup(opts: SetupOptions = {}): Harness {
     host: {
       start: () => events.push('host start'),
       stop: () => events.push('host stop'),
+      removed: (id) => events.push(`host removed ${id}`),
       handle: async () => ({}),
       caughtUp: () => {},
       sessionsChanged: () => {}
@@ -90,7 +98,7 @@ function setup(opts: SetupOptions = {}): Harness {
     window: { changed: (i) => infos.push(i), pairRequest: (r) => pairRequests.push(r), pairEnded: (id) => pairEnded.push(id) },
     writeCodeFile: (_p, text) => codeFiles.push(text),
     listen: async (host, port, sdeps) => {
-      if (opts.listenError) throw Object.assign(new Error('listen'), { code: opts.listenError })
+      if (opts.listenError) throw Object.assign(new Error(opts.listenMessage ?? 'listen'), { code: opts.listenError })
       const s: FakeServer = {
         host,
         port,
@@ -107,7 +115,7 @@ function setup(opts: SetupOptions = {}): Harness {
   }
   const control = createRemoteControl(deps)
   const live = (): FakeServer[] => servers.filter((s) => s.closedWith === undefined)
-  return { control, store, files, servers, live, blockers, events, infos, pairRequests, pairEnded, codeFiles, setIfaces: (i) => void (ifaces = i) }
+  return { writes, control, store, files, servers, live, blockers, events, infos, pairRequests, pairEnded, codeFiles, setIfaces: (i) => void (ifaces = i) }
 }
 
 const controls: { shutdown(): Promise<void> }[] = []
@@ -204,6 +212,53 @@ describe('remote control on and off', () => {
     const t = make({ listenError: 'EADDRINUSE' })
     await t.control.init()
     expect((await t.control.setEnabled(true)).state).toEqual({ status: 'port-in-use', port: REMOTE_PORT })
+  })
+
+  it('says why it could not listen, whatever the reason (review 15)', async () => {
+    const t = make({ listenError: 'EACCES', listenMessage: 'listen EACCES: permission denied 100.101.102.103:47615' })
+    await t.control.init()
+    expect((await t.control.setEnabled(true)).state).toEqual({ status: 'failed', host: '100.101.102.103', port: REMOTE_PORT, reason: 'permission denied 100.101.102.103:47615 (EACCES)' })
+    expect(() => t.control.pairingCode()).toThrow(/isn't listening/)
+  })
+
+  it('lets only Tailscale addresses connect, and 127.0.0.1 only on the development switch (review 10)', async () => {
+    const env = { OPM_REMOTE: '1', OPM_REMOTE_HOST: '127.0.0.1' }
+    const packaged = make({ env })
+    await packaged.control.init()
+    await packaged.control.setEnabled(true)
+    const allowed = packaged.live()[0].deps.peerAllowed
+    for (const a of ['100.64.0.1', '100.127.255.254', '::ffff:100.101.1.1', 'fd7a:115c:a1e0::1']) expect(allowed(a), a).toBe(true)
+    for (const a of ['127.0.0.1', '::1', '192.168.1.5', '10.0.0.2', '100.63.0.1', '100.128.0.1', '8.8.8.8', 'fe80::1', '']) expect(allowed(a), a).toBe(false)
+    const dev = make({ env, isPackaged: false })
+    await dev.control.init()
+    expect(dev.live()[0].deps.peerAllowed('127.0.0.1')).toBe(true)
+    expect(dev.live()[0].deps.peerAllowed('192.168.1.5')).toBe(false)
+  })
+
+  it('off stops the work in progress before it closes the connections (review 6)', async () => {
+    const t = make()
+    await t.control.init()
+    await t.control.setEnabled(true)
+    const s = t.live()[0]
+    s.close = async (code) => void (t.events.push('server closed'), (s.closedWith = code))
+    await t.control.setEnabled(false)
+    expect(t.events).toEqual(['host start', 'host stop', 'server closed'])
+  })
+
+  it('Remove holds when it cannot be saved, and the window is told (review 8)', async () => {
+    const t = make()
+    await t.control.init()
+    await t.control.setEnabled(true)
+    const { phone, token } = await t.store.addPhone('iPhone')
+    t.writes.error = new Error('ENOSPC: no space left on device, write')
+    await t.control.removePhone(phone.id)
+    expect(t.events).toContain(`host removed ${phone.id}`)
+    expect(t.store.findByToken(token)).toBeUndefined()
+    expect(t.infos.at(-1)).toMatchObject({ phones: [], unsaved: 'no space left on device (ENOSPC)' })
+    t.writes.error = undefined
+    await t.control.shutdown()
+    expect(t.infos.at(-1)?.unsaved).toBeUndefined()
+    expect(JSON.parse(t.files.get('/r.json')!).phones).toEqual([])
   })
 
   it('ignores the development switches in a packaged app', async () => {

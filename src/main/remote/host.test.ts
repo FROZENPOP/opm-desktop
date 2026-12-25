@@ -18,6 +18,7 @@ class ScriptedPi implements PiLike {
   answers: ExtensionUiResponse[] = []
   exit: ExitInfo | undefined
   messages: unknown[] = []
+  file: string | undefined
   model: unknown = FAKE_MODEL
   fail = new Map<string, string>()
   held = new Map<string, () => void>()
@@ -36,7 +37,7 @@ class ScriptedPi implements PiLike {
         mark?.()
         return ok({ messages: this.messages })
       case 'get_state':
-        return ok({ model: this.model, sessionFile: undefined, isStreaming: false })
+        return ok({ model: this.model, sessionFile: this.file, isStreaming: false })
       case 'get_available_models':
         return ok({ models: [FAKE_MODEL, TEXT_MODEL] })
       case 'prompt':
@@ -57,48 +58,64 @@ class ScriptedPi implements PiLike {
   }
 }
 
-type Conn = Connection & { pushes: RemotePush[] }
+type Conn = Connection & { pushes: RemotePush[]; lagging: boolean }
 
-function fakeConn(id = 1): Conn {
+function fakeConn(id = 1, phone = 'ph-1'): Conn {
   const pushes: RemotePush[] = []
-  return {
+  const c: Conn = {
     id,
-    phone: { id: 'ph-1', name: 'iPhone', tokenHash: 'x', pairedAt: 0 },
+    phone: { id: phone, name: 'iPhone', tokenHash: 'x', pairedAt: 0 },
     wantsSessions: false,
     lagging: false,
     pushes,
-    push: (json) => void pushes.push(JSON.parse(json) as RemotePush)
+    push(json) {
+      if (c.lagging) return false
+      pushes.push(JSON.parse(json) as RemotePush)
+      return true
+    }
   }
+  return c
 }
 
 interface SetupOptions {
   disk?: SessionSummary[]
   folders?: string[]
   openFails?: string
+  listFails?: { error?: Error }
+  levelMs?: number
+}
+
+interface Entry {
+  pi: ScriptedPi
+  cwd: string
+  sessionFile?: string
 }
 
 interface Harness {
   host: RemoteHost
   hub: EventEmitter<HubEvents>
-  sessions: Map<SessionKey, { pi: ScriptedPi; cwd: string }>
+  sessions: Map<SessionKey, Entry>
   window: { opened: { key: string; cwd: string; sessionFile?: string }[]; settled: string[]; models: unknown[] }
   folders: Set<string>
   answered: Set<string>
-  conn(): Conn
+  conn(phone?: string): Conn
+  /** While set, a Pi the phone's open starts waits here before it is registered. */
+  starting: { hold?: Promise<void>; count: number }
   ask(c: Connection, req: RemoteRequest): Promise<unknown>
   fails(c: Connection, req: RemoteRequest): Promise<RemoteError>
   emit(key: string, e: PiEvent): void
   sentByWindow(key: string, cmd: RpcCommandInput, r?: RpcResult<unknown>): void
-  windowOpens(cwd?: string): { key: string; pi: ScriptedPi }
+  windowOpens(cwd?: string, sessionFile?: string, messages?: unknown[]): { key: string; pi: ScriptedPi }
   onNextPi(f: (pi: ScriptedPi) => void): void
 }
 
 function setup(opts: SetupOptions = {}): Harness {
   const hub = new EventEmitter<HubEvents>()
-  const sessions = new Map<SessionKey, { pi: ScriptedPi; cwd: string }>()
+  const sessions = new Map<SessionKey, Entry>()
+  const starting: Harness['starting'] = { count: 0 }
   const answered = new Set<string>()
   const window = { opened: [] as { key: string; cwd: string; sessionFile?: string }[], settled: [] as string[], models: [] as unknown[] }
-  const conns: (Connection & { pushes: RemotePush[] })[] = []
+  const conns: Conn[] = []
   let nextKey = 1
   const folders = new Set(opts.folders ?? ['/Users/owner/proj', '/Users/owner/other'])
   /** Sets up the next Pi the open path makes, before it is used. */
@@ -112,7 +129,9 @@ function setup(opts: SetupOptions = {}): Harness {
       const key = `k${nextKey++}`
       const pi = new ScriptedPi()
       nextPi(pi)
-      sessions.set(key, { pi, cwd: o.cwd })
+      starting.count++
+      await starting.hold
+      sessions.set(key, { pi, cwd: o.cwd, sessionFile: o.sessionFile })
       hub.emit('opened', key)
       onOpened?.(key)
       return { key }
@@ -120,8 +139,15 @@ function setup(opts: SetupOptions = {}): Harness {
     async close(key) {
       if (sessions.delete(key)) hub.emit('closed', key)
     },
+    async abandon(key) {
+      await deps.close(key)
+    },
     claimAnswer: (key, id) => !answered.has(`${key}:${id}`) && (answered.add(`${key}:${id}`), true),
-    listSessions: async () => ({ sessions: opts.disk ?? [], unreadable: 0 }),
+    async listSessions() {
+      if (opts.listFails?.error) throw opts.listFails.error
+      return { sessions: opts.disk ?? [], unreadable: 0 }
+    },
+    levelMs: opts.levelMs,
     isFolder: (p) => folders.has(p),
     fallbackModels: async () => [FAKE_MODEL],
     home: '/Users/owner',
@@ -134,15 +160,17 @@ function setup(opts: SetupOptions = {}): Harness {
   }
   const host = new RemoteHost(deps)
   /** A session the window opened itself. */
-  const windowOpens = (cwd = '/Users/owner/proj'): { key: string; pi: ScriptedPi } => {
+  const windowOpens = (cwd = '/Users/owner/proj', sessionFile?: string, messages: unknown[] = []): { key: string; pi: ScriptedPi } => {
     const key = `w${nextKey++}`
     const pi = new ScriptedPi()
-    sessions.set(key, { pi, cwd })
+    pi.file = sessionFile
+    pi.messages = messages
+    sessions.set(key, { pi, cwd, sessionFile })
     hub.emit('opened', key)
     return { key, pi }
   }
-  const conn = (): Connection & { pushes: RemotePush[] } => {
-    const c = fakeConn(conns.length + 1)
+  const conn = (phone?: string): Conn => {
+    const c = fakeConn(conns.length + 1, phone)
     conns.push(c)
     return c
   }
@@ -166,7 +194,7 @@ function setup(opts: SetupOptions = {}): Harness {
   }
   const emit = (key: string, e: PiEvent): void => void hub.emit('event', key, e)
   const sentByWindow = (key: string, cmd: RpcCommandInput, r: RpcResult<unknown> = { ok: true, data: { disposition: 'handled' } }): void => void hub.emit('sent', key, cmd, r)
-  return { host, hub, sessions, window, folders, conn, ask, fails, emit, sentByWindow, windowOpens, answered, onNextPi: (f) => void (nextPi = f) }
+  return { starting, host, hub, sessions, window, folders, conn, ask, fails, emit, sentByWindow, windowOpens, answered, onNextPi: (f) => void (nextPi = f) }
 }
 
 const hosts: RemoteHost[] = []
@@ -183,6 +211,8 @@ const tick = (ms = 0): Promise<void> => new Promise((r) => setTimeout(r, ms))
 
 async function watching(t: Harness): Promise<{ key: string; pi: ScriptedPi; id: string; c: Conn }> {
   const { key, pi } = t.windowOpens()
+  // The window sends its level to every session as it opens.
+  t.sentByWindow(key, { type: 'prompt', message: '/opm-permissions ask' })
   await tick()
   const id = t.host.remoteIdOf(key)!
   const c = t.conn()
@@ -487,15 +517,16 @@ describe('start, models, changes and images', () => {
     const c = t.conn()
     const { folders } = (await t.ask(c, { t: 'folders', id: '1' })) as { folders: { id: string; name: string; path: string }[] }
     expect(folders).toEqual([
-      { id: 'f-1', name: 'other', path: '~/other', lastUsed: 3000 },
-      { id: 'f-2', name: 'proj', path: '~/proj', lastUsed: 2000 }
+      { id: expect.stringMatching(/^f-[\w-]{16}$/), name: 'other', path: '~/other', lastUsed: 3000 },
+      { id: expect.stringMatching(/^f-[\w-]{16}$/), name: 'proj', path: '~/proj', lastUsed: 2000 }
     ])
+    const [other, proj] = folders.map((f) => f.id)
     const { models } = (await t.ask(c, { t: 'models', id: '2' })) as { models: { id: string; name: string }[] }
     const textOnly = models.find((m) => m.name === 'Fake Model')!.id
     const pis: ScriptedPi[] = []
     t.onNextPi((pi) => pis.push(pi))
-    const { session } = (await t.ask(c, { t: 'start', id: '3', folder: 'f-2', model: textOnly })) as { session: string }
-    expect(session).toMatch(/^s-\d+$/)
+    const { session } = (await t.ask(c, { t: 'start', id: '3', folder: proj, model: textOnly })) as { session: string }
+    expect(session).toMatch(/^s-[\w-]{16}$/)
     expect(t.window.opened.at(-1)).toEqual({ key: expect.any(String), cwd: '/Users/owner/proj', sessionFile: undefined })
     expect(pis[0].inputs).toEqual([
       { type: 'prompt', message: '/opm-permissions read-only' },
@@ -505,18 +536,18 @@ describe('start, models, changes and images', () => {
 
     for (const folder of ['f-99', '/Users/owner/proj', '../etc', 'f-0']) expect((await t.fails(c, { t: 'start', id: '4', folder })).code).toBe('not-found')
     t.folders.delete('/Users/owner/other')
-    expect((await t.fails(c, { t: 'start', id: '5', folder: 'f-1' })).code).toBe('not-found')
-    expect((await t.fails(c, { t: 'start', id: '6', folder: 'f-2', model: 'm-99' })).code).toBe('not-found')
+    expect((await t.fails(c, { t: 'start', id: '5', folder: other })).code).toBe('not-found')
+    expect((await t.fails(c, { t: 'start', id: '6', folder: proj, model: 'm-99' })).code).toBe('not-found')
     expect(t.window.opened).toHaveLength(1)
   })
 
   it('closes a new session whose model could not be chosen', async () => {
     const t = make({ disk })
     const c = t.conn()
-    await t.ask(c, { t: 'folders', id: '1' })
+    const { folders } = (await t.ask(c, { t: 'folders', id: '1' })) as { folders: { id: string }[] }
     const { models } = (await t.ask(c, { t: 'models', id: '2' })) as { models: { id: string }[] }
     t.onNextPi((pi) => pi.fail.set('set_model', 'No API key for fake'))
-    const e = await t.fails(c, { t: 'start', id: '3', folder: 'f-1', model: models[0].id })
+    const e = await t.fails(c, { t: 'start', id: '3', folder: folders[0].id, model: models[0].id })
     expect(e).toMatchObject({ code: 'failed', message: "The model couldn't be chosen: No API key for fake" })
     expect(t.sessions.size).toBe(0)
   })
@@ -657,6 +688,477 @@ describe('watching and reconnecting', () => {
     t.host.stop()
     expect(t.host.remoteIdOf(key)).toBeUndefined()
     expect(t.sessions.has(key)).toBe(true)
-    expect((await t.fails(c, { t: 'send', id: '2', session: id, text: 'hi', mode: 'prompt' })).code).toBe('not-found')
+    expect((await t.fails(c, { t: 'send', id: '2', session: id, text: 'hi', mode: 'prompt' })).message).toMatch(/turned off/)
+  })
+})
+
+/** A promise and the function that resolves it. */
+function latch(): { wait: Promise<void>; open: () => void } {
+  let open: () => void = () => {}
+  const wait = new Promise<void>((r) => (open = r))
+  return { wait, open }
+}
+const saved = (n: string): SessionSummary => ({ file: `/Users/owner/.pi/${n}.jsonl`, id: n, cwd: '/Users/owner/proj', name: n, updatedAt: 1000 })
+const levels = (pi: ScriptedPi): unknown[] => pi.inputs.map((x) => x.message)
+async function idOf(t: Harness, c: Connection, title: string): Promise<string> {
+  const { sessions } = (await t.ask(c, { t: 'sessions', id: 'ids' })) as { sessions: { id: string; title: string }[] }
+  return sessions.find((s) => s.title === title)!.id
+}
+
+describe('ids are random and never reused (review 1, 2)', () => {
+  const select = (id: string, title: string): PiEvent => ({ type: 'extension_ui_request', id, method: 'select', title, options: ['Allow once', 'Deny'] })
+  const dialogs = (c: Conn): string[] => c.pushes.flatMap((p) => (p.t === 'snapshot' ? p.dialogs.map((d) => d.id) : p.t === 'update' ? p.ops.flatMap((o) => (o.op === 'dialog' ? [o.dialog.id] : [])) : []))
+
+  it('an "Allow once" for a dialog from before off and on never answers a newer one', async () => {
+    const t = make()
+    const { key, pi, id, c } = await watching(t)
+    t.emit(key, select('pi-1', 'Allow bash: ls?'))
+    const old = dialogs(c)[0]
+    t.host.stop()
+    t.hub.emit('answered', key, 'pi-1')
+    t.host.start()
+    t.emit(key, select('pi-2', 'Allow bash: rm -rf build?'))
+    await tick()
+    expect(t.host.remoteIdOf(key)).toBe(id)
+    const e = await t.fails(c, { t: 'answer', id: '2', session: id, dialog: old, answer: { value: 'Allow once' } })
+    expect(e.code).toBe('not-found')
+    expect(pi.answers).toEqual([])
+  })
+
+  it('session and folder ids from another run of the app reach nothing', async () => {
+    const disk = [saved('a'), saved('b')]
+    const first = make({ disk })
+    const c1 = first.conn()
+    const session = await idOf(first, c1, 'a')
+    const { folders } = (await first.ask(c1, { t: 'folders', id: '1' })) as { folders: { id: string }[] }
+    const second = make({ disk })
+    const c2 = second.conn()
+    await second.ask(c2, { t: 'sessions', id: '1' })
+    await second.ask(c2, { t: 'folders', id: '2' })
+    expect((await second.fails(c2, { t: 'watch', id: '3', session })).code).toBe('not-found')
+    expect((await second.fails(c2, { t: 'start', id: '4', folder: folders[0].id })).code).toBe('not-found')
+    expect(second.starting.count).toBe(0)
+  })
+})
+
+describe('turned off, or the phone removed, while a request is in progress (review 3, 6)', () => {
+  const disk = [saved('a')]
+  const cuts: [string, (t: Harness) => void][] = [
+    ['turned off', (t) => t.host.stop()],
+    ['the phone removed', (t) => t.host.removed('ph-1')]
+  ]
+
+  for (const [what, cut] of cuts) {
+    it(`${what} while Pi starts: watch and start close it, the window never hears of it, and nothing reaches it`, async () => {
+      for (const kind of ['watch', 'start'] as const) {
+        const t = make({ disk })
+        const c = t.conn()
+        const id = await idOf(t, c, 'a')
+        const { folders } = (await t.ask(c, { t: 'folders', id: '1' })) as { folders: { id: string }[] }
+        const pis: ScriptedPi[] = []
+        t.onNextPi((pi) => pis.push(pi))
+        const l = latch()
+        t.starting.hold = l.wait
+        const asked = t.fails(c, kind === 'watch' ? { t: 'watch', id: '2', session: id } : { t: 'start', id: '2', folder: folders[0].id })
+        await tick(5)
+        cut(t)
+        l.open()
+        expect((await asked).code).toBe('failed')
+        expect(t.starting.count).toBe(1)
+        expect(t.sessions.size).toBe(0)
+        expect(t.window.opened).toEqual([])
+        expect(pis[0].inputs).toEqual([])
+      }
+    })
+
+    it(`${what} while the level is on its way: the session closes`, async () => {
+      const t = make({ disk })
+      const c = t.conn()
+      const id = await idOf(t, c, 'a')
+      const pis: ScriptedPi[] = []
+      t.onNextPi((pi) => (pi.hold.add('prompt'), pis.push(pi)))
+      const watch = t.fails(c, { t: 'watch', id: '2', session: id })
+      const send = t.fails(c, { t: 'send', id: '3', session: id, text: 'go', mode: 'prompt' })
+      await tick(5)
+      const late = t.fails(c, { t: 'send', id: '4', session: id, text: 'go', mode: 'prompt' })
+      cut(t)
+      pis[0].held.get('prompt')!()
+      await Promise.all([watch, send, late])
+      expect(t.sessions.size).toBe(0)
+      expect(levels(pis[0])).toEqual(['/opm-permissions read-only'])
+    })
+
+    it(`${what}: a send, stop, setModel and answer that were waiting do nothing`, async () => {
+      const t = make()
+      const { key, pi } = t.windowOpens()
+      await tick()
+      const id = t.host.remoteIdOf(key)!
+      const c = t.conn()
+      const other = t.conn('ph-2')
+      const { models } = (await t.ask(c, { t: 'models', id: '1' })) as { models: { id: string }[] }
+      t.emit(key, { type: 'extension_ui_request', id: 'pi-1', method: 'confirm', title: 'Run?', message: '' })
+      await t.ask(other, { t: 'watch', id: '2', session: id })
+      const [snap] = other.pushes
+      const dialog = snap.t === 'snapshot' ? snap.dialogs[0].id : ''
+      const waiting = (
+        [
+          { t: 'send', id: '3', session: id, text: 'go', mode: 'prompt' },
+          { t: 'stop', id: '4', session: id },
+          { t: 'setModel', id: '5', session: id, model: models[0].id },
+          { t: 'answer', id: '6', session: id, dialog, answer: { confirmed: true } }
+        ] satisfies RemoteRequest[]
+      ).map((r) => t.fails(c, r))
+      await tick(5)
+      cut(t)
+      t.sentByWindow(key, { type: 'prompt', message: '/opm-permissions ask' })
+      await Promise.all(waiting)
+      expect(pi.inputs).toEqual([])
+      expect(pi.answers).toEqual([])
+      expect(t.answered.size).toBe(0)
+    })
+  }
+
+  it('stops between the two halves of stop, and closes a start whose model was being chosen', async () => {
+    const t = make({ disk })
+    const { pi, id, c } = await watching(t)
+    pi.hold.add('clear_queue')
+    const stop = t.fails(c, { t: 'stop', id: '2', session: id })
+    const { folders } = (await t.ask(c, { t: 'folders', id: '3' })) as { folders: { id: string }[] }
+    const { models } = (await t.ask(c, { t: 'models', id: '4' })) as { models: { id: string }[] }
+    const pis: ScriptedPi[] = []
+    t.onNextPi((p) => (p.hold.add('set_model'), pis.push(p)))
+    const start = t.fails(c, { t: 'start', id: '5', folder: folders[0].id, model: models[0].id })
+    await tick(5)
+    t.host.removed('ph-1')
+    pi.held.get('clear_queue')!()
+    pis[0].held.get('set_model')!()
+    await Promise.all([stop, start])
+    expect(pi.inputs).toEqual([{ type: 'clear_queue' }])
+    expect(t.sessions.size).toBe(1) // the window's own
+    expect(t.window.models).toEqual([])
+  })
+
+  it('another phone waiting for the same session still gets it', async () => {
+    const t = make({ disk })
+    const a = t.conn('ph-1')
+    const b = t.conn('ph-2')
+    const id = await idOf(t, a, 'a')
+    const l = latch()
+    t.starting.hold = l.wait
+    const gone = t.fails(a, { t: 'watch', id: '2', session: id })
+    const kept = t.ask(b, { t: 'watch', id: '2', session: id })
+    await tick(5)
+    t.host.removed('ph-1')
+    l.open()
+    await Promise.all([gone, kept])
+    expect(a.pushes).toEqual([])
+    expect(b.pushes.map((p) => p.t)).toEqual(['snapshot'])
+    expect(t.sessions.size).toBe(1)
+  })
+})
+
+describe('a session is used only once it has taken the level (review 3)', () => {
+  it("off and on again while the phone's session starts: the new run doesn't take it as ready, and it closes", async () => {
+    const t = make({ disk: [saved('a')] })
+    const c = t.conn()
+    const id = await idOf(t, c, 'a')
+    const pis: ScriptedPi[] = []
+    t.onNextPi((pi) => (pi.hold.add('prompt'), pis.push(pi)))
+    const watch = t.fails(c, { t: 'watch', id: '2', session: id })
+    await tick(5)
+    t.host.stop()
+    t.host.start()
+    await tick(5)
+    const again = t.conn()
+    const send = t.fails(again, { t: 'send', id: '3', session: id, text: 'rm it', mode: 'prompt' })
+    await tick(5)
+    expect(levels(pis[0])).toEqual(['/opm-permissions read-only'])
+    pis[0].hold.clear()
+    pis[0].held.get('prompt')!()
+    await Promise.all([watch, send])
+    expect(levels(pis[0])).toEqual(['/opm-permissions read-only'])
+    expect(t.sessions.size).toBe(0)
+  })
+
+  it("the window's own session takes nothing from the phone until its level is in, on or off when that was", async () => {
+    const t = setup({ levelMs: 30 })
+    hosts.push(t.host)
+    const early = t.windowOpens()
+    t.sentByWindow(early.key, { type: 'prompt', message: '/opm-permissions ask' })
+    const never = t.windowOpens()
+    t.host.start()
+    await tick()
+    const c = t.conn()
+    await t.ask(c, { t: 'send', id: '1', session: t.host.remoteIdOf(early.key)!, text: 'hi', mode: 'prompt' })
+    expect(early.pi.inputs).toHaveLength(1)
+    const nid = t.host.remoteIdOf(never.key)!
+    await t.ask(c, { t: 'watch', id: '2', session: nid }) // looking is fine
+    const e = await t.fails(c, { t: 'send', id: '3', session: nid, text: 'hi', mode: 'prompt' })
+    expect(e.message).toMatch(/hasn't taken the computer's permission level/)
+    expect(never.pi.inputs).toEqual([])
+  })
+})
+
+describe('how much a phone can start (review 9)', () => {
+  it('one start at a time per phone; another phone, and the next one after, are fine', async () => {
+    const t = make({ disk: [saved('a')] })
+    const c = t.conn()
+    const { folders } = (await t.ask(c, { t: 'folders', id: '1' })) as { folders: { id: string }[] }
+    const l = latch()
+    t.starting.hold = l.wait
+    const first = t.ask(c, { t: 'start', id: '2', folder: folders[0].id })
+    // The same phone on a second connection counts as the same phone.
+    expect((await t.fails(t.conn(), { t: 'start', id: '3', folder: folders[0].id })).code).toBe('too-many')
+    const other = t.ask(t.conn('ph-2'), { t: 'start', id: '4', folder: folders[0].id })
+    await tick()
+    expect(t.starting.count).toBe(2)
+    l.open()
+    await Promise.all([first, other])
+    await t.ask(c, { t: 'start', id: '5', folder: folders[0].id })
+    expect(t.starting.count).toBe(3)
+  })
+
+  it('at most four saved sessions opening at once per phone', async () => {
+    const t = make({ disk: ['a', 'b', 'c', 'd', 'e'].map(saved) })
+    const c = t.conn()
+    const ids = await Promise.all(['a', 'b', 'c', 'd', 'e'].map((n) => idOf(t, c, n)))
+    const l = latch()
+    t.starting.hold = l.wait
+    const opening = ids.slice(0, 4).map((id) => t.ask(c, { t: 'watch', id: '1', session: id }))
+    await tick()
+    expect((await t.fails(c, { t: 'watch', id: '2', session: ids[4] })).code).toBe('too-many')
+    l.open()
+    await Promise.all(opening)
+    expect(t.starting.count).toBe(4)
+  })
+})
+
+describe('the order of what a phone gets (review 11, 12, 18)', () => {
+  const delta = (text: string): PiEvent => ({ type: 'message_update', assistantMessageEvent: { type: 'text_delta', contentIndex: 0, delta: text } })
+  const seqs = (c: Conn): unknown[] => c.pushes.map((p) => (p.t === 'update' || p.t === 'snapshot' ? `${p.t} ${p.seq}` : p.t))
+
+  async function streaming(t: Harness): Promise<{ key: string; id: string; c: Conn; epoch: string }> {
+    const w = await watching(t)
+    const snap = w.c.pushes[0]
+    t.emit(w.key, { type: 'agent_start' })
+    t.emit(w.key, { type: 'message_start', message: { role: 'assistant', content: [], timestamp: 5 } })
+    t.emit(w.key, delta('a'))
+    t.emit(w.key, { type: 'session_info_changed', name: 'x' })
+    t.emit(w.key, delta('b')) // still queued: joined for up to 50 ms
+    return { ...w, epoch: snap.t === 'snapshot' ? snap.epoch : '' }
+  }
+
+  it('a reconnect mid-stream gets what it missed in order, the queued part last, on a new connection and on the same one', async () => {
+    for (const same of [false, true]) {
+      const t = make()
+      const { id, c, epoch } = await streaming(t)
+      const last = c.pushes.at(-1)
+      const seq = last?.t === 'update' ? last.seq : 0
+      const again = same ? c : t.conn()
+      const from = again.pushes.length
+      await t.ask(again, { t: 'watch', id: '2', session: id, epoch, after: 1 })
+      expect(again.pushes.slice(from).map((p) => p.t === 'update' && p.seq)).toEqual(Array.from({ length: seq }, (_, i) => i + 2))
+    }
+  })
+
+  it('a snapshot mid-stream comes alone, for a new watch and for a phone that caught up', async () => {
+    const t = make()
+    const { id, c } = await streaming(t)
+    const fresh = t.conn()
+    await t.ask(fresh, { t: 'watch', id: '2', session: id })
+    expect(fresh.pushes.map((p) => p.t)).toEqual(['snapshot'])
+    t.emit((await Promise.resolve([...t.sessions.keys()]))[0], delta('c'))
+    const from = c.pushes.length
+    t.host.caughtUp(c)
+    expect(c.pushes.slice(from).map((p) => p.t)).toEqual(['snapshot'])
+    await tick(80)
+    expect(seqs(c).at(-1)).toMatch(/^snapshot/) // nothing it already has comes again
+  })
+
+  it('the session tapped last is the one watched, whichever opens first; so is none', async () => {
+    const t = make({ disk: [saved('a'), saved('b')] })
+    const c = t.conn()
+    const [a, b] = [await idOf(t, c, 'a'), await idOf(t, c, 'b')]
+    const l = latch()
+    t.starting.hold = l.wait
+    const slow = t.ask(c, { t: 'watch', id: '1', session: a })
+    await tick()
+    t.starting.hold = undefined
+    await t.ask(c, { t: 'watch', id: '2', session: b })
+    l.open()
+    await slow
+    expect(c.watching).toBe(b)
+    expect(c.pushes.flatMap((p) => (p.t === 'snapshot' ? [p.session] : []))).toEqual([b])
+
+    const t2 = make({ disk: [saved('a')] })
+    const c2 = t2.conn()
+    const a2 = await idOf(t2, c2, 'a')
+    const l2 = latch()
+    t2.starting.hold = l2.wait
+    const left = t2.ask(c2, { t: 'watch', id: '1', session: a2 })
+    await tick()
+    await t2.ask(c2, { t: 'unwatch', id: '2' })
+    l2.open()
+    await left
+    expect(c2.watching).toBeUndefined()
+    expect(c2.pushes).toEqual([])
+  })
+
+  it('a phone that was behind when its session ended hears it once it caught up, once', async () => {
+    const t = make()
+    const { key, id, c } = await watching(t)
+    c.lagging = true
+    t.hub.emit('closed', key)
+    expect(c.pushes.map((p) => p.t)).toEqual(['snapshot'])
+    c.lagging = false
+    t.host.caughtUp(c)
+    t.host.caughtUp(c)
+    expect(c.pushes.slice(1)).toEqual([{ t: 'ended', session: id, message: 'The session was closed on the computer.' }])
+  })
+})
+
+describe('Fork and Clone in the window (review 14)', () => {
+  const user = (text: string, n: number): unknown => ({ role: 'user', content: text, timestamp: n })
+
+  /** What the window does: the command, Pi moving, the answer. */
+  function fork(t: Harness, w: { key: string; pi: ScriptedPi }, file: string, r: RpcResult<unknown> = { ok: true, data: { cancelled: false } }): void {
+    t.hub.emit('sending', w.key, { type: 'fork', entryId: 'e1' })
+    if (r.ok && !(r.data as { cancelled: boolean }).cancelled) {
+      w.pi.file = file
+      w.pi.messages = [user('the fork', 2)]
+      t.sessions.get(w.key)!.sessionFile = undefined
+    }
+    t.sentByWindow(w.key, { type: 'fork', entryId: 'e1' }, r)
+  }
+
+  it('takes the phone along: a new epoch and snapshot under the same id, and the old file under a new one', async () => {
+    const disk = [saved('orig')]
+    const t = make({ disk })
+    const w = t.windowOpens('/Users/owner/proj', disk[0].file, [user('the original', 1)])
+    t.sentByWindow(w.key, { type: 'prompt', message: '/opm-permissions auto-edit' })
+    const c = t.conn()
+    const id = await idOf(t, c, 'orig')
+    await t.ask(c, { t: 'watch', id: '1', session: id })
+    disk.push(saved('fork'))
+    fork(t, w, saved('fork').file)
+    await tick(5)
+    const [before, after] = c.pushes.filter((p) => p.t === 'snapshot')
+    expect(before).toMatchObject({ session: id, items: [{ text: 'the original' }] })
+    expect(after).toMatchObject({ session: id, items: [{ text: 'the fork' }] })
+    expect(after.epoch).not.toBe(before.epoch)
+    t.emit(w.key, { type: 'agent_start' })
+    expect(c.pushes.at(-1)).toMatchObject({ t: 'update', session: id, epoch: after.epoch, seq: after.seq + 1 })
+    // Two sessions in the list: the one that moved, and the original, which opens as itself.
+    const { sessions } = (await t.ask(c, { t: 'sessions', id: '2' })) as { sessions: { id: string; title: string; open: boolean }[] }
+    expect(sessions).toHaveLength(2)
+    const orig = sessions.find((s) => s.title === 'orig')!
+    expect(orig).toMatchObject({ open: false })
+    expect(orig.id).not.toBe(id)
+    await t.ask(c, { t: 'watch', id: '3', session: orig.id })
+    expect(t.window.opened.map((o) => o.sessionFile)).toEqual([saved('orig').file])
+  })
+
+  it("Pi's extensions start again there, so the level is sent again before the phone's next message", async () => {
+    const t = make()
+    const w = t.windowOpens('/Users/owner/proj', '/Users/owner/.pi/x.jsonl')
+    t.host.setLevel('read-only')
+    t.sentByWindow(w.key, { type: 'prompt', message: '/opm-permissions read-only' })
+    await tick()
+    const c = t.conn()
+    const id = t.host.remoteIdOf(w.key)!
+    t.hub.emit('sending', w.key, { type: 'clone' })
+    // Sent while Pi moves: it waits.
+    const send = t.ask(c, { t: 'send', id: '1', session: id, text: 'go', mode: 'prompt' })
+    await tick(5)
+    expect(w.pi.inputs).toEqual([])
+    w.pi.file = '/Users/owner/.pi/y.jsonl'
+    t.sentByWindow(w.key, { type: 'clone' }, { ok: true, data: { cancelled: false } })
+    await send
+    expect(levels(w.pi)).toEqual(['/opm-permissions read-only', 'go'])
+  })
+
+  it('moved while remote control was off: the level is sent again before the phone can use it', async () => {
+    const t = setup()
+    hosts.push(t.host)
+    const w = t.windowOpens('/Users/owner/proj', '/Users/owner/.pi/x.jsonl')
+    t.sentByWindow(w.key, { type: 'prompt', message: '/opm-permissions read-only' })
+    fork(t, w, '/Users/owner/.pi/y.jsonl')
+    expect(w.pi.inputs).toEqual([])
+    t.host.start()
+    await tick()
+    await t.ask(t.conn(), { t: 'send', id: '1', session: t.host.remoteIdOf(w.key)!, text: 'go', mode: 'prompt' })
+    expect(levels(w.pi)).toEqual(['/opm-permissions read-only', 'go'])
+  })
+
+  it('a cancelled fork changes nothing the phone sees', async () => {
+    const t = make()
+    const { key, pi, id, c } = await watching(t)
+    fork(t, { key, pi }, 'x', { ok: true, data: { cancelled: true } })
+    await tick(5)
+    expect(c.pushes.map((p) => p.t)).toEqual(['snapshot'])
+    await t.ask(c, { t: 'send', id: '1', session: id, text: 'go', mode: 'prompt' })
+    expect(pi.inputs.at(-1)?.message).toBe('go')
+  })
+})
+
+describe('real reasons (review 15)', () => {
+  it('says why the sessions folder could not be read, and recovers', async () => {
+    const cause = Object.assign(new Error("EACCES: permission denied, scandir '/Users/owner/.pi/agent/sessions'"), { code: 'EACCES' })
+    const listFails = { error: new Error('Could not read the sessions folder /Users/owner/.pi/agent/sessions', { cause }) as Error | undefined }
+    const t = make({ disk: [saved('a')], listFails })
+    const c = t.conn()
+    for (const req of [{ t: 'sessions', id: '1' }, { t: 'folders', id: '2' }, { t: 'watch', id: '3', session: 's-x' }] as const) {
+      expect(await t.fails(c, req)).toMatchObject({ code: 'failed', message: "The computer couldn't read its sessions folder: permission denied (EACCES)." })
+    }
+    listFails.error = undefined
+    expect(await idOf(t, c, 'a')).toMatch(/^s-/)
+  })
+
+  it('says why a conversation could not be read instead of showing an empty one, and tries again', async () => {
+    const t = make({ disk: [saved('a')] })
+    const c = t.conn()
+    const id = await idOf(t, c, 'a')
+    const pis: ScriptedPi[] = []
+    t.onNextPi((pi) => (pi.fail.set('get_messages', 'Session file is damaged at line 3'), pis.push(pi)))
+    const e = await t.fails(c, { t: 'watch', id: '1', session: id })
+    expect(e).toMatchObject({ code: 'failed', message: "The conversation couldn't be read: Session file is damaged at line 3" })
+    expect(c.pushes).toEqual([])
+    pis[0].fail.clear()
+    await t.ask(c, { t: 'watch', id: '2', session: id })
+    expect(c.pushes.map((p) => p.t)).toEqual(['snapshot'])
+    expect(t.starting.count).toBe(1)
+  })
+})
+
+describe('dialogs already open when remote control is turned on (review 16)', () => {
+  it('reach the phone in order, without those answered, settled or timed out before', async () => {
+    const t = setup()
+    hosts.push(t.host)
+    const w = t.windowOpens()
+    t.sentByWindow(w.key, { type: 'prompt', message: '/opm-permissions ask' })
+    const ask = (id: string, extra: Record<string, unknown> = {}): void => t.emit(w.key, { type: 'extension_ui_request', id, method: 'confirm', title: id, message: '', ...extra })
+    ask('before the run settled')
+    t.emit(w.key, { type: 'agent_settled' })
+    ask('answered')
+    t.hub.emit('answered', w.key, 'answered')
+    ask('timed out', { timeout: 10 })
+    ask('first')
+    await tick(20)
+    w.pi.hold.add('get_state')
+    t.host.start()
+    await tick()
+    // While the conversation is being read: one more comes, and one that came goes.
+    ask('second')
+    ask('gone again')
+    t.hub.emit('answered', w.key, 'gone again')
+    w.pi.held.get('get_state')!()
+    const c = t.conn()
+    const id = t.host.remoteIdOf(w.key)!
+    await t.ask(c, { t: 'watch', id: '1', session: id })
+    const snap = c.pushes[0]
+    const dialogs = snap.t === 'snapshot' ? snap.dialogs : []
+    expect(dialogs.map((d) => d.title)).toEqual(['first', 'second'])
+    await t.ask(c, { t: 'answer', id: '2', session: id, dialog: dialogs[0].id, answer: { confirmed: true } })
+    expect(w.pi.answers).toEqual([{ id: 'first', confirmed: true }])
   })
 })

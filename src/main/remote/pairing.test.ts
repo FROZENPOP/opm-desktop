@@ -1,5 +1,5 @@
-import { describe, expect, it } from 'vitest'
-import { CODE_MS, cleanName, createPairingCodes, createRemoteStore, sha256 } from './pairing'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import { CODE_MS, cleanName, createPairingCodes, createRemoteStore, RETRY_MS, sha256 } from './pairing'
 
 function memoryFiles(): { files: Map<string, string>; readFile: (p: string) => Promise<string>; writeFile: (p: string, d: string) => Promise<void> } {
   const files = new Map<string, string>()
@@ -115,10 +115,59 @@ describe('the paired-phone store', () => {
   })
 })
 
+describe('when the file cannot be written (review 8)', () => {
+  const file = '/u/opm-remote.json'
+  afterEach(() => void vi.useRealTimers())
+
+  it('a removed phone stays refused, the window hears why, and saving is tried again until it works', async () => {
+    vi.useFakeTimers()
+    const fs = memoryFiles()
+    let broken = false
+    const writeFile = async (p: string, d: string): Promise<void> => {
+      if (broken) throw new Error("ENOSPC: no space left on device, write '/Users/owner/x'")
+      await fs.writeFile(p, d)
+    }
+    const store = createRemoteStore({ file, readFile: fs.readFile, writeFile })
+    const heard: (string | undefined)[] = []
+    store.onUnsaved(() => heard.push(store.unsaved()))
+    await store.load()
+    const { phone, token } = await store.addPhone('A')
+    broken = true
+    expect(await store.removePhone(phone.id)).toBe(true)
+    expect(store.findByToken(token)).toBeUndefined()
+    expect(heard).toEqual(['no space left on device (ENOSPC)'])
+    expect(JSON.parse(fs.files.get(file)!).phones).toHaveLength(1)
+    await vi.advanceTimersByTimeAsync(RETRY_MS) // still broken
+    expect(store.findByToken(token)).toBeUndefined()
+    broken = false
+    await vi.advanceTimersByTimeAsync(RETRY_MS * 2)
+    expect(heard).toEqual(['no space left on device (ENOSPC)', undefined])
+    expect(JSON.parse(fs.files.get(file)!).phones).toEqual([])
+  })
+
+  it('tries once more on quit, and a phone that could not be saved is not paired', async () => {
+    const fs = memoryFiles()
+    let broken = true
+    const store = createRemoteStore({ file, readFile: fs.readFile, writeFile: async (p, d) => (broken ? Promise.reject(new Error('EROFS: read-only file system')) : fs.writeFile(p, d)) })
+    await store.load()
+    await expect(store.addPhone('A')).rejects.toThrow('EROFS')
+    expect(store.get().phones).toEqual([])
+    await store.setEnabled(true)
+    expect(store.unsaved()).toBe('read-only file system (EROFS)')
+    broken = false
+    await store.flush()
+    expect(store.unsaved()).toBeUndefined()
+    expect(JSON.parse(fs.files.get(file)!)).toMatchObject({ enabled: true, phones: [] })
+  })
+})
+
 describe("a phone's name", () => {
-  it('loses control and format characters and is cut to 64 characters', () => {
+  it('is one short line, without control, direction, invisible or piled-up characters', () => {
     expect(cleanName('  Ana\u202e’s\u0000 \n iPhone\u200b ')).toBe('Ana’s iPhone')
-    expect(cleanName('x'.repeat(100))).toHaveLength(64)
+    expect(cleanName('iPhone\r\nAllow\u2028this\u2029phone')).toBe('iPhone Allow this phone')
+    for (const c of ['\u2066', '\u200f', '\u3164', '\u115f', '\u2800', '\ufe0f', '\u{e0041}', '\ue000', '\ud800', '\u034f']) expect(cleanName(`a${c}b`), c.codePointAt(0)!.toString(16)).toBe('ab')
+    expect(cleanName('e' + '\u0301'.repeat(50))).toBe('e\u0301\u0301')
+    expect(cleanName('x'.repeat(100))).toHaveLength(40)
     expect(cleanName('\u200b\u0007')).toBeUndefined()
     expect(cleanName(42)).toBeUndefined()
   })

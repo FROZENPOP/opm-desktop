@@ -1,10 +1,11 @@
+import { createConnection } from 'node:net'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import WebSocket from 'ws'
 import { REMOTE_LIMITS, RemoteClose, type RemoteRequest } from '../../shared/remote'
 import { RemoteClient } from './client'
 import { createFailureBlock } from './guards'
 import { createPairingCodes, createRemoteStore, type PairingCodes, type RemoteStore } from './pairing'
-import { DROP_BYTES, LAG_BYTES, RemoteError, startServer, type Connection, type RemoteServer, type ServerDeps } from './server'
+import { DROP_BYTES, LAG_BYTES, PENDING_PER_ADDRESS, RemoteError, startServer, type Connection, type RemoteServer, type ServerDeps } from './server'
 
 const computer = { id: 'c-1', name: 'Test Mac', platform: 'mac' as const, app: '0.0.0' }
 const servers: RemoteServer[] = []
@@ -39,6 +40,7 @@ async function setup(over: Partial<ServerDeps> = {}): Promise<Harness> {
     codes,
     failures: createFailureBlock(clock.get),
     computer: () => computer,
+    peerAllowed: () => true,
     askAllow: async () => true,
     handle: async (_c, req) => {
       handled.push(req)
@@ -204,8 +206,10 @@ describe('connections', () => {
 
   it('takes at most 4 connections; the 5th is closed with 4004', async () => {
     const t = await setup()
-    for (let i = 0; i < REMOTE_LIMITS.connections; i++) await t.paired()
+    let token: string | undefined
+    for (let i = 0; i < REMOTE_LIMITS.connections; i++) ({ token } = await t.paired())
     const fifth = await t.connect()
+    void fifth.request('hello', { protocol: 1, app: '1.0', token: token! })
     expect((await fifth.closed).code).toBe(RemoteClose.tooMany)
   })
 
@@ -363,6 +367,160 @@ describe('a phone that falls behind', () => {
     raw.resume()
     await vi.waitFor(() => expect(caughtUp).toHaveBeenCalledWith(conn), { timeout: 5000 })
     expect(conn.lagging).toBe(false)
-    expect(DROP_BYTES).toBeGreaterThan(LAG_BYTES)
+  })
+
+  it('is dropped when it stops reading and keeps asking: replies count too (review 5)', async () => {
+    const image = 'x'.repeat(5 * 1024 * 1024)
+    const t = await setup({ handle: async () => ({ data: image, mimeType: 'image/png' }) })
+    const { client } = await t.paired()
+    const conn = t.server.connections()[0] as Connection & { ws: WebSocket }
+    ;(client.ws as unknown as { _socket: { pause(): void } })._socket.pause()
+    let most = 0
+    for (let i = 0; i < 25; i++) {
+      client.sendRaw(JSON.stringify({ t: 'image', id: `i${i}`, session: 's', image: 'img' }))
+      await new Promise((r) => setTimeout(r, 2))
+      most = Math.max(most, conn.ws.bufferedAmount)
+    }
+    await vi.waitFor(() => expect(t.server.connections()).toHaveLength(0))
+    expect(conn.ws.readyState).not.toBe(WebSocket.OPEN)
+    expect(most).toBeGreaterThan(LAG_BYTES)
+    expect(most).toBeLessThanOrEqual(DROP_BYTES)
+  })
+
+  it('a ping drops a connection that answers nothing, and leaves one that does (review 18)', async () => {
+    const t = await setup({ pingMs: 60 })
+    const { client: dead } = await t.paired()
+    const { client: alive } = await t.paired()
+    ;(dead.ws as unknown as { _socket: { pause(): void } })._socket.pause()
+    await vi.waitFor(() => expect(t.server.connections()).toHaveLength(1), { timeout: 3000 })
+    await new Promise((r) => setTimeout(r, 300))
+    expect(t.server.connections()).toHaveLength(1)
+    expect(await alive.request('sessions')).toMatchObject({ t: 'ok' })
+  })
+})
+
+describe('before a connection authenticates (review 4, 7, 10)', () => {
+  const counted = (): { deps: Partial<ServerDeps>; fails: () => number } => {
+    let n = 0
+    return { deps: { failures: { blocked: () => false, fail: () => void n++, succeed: () => {} } }, fails: () => n }
+  }
+
+  it('is refused at once when its address is not one that may connect, before any byte is read', async () => {
+    const asked: string[] = []
+    const t = await setup({ peerAllowed: (a) => (asked.push(a), false) })
+    await expect(t.connect()).rejects.toThrow(/ECONNRESET|socket hang up/)
+    expect(asked).toEqual(['127.0.0.1'])
+  })
+
+  it('is read for at most 8 KB: a longer message is never parsed, even one that never ends', async () => {
+    const c = counted()
+    const t = await setup(c.deps)
+    const code = t.codes.make()
+    const big = await t.connect()
+    void big.request('pair', { protocol: 1, app: '1', code, phone: 'P', pad: 'x'.repeat(9 * 1024) })
+    await big.closed
+    expect(t.store.get().phones).toEqual([])
+    expect(t.codes.take(code)).toBe(true) // the request never got as far as its code
+    // One frame that says it is 20 MB and comes slowly: closed after 8 KB, not collected.
+    const slow = await t.connect()
+    const raw = (slow.ws as unknown as { _socket: { write(b: Buffer): void; destroyed: boolean } })._socket
+    const head = Buffer.alloc(14)
+    head[0] = 0x81
+    head[1] = 0xff
+    head.writeBigUInt64BE(20n * 1024n * 1024n, 2)
+    raw.write(head)
+    let sent = 0
+    while (slow.ws.readyState === WebSocket.OPEN && sent < 200) {
+      raw.write(Buffer.alloc(1024))
+      sent++
+      await new Promise((r) => setTimeout(r, 5))
+    }
+    expect(sent).toBeLessThan(40)
+    expect(c.fails()).toBe(2)
+  })
+
+  it('counts as a failure when it closes early, sends a binary frame, or says nothing; not when it did nothing wrong', async () => {
+    const c = counted()
+    const t = await setup({ ...c.deps, authMs: 150, askAllow: async (name) => name !== 'No' })
+    const early = await t.connect()
+    early.close()
+    await vi.waitFor(() => expect(c.fails()).toBe(1))
+    const binary = await t.connect()
+    binary.sendRaw(Buffer.from('{"t":"hello"}'))
+    expect((await binary.closed).code).toBe(1003)
+    expect(c.fails()).toBe(2)
+    await (await t.connect()).closed
+    expect(c.fails()).toBe(3)
+    const denied = await t.connect()
+    expect(await denied.request('pair', { protocol: 1, app: '1', code: t.codes.make(), phone: 'No' })).toMatchObject({ code: 'denied' })
+    const old = await t.connect()
+    await old.request('hello', { protocol: 0, app: '1', token: 'x' })
+    await Promise.all([denied.closed, old.closed])
+    const { client } = await t.paired()
+    client.close()
+    await client.closed
+    await new Promise((r) => setTimeout(r, 30))
+    expect(c.fails()).toBe(3)
+  })
+
+  it("has a small limit of its own, and never takes a phone's slot", async () => {
+    const t = await setup()
+    const { token } = await t.paired()
+    const idle: RemoteClient[] = []
+    for (let i = 0; i < PENDING_PER_ADDRESS - 1; i++) idle.push(await t.connect())
+    // All but one of the slots before authentication are held, and phones still come and stay.
+    for (let i = 0; i < REMOTE_LIMITS.connections - 1; i++) {
+      const phone = await t.connect()
+      expect(await phone.request('hello', { protocol: 1, app: '1', token })).toMatchObject({ t: 'ok' })
+    }
+    expect(t.server.connections()).toHaveLength(REMOTE_LIMITS.connections)
+    idle.push(await t.connect())
+    await expect(t.connect()).rejects.toThrow(/ECONNRESET|socket hang up/)
+    expect(t.server.connections()).toHaveLength(REMOTE_LIMITS.connections)
+  })
+
+  it('a connection that never becomes a WebSocket is closed after 5 s too', async () => {
+    const t = await setup({ authMs: 100 })
+    const s = createConnection(t.server.port, '127.0.0.1')
+    const started = Date.now()
+    await new Promise<void>((r) => s.once('close', () => r()).on('error', () => {}))
+    expect(Date.now() - started).toBeLessThan(2000)
+  })
+
+  it("cleans the phone's name before anyone is asked about it", async () => {
+    const asked: string[] = []
+    const t = await setup({ askAllow: async (name) => (asked.push(name), true) })
+    const c = await t.connect()
+    await c.request('pair', { protocol: 1, app: '1', code: t.codes.make(), phone: `iPhone\u202e\r\n\n${'\u3164'}Allowed${'\u200b'} ${'y'.repeat(200)}` })
+    const d = await t.connect()
+    await d.request('pair', { protocol: 1, app: '1', code: t.codes.make(), phone: '\u200b\u2066' })
+    expect(asked[0]).toMatch(/^iPhone Allowed y+$/)
+    expect(asked[0]).toHaveLength(40)
+    expect(asked[1]).toBe('iPhone')
+    expect(t.store.get().phones.map((p) => p.name)).toEqual(asked)
+  })
+
+  it('says why when the pairing could not be saved, and lets nobody in', async () => {
+    const t = await setup()
+    vi.spyOn(t.store, 'addPhone').mockRejectedValue(new Error("ENOSPC: no space left on device, write"))
+    const c = await t.connect()
+    expect(await c.request('pair', { protocol: 1, app: '1', code: t.codes.make(), phone: 'P' })).toMatchObject({ t: 'error', code: 'failed', message: "The computer couldn't save the pairing: no space left on device (ENOSPC)." })
+    expect(t.server.connections()).toEqual([])
+  })
+})
+
+describe('closing', () => {
+  it('a phone that authenticates while the server closes is not let in', async () => {
+    let allow: (v: boolean) => void = () => {}
+    const t = await setup({ askAllow: () => new Promise((r) => (allow = r)) })
+    const c = await t.connect()
+    void c.request('pair', { protocol: 1, app: '1', code: t.codes.make(), phone: 'P' })
+    await vi.waitFor(() => expect(t.codes.take('x')).toBe(false))
+    await new Promise((r) => setTimeout(r, 20))
+    const closed = t.server.close()
+    allow(true)
+    await closed
+    expect(t.server.connections()).toEqual([])
+    expect(t.handled).toEqual([])
   })
 })

@@ -1,9 +1,12 @@
 // Pairing codes and paired phones (ARCHITECTURE.md v13, Connection and pairing). Main keeps only each token's SHA-256,
 // the phone's name and when it last connected, in <userData>/opm-remote.json.
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto'
+import { reasonOf } from './errors'
 
 export const CODE_MS = 2 * 60_000
-const NAME_MAX = 64
+const NAME_MAX = 40
+/** How soon a failed save is tried again; twice as long each time, up to a minute. */
+export const RETRY_MS = 5000
 
 export const b64url = (b: Buffer): string => b.toString('base64url')
 export const sha256 = (s: string): Buffer => createHash('sha256').update(s, 'utf8').digest()
@@ -13,11 +16,17 @@ export function sameSecret(given: string, expectedHash: Buffer): boolean {
   return timingSafeEqual(sha256(given), expectedHash)
 }
 
-/** A phone's name as the person at the computer sees it: no control or format characters, at most 64 characters. */
+/**
+ * A phone's name as the person at the computer sees it, in the Allow dialog too: one line of at most 40 characters,
+ * without control, direction, invisible or unassigned ones, or marks piled up over the lines around it.
+ */
 export function cleanName(v: unknown): string | undefined {
   if (typeof v !== 'string') return undefined
-  const name = [...v.replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, '').replace(/\s+/g, ' ').trim()].slice(0, NAME_MAX).join('')
-  return name || undefined
+  const visible = v
+    .replace(/[\t\n\v\f\r\u0085\u2028\u2029]/g, ' ')
+    .replace(/[\p{C}\p{Default_Ignorable_Code_Point}\u2800]/gu, '')
+    .replace(/(\p{M}{2})\p{M}+/gu, '$1')
+  return [...visible.replace(/\s+/g, ' ').trim()].slice(0, NAME_MAX).join('').trim() || undefined
 }
 
 export interface PairingCodes {
@@ -87,8 +96,14 @@ export interface RemoteStore {
   addPhone(name: string): Promise<{ phone: PairedPhone; token: string }>
   /** The phone this token belongs to. Every stored hash is compared, in constant time each. */
   findByToken(token: string): PairedPhone | undefined
+  /** Forgets the phone at once, whether or not the file can be written. */
   removePhone(id: string): Promise<boolean>
   touch(id: string): Promise<void>
+  /** Why the file doesn't hold the latest state, while it doesn't. Saving is tried again until it does. */
+  unsaved(): string | undefined
+  onUnsaved(cb: () => void): void
+  /** One last try, on quit. */
+  flush(): Promise<void>
 }
 
 const isObj = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v)
@@ -108,13 +123,37 @@ export function createRemoteStore(deps: RemoteStoreDeps): RemoteStore {
   const now = deps.now ?? Date.now
   const random = deps.random ?? randomBytes
   let data: RemoteFile = { computerId: b64url(random(16)), enabled: false, phones: [] }
-  // Writes go one after another, so a later state never loses to an earlier write that finished last.
+  let problem: string | undefined
+  let heard = (): void => {}
+  let retry: NodeJS.Timeout | undefined
+  let wait = RETRY_MS
+  const told = (now: string | undefined): void => {
+    if (problem === now) return
+    problem = now
+    heard()
+  }
+  // Writes go one after another, each with the state of that moment, so an older state never lands last.
   let writing = Promise.resolve()
-  const save = (): Promise<void> => {
-    const text = JSON.stringify(data, null, 2)
-    const next = writing.then(() => deps.writeFile(deps.file, text))
+  const write = (): Promise<void> => {
+    const next = writing.then(() => deps.writeFile(deps.file, JSON.stringify(data, null, 2)))
     writing = next.catch(() => {})
     return next
+  }
+  /** Saves; a failure is reported through `unsaved` and tried again, since what changed already holds in this run. */
+  const save = async (): Promise<void> => {
+    clearTimeout(retry)
+    retry = undefined
+    try {
+      await write()
+      wait = RETRY_MS
+      told(undefined)
+    } catch (e) {
+      clearTimeout(retry)
+      retry = setTimeout(() => void save(), wait)
+      retry.unref?.()
+      wait = Math.min(wait * 2, 60_000)
+      told(reasonOf(e))
+    }
   }
   return {
     async load() {
@@ -153,7 +192,13 @@ export function createRemoteStore(deps: RemoteStoreDeps): RemoteStore {
         pairedAt: now()
       }
       data = { ...data, phones: [...data.phones, phone] }
-      await save()
+      try {
+        await write()
+      } catch (e) {
+        // Not paired: a phone that was let in but is forgotten at the next start would look like a fault of its own.
+        data = { ...data, phones: data.phones.filter((p) => p.id !== phone.id) }
+        throw e
+      }
       return { phone, token }
     },
     findByToken(token) {
@@ -171,6 +216,13 @@ export function createRemoteStore(deps: RemoteStoreDeps): RemoteStore {
     async touch(id) {
       data = { ...data, phones: data.phones.map((p) => (p.id === id ? { ...p, lastConnected: now() } : p)) }
       await save()
+    },
+    unsaved: () => problem,
+    onUnsaved: (cb) => void (heard = cb),
+    async flush() {
+      if (problem === undefined) return
+      await save()
+      clearTimeout(retry)
     }
   }
 }

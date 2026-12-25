@@ -16,9 +16,10 @@ import {
   type SessionSummary
 } from '../../shared/ipc'
 import { type RemoteFolder, type RemoteModel, type RemotePush, type RemoteRequest, type RemoteSession } from '../../shared/remote'
+import { reasonOf } from './errors'
 import { Feed } from './feed'
-import { IdMap, isPiModel, ModelRegistry, type PiModel } from './ids'
-import { displayPath, Projection, scrub } from './projection'
+import { IdMap, isPiModel, ModelRegistry, randomId, type PiModel } from './ids'
+import { DIALOG_METHODS, displayPath, Projection, scrub } from './projection'
 import { RemoteError, ThenReply, type Connection } from './server'
 import { isSlashCommand, SLASH_REFUSED } from './slash'
 
@@ -33,16 +34,21 @@ export interface HubEvents {
   event: [SessionKey, PiEvent]
   exit: [SessionKey, ExitInfo]
   closed: [SessionKey]
+  sending: [SessionKey, RpcCommandInput]
   sent: [SessionKey, RpcCommandInput, RpcResult<unknown>]
   answered: [SessionKey, string]
 }
 
 export interface HostDeps {
   hub: EventEmitter<HubEvents>
-  get(key: SessionKey): { pi: PiLike; cwd: string } | undefined
+  get(key: SessionKey): { pi: PiLike; cwd: string; sessionFile?: string } | undefined
   keys(): SessionKey[]
+  /** The window's open path. `onOpened` isn't called when a session on that file is open or opening already: its key
+   * is returned, and one Pi runs on the file. */
   open(opts: OpenOptions, onOpened: (key: SessionKey) => void): Promise<{ key: SessionKey }>
   close(key: SessionKey): Promise<void>
+  /** Closes a session the phone was opening, unless the window asked for the same one meanwhile. */
+  abandon(key: SessionKey): Promise<void>
   claimAnswer(key: SessionKey, id: string): boolean
   listSessions(): Promise<SessionList>
   /** An existing local folder that can host Pi. */
@@ -58,7 +64,23 @@ export interface HostDeps {
     model(key: SessionKey, model: unknown): void
   }
   now?: () => number
-  epoch?: () => string
+  /** How long a request waits for a session to take the permission level. */
+  levelMs?: number
+}
+
+/** A request being worked on. Turning remote control off, or removing the phone, stops it. */
+interface Job {
+  phone: string
+  stopped: boolean
+}
+
+/** Resolved once the session has taken the computer's permission level; until then nothing from the phone reaches it. */
+interface Gate {
+  passed: Promise<void>
+  /** Opened or failed. */
+  settled: boolean
+  open(): void
+  fail(e: unknown): void
 }
 
 interface Live {
@@ -67,16 +89,25 @@ interface Live {
   pi: PiLike
   remoteId: string
   sessionFile?: string
-  /** Events that came before the projection was built. */
+  /** Events that came while the projection is being built. */
   buffer?: PiEvent[]
   projection?: Projection
   feed?: Feed
+  /** The build going on or last done; rejects with what the phone is told when the conversation couldn't be read. */
   ready: Promise<void>
-  /** A session the phone opened takes nothing from the phone until the window's permission level is applied. */
-  gate: Promise<void>
+  /** Counts builds: only the newest one's result counts. */
+  build: number
+  /** The last build failed: the next request tries again. */
+  broken: boolean
+  gate: Gate
   exit?: ExitInfo
   updatedAt: number
-  timers: Set<NodeJS.Timeout>
+}
+
+/** A dialog Pi waits on, from any session, known from the app's start. */
+interface OpenDialog {
+  event: PiEvent
+  timer?: NodeJS.Timeout
 }
 
 const isObj = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v)
@@ -87,6 +118,45 @@ const handled = (r: RpcResult<unknown>): boolean => r.ok && isObj(r.data) && r.d
 const DISK_MS = 3000
 const SESSIONS_MS = 250
 const MAX_SESSIONS = 1000
+const LEVEL_MS = 10_000
+const FILES_MS = 3000
+/** Saved sessions one phone may be opening at the same time: each starts a Pi. */
+const MAX_OPENING = 4
+/** The commands that move a running Pi to another conversation and file; its extensions start again there. */
+const MOVES = new Set(['fork', 'clone', 'new_session', 'switch_session'])
+
+function makeGate(): Gate {
+  let open: () => void = () => {}
+  let fail: (e: unknown) => void = () => {}
+  const passed = new Promise<void>((resolve, reject) => {
+    open = resolve
+    fail = reject
+  })
+  passed.catch(() => {}) // whoever waits hears it; nobody may be waiting
+  const gate: Gate = {
+    passed,
+    settled: false,
+    open: () => {
+      gate.settled = true
+      open()
+    },
+    fail: (e) => {
+      gate.settled = true
+      fail(e)
+    }
+  }
+  return gate
+}
+/** Shuts it again; one that is still shut stays, with the requests waiting at it. */
+const shut = (l: { gate: Gate }): void => {
+  if (l.gate.settled) l.gate = makeGate()
+}
+
+const ENDED = (): RemoteError => new RemoteError('not-found', 'This session has ended.')
+const STOPPED = (): RemoteError => new RemoteError('failed', 'Remote control was turned off on the computer, or this phone was removed.')
+const check = (job: Job): void => {
+  if (job.stopped) throw STOPPED()
+}
 
 export class RemoteHost {
   private live = new Map<SessionKey, Live>()
@@ -94,28 +164,98 @@ export class RemoteHost {
   private folderIds = new IdMap<string>('f-')
   readonly models = new ModelRegistry()
   private disk?: { at: number; list: SessionSummary[] }
+  /** The last list that could be read. */
+  private lastList: SessionSummary[] = []
   private diskById = new Map<string, SessionSummary>()
   /** The level the window told main it has saved (setLevel). */
   private toldLevel?: PermissionLevel
   /** The last level the window sent to a session, for when it told main none. */
   private seenLevel?: PermissionLevel
-  private opening = new Map<string, Promise<Live>>()
+  /** Sessions being opened for phones, by file or start, with the requests waiting for each. */
+  private opening = new Map<string, { jobs: Set<Job>; run: Promise<Live> }>()
+  /** Of those, the ones already registered: their gate opens when the level this host applies is in. */
+  private phoneOpening = new Set<SessionKey>()
+  /** Phones a `start` is running for. */
+  private starting = new Set<string>()
+  /** Sessions known to have taken the computer's permission level, whoever sent it. */
+  private levelled = new Set<SessionKey>()
+  /** Sessions that had taken it and moved to another conversation, where Pi starts at its own default again. */
+  private lostLevel = new Set<SessionKey>()
+  private moving = new Set<SessionKey>()
+  private dialogs = new Map<SessionKey, Map<string, OpenDialog>>()
+  private jobs = new Set<Job>()
+  private on = false
   private sessionsTimer?: NodeJS.Timeout
   private lastSessions = new WeakMap<Connection, string>()
+  /** Counts each connection's watch and unwatch: the newest wins, whichever session opens first. */
+  private watchTurn = new WeakMap<Connection, number>()
+  /** An `ended` a connection couldn't be sent because it was behind. */
+  private missedEnd = new WeakMap<Connection, string>()
   private off: (() => void)[] = []
-  private nextEpoch = 1
+  private nextStart = 1
   private readonly now: () => number
-  private readonly epoch: () => string
 
   constructor(private deps: HostDeps) {
     this.now = deps.now ?? Date.now
-    this.epoch = deps.epoch ?? (() => `${Date.now().toString(36)}-${this.nextEpoch++}`)
-    // The window's level is remembered from the app's start, on or off: turning remote control on later must not
-    // forget a stricter level the window already sent.
-    deps.hub.on('sent', (_key, cmd, r) => {
-      const level = cmd.type === 'prompt' && typeof cmd.message === 'string' && handled(r) ? LEVEL.exec(cmd.message)?.[1] : undefined
-      if (isLevel(level)) this.seenLevel = level
+    // Permission levels and open dialogs are followed from the app's start, on or off: turning remote control on later
+    // must not forget a stricter level the window sent, nor a question already waiting.
+    deps.hub.on('sending', (key, cmd) => {
+      if (!MOVES.has(cmd.type)) return
+      this.moving.add(key)
+      if (this.levelled.delete(key)) this.lostLevel.add(key)
+      const l = this.live.get(key)
+      if (l) shut(l)
     })
+    deps.hub.on('sent', (key, cmd, r) => {
+      if (MOVES.has(cmd.type)) this.moving.delete(key)
+      const level = cmd.type === 'prompt' && typeof cmd.message === 'string' && handled(r) ? LEVEL.exec(cmd.message)?.[1] : undefined
+      if (!isLevel(level)) return
+      this.seenLevel = level
+      if (!this.moving.has(key)) this.tookLevel(key)
+    })
+    deps.hub.on('event', (key, e) => this.followDialogs(key, e))
+    deps.hub.on('answered', (key, id) => this.dialogDone(key, id))
+    const gone = (key: SessionKey): void => {
+      for (const id of [...(this.dialogs.get(key)?.keys() ?? [])]) this.dialogDone(key, id)
+      this.levelled.delete(key)
+      this.lostLevel.delete(key)
+      this.moving.delete(key)
+    }
+    deps.hub.on('exit', gone)
+    deps.hub.on('closed', gone)
+  }
+
+  private followDialogs(key: SessionKey, e: PiEvent): void {
+    if (e.type === 'agent_settled') {
+      for (const id of [...(this.dialogs.get(key)?.keys() ?? [])]) this.dialogDone(key, id)
+      return
+    }
+    if (e.type !== 'extension_ui_request' || typeof e.id !== 'string' || typeof e.method !== 'string' || !DIALOG_METHODS.has(e.method)) return
+    const id = e.id
+    const d: OpenDialog = { event: e }
+    if (typeof e.timeout === 'number' && e.timeout > 0) {
+      // Pi settles a dialog with a timeout on its own; it is gone on the phone then too.
+      d.timer = setTimeout(() => this.settled(key, id), e.timeout)
+      d.timer.unref()
+    }
+    let open = this.dialogs.get(key)
+    if (!open) this.dialogs.set(key, (open = new Map()))
+    clearTimeout(open.get(id)?.timer)
+    open.set(id, d)
+  }
+
+  private dialogDone(key: SessionKey, id: string): void {
+    const open = this.dialogs.get(key)
+    clearTimeout(open?.get(id)?.timer)
+    open?.delete(id)
+    if (!open?.size) this.dialogs.delete(key)
+  }
+
+  /** The session runs at the computer's level now. One the phone is opening waits for this host's own check. */
+  private tookLevel(key: SessionKey): void {
+    this.levelled.add(key)
+    this.lostLevel.delete(key)
+    if (!this.phoneOpening.has(key)) this.live.get(key)?.gate.open()
   }
 
   /** The window's saved level, from the window itself; it wins over any level seen on its way to a session. */
@@ -131,6 +271,7 @@ export class RemoteHost {
 
   /** Remote control turned on: every open session gets a projection, and so does every one opened from now on. */
   start(): void {
+    this.on = true
     const on = <K extends keyof HubEvents>(name: K, fn: (...args: HubEvents[K]) => void): void => {
       this.deps.hub.on(name, fn as never)
       this.off.push(() => this.deps.hub.off(name, fn as never))
@@ -144,13 +285,24 @@ export class RemoteHost {
     for (const key of this.deps.keys()) this.attach(key)
   }
 
-  /** Remote control turned off: projections and feeds go; open sessions stay open. */
+  /**
+   * Remote control turned off: requests in progress have no effect from now on, a session one was opening is closed,
+   * and projections and feeds go. Sessions that are open stay open.
+   */
   stop(): void {
+    this.on = false
+    for (const j of this.jobs) j.stopped = true
+    this.opening.clear()
     for (const off of this.off.splice(0)) off()
     for (const l of this.live.values()) this.forget(l)
     this.live.clear()
     clearTimeout(this.sessionsTimer)
     this.sessionsTimer = undefined
+  }
+
+  /** The phone was removed: the same, for what it asked for. */
+  removed(phoneId: string): void {
+    for (const j of this.jobs) if (j.phone === phoneId) j.stopped = true
   }
 
   // ---- Sessions as they open, change and close
@@ -164,51 +316,117 @@ export class RemoteHost {
       cwd: s.cwd,
       pi: s.pi,
       remoteId: this.sessionIds.id(`key:${key}`, true),
-      buffer: [],
       ready: Promise.resolve(),
-      gate: Promise.resolve(),
-      updatedAt: this.now(),
-      timers: new Set()
+      build: 0,
+      broken: false,
+      gate: makeGate(),
+      updatedAt: this.now()
     }
+    this.linkFile(l, s.sessionFile)
     this.live.set(key, l)
-    l.ready = this.build(l)
+    if (this.levelled.has(key)) l.gate.open()
+    else if (this.lostLevel.has(key) && !this.moving.has(key)) void this.relevel(l)
+    this.rebuild(l)
     this.sessionsChanged()
+  }
+
+  private rebuild(l: Live): void {
+    l.buffer = []
+    l.broken = false
+    l.ready = this.build(l, ++l.build)
+    l.ready.catch(() => {}) // told to whoever asks for the session, and to those watching it
+  }
+
+  /** Waits until the conversation is read, again if reading it failed before. */
+  private async built(l: Live): Promise<void> {
+    if (l.broken) this.rebuild(l)
+    for (let r: Promise<void> | undefined; r !== l.ready; ) await (r = l.ready)
   }
 
   /** get_messages marks where its snapshot ends among the events; get_state after it is at least as new. */
-  private async build(l: Live): Promise<void> {
+  private async build(l: Live, run: number): Promise<void> {
+    const failed = (e: unknown): { ok: false; error: string } => ({ ok: false, error: e instanceof Error ? e.message : String(e) })
     let mark = -1
-    const messages = await l.pi.send<{ messages?: unknown[] }>({ type: 'get_messages' }, () => (mark = l.buffer?.length ?? 0)).catch(() => undefined)
-    const state = await l.pi.send<Record<string, unknown>>({ type: 'get_state' }).catch(() => undefined)
-    if (this.live.get(l.key) !== l) return
-    const st = state?.ok && isObj(state.data) ? state.data : {}
+    const messages = await l.pi.send<{ messages?: unknown[] }>({ type: 'get_messages' }, () => (mark = l.buffer?.length ?? 0)).catch(failed)
+    const state = await l.pi.send<Record<string, unknown>>({ type: 'get_state' }).catch(failed)
+    if (this.live.get(l.key) !== l || l.build !== run) return
+    const list = messages.ok ? messages.data?.messages : undefined
+    const st = state.ok ? state.data : undefined
+    l.feed?.stop()
+    if (!Array.isArray(list) || !isObj(st)) {
+      const why = !messages.ok ? messages.error : !state.ok ? state.error : 'Pi sent no conversation'
+      const message = `The conversation couldn't be read: ${scrub(why, this.deps.home)}`
+      l.buffer = undefined
+      l.projection = undefined
+      l.feed = undefined
+      l.broken = true
+      if (!l.exit) this.ended(l, message)
+      this.sessionsChanged()
+      throw l.exit ? ENDED() : new RemoteError('failed', message)
+    }
+    // Whoever watches gets the whole new conversation below, not the steps that lead to it.
+    const watchers = this.deps.connections().filter((c) => c.watching === l.remoteId)
+    for (const c of watchers) c.watching = undefined
     this.linkFile(l, typeof st.sessionFile === 'string' ? st.sessionFile : undefined)
-    l.projection = new Projection({
+    const p = (l.projection = new Projection({
       cwd: l.cwd,
       home: this.deps.home,
-      messages: messages?.ok && Array.isArray(messages.data?.messages) ? messages.data.messages : [],
+      messages: list,
       state: st,
-      modelOf: (m) => this.models.remote(m)
-    })
-    l.feed = new Feed({ session: l.remoteId, epoch: this.epoch(), emit: (json) => this.toWatchers(l.remoteId, json) })
+      modelOf: (m) => this.models.remote(m),
+      newId: randomId
+    }))
+    l.feed = new Feed({ session: l.remoteId, epoch: randomId('e-'), emit: (json) => this.toWatchers(l.remoteId, json) })
     const later = (l.buffer ?? []).slice(mark < 0 ? 0 : mark)
     l.buffer = undefined
+    // Questions asked before this began, first; then what came since; then without those answered meanwhile.
+    for (const d of this.dialogs.get(l.key)?.values() ?? []) p.apply(d.event, this.now())
     for (const e of later) this.apply(l, e)
-    if (l.exit) l.feed.push(l.projection.exit(l.exit, this.now()))
+    for (const piId of p.openPiIds()) if (!this.dialogs.get(l.key)?.has(piId)) l.feed.push(p.dialogAnswered(piId))
+    if (l.exit) l.feed.push(p.exit(l.exit, this.now()))
+    for (const c of watchers) {
+      c.watching = l.remoteId
+      this.sendSnapshot(c, l)
+    }
     this.sessionsChanged()
   }
 
+  /**
+   * The file this session is saved in. The phone may know that file already, from the list: one id for both. When a
+   * running Pi moves to another file (Fork, Clone), the phone's id moves with it, and the old file gets a new one.
+   */
   private linkFile(l: Live, file: string | undefined): void {
     if (!file || l.sessionFile === file) return
-    l.sessionFile = file
     const known = this.sessionIds.idOf(`file:${file}`)
-    if (known && known !== l.remoteId) {
-      // The phone knew this session from disk before it opened: one id for both.
-      this.sessionIds.alias(`key:${l.key}`, known)
-      l.remoteId = known
-    } else {
-      this.sessionIds.alias(`file:${file}`, l.remoteId)
+    if (l.sessionFile !== undefined) {
+      this.sessionIds.unbind(`file:${l.sessionFile}`)
+      this.diskById.delete(l.remoteId)
+      this.disk = undefined
     }
+    if (known && !l.feed && l.sessionFile === undefined) {
+      l.remoteId = known
+      this.sessionIds.bind(`key:${l.key}`, known)
+    } else {
+      if (known && known !== l.remoteId) this.diskById.delete(known)
+      this.sessionIds.bind(`file:${file}`, l.remoteId)
+    }
+    l.sessionFile = file
+  }
+
+  /** Sends the computer's level to a session that lost it, before the phone can use the session again. */
+  private async relevel(l: Live): Promise<void> {
+    let applied: PermissionLevel | undefined
+    while (applied !== this.phoneLevel()) {
+      applied = this.phoneLevel()
+      const r = await this.sendLevel(l.pi, applied)
+      if (this.live.get(l.key) !== l || this.moving.has(l.key)) return
+      if (!handled(r)) return l.gate.fail(new RemoteError('failed', "This session couldn't take the computer's permission level, so the phone can't use it."))
+    }
+    this.tookLevel(l.key)
+  }
+
+  private sendLevel(pi: PiLike, level: PermissionLevel): Promise<RpcResult<unknown>> {
+    return pi.send({ type: 'prompt', message: `/opm-permissions ${level}` }).catch((e: unknown) => ({ ok: false as const, error: String(e) }))
   }
 
   private onEvent(key: SessionKey, e: PiEvent): void {
@@ -224,20 +442,16 @@ export class RemoteHost {
     // The list orders by activity, but a token streaming in is not a change of the list.
     if (e.type === 'message_end' || e.type === 'agent_start' || e.type === 'agent_settled') l.updatedAt = this.now()
     l.feed.push(p.apply(e, this.now()))
-    if (e.type === 'extension_ui_request' && typeof e.id === 'string' && typeof e.timeout === 'number' && e.timeout > 0) {
-      // Pi settles a dialog with a timeout on its own; it is gone on the phone then too.
-      const id = e.id
-      const t = setTimeout(() => {
-        l.timers.delete(t)
-        this.settled(l.key, id)
-      }, e.timeout)
-      l.timers.add(t)
-    }
     if (e.type === 'agent_settled') {
       this.disk = undefined
       void l.pi.send<{ sessionFile?: string }>({ type: 'get_state' }).then(
         (r) => {
-          if (r.ok && typeof r.data?.sessionFile === 'string') this.linkFile(l, r.data.sessionFile)
+          const file = r.ok ? r.data?.sessionFile : undefined
+          if (typeof file === 'string' && this.live.get(l.key) === l) {
+            // Another file: a command of an extension moved Pi, which the window's own commands don't show.
+            if (l.sessionFile !== undefined && l.sessionFile !== file && !this.moving.has(l.key)) this.moved(l)
+            else this.linkFile(l, file)
+          }
           this.sessionsChanged()
         },
         () => {}
@@ -246,10 +460,19 @@ export class RemoteHost {
     this.sessionsChanged()
   }
 
+  /** Pi went on in another conversation: a new projection, under the same id, once the level is back. */
+  private moved(l: Live): void {
+    if (this.levelled.delete(l.key)) this.lostLevel.add(l.key)
+    shut(l)
+    if (this.lostLevel.has(l.key)) void this.relevel(l)
+    this.rebuild(l)
+  }
+
   private onExit(key: SessionKey, info: ExitInfo): void {
     const l = this.live.get(key)
     if (!l) return
     l.exit = info
+    l.gate.fail(ENDED())
     if (l.projection && l.feed) l.feed.push(l.projection.exit(info, this.now()))
     const tail = info.stderrTail.trim().split('\n').pop()?.trim()
     this.ended(l, `Pi stopped (code ${info.code ?? 'none'}).${tail ? ` ${scrub(tail, this.deps.home)}` : ''}`)
@@ -268,30 +491,35 @@ export class RemoteHost {
 
   private forget(l: Live): void {
     l.feed?.stop()
-    for (const t of l.timers) clearTimeout(t)
-    l.timers.clear()
+    l.gate.fail(ENDED())
   }
 
   private ended(l: Live, message: string): void {
-    const push: RemotePush = { t: 'ended', session: l.remoteId, message }
+    const json = JSON.stringify({ t: 'ended', session: l.remoteId, message } satisfies RemotePush)
     for (const c of this.deps.connections()) {
       if (c.watching !== l.remoteId) continue
       c.watching = undefined
-      c.push(JSON.stringify(push))
+      if (!c.push(json)) this.missedEnd.set(c, json)
     }
   }
 
   /** Models the window sets (Pi doesn't announce them). */
   private onSent(key: SessionKey, cmd: RpcCommandInput, r: RpcResult<unknown>): void {
+    const l = this.live.get(key)
+    if (l && MOVES.has(cmd.type)) {
+      if (r.ok && !(isObj(r.data) && r.data.cancelled === true)) this.moved(l)
+      else if (this.lostLevel.has(key)) void this.relevel(l)
+      return
+    }
     if (!r.ok) return
     if (cmd.type === 'set_model') {
-      const l = this.live.get(key)
       if (l?.projection && l.feed) l.feed.push(l.projection.modelChanged(r.data))
     }
   }
 
   /** A dialog was answered (or Pi settled it): gone on the phone. */
   private settled(key: SessionKey, piId: string): void {
+    this.dialogDone(key, piId)
     const l = this.live.get(key)
     if (l?.projection && l.feed) l.feed.push(l.projection.dialogAnswered(piId))
     this.sessionsChanged()
@@ -305,9 +533,15 @@ export class RemoteHost {
 
   private async diskList(fresh = false): Promise<SessionSummary[]> {
     if (!fresh && this.disk && this.now() - this.disk.at < DISK_MS) return this.disk.list
-    const r = await this.deps.listSessions().catch(() => ({ sessions: [], unreadable: 0 }))
+    let r: SessionList
+    try {
+      r = await this.deps.listSessions()
+    } catch (e) {
+      throw new RemoteError('failed', `The computer couldn't read its sessions folder: ${reasonOf(e, this.deps.home)}.`)
+    }
     this.disk = { at: this.now(), list: r.sessions }
-    for (const s of r.sessions) this.diskById.set(this.sessionIds.id(`file:${s.file}`, true), s)
+    this.lastList = r.sessions
+    this.diskById = new Map(r.sessions.map((s) => [this.sessionIds.id(`file:${s.file}`, true), s]))
     return r.sessions
   }
 
@@ -342,12 +576,13 @@ export class RemoteHost {
     if (this.sessionsTimer) return
     this.sessionsTimer = setTimeout(() => {
       this.sessionsTimer = undefined
-      void this.diskList().then((disk) => {
+      // While the folder can't be read, open sessions still change; the phone hears why when it asks for the list.
+      void this.diskList().catch(() => this.lastList).then((disk) => {
+        if (!this.on) return
         const json = JSON.stringify({ t: 'sessions', sessions: this.sessionList(disk) } satisfies RemotePush)
         for (const c of this.deps.connections()) {
           if (!c.wantsSessions || this.lastSessions.get(c) === json) continue
-          this.lastSessions.set(c, json)
-          c.push(json)
+          if (c.push(json)) this.lastSessions.set(c, json)
         }
       })
     }, SESSIONS_MS)
@@ -355,6 +590,8 @@ export class RemoteHost {
 
   /** A connection that fell behind has drained: it gets the list and its session afresh. */
   caughtUp(c: Connection): void {
+    const end = this.missedEnd.get(c)
+    if (end !== undefined && c.push(end)) this.missedEnd.delete(c)
     this.lastSessions.delete(c)
     if (c.wantsSessions) this.sessionsChanged()
     const l = this.byRemote(c.watching)
@@ -369,87 +606,128 @@ export class RemoteHost {
 
   private sendSnapshot(c: Connection, l: Live): void {
     if (!l.projection || !l.feed) return
-    l.feed.flush()
+    this.flushWithout(c, l.feed)
     const snap = l.projection.snapshot()
     const push: RemotePush = { t: 'snapshot', session: l.remoteId, epoch: l.feed.epoch, seq: l.feed.seq, ...snap }
     c.push(JSON.stringify(push))
   }
 
+  /** Sends what is queued to everyone but this connection, which gets it in a snapshot or replay right after. */
+  private flushWithout(c: Connection, feed: Feed): void {
+    const watching = c.watching
+    c.watching = undefined
+    feed.flush()
+    c.watching = watching
+  }
+
   // ---- Opening for the phone
 
   /** The open session with this id; opened through the window's open path when it isn't, and ready for the phone. */
-  private async ensureOpen(id: string): Promise<Live> {
+  private async ensureOpen(id: string, job: Job): Promise<Live> {
     let l = this.byRemote(id)
     if (!l) {
-      let sum = this.diskById.get(id)
-      if (!sum) {
-        await this.diskList(true)
-        sum = this.diskById.get(id)
-      }
-      if (!sum) throw new RemoteError('not-found', 'This session is no longer on the computer.')
-      const s = sum
-      l = [...this.live.values()].find((x) => x.sessionFile === s.file && !x.exit)
-      if (!l) l = await this.openForPhone(s.file, { cwd: s.cwd, sessionFile: s.file })
+      // Which files the open sessions are on is known once their Pi has said so.
+      const unknown = [...this.live.values()].filter((x) => !x.sessionFile && !x.exit)
+      if (unknown.length) await Promise.race([Promise.allSettled(unknown.map((x) => x.ready)), new Promise((r) => setTimeout(r, FILES_MS).unref())])
+      if (!this.byRemote(id) && !this.diskById.has(id)) await this.diskList(true)
+      check(job)
+      l = this.byRemote(id)
+      const s = this.diskById.get(id)
+      if (!l && !s) throw new RemoteError('not-found', 'This session is no longer on the computer.')
+      if (!l && s) l = await this.openForPhone(s.file, { cwd: s.cwd, sessionFile: s.file }, job)
     }
-    await l.ready
-    await l.gate
-    if (l.exit || this.live.get(l.key) !== l) throw new RemoteError('not-found', 'This session has ended.')
+    if (!l) throw ENDED()
+    if (this.phoneOpening.has(l.key)) await l.gate.passed
+    await this.built(l)
+    if (l.exit || this.live.get(l.key) !== l) throw ENDED()
+    check(job)
     return l
   }
 
-  private openForPhone(once: string, opts: OpenOptions): Promise<Live> {
-    let p = this.opening.get(once)
-    if (!p) {
-      p = this.doOpen(opts).finally(() => this.opening.delete(once))
-      this.opening.set(once, p)
+  private openForPhone(once: string, opts: OpenOptions, job: Job): Promise<Live> {
+    const going = this.opening.get(once)
+    if (going) {
+      going.jobs.add(job)
+      return going.run
     }
-    return p
+    if ([...this.opening.values()].filter((o) => [...o.jobs].some((j) => j.phone === job.phone)).length >= MAX_OPENING)
+      throw new RemoteError('too-many', 'Other sessions are still opening. Try again in a moment.')
+    const jobs = new Set([job])
+    const entry = {
+      jobs,
+      run: this.doOpen(opts, () => [...jobs].some((j) => !j.stopped)).finally(() => {
+        if (this.opening.get(once) === entry) this.opening.delete(once)
+      })
+    }
+    this.opening.set(once, entry)
+    return entry.run
   }
 
-  private async doOpen(opts: OpenOptions): Promise<Live> {
+  /** `wanted`: whether a request still waits for it. When none does, the session is closed, and never used. */
+  private async doOpen(opts: OpenOptions, wanted: () => boolean): Promise<Live> {
     if (!this.deps.isFolder(opts.cwd)) throw new RemoteError('not-found', 'That folder is no longer on the computer.')
-    let gate: { resolve: () => void; reject: (e: unknown) => void } | undefined
-    let opened: Live | undefined
+    let mine = false
+    let key: SessionKey
     try {
-      await this.deps.open(opts, (key) => {
+      ;({ key } = await this.deps.open(opts, (k) => {
         // Synchronously, right after the open path registered the session: nothing from the phone gets in first.
-        opened = this.live.get(key)
-        if (opened) {
-          // The phone's id for this session is the one it asked for, from the first moment.
-          this.linkFile(opened, opts.sessionFile)
-          opened.gate = new Promise<void>((resolve, reject) => (gate = { resolve, reject }))
-          opened.gate.catch(() => {})
-        }
-        this.deps.window.opened({ key, cwd: opts.cwd, sessionFile: opts.sessionFile })
-      })
+        mine = true
+        this.phoneOpening.add(k)
+        if (wanted()) this.deps.window.opened({ key: k, cwd: opts.cwd, sessionFile: opts.sessionFile })
+      }))
     } catch (e) {
       throw new RemoteError('failed', `Pi couldn't start: ${scrub(e instanceof Error ? e.message : String(e), this.deps.home)}`)
     }
-    const l = opened
-    if (!l) throw new RemoteError('failed', 'Remote control was turned off.')
-    // The window's permission level before anything from the phone, and again if it changed while Pi took it.
-    let applied: PermissionLevel | undefined
-    while (applied !== this.phoneLevel()) {
-      applied = this.phoneLevel()
-      const r = await l.pi.send({ type: 'prompt', message: `/opm-permissions ${applied}` }).catch((e: unknown) => ({ ok: false as const, error: String(e) }))
-      if (!handled(r)) {
-        const err = new RemoteError('failed', "The session couldn't take the computer's permission level, so it was closed.")
-        gate?.reject(err)
-        await this.deps.close(l.key).catch(() => {})
-        throw err
-      }
+    try {
+      if (mine) await this.levelOrClose(key, wanted)
+    } finally {
+      this.phoneOpening.delete(key)
+      if (this.levelled.has(key)) this.live.get(key)?.gate.open()
     }
-    gate?.resolve()
+    const l = this.live.get(key)
+    if (!l) throw wanted() ? ENDED() : STOPPED()
     return l
+  }
+
+  /** The window's permission level before anything from the phone, and again if it changed while Pi took it. */
+  private async levelOrClose(key: SessionKey, wanted: () => boolean): Promise<void> {
+    const pi = this.deps.get(key)?.pi
+    if (!pi) throw ENDED()
+    let applied: PermissionLevel | undefined
+    while (wanted() && applied !== this.phoneLevel()) {
+      applied = this.phoneLevel()
+      if (handled(await this.sendLevel(pi, applied))) continue
+      const err = new RemoteError('failed', "The session couldn't take the computer's permission level, so it was closed.")
+      this.live.get(key)?.gate.fail(err)
+      await this.deps.close(key).catch(() => {})
+      throw err
+    }
+    if (!wanted()) {
+      await this.deps.abandon(key).catch(() => {})
+      throw STOPPED()
+    }
+    this.levelled.add(key)
   }
 
   // ---- Requests
 
   async handle(c: Connection, req: RemoteRequest): Promise<unknown> {
+    if (!this.on) throw STOPPED()
+    const job: Job = { phone: c.phone.id, stopped: false }
+    this.jobs.add(job)
+    try {
+      return await this.run(c, req, job)
+    } finally {
+      this.jobs.delete(job)
+    }
+  }
+
+  /** Whatever changes something checks the job after its last wait, so nothing takes effect after off or Remove. */
+  private async run(c: Connection, req: RemoteRequest, job: Job): Promise<unknown> {
     switch (req.t) {
       case 'sessions': {
-        c.wantsSessions = true
         const sessions = this.sessionList(await this.diskList())
+        c.wantsSessions = true
         this.lastSessions.set(c, JSON.stringify({ t: 'sessions', sessions } satisfies RemotePush))
         return { sessions }
       }
@@ -458,39 +736,46 @@ export class RemoteHost {
       case 'models':
         return this.listModels(c)
       case 'start':
-        return this.startSession(req.folder, req.model)
+        return this.startSession(req.folder, req.model, job)
       case 'watch': {
-        const l = await this.ensureOpen(req.session)
+        const turn = this.nextTurn(c)
+        const l = await this.ensureOpen(req.session, job)
         return new ThenReply({}, () => {
-          if (!l.feed || l.exit) return
-          c.watching = l.remoteId
+          // Another session was tapped, or none, while this one opened.
+          if (this.watchTurn.get(c) !== turn || !l.feed || l.exit || this.live.get(l.key) !== l) return
+          this.missedEnd.delete(c)
+          c.watching = undefined
           l.feed.flush()
           const missed = l.feed.since(req.epoch, req.after)
           if (missed) for (const json of missed) c.push(json)
-          else this.sendSnapshot(c, l)
+          c.watching = l.remoteId
+          if (!missed) this.sendSnapshot(c, l)
         })
       }
       case 'unwatch':
+        this.nextTurn(c)
+        this.missedEnd.delete(c)
         c.watching = undefined
         return {}
       case 'history': {
         const l = this.openOnly(req.session)
-        await l.ready
+        await this.built(l)
         const h = l.projection?.history(req.before)
         if (!h) throw new RemoteError('not-found', 'That part of the conversation is no longer there.')
         return h
       }
       case 'send':
-        return this.send(req)
+        return this.send(req, job)
       case 'stop': {
-        const l = await this.ready(req.session)
+        const l = await this.ready(req.session, job)
         await l.pi.send({ type: 'clear_queue' })
+        check(job)
         const r = await l.pi.send({ type: 'abort' })
         if (!r.ok) throw new RemoteError('failed', scrub(r.error, this.deps.home))
         return {}
       }
       case 'setModel': {
-        const l = await this.ready(req.session)
+        const l = await this.ready(req.session, job)
         const m = this.models.pi(req.model)
         if (!m) throw new RemoteError('not-found', 'That model is not on the computer.')
         const r = await l.pi.send({ type: 'set_model', provider: m.provider, modelId: m.id })
@@ -500,15 +785,15 @@ export class RemoteHost {
         return {}
       }
       case 'answer':
-        return this.answer(req)
+        return this.answer(req, job)
       case 'changes': {
         const l = this.openOnly(req.session)
-        await l.ready
+        await this.built(l)
         return { files: l.projection?.changes() ?? [] }
       }
       case 'image': {
         const l = this.openOnly(req.session)
-        await l.ready
+        await this.built(l)
         const img = l.projection?.image(req.image)
         if (!img) throw new RemoteError('not-found', 'That image is not in this session.')
         return img
@@ -525,12 +810,33 @@ export class RemoteHost {
     return l
   }
 
-  private async ready(id: string): Promise<Live> {
+  /** An open session that is read and has taken the computer's level, for a request that acts on it. */
+  private async ready(id: string, job: Job): Promise<Live> {
     const l = this.openOnly(id)
-    await l.ready
-    await l.gate
-    if (l.exit) throw new RemoteError('not-found', 'This session has ended.')
+    await this.built(l)
+    // A move (Fork, Clone) meanwhile puts a new gate in place.
+    for (let g: Gate | undefined; g !== l.gate; ) await this.pass((g = l.gate))
+    check(job)
+    if (l.exit || this.live.get(l.key) !== l) throw ENDED()
     return l
+  }
+
+  private async pass(gate: Gate): Promise<void> {
+    let timer: NodeJS.Timeout | undefined
+    const late = new Promise<never>((_, reject) => {
+      timer = setTimeout(() => reject(new RemoteError('failed', "This session hasn't taken the computer's permission level, so the phone can't use it yet.")), this.deps.levelMs ?? LEVEL_MS)
+    })
+    try {
+      await Promise.race([gate.passed, late])
+    } finally {
+      clearTimeout(timer)
+    }
+  }
+
+  private nextTurn(c: Connection): number {
+    const turn = (this.watchTurn.get(c) ?? 0) + 1
+    this.watchTurn.set(c, turn)
+    return turn
   }
 
   private async folders(): Promise<RemoteFolder[]> {
@@ -547,8 +853,9 @@ export class RemoteHost {
     const asked = watched ?? [...this.live.values()].find((l) => !l.exit && l.projection)
     let list: PiModel[] = []
     if (asked) {
-      const r = await asked.pi.send<{ models?: unknown[] }>({ type: 'get_available_models' }).catch(() => undefined)
-      if (r?.ok && Array.isArray(r.data?.models)) list = r.data.models.filter(isPiModel)
+      const r = await asked.pi.send<{ models?: unknown[] }>({ type: 'get_available_models' })
+      if (!r.ok) throw new RemoteError('failed', `The models couldn't be listed: ${scrub(r.error, this.deps.home)}`)
+      if (Array.isArray(r.data?.models)) list = r.data.models.filter(isPiModel)
     } else {
       list = await this.deps.fallbackModels().catch(() => [])
     }
@@ -557,30 +864,45 @@ export class RemoteHost {
     return current ? { models, current } : { models }
   }
 
-  private async startSession(folder: string, model: string | undefined): Promise<{ session: string }> {
+  private async startSession(folder: string, model: string | undefined, job: Job): Promise<{ session: string }> {
     const cwd = this.folderIds.get(folder)
     if (!cwd || !this.deps.isFolder(cwd)) throw new RemoteError('not-found', 'That folder is no longer on the computer.')
     const m = model === undefined ? undefined : this.models.pi(model)
     if (model !== undefined && !m) throw new RemoteError('not-found', 'That model is not on the computer.')
-    const l = await this.openForPhone(`new:${this.nextEpoch++}`, { cwd })
-    await l.ready
-    if (m) {
-      const r = await l.pi.send({ type: 'set_model', provider: m.provider, modelId: m.id })
-      if (!r.ok) {
-        await this.deps.close(l.key).catch(() => {})
-        throw new RemoteError('failed', `The model couldn't be chosen: ${scrub(r.error, this.deps.home)}`)
+    if (this.starting.has(job.phone)) throw new RemoteError('too-many', 'Another session is still starting. Try again in a moment.')
+    this.starting.add(job.phone)
+    try {
+      const l = await this.openForPhone(`new:${this.nextStart++}`, { cwd }, job)
+      await this.built(l).catch(() => {}) // the session is there; watching it tells the phone why it can't be read
+      await this.unlessStopped(l, job)
+      if (m) {
+        const r = await l.pi.send({ type: 'set_model', provider: m.provider, modelId: m.id })
+        await this.unlessStopped(l, job)
+        if (!r.ok) {
+          await this.deps.close(l.key).catch(() => {})
+          throw new RemoteError('failed', `The model couldn't be chosen: ${scrub(r.error, this.deps.home)}`)
+        }
+        if (l.projection && l.feed) l.feed.push(l.projection.modelChanged(isPiModel(r.data) ? r.data : m))
+        this.deps.window.model(l.key, r.data ?? m)
       }
-      if (l.projection && l.feed) l.feed.push(l.projection.modelChanged(isPiModel(r.data) ? r.data : m))
-      this.deps.window.model(l.key, r.data ?? m)
+      return { session: l.remoteId }
+    } finally {
+      this.starting.delete(job.phone)
     }
-    return { session: l.remoteId }
   }
 
-  private async send(req: Extract<RemoteRequest, { t: 'send' }>): Promise<object> {
+  /** Off or Remove while a session was starting: it is closed. */
+  private async unlessStopped(l: Live, job: Job): Promise<void> {
+    if (!job.stopped) return
+    await this.deps.abandon(l.key).catch(() => {})
+    throw STOPPED()
+  }
+
+  private async send(req: Extract<RemoteRequest, { t: 'send' }>, job: Job): Promise<object> {
     if (isSlashCommand(req.text)) throw new RemoteError('invalid', SLASH_REFUSED)
     const images = req.images ?? []
     if (!req.text.trim() && !images.length) throw new RemoteError('invalid', 'The message is empty.')
-    const l = await this.ready(req.session)
+    const l = await this.ready(req.session, job)
     if (images.length && l.projection?.state().model?.images === false) throw new RemoteError('invalid', "This model doesn't take images.")
     const type = req.mode === 'prompt' ? 'prompt' : req.mode === 'steer' ? 'steer' : 'follow_up'
     const cmd: RpcCommandInput = { type, message: req.text }
@@ -590,8 +912,8 @@ export class RemoteHost {
     return {}
   }
 
-  private async answer(req: Extract<RemoteRequest, { t: 'answer' }>): Promise<object> {
-    const l = await this.ready(req.session)
+  private async answer(req: Extract<RemoteRequest, { t: 'answer' }>, job: Job): Promise<object> {
+    const l = await this.ready(req.session, job)
     const p = l.projection
     const piId = p?.dialogPiId(req.dialog)
     if (!p || !piId) {

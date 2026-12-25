@@ -266,6 +266,43 @@ test('a paired phone reconnects after the app restarts; removed, its connection 
   expect(await stranger.request('hello', { protocol: 1, app: '1.0', token })).toMatchObject({ t: 'error', code: 'unauthorized' })
 })
 
+test('a dialog open before remote control is turned on reaches the phone, and Clone in the window takes the phone along', async () => {
+  const r = await rig()
+  const { app, win } = await launch(r)
+  await openInWindow(app, win)
+  const box = win.getByRole('combobox', { name: 'Message' })
+  await box.fill('hi')
+  await box.press('Enter')
+  await expect(win.getByText('All done: the folder has a README and a src directory.')).toBeVisible()
+  await box.fill('select: go')
+  await box.press('Enter')
+  await expect(win.getByRole('button', { name: 'Deny' })).toBeVisible()
+
+  await win.evaluate(() => window.pi.setRemote!(true))
+  const { client } = await pair(r, win)
+  const list = (await client.request('sessions')) as { data: { sessions: RemoteSession[] } }
+  const id = list.data.sessions.find((s) => s.open)!.id
+  expect((await client.request('watch', { session: id })).t).toBe('ok')
+  const snap = await client.waitFor((p): p is Extract<RemotePush, { t: 'snapshot' }> => p.t === 'snapshot')
+  expect(snap.dialogs).toHaveLength(1)
+  const from = client.pushes.length
+  expect((await client.request('answer', { session: id, dialog: snap.dialogs[0].id, answer: { value: 'Deny' } })).t).toBe('ok')
+  await client.waitFor(isState('idle'), 10_000, from)
+
+  await box.fill('/clone')
+  await box.press('Enter')
+  await expect(win.getByText('Cloned. The original is still in the sidebar.')).toBeVisible()
+  const moved = await client.waitFor((p): p is Extract<RemotePush, { t: 'snapshot' }> => p.t === 'snapshot' && p.epoch !== snap.epoch)
+  expect(moved.session).toBe(id)
+  expect(moved.items.some((i) => i.kind === 'user' && i.text === 'hi')).toBe(true)
+  // The clone's Pi starts at its own default level: it has the window's again before the phone's message.
+  expect((await client.request('send', { session: id, text: 'from the phone', mode: 'prompt' })).t).toBe('ok')
+  await expect.poll(() => messages(r).map((m) => m.message).slice(-2)).toEqual(['/opm-permissions ask', 'from the phone'])
+  const after = (await client.request('sessions')) as { data: { sessions: RemoteSession[] } }
+  expect(after.data.sessions.filter((s) => s.open).map((s) => s.id)).toEqual([id])
+  expect(after.data.sessions.length).toBe(2)
+})
+
 test('quitting closes every connection and leaves no Pi running', async () => {
   const r = await rig()
   const { app, win } = await launch(r, { OPM_REMOTE: '1' })
