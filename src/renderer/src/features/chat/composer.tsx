@@ -14,7 +14,7 @@ import { notify } from './notices'
 import { QuitDialog } from './quit-dialog'
 import { TreeDialog } from './tree-dialog'
 import { inlineFiles, limitImages, readAttachments, toImages, type Attachment } from './attachments'
-import { drafts } from './drafts'
+import { draftFor, drafts } from './drafts'
 import { Stats } from './stats'
 import styles from './composer.module.css'
 
@@ -56,7 +56,7 @@ export function Composer({
   voice?: (insert: (text: string) => void) => ReactNode
 }): React.JSX.Element {
   const { prompt, steer, followUp, abort, removeQueued } = usePiStore.getState()
-  const saved = session ? drafts.get(session.key) : undefined
+  const [saved] = useState(() => session && draftFor(session.key, usePiStore.getState().sessions[session.key]?.sessionFile))
   const [draft, setDraft] = useState(saved?.text ?? '')
   const [input, setInput] = useState<HTMLTextAreaElement | null>(null)
   const [attachments, setAttachments] = useState<Attachment[]>(saved?.attachments ?? [])

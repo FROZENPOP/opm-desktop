@@ -160,7 +160,12 @@ test('during a run an extension command shows a note and is not sent; a prompt t
   // Alt+Enter with the list open queues a follow-up instead of inserting the name.
   await box.fill('/fix-tests')
   await expect(win.getByRole('listbox', { name: 'Commands' })).toBeVisible()
-  await box.press('Alt+Enter')
+  // A press before Pi has answered the steer is ignored and leaves the text, so press until it goes.
+  await expect(async () => {
+    await box.press('Alt+Enter')
+    expect(await box.inputValue()).toBe('')
+  }).toPass()
   await expect.poll(() => sent()).toContainEqual({ type: 'follow_up', message: '/fix-tests' })
+  expect(sent().filter((s) => s.type === 'follow_up')).toHaveLength(1)
   expect(errors).toEqual([])
 })

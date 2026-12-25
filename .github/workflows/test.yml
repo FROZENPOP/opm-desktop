@@ -51,7 +51,7 @@ jobs:
       - run: npm ci
       - run: npm run test:e2e -- --shard=${{ matrix.shard }}/2
 
-  # Remote control has to work the same with both builds, so its end-to-end tests run on Windows too.
+  # Remote control and Archive have to work the same with both builds, so their end-to-end tests run on Windows too.
   remote-windows:
     name: remote control (windows-latest)
     runs-on: windows-latest
@@ -75,4 +75,4 @@ jobs:
           New-NetIPAddress -InterfaceIndex $nic.ifIndex -IPAddress 100.64.0.5 -PrefixLength 32 | Out-Null
           New-NetIPAddress -InterfaceIndex $nic.ifIndex -IPAddress fd7a:115c:a1e0::5 -PrefixLength 128 | Out-Null
           'OPM_TEST_TAILNET=100.64.0.5' >> $env:GITHUB_ENV
-      - run: npm run test:e2e -- remote
+      - run: npm run test:e2e -- remote archive

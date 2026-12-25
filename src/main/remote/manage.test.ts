@@ -54,6 +54,8 @@ interface FakePi extends EventEmitter {
   behind?: PiEvent
   /** Doesn't say which file it is on. */
   mute?: boolean
+  /** Runs just before and just after it takes a new name. */
+  naming?: { before?(): void; after?(): void }
   exit?: object
   emitPi(e: { type: string; [k: string]: unknown }): void
   end(): void
@@ -96,6 +98,9 @@ function session(name: string, folder = 'proj'): string {
 
 const messagesIn = (file: string): unknown[] =>
   !existsSync(file) ? [] : readFileSync(file, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l) as { message?: unknown }).flatMap((e) => (e.message ? [e.message] : []))
+
+const nameIn = (file: string): string | undefined =>
+  !existsSync(file) ? undefined : readFileSync(file, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l) as { type: string; name?: string }).findLast((e) => e.type === 'session_info')?.name
 
 type Phone = Connection & { pushes: RemotePush[] }
 type Ask = RemoteRequest extends infer R ? (R extends { id: string } ? Omit<R, 'id'> : never) : never
@@ -200,7 +205,7 @@ beforeEach(async () => {
               pi.behind = undefined
               pi.emitPi(news)
             }
-            return pi.mute ? { ok: false, error: 'no' } : { ok: true, data: { sessionFile: pi.file } }
+            return pi.mute ? { ok: false, error: 'no' } : { ok: true, data: { sessionFile: pi.file, sessionName: nameIn(pi.file) } }
           case 'steer':
           case 'follow_up': {
             // As in Pi: the news of the queue before the answer. Here nothing takes it from the queue by itself.
@@ -220,8 +225,10 @@ beforeEach(async () => {
           case 'abort':
             return pi.dies ? Promise.reject(new Error('Pi has exited.')) : { ok: true }
           case 'set_session_name':
+            pi.naming?.before?.()
             if (existsSync(pi.file)) appendFileSync(pi.file, JSON.stringify({ type: 'session_info', id: 'n', name: cmd.name }) + '\n')
             pi.emitPi({ type: 'session_info_changed', name: cmd.name })
+            pi.naming?.after?.()
             return { ok: true }
           case 'prompt': {
             if (level || cmd.message?.startsWith('/quiet')) return { ok: true, data: { disposition: 'handled' } }
@@ -523,6 +530,51 @@ describe('Pi went to another session unseen', () => {
     expect([existsSync(a), pi.closed]).toEqual([true, false])
   }, 12_000)
 
+  describe('one Pi is frozen', () => {
+    const frozen = async (): Promise<{ a: string; b: string; key: SessionKey; r: Remote; id: string }> => {
+      const [a, b] = [session('a.jsonl'), session('b.jsonl')]
+      const key = await windowOpens(a)
+      await windowOpens(b)
+      const r = remote()
+      const id = await r.id(a)
+      await sleep(50) // what was asked while it opened is answered: from here on only a new question tells where it is
+      pis[1].slow.get_state = 60_000
+      return { a, b, key, r, id }
+    }
+    const took = async (act: () => Promise<unknown>): Promise<number> => {
+      const at = performance.now()
+      await act()
+      return performance.now() - at
+    }
+
+    it('renaming another open session does not wait for it: its own Pi does that, and says where it is', async () => {
+      const { a, r, id } = await frozen()
+      expect(await took(() => r.ask({ t: 'rename', session: id, name: 'One' }))).toBeLessThan(1000)
+      expect(await took(() => ipc(Channels.renameSession, a, 'Two'))).toBeLessThan(1000)
+      expect([nameIn(a), pis[1].sent]).toEqual(['Two', []])
+    })
+
+    it('what closes a session or touches its file waits: the frozen one may be on that file', async () => {
+      const { a, r, id } = await frozen()
+      // It went there by itself, and says so only late.
+      pis[1].file = a
+      pis[1].slow.get_state = 1500
+      expect(await r.code({ t: 'delete', session: id })).toBe('failed')
+      expect([existsSync(a), pis.map((p) => p.closed)]).toEqual([true, [false, false]])
+    })
+
+    it('one that left its file: a rename asks everyone before it writes there itself', async () => {
+      const { a, r } = await frozen()
+      const other = session('c.jsonl')
+      pis[0].file = other
+      pis[1].file = a
+      pis[1].slow.get_state = 300
+      await ipc(Channels.renameSession, a, 'Mine')
+      expect([nameIn(a), pis.map((p) => p.sent)]).toEqual(['Mine', [[], [{ type: 'set_session_name', name: 'Mine' }]]])
+      r.host.stop()
+    })
+  })
+
   it("the window's delete, archive and move look for it too: on that file, it is closed first, or refused", async () => {
     const { a, b, key, pi } = await setUp()
     pi.file = b
@@ -555,6 +607,40 @@ describe('Pi went to another session unseen', () => {
     await vi.waitFor(async () => expect(await listed()).toEqual({ 'a.jsonl': true, 'b.jsonl': false }))
   })
 
+  it.each(['before', 'after'] as const)('while it is being renamed, just %s the name: says so, and whoever shows the other one hears its name', async (when) => {
+    for (const from of ['phone', 'window'] as const) {
+      const [a, b] = [session(`${from}-a.jsonl`), session(`${from}-b.jsonl`)]
+      const key = await windowOpens(a)
+      const r = remote()
+      const id = await r.id(a)
+      await r.ask({ t: 'sessions' }, 1)
+      const pi = pis.at(-1)!
+      pi.naming = { [when]: () => (pi.file = b) }
+      h.toWindow = []
+      const asked = from === 'phone' ? r.ask({ t: 'rename', session: id, name: 'N' }) : ipc(Channels.renameSession, a, 'N')
+      await expect(asked).rejects.toThrow('This session went on in another conversation just then, and the new name may be on that one. Look at both.')
+      expect([names(a), names(b), access.get(key)?.sessionFile]).toEqual([when === 'after', when === 'before', b])
+      expect(changes()).toEqual(when === 'before' ? [{ file: b, key, what: 'renamed', name: 'N' }] : [])
+      // Both phones: the open row is the other conversation now, under the name it has.
+      await vi.waitFor(() => {
+        for (const p of r.phones) expect(lastList(p)?.find((s) => s.open)?.title).toBe(when === 'before' ? 'N' : `About ${from}-b.jsonl`)
+      }, { timeout: 1000 })
+      r.host.stop()
+      await ipc(Channels.close, key)
+    }
+  })
+
+  it('a rename after which Pi does not say where it is, or is gone, is not called done', async () => {
+    const { a, b, key, id, pi, message } = await setUp()
+    const unsure = "The name was changed, but Pi didn't say which session it is on now. Look whether this one has it."
+    pi.naming = { after: () => (pi.mute = true) }
+    expect(await message({ t: 'rename', session: id, name: 'N' })).toBe(unsure)
+    pi.mute = false
+    pi.naming = { after: () => void ipc(Channels.close, key) }
+    await expect(ipc(Channels.renameSession, a, 'M')).rejects.toThrow(unsure)
+    expect([nameIn(a), nameIn(b), access.get(key)]).toEqual(['M', undefined, undefined])
+  })
+
   it('to one that is open already: neither is closed under the other', async () => {
     const { b, r, id, pi } = await setUp()
     await windowOpens(b)
@@ -562,6 +648,32 @@ describe('Pi went to another session unseen', () => {
     await access.manage.learn(access.keys()[0])
     expect(await r.code({ t: 'delete', session: id })).toBe('failed')
     expect([existsSync(b), pis.map((p) => p.closed)]).toEqual([true, [false, false]])
+  })
+
+  it.each(['phone', 'window'] as const)('two on one archived file: asked by the %s it comes back, and everyone hears it', async (from) => {
+    const [a, b, c] = [session('a.jsonl'), session('b.jsonl'), session('c.jsonl')]
+    await ipc(Channels.archiveSession, a, true)
+    const keys = [await windowOpens(b), await windowOpens(c)]
+    const r = remote()
+    await r.id(a)
+    for (const [i, key] of keys.entries()) {
+      pis[i].file = a
+      await access.manage.learn(key)
+    }
+    // The second one's row: not the one main would find first.
+    const id = r.host.remoteIdOf(keys[1])!
+    const before = [await r.ask<{ sessions: RemoteSession[] }>({ t: 'sessions' }), await r.ask<{ sessions: RemoteSession[] }>({ t: 'sessions' }, 1)]
+    expect(before.map(({ sessions }) => sessions.find((x) => x.id === id)?.archived)).toEqual([true, true])
+    if (from === 'phone') expect(await r.ask({ t: 'unarchive', session: id })).toEqual({})
+    else await ipc(Channels.archiveSession, a, false)
+    expect((await listed())['a.jsonl']).toBe(false)
+    expect(changes()).toEqual(from === 'phone' ? [{ file: a, key: keys[1], what: 'unarchived' }] : [])
+    const row = (p: Phone): unknown[] => {
+      const x = lastList(p)?.find((s) => s.id === id)
+      return [x?.open, x?.archived]
+    }
+    await vi.waitFor(() => expect(r.phones.map(row)).toEqual([[true, undefined], [true, undefined]]), { timeout: 1000 })
+    expect(pis.map((p) => p.closed)).toEqual([false, false])
   })
 
   it('takes its queue and its compaction along', async () => {
