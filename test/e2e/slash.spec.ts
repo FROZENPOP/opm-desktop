@@ -24,10 +24,12 @@ interface Sent {
   message: string
 }
 
+let trace = ''
 async function launch(): Promise<{ app: ElectronApplication; win: Page; errors: string[]; sent: () => Sent[] }> {
   const folder = temp()
   const agentDir = temp() // nothing is read from the owner's ~/.pi
   const log = join(temp(), 'messages.log')
+  trace = join(temp(), 'trace.log')
   app = await electron.launch({
     args: [resolve('out/main/index.js'), `--user-data-dir=${temp()}`],
     env: {
@@ -36,6 +38,7 @@ async function launch(): Promise<{ app: ElectronApplication; win: Page; errors: 
       PI_CODING_AGENT_DIR: agentDir,
       PI_CODING_AGENT_SESSION_DIR: agentDir,
       FAKE_PI_MESSAGE_LOG: log,
+      DIAG_LOG: trace,
       FAKE_PI_DELTA_MS: '100' // a `busy:` run lasts several seconds
     }
   })
@@ -161,6 +164,11 @@ test('during a run an extension command shows a note and is not sent; a prompt t
   await box.fill('/fix-tests')
   await expect(win.getByRole('listbox', { name: 'Commands' })).toBeVisible()
   await box.press('Alt+Enter')
+  const pressed = Date.now()
+  await win.waitForTimeout(1500)
+  const lines = readFileSync(trace, 'utf8').trim().split('\n').map((l) => l.replace(/^\d+/, (d) => String(Number(d) - pressed)).slice(0, 130))
+  process.stdout.write(`DIAG box=${JSON.stringify(await box.inputValue())} list=${await win.getByRole('listbox').count()}\n${lines.map((l) => `DIAG ${l}`).join('\n')}\n`)
+  process.stdout.write((await win.locator('body').innerText()).split('\n').map((l) => `DIAG page ${l}`).join('\n') + '\n')
   await expect.poll(() => sent()).toContainEqual({ type: 'follow_up', message: '/fix-tests' })
   expect(errors).toEqual([])
 })
