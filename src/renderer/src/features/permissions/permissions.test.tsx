@@ -191,6 +191,7 @@ describe('ExtensionUiHost and ExtensionUiCard', () => {
     await userEvent.click(await ready('No'))
     expect(pi.respondExtensionUi).toHaveBeenLastCalledWith('a', { id: 'c', confirmed: false })
     const input = screen.getByRole('textbox', { name: 'Name' })
+    await ready('Submit')
     await userEvent.type(input, 'hello{Enter}')
     expect(pi.respondExtensionUi).toHaveBeenLastCalledWith('a', { id: 'i', value: 'hello' })
     const editor = screen.getByRole('textbox', { name: 'Edit' })
@@ -391,6 +392,96 @@ describe('a card that has just appeared', () => {
     wait(SETTLE_MS)
     await act(async () => void fireEvent.click(allow())) // Enter on the button: a click without a press
     expect(pi.respondExtensionUi).toHaveBeenLastCalledWith('a', { id: '3', value: 'Allow once' })
+  })
+
+  describe('the keys', () => {
+    const key = (k: string, repeat = false): { key: string; repeat: boolean } => ({ key: k, repeat })
+    /** Like the browser: Enter presses the button as it goes down (and as it repeats), Space as it is let go. */
+    let armed: Element | undefined
+    const down = (el: Element, k: string, repeat = false): void => {
+      if (!fireEvent.keyDown(el, key(k, repeat))) return
+      if (k === 'Enter') fireEvent.click(el, { detail: 0 })
+      else armed = el
+    }
+    const up = (el: Element, k: string): void => {
+      if (fireEvent.keyUp(el, key(k)) && k === ' ' && armed === el) fireEvent.click(el, { detail: 0 })
+      armed = undefined
+    }
+    const card = (): HTMLElement => screen.getByRole('dialog')
+
+    beforeEach(() => {
+      armed = undefined
+      act(() => settled('a', '1'))
+    })
+
+    it('Space that went down too early does nothing when it is let go later, also after repeating', () => {
+      wait(SETTLE_MS - 200)
+      down(allow(), ' ')
+      wait(500)
+      up(allow(), ' ')
+      expect(pi.respondExtensionUi).not.toHaveBeenCalled()
+      act(() => emit('a', select('3')))
+      act(() => usePending.getState().remove('a', '2'))
+      down(allow(), ' ')
+      wait(SETTLE_MS)
+      down(allow(), ' ', true)
+      up(allow(), ' ')
+      expect(pi.respondExtensionUi).not.toHaveBeenCalled()
+    })
+
+    it.each(['Enter', ' '])('%j held from before the card, then Tab, does nothing while it repeats or when it is let go', (k) => {
+      wait(SETTLE_MS)
+      down(allow(), k, true)
+      down(allow(), k, true)
+      up(allow(), k)
+      expect(pi.respondExtensionUi).not.toHaveBeenCalled()
+    })
+
+    it.each(['Enter', ' '])('%j that went down on the card itself, or on another button, is no press of this one', (k) => {
+      wait(SETTLE_MS)
+      for (const el of [card(), screen.getByRole('button', { name: 'Allow for session' })]) {
+        fireEvent.keyDown(el, key(k))
+        down(allow(), k, true)
+        up(allow(), k)
+      }
+      expect(pi.respondExtensionUi).not.toHaveBeenCalled()
+    })
+
+    it.each(['Enter', ' '])('a fresh %j right after the half second answers, also after a stale one', async (k) => {
+      wait(SETTLE_MS - 1)
+      down(allow(), k)
+      up(allow(), k)
+      wait(1)
+      await act(async () => {
+        down(allow(), k)
+        up(allow(), k)
+      })
+      expect(pi.respondExtensionUi).toHaveBeenCalledExactlyOnceWith('a', { id: '2', value: 'Allow once' })
+    })
+
+    it('Esc held from before the card answers nothing and stops no run; pressed, it answers at once', async () => {
+      const onWindowEsc = vi.fn()
+      window.addEventListener('keydown', onWindowEsc)
+      fireEvent.keyDown(card(), key('Escape', true))
+      expect(pi.respondExtensionUi).not.toHaveBeenCalled()
+      await act(async () => void fireEvent.keyDown(card(), key('Escape')))
+      expect(pi.respondExtensionUi).toHaveBeenCalledExactlyOnceWith('a', { id: '2', cancelled: true })
+      expect(onWindowEsc).not.toHaveBeenCalled()
+      window.removeEventListener('keydown', onWindowEsc)
+    })
+
+    it('Enter in a text field goes by the same rule', async () => {
+      act(() => usePending.setState({ dialogs: {} }))
+      act(() => emit('a', { type: 'extension_ui_request', id: 'i', method: 'input', title: 'Name' }))
+      const field = screen.getByRole('textbox', { name: 'Name' })
+      fireEvent.keyDown(field, key('Enter'))
+      wait(SETTLE_MS)
+      fireEvent.keyDown(field, key('Enter', true))
+      expect(pi.respondExtensionUi).not.toHaveBeenCalled()
+      expect(fireEvent.keyDown(field, key(' '))).toBe(true) // typing is left alone
+      await act(async () => void fireEvent.keyDown(field, key('Enter')))
+      expect(pi.respondExtensionUi).toHaveBeenCalledExactlyOnceWith('a', { id: 'i', value: '' })
+    })
   })
 
   it('a yes-or-no question waits too', () => {

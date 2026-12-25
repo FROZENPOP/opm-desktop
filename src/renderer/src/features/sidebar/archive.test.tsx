@@ -12,7 +12,7 @@ import { drafts, takeDraft } from '../chat/drafts'
 import { useGone } from '../chat/gone'
 import { usePending } from '../permissions/pending'
 import { connectChanges, forgetUndo, isArchiving, UNDO_MS, useArchive } from './archive'
-import { Sidebar } from '.'
+import { READ_MS, Sidebar } from '.'
 
 vi.mock('../../platform', async (original) => ({ ...(await original<typeof import('../../platform')>()), TRASH: 'Recycle Bin' }))
 
@@ -275,8 +275,55 @@ describe('an action that takes seconds, as when Pi is slow to say which file it 
     expect(groups()).toEqual(['alpha: Newest, middle one', 'beta: oldest'])
     expect(screen.queryByRole('button', { name: /^Undo/ })).toBeNull()
     expect(within(await menu(/^middle/)).getByRole('menuitem', { name: /^Archive/ })).toHaveTextContent('Stop it first')
-    act(() => void window.dispatchEvent(new Event('focus')))
+  })
+
+  it('refused while the owner is in another app: the reason is there when they come back, until they had the time to read it', async () => {
+    const inFront = vi.spyOn(document, 'hasFocus').mockReturnValue(true)
+    const come = (): void => act(() => void window.dispatchEvent(new Event('focus')))
+    const leave = (): void => act(() => void window.dispatchEvent(new Event('blur')))
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime })
+    await show()
+    const main = slow(archiveSession)
+    await pick(/^middle/, 'Archive')
+    inFront.mockReturnValue(false)
+    leave()
+    await main.fail("Pi didn't say which session it is on, so nothing was changed. Try again.")
+    vi.advanceTimersByTime(60_000) // away
+    come()
+    await act(async () => {}) // and the list it reads again
+    expect(screen.getByRole('alert')).toHaveTextContent("Pi didn't say")
+    vi.advanceTimersByTime(1000) // a glance
+    leave()
+    vi.advanceTimersByTime(60_000)
+    come()
+    expect(screen.getByRole('alert')).toBeInTheDocument()
+    vi.advanceTimersByTime(READ_MS)
+    expect(screen.getByRole('alert')).toBeInTheDocument()
+    leave()
+    come()
     expect(screen.queryByRole('alert')).toBeNull()
+    inFront.mockRestore()
+  })
+
+  it.each<['archived' | 'unarchived', 'archived' | 'unarchived']>([
+    ['unarchived', 'archived'],
+    ['archived', 'unarchived']
+  ])('a message brings it back while its archive waits (main says %s, then %s): no "Archived" and no Undo, but what is so', async (...news) => {
+    hold()
+    await show(true)
+    const main = slow(archiveSession)
+    await pick(/^middle/, 'Archive')
+    archiveSession.mockImplementation(async () => {})
+    act(() => news.forEach((what) => tell({ file: B, key: 'k', what })))
+    await main.done()
+    mark(B, false)
+    expect(await screen.findByRole('alert')).toHaveTextContent("Couldn't archive “middle one”: It was brought back at once, by a message in it or from your phone.")
+    expect(screen.queryByText(/^Archived “/)).toBeNull()
+    expect(screen.queryByRole('button', { name: /^Undo/ })).toBeNull()
+    expect(usePiStore.getState().sessions).toEqual({}) // its Pi is closed all the same
+    await pick(/^middle/, 'Archive') // the next one is not held against it
+    expect(await screen.findByRole('button', { name: /^Undo/ })).toBeInTheDocument()
   })
 
   it('a phone deletes the session while its archive waits: that is news, and its unsent message is given back', async () => {
@@ -340,6 +387,31 @@ describe('Undo', () => {
     expect(undo()).toBeNull()
     expect(archivedHeader()).toHaveFocus()
     expect(archiveSession.mock.calls.map((c) => c[1])).toEqual([true, true])
+  })
+
+  it('goes with the session when the owner deletes it here; a Delete that fails leaves it', async () => {
+    await show()
+    await pick(/^middle/, 'Archive')
+    await waitFor(() => expect(undo()).toBeInTheDocument())
+    await user.click(archivedHeader())
+    const remove = async (): Promise<void> => {
+      await pick(/^middle/, 'Delete')
+      await user.click(within(screen.getByRole('alertdialog')).getByRole('button', { name: 'Delete' }))
+    }
+    vi.mocked(window.pi.deleteSession).mockRejectedValueOnce(new Error('EACCES'))
+    await remove()
+    expect(await screen.findByRole('alert')).toHaveTextContent('EACCES')
+    expect(undo()).toBeInTheDocument()
+    let done = (): void => {}
+    vi.mocked(window.pi.deleteSession).mockImplementationOnce(async (file) => {
+      await new Promise<void>((r) => (done = r))
+      list = list.filter((s) => s.file !== file)
+    })
+    await remove()
+    expect(undo()).toBeNull() // from the first moment
+    await act(async () => done())
+    await waitFor(() => expect(groups()).toEqual(['alpha: Newest', 'beta: oldest']))
+    expect(undo()).toBeNull()
   })
 
   it('refused: says why, and it stays archived', async () => {
@@ -489,6 +561,36 @@ describe('from the phone', () => {
     await waitFor(() => expect(usePiStore.getState().activeKey).toBe('again'))
     await user.click(screen.getByRole('button', { name: 'Dismiss' }))
     expect(screen.queryByText(/from your phone/)).toBeNull()
+  })
+
+  it.each([true, false])('archived in front, then deleted (a draft: %s): only the last is said, and a draft is still offered', async (draft) => {
+    hold()
+    await show(true)
+    if (draft) await user.type(box(), 'half a thought')
+    act(() => tell({ file: B, key: 'k', what: 'archived' }))
+    expect(screen.getByText(/was archived from your phone/)).toBeInTheDocument()
+    act(() => tell({ file: B, what: 'deleted' }))
+    expect(screen.queryByText(/was archived/)).toBeNull()
+    expect(screen.getByText(/^“middle one” was deleted from your phone. It's in the Recycle Bin.$/)).toBeInTheDocument()
+    expect(screen.queryAllByRole('button', { name: 'Copy message' })).toHaveLength(draft ? 1 : 0)
+    expect(screen.queryAllByText('half a thought')).toHaveLength(draft ? 1 : 0)
+  })
+
+  it('archived in front, then brought back or deleted here: nothing is said of the archive any more', async () => {
+    hold()
+    await show(true)
+    act(() => tell({ file: B, key: 'k', what: 'archived' }))
+    act(() => tell({ file: B, what: 'unarchived' }))
+    expect(screen.queryByText(/from your phone/)).toBeNull()
+    hold()
+    mark(B, true)
+    act(() => tell({ file: B, key: 'k', what: 'archived' }))
+    expect(screen.getByText(/was archived from your phone/)).toBeInTheDocument()
+    await waitFor(() => expect(archivedHeader()).toBeInTheDocument())
+    await user.click(archivedHeader())
+    await pick(/^middle/, 'Delete')
+    await user.click(within(screen.getByRole('alertdialog')).getByRole('button', { name: 'Delete' }))
+    await waitFor(() => expect(screen.queryByText(/from your phone/)).toBeNull())
   })
 
   it('behind another session: nothing is said, unless a message is lost', async () => {

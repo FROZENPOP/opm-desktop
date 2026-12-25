@@ -4,9 +4,9 @@ import { ChevronDown, ChevronRight, Search, SquarePen, X } from 'lucide-react'
 import { leftoverNote, type SessionKey, type SessionSummary } from '../../../../shared/ipc'
 import { keyLabel, TRASH } from '../../platform'
 import { errorMessage, usePiStore, type PiStore, type SessionState } from '../../store'
-import { moveDraft, takeDraft } from '../chat/drafts'
+import { moveDraft } from '../chat/drafts'
 import { usePending } from '../permissions/pending'
-import { archiveSession, asOwn, unarchiveSession, useArchive, whileDoing, type Doing } from './archive'
+import { archiveSession, asOwn, deleteSession, unarchiveSession, useArchive, whileDoing, type Doing } from './archive'
 import { Late } from './late'
 import { SessionRow } from './session-row'
 import { groupByFolder, matchSessions, folderKey, rememberCollapsed, rememberedCollapsed, rowTitle, samePath } from './sessions'
@@ -20,6 +20,9 @@ const toggled = (set: Set<string>, k: string): Set<string> => {
 
 /** The Archived group's place in the sets of closed groups, where folders go by their path. */
 const ARCHIVED = ':archived'
+
+/** How long an alert has to have been in view before coming back to the window takes it away. */
+export const READ_MS = 5000
 
 /** What the sidebar shows of an open session. */
 type OpenSession = Pick<SessionState, 'key' | 'status' | 'sessionFile' | 'name' | 'cwd'>
@@ -134,14 +137,34 @@ export function Sidebar(): React.JSX.Element {
     void refresh()
   }, [refresh, signature])
 
+  // What an action has to say stays until the next one, or until the owner, who had the time to read it, comes back to
+  // the window. A refusal can come while they are in another app, and a list read again for another reason (a run that
+  // starts right after a refusal) must not take it away.
+  useEffect(() => {
+    if (!error) return
+    let since = document.hasFocus() ? Date.now() : undefined // when the owner had it before them
+    let read = false
+    const onFocus = (): void => {
+      if (read) setError(undefined)
+      else since = Date.now()
+    }
+    const onBlur = (): void => {
+      read = since !== undefined && Date.now() - since >= READ_MS
+      since = undefined
+    }
+    window.addEventListener('focus', onFocus)
+    window.addEventListener('blur', onBlur)
+    return () => {
+      window.removeEventListener('focus', onFocus)
+      window.removeEventListener('blur', onBlur)
+    }
+  }, [error])
+
   // Renamed, archived, brought back or deleted from a phone, or brought back by a message.
   useEffect(() => window.pi.onSessionChanged?.(() => void refresh()), [refresh])
 
   useEffect(() => {
-    const onFocus = (): void => {
-      setError(undefined)
-      void refresh()
-    }
+    const onFocus = (): void => void refresh()
     window.addEventListener('focus', onFocus)
     return () => window.removeEventListener('focus', onFocus)
   }, [refresh])
@@ -155,8 +178,6 @@ export function Sidebar(): React.JSX.Element {
     else setActive(undefined)
   }
 
-  // What an action has to say stays until the next one, or until the owner comes back to the window: a list read again
-  // for another reason (a run that starts right after a refusal) must not take it away.
   const showError = useRef(false)
   const say = (text: string): void => {
     showError.current = true
@@ -226,8 +247,7 @@ export function Sidebar(): React.JSX.Element {
       asOwn(s.file, 'deleted', async () => {
         const key = openByFile.get(samePath(s.file))
         if (key) await usePiStore.getState().closeSession(key)
-        await window.pi.deleteSession(s.file)
-        takeDraft(undefined, s.file) // one it was archived with
+        await deleteSession(s.file)
       })
     )
 
@@ -311,7 +331,7 @@ export function Sidebar(): React.JSX.Element {
     const name = key ? sessions[key]?.name : undefined
     return name ? { ...s, name } : s
   })
-  const undoing = undo !== undefined && doing[samePath(undo.file)] !== undefined
+  const undoDoing = undo && doing[samePath(undo.file)]?.what
   const archivedLine = undo && `Archived “${rowTitle(undo)}”`
   const matches = matchSessions(shown, query)
   const archivedOnes = matches.filter((s) => s.archived)
@@ -461,10 +481,10 @@ export function Sidebar(): React.JSX.Element {
           <Late key={file}>{`${d.what} “${d.title}”… `}</Late>
         ))}
       </p>
-      {undo && (
+      {undo && undoDoing !== 'Deleting' && (
         <div className={styles.foot}>
           <p role="status" title={rowTitle(undo)}>
-            {undoing ? (
+            {undoDoing === 'Bringing back' ? (
               <Late before={archivedLine}>Bringing back “{rowTitle(undo)}”…</Late>
             ) : (
               archivedLine
@@ -474,7 +494,7 @@ export function Sidebar(): React.JSX.Element {
             ref={undoRef}
             type="button"
             aria-label={`Undo archiving “${rowTitle(undo)}”`}
-            aria-disabled={undoing || undefined}
+            aria-disabled={undoDoing !== undefined || undefined}
             onClick={() => void unarchive(undo)}
           >
             Undo
