@@ -301,6 +301,15 @@ describe("messages in Pi's queue when it goes on in another conversation", () =>
     expect(dropped).toEqual([[FILE, 'a', 'b']])
   })
 
+  it('on to a third one before Pi has said anything: both queues are given back, each to its own', async () => {
+    st().wentOn('k', 'C:\\s\\2.jsonl')
+    queue('new')
+    st().wentOn('k', 'C:\\s\\3.jsonl')
+    expect(dropped).toEqual([[FILE, 'a', 'b']])
+    st().dropSession('k')
+    expect(dropped).toEqual([[FILE, 'a', 'b'], ['C:\\s\\2.jsonl', 'new']])
+  })
+
   it('Pi never says: gone with it, or with the session', async () => {
     st().wentOn('k', 'C:\\s\\2.jsonl')
     await answer('get_state', { ok: false, error: 'Pi is not running.' })
@@ -360,8 +369,10 @@ describe('the folder Pi runs in', () => {
     const { open } = main()
     void st().openSession({ cwd: 'C:\\w' })
     await vi.waitFor(() => expect(st().sessions.new).toBeDefined())
-    asked.splice(0).forEach((a) => a.answer({ ok: true, data: {} }))
-    await new Promise((r) => setTimeout(r))
+    for (let i = 0; i < 3; i++) {
+      asked.splice(0).forEach((a) => a.answer({ ok: true, data: a.what === 'get_messages' ? { messages: [] } : {} }))
+      await new Promise((r) => setTimeout(r))
+    }
     st().setFolder('new', null)
     open.mockResolvedValue({ key: 'newer' })
     void st().openSession({ cwd: 'C:\\w' })

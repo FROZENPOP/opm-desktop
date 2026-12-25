@@ -256,6 +256,12 @@ describe('ActivityPanel', () => {
     ...patch
   })
 
+  it('says so when the folder of a running session is not known', () => {
+    open('a', session('a', { status: 'running', cwd: undefined }))
+    render(<ActivityPanel pendingApprovals={{}} />)
+    expect(screen.getByText('Folder not known')).toBeInTheDocument()
+  })
+
   it('lists running sessions with running tools and elapsed time, subagent progress, queued messages and approvals', () => {
     vi.useFakeTimers()
     vi.setSystemTime(1_000_000)

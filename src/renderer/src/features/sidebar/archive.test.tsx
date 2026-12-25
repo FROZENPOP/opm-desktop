@@ -9,6 +9,7 @@ import type { PiApi, PiEvent, SessionChange, SessionSummary } from '../../../../
 import { emptySession, usePiStore, type SessionState } from '../../store'
 import { Conversation } from '../chat'
 import { drafts, takeDraft } from '../chat/drafts'
+import { sendFrom } from '../chat/returns'
 import { useGone } from '../chat/gone'
 import { useNotices } from '../chat/notices'
 import { ExtensionUiCard, ExtensionUiHost } from '../permissions'
@@ -18,7 +19,8 @@ import { READ_MS, Sidebar } from '.'
 
 vi.mock('../../platform', async (original) => ({ ...(await original<typeof import('../../platform')>()), TRASH: 'Recycle Bin' }))
 
-// jsdom has no object URLs.
+// jsdom has no object URLs, and doesn't scroll.
+Element.prototype.scrollIntoView = () => {}
 URL.createObjectURL = () => 'blob:x'
 URL.revokeObjectURL = () => {}
 
@@ -698,6 +700,35 @@ describe('from the phone', () => {
     expect(box()).toHaveValue('look at this')
     expect(attached()).toEqual(['shot.png, 8 B'])
     expect(send.mock.calls.filter(([, c]) => (c as { message?: string }).message === 'look at this')).toHaveLength(1)
+  })
+
+  it('Pi goes on before the window has drawn the sent message as gone: it is still back only once', async () => {
+    hold()
+    const s = usePiStore.getState().sessions.k
+    const draft = { text: 'look at this', attachments: [] }
+    drafts.set('k', draft)
+    let say: (ok: boolean) => void = () => {}
+    const done = sendFrom(s, draft, () => new Promise((r) => (say = r)))
+    goOn()
+    say(false)
+    await done
+    expect(takeDraft(undefined, B).draft?.text).toBe('look at this')
+  })
+
+  it("Pi goes on while its commands are asked for: the message isn't sent to the other one, and stays with its own", async () => {
+    hold({ status: 'running' })
+    const before = send.getMockImplementation() as (k: string, c: object) => Promise<unknown>
+    let say: () => void = () => {}
+    send.mockImplementation((k: string, c: { type: string }) =>
+      c.type === 'get_commands' ? new Promise((r) => (say = () => r({ ok: false, error: 'x' }))) : before(k, c)
+    )
+    await show(true)
+    await user.type(box(), '/review this{Enter}')
+    goOn()
+    await act(async () => say())
+    expect(send.mock.calls.filter(([, c]) => (c as { message?: string }).message === '/review this')).toEqual([])
+    act(() => tell({ file: B, key: 'k', what: 'renamed', name: 'One' }))
+    expect(box()).toHaveValue('/review this')
   })
 
   it('the same, but Pi took it: nothing of it stays behind', async () => {
