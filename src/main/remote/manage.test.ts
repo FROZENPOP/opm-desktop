@@ -15,6 +15,9 @@ const h = vi.hoisted(() => ({
   handlers: new Map<string, (...args: unknown[]) => unknown>(),
   startPi: vi.fn(),
   userData: '',
+  /** Runs just before a file is saved, and between a listing and its use. */
+  saving: undefined as (() => void) | undefined,
+  listed: undefined as (() => Promise<void>) | undefined,
   toWindow: [] as [string, ...unknown[]][]
 }))
 vi.mock('electron', () => ({
@@ -30,6 +33,10 @@ vi.mock('electron', () => ({
   dialog: {},
   ipcMain: { handle: (channel: string, fn: (...args: unknown[]) => unknown) => h.handlers.set(channel, fn) }
 }))
+vi.mock('../atomic', async (original) => {
+  const real = await original<typeof import('../atomic')>()
+  return { writeAtomic: (path: string, data: string) => (h.saving?.(), real.writeAtomic(path, data)) }
+})
 vi.mock('../voice', () => ({ voiceStatus: vi.fn(), transcribe: vi.fn() }))
 vi.mock('../env', () => ({ getEnvironment: vi.fn() }))
 vi.mock('../pi/pi-process', () => ({ startPi: h.startPi }))
@@ -104,7 +111,11 @@ function remote(): Remote {
   })
   const host = new RemoteHost({
     ...access,
-    listSessions: access.manage.list,
+    listSessions: async () => {
+      const list = await access.manage.list()
+      await h.listed?.()
+      return list
+    },
     isFolder: () => true,
     fallbackModels: async () => [],
     home: '/home',
@@ -144,6 +155,7 @@ beforeEach(async () => {
   dir = mkdtempSync(join(tmpdir(), 'opm-manage-'))
   root = join(dir, 'sessions')
   h.userData = dir
+  h.saving = h.listed = undefined
   archiveFile = join(dir, 'opm-archive.json')
   mkdirSync(root)
   mkdirSync(join(dir, 'trash'))
@@ -362,6 +374,20 @@ describe('busy', () => {
     end()
     await vi.waitFor(async () => expect(await r.code({ t: 'archive', session: id })).toBe('ok'))
     expect(access.keys()).toEqual([])
+  })
+
+  // Not a message, which would bring it back by itself.
+  it('work that begins while the archive is being saved: it stays open and is not put away', async () => {
+    const a = session('a.jsonl')
+    const key = await windowOpens(a)
+    const r = remote()
+    const id = await r.id(a)
+    h.saving = () => {
+      h.saving = undefined
+      pis[0].emitPi({ type: 'compaction_start' })
+    }
+    expect(await r.code({ t: 'archive', session: id })).toBe('busy')
+    expect([h.saving, access.keys(), pis[0].closed, await listed(), changes()]).toEqual([undefined, [key], false, { 'a.jsonl': false }, []])
   })
 
   it('a rename is taken while it works', async () => {
@@ -616,6 +642,25 @@ describe('the list', () => {
     expect(await ended()).toBeUndefined()
     entry({ ...last, content: [{ type: 'text', text: '"user" "aborted"' }], stopReason: 'stop' })
     expect(await ended()).toBeUndefined()
+  })
+
+  it('read before a change and finished after it is read again', async () => {
+    const a = session('a.jsonl')
+    const r = remote()
+    const id = await r.id(a)
+    let go = (): void => {}
+    h.listed = () => {
+      h.listed = undefined
+      return new Promise((done) => (go = done))
+    }
+    await ipc(Channels.renameSession, a, 'x') // so the list is read afresh
+    const slow = rows(r)
+    await vi.waitFor(() => expect(h.listed).toBeUndefined())
+    await sleep(20)
+    await ipc(Channels.archiveSession, a, true)
+    go()
+    expect((await slow).find((s) => s.id === id)?.archived).toBe(true)
+    expect((await rows(r)).find((s) => s.id === id)?.archived).toBe(true)
   })
 
   it('caps archived sessions and the others apart', async () => {
