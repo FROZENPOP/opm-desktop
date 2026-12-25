@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import { EventEmitter } from 'node:events'
 import { existsSync, realpathSync, statSync } from 'node:fs'
-import { isAbsolute, join, resolve } from 'node:path'
+import { isAbsolute, join } from 'node:path'
 import { app, BrowserWindow, clipboard, dialog, ipcMain, Notification, shell, type WebContents } from 'electron'
 import {
   Channels,
@@ -16,10 +16,10 @@ import {
   type SessionKey
 } from '../shared/ipc'
 import { MOVES } from './pi/moves'
-import { startPi, type PiProcess } from './pi/pi-process'
+import { startPi, type PiProcess, type Told } from './pi/pi-process'
 import { createNotifier, type Notifier, type ShowNotification } from './pi/notifications'
 import { isHeadless } from './web-preferences'
-import { folderIn } from './sessions'
+import { folderIn, sameFolder } from './sessions'
 import { createArchive } from './sessions/archive'
 import { fileKey } from './sessions/file-key'
 import { createSessionManager, isLooking, type SessionManager } from './sessions/manage'
@@ -35,6 +35,9 @@ export interface Open {
   /** The folder Pi runs in; undefined when it isn't known (manage.place). */
   cwd?: string
   folderOf?: string
+  told?: Told
+  startedIn?: string
+  first?: string
   /** The file Pi writes to, as far as known: the one it was opened on, then what get_state says (manage.learn). */
   sessionFile?: string
   /** A Fork or Clone under way: when it ends, `sessionFile` is right again. */
@@ -213,8 +216,11 @@ export function registerIpc(
       deliver(() => toRenderer(Channels.event, key, event))
     }
     // Pi runs in the folder the session's file names, whatever the caller had it down for.
-    const cwd = (sessionFile !== undefined && folderIn(sessionFile)) || opts.cwd
-    notifier.add(key, cwd)
+    const read = sessionFile === undefined ? undefined : folderIn(sessionFile)
+    let cwd = read === null ? undefined : (read ?? opts.cwd)
+    let told: Told | undefined
+    notifier.add(key, opts.cwd)
+    notifier.setFolder(key, cwd)
     // Resolves only once Pi answers; a Pi that fails to start rejects here with the spawn error or stderr tail.
     let child: PiProcess | undefined
     let pi: PiProcess
@@ -223,7 +229,12 @@ export function registerIpc(
         onSpawn: (p) => {
           starting.add((child = p))
           p.on('event', onEvent)
-          p.asking = (ask) => manage.place(key, ask)
+          p.asking = async (ask, now) => {
+            if (open.has(key)) return manage.place(key, ask, now)
+            // Still opening. What Pi itself says holds, and is where it is until it says more.
+            if (now) notifier.setFolder(key, (cwd = (told = now).cwd))
+            return cwd
+          }
         }
       })
     } catch (e) {
@@ -233,9 +244,9 @@ export function registerIpc(
     } finally {
       if (child) starting.delete(child)
     }
-    const s: Open = { pi, cwd, sessionFile, window: !onOpened }
-    if (resolve(cwd) !== resolve(opts.cwd))
-      early.unshift(() => toRenderer(Channels.sessionChanged, { file: sessionFile ?? '', key, what: 'renamed', cwd } satisfies SessionChange))
+    const s: Open = { pi, cwd, told, startedIn: cwd, sessionFile, window: !onOpened }
+    if (cwd === undefined || !sameFolder(cwd, opts.cwd))
+      early.unshift(() => toRenderer(Channels.sessionChanged, { file: sessionFile ?? '', key, what: 'renamed', cwd: cwd ?? null } satisfies SessionChange))
     open.set(key, s)
     sessionHub.emit('opened', key)
     void manage.learn(key) // a new session's file, and the name for notifications

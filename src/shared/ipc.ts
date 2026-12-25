@@ -51,8 +51,12 @@ export interface OpenOptions {
 
 export type RpcCommandInput = { type: string; [k: string]: unknown }
 
-/** Pi's extension UI requests (docs/rpc-extension-ui.md); they arrive through onEvent. Narrow on `method`. */
-export type ExtensionUiRequest = RpcExtensionUIRequest
+/**
+ * Pi's extension UI requests (docs/rpc-extension-ui.md); they arrive through onEvent. Narrow on `method`. On a question
+ * (select, confirm, input, editor) `cwd` is the folder it comes from, by main: for an approval the very one that
+ * opm-permissions checks against. null, or missing: not known.
+ */
+export type ExtensionUiRequest = RpcExtensionUIRequest & { cwd?: string | null }
 
 /** The renderer's answer to a dialog request (select, confirm, input, editor). */
 export type ExtensionUiResponse =

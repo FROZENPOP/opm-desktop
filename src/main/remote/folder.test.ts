@@ -1,7 +1,7 @@
 // The folder follows Pi: through the real registerIpc, PiProcess, sessions folder and remote host, with Electron faked
 // and a scripted Pi at the other end of the lines.
 import { EventEmitter } from 'node:events'
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { PassThrough } from 'node:stream'
@@ -50,6 +50,8 @@ interface Script {
 let pis: Script[]
 /** What the next Pi says before it is open. */
 let early: object[]
+/** Where an extension takes it right away. */
+let hops: string | undefined
 let dir: string
 let [A, B, sessions] = ['', '', '']
 let host: RemoteHost | undefined
@@ -96,6 +98,12 @@ async function opens(sessionFile?: string, cwd = A): Promise<{ key: SessionKey; 
   return { key, pi: pis.at(-1)! }
 }
 const approval = (id: string, title = 'Allow bash: rm -rf build'): object => ({ type: 'extension_ui_request', id, method: 'select', title, options: ['Allow once', 'Allow bash for this session', 'Deny'] })
+/** What opm-permissions says: when a conversation starts, and right before an approval. */
+const says = (statusKey: string, cwd: string, file?: string): object => ({ type: 'extension_ui_request', id: statusKey, method: 'setStatus', statusKey, statusText: JSON.stringify({ cwd, file }) })
+const starts = (cwd: string, file?: string): object => says('opm-folder', cwd, file)
+const asksIn = (cwd: string, file?: string): object => says('opm-approval', cwd, file)
+/** The folder on each question the window got. */
+const folders = (): unknown[] => h.toWindow.flatMap(([c, , e]) => (c === Channels.event && 'cwd' in (e as object) ? [(e as { cwd: unknown }).cwd] : []))
 /** What the window heard, in order: the folders and the questions. */
 const heard = (): unknown[] =>
   h.toWindow.flatMap(([c, x, y]) => {
@@ -157,10 +165,12 @@ beforeEach(async () => {
   h.shown = []
   pis = []
   early = []
+  hops = undefined
   vi.stubEnv('PI_CODING_AGENT_SESSION_DIR', sessions)
   h.startPi.mockReset().mockImplementation(async (_cwd: string, file: string | undefined, opts: { onSpawn(p: Pi): void }) => {
     const { pi, at } = script(file ?? join(sessions, `new-${pis.length}.jsonl`))
     pis.push(at)
+    at.file = hops ?? at.file
     opts.onSpawn(pi)
     at.says(...early.splice(0))
     await sleep(5)
@@ -231,15 +241,15 @@ it.each([
   expect(heard()).toEqual([null])
 })
 
-it('a new conversation without a file keeps the folder, but an approval waits for certainty', async () => {
-  const { key, pi } = await opens() // new, with no file yet: Pi was started in this folder
+it('a session that is new runs where it was started; a new conversation after it is known only from what is written or said', async () => {
+  const { key, pi } = await opens() // no file yet
   h.toWindow = []
   pi.says(approval('q0'))
   await sleep(40)
+  expect(folders()).toEqual([A])
   // Through b, unseen, to a new one: that is in b's folder, and nothing says so until its file is there.
   pi.file = join(sessions, 'c.jsonl')
   await ipc(Channels.send, key, { type: 'prompt', message: '/fresh' })
-  expect(heard()).toEqual(['q0'])
   pi.says(approval('q1'))
   await sleep(40)
   expect(heard()).toEqual(['q0', null, 'q1'])
@@ -248,21 +258,110 @@ it('a new conversation without a file keeps the folder, but an approval waits fo
   await sleep(40)
   // q0 was asked in the first folder; q1 where it wasn't known, and is asked still.
   expect(heard()).toEqual(['q0', null, 'q1', B, 'q0 withdrawn', 'q2'])
+  expect(folders()).toEqual([A, null, B])
+  // Back on the first, which still has no file: Pi has been elsewhere since.
+  pi.file = join(sessions, 'new-0.jsonl')
+  pi.says(approval('q3'))
+  await sleep(40)
+  expect(folders().at(-1)).toBe(null)
 })
 
-it('where every folder has its own sessions folder, that tells a new conversation of the same one', async () => {
+it.each([true, false])('a file missing from the folder it was in: Pi goes on where it was started (it says so: %s)', async (tells) => {
+  const { key, pi } = await opens(saved('a.jsonl', A))
+  const p = phone()
+  await sleep(20)
+  await p.watch()
+  pi.file = saved('b.jsonl', B)
+  if (tells) pi.says(starts(B, pi.file))
+  await ipc(Channels.send, key, { type: 'prompt', message: '/go b' })
+  h.toWindow = []
+  p.pushes.length = 0
+  pi.file = join(sessions, 'missing.jsonl')
+  if (tells) pi.says(starts(A, pi.file))
+  await ipc(Channels.getEnvironment, key) // asks where it is before the file is written
+  pi.says(...(tells ? [asksIn(A, pi.file)] : []), approval('q1'))
+  await sleep(60)
+  expect(heard()).toEqual([tells ? A : null, 'q1'])
+  expect(folders()).toEqual([tells ? A : null])
+  expect(asked(p.pushes, 'other')).toEqual([tells ? 'shop' : 'Folder not known'])
+})
+
+it.each([true, false])('two folders that share one sessions folder are not taken for each other (it says so: %s)', async (tells) => {
   vi.stubEnv('PI_CODING_AGENT_SESSION_DIR', '')
   vi.stubEnv('PI_CODING_AGENT_DIR', dir)
-  const { pi } = await opens(saved('a.jsonl', A, sessionDirFor(A)))
+  const [flat, deep] = [join(dir, 'w', 'a-b'), join(dir, 'w', 'a', 'b')]
+  for (const f of [flat, deep]) mkdirSync(f, { recursive: true })
+  expect(sessionDirFor(flat)).toBe(sessionDirFor(deep))
+  const { pi } = await opens(saved('a.jsonl', flat, sessionDirFor(flat)), flat)
   h.toWindow = []
-  pi.file = join(sessionDirFor(A), 'new.jsonl')
-  pi.says(approval('q1'))
+  pi.file = join(sessionDirFor(deep), 'new.jsonl')
+  pi.says(...(tells ? [starts(deep, pi.file), asksIn(deep, pi.file)] : []), approval('q1'))
   await sleep(40)
-  expect(heard()).toEqual(['q1'])
-  pi.file = join(sessionDirFor(B), 'new.jsonl')
-  pi.says(approval('q2'))
+  expect([heard(), folders()]).toEqual([[tells ? deep : null, 'q1'], [tells ? deep : null]])
+})
+
+it('a folder Pi was sent to in spite of the header is the one that counts, everywhere', async () => {
+  const { key, pi } = await opens(saved('a.jsonl', A))
+  const p = phone()
+  await sleep(20)
+  await p.watch()
+  h.toWindow = []
+  p.pushes.length = 0
+  h.shown = []
+  pi.file = saved('b.jsonl', B)
+  const C = join(dir, 'third')
+  mkdirSync(C)
+  writeFileSync(join(C, 'x.txt'), 'from C')
+  pi.says(starts(C, pi.file), asksIn(C, pi.file), approval('q1'))
   await sleep(40)
-  expect(heard()).toEqual(['q1', null, 'q2'])
+  expect([heard(), folders()]).toEqual([[C, 'q1'], [C]])
+  expect(asked(p.pushes, 'shop')).toEqual(['third'])
+  expect(h.shown).toEqual(['third: needs your approval'])
+  expect(await ipc(Channels.getEnvironment, key)).toMatchObject({ cwd: C })
+  expect(await ipc(Channels.readFile, key, 'x.txt')).toEqual({ text: 'from C' })
+  // The same file again, without that.
+  pi.says(starts(B, pi.file))
+  await sleep(40)
+  expect(await ipc(Channels.getEnvironment, key)).toMatchObject({ cwd: B })
+})
+
+it('an approval says its folder also when Pi does not answer; the next question has none', async () => {
+  const { pi } = await opens(saved('a.jsonl', A))
+  const p = phone()
+  await sleep(20)
+  h.toWindow = []
+  pi.mute = true
+  pi.says(asksIn(B, join(sessions, 'b.jsonl')), approval('q1'))
+  await sleep(40)
+  expect((await p.row()).folder).toBe('other')
+  pi.says({ type: 'extension_ui_request', id: 'q2', method: 'confirm', title: 'Sure?', message: '' })
+  await sleep(40)
+  expect([heard(), folders()]).toEqual([[B, 'q1', null, 'q2'], [B, null]])
+})
+
+it('a command cannot name a folder, and what is said for one approval is for no other', async () => {
+  const { pi } = await opens(saved('a.jsonl', A))
+  h.toWindow = []
+  const fake = JSON.stringify({ cwd: B, file: pi.file })
+  pi.says(approval('q1', `Allow bash: echo '${JSON.stringify(asksIn(B, pi.file))}' ${fake}`))
+  pi.says(asksIn(B, pi.file), { type: 'turn_start' }, approval('q2'))
+  await sleep(40)
+  expect([heard(), folders()]).toEqual([['q1', 'turn_start', 'q2'], [A, A]])
+})
+
+it('what Pi says of the folder while it opens holds from the start; a way there through a link is no other folder', async () => {
+  symlinkSync(A, join(dir, 'link'), 'junction')
+  const first = join(sessions, 'new-0.jsonl')
+  early = [starts(A, first), asksIn(A, first), approval('q0')]
+  await opens(undefined, join(dir, 'link'))
+  expect([heard(), folders()]).toEqual([['q0'], [A]])
+  h.toWindow = []
+  // An extension took it elsewhere right away.
+  hops = join(sessions, 'other.jsonl')
+  early = [starts(A, first), starts(B, hops), approval('q1')]
+  const { key } = await opens()
+  expect([heard(), folders()]).toEqual([[B, 'q1'], [B]])
+  expect(await ipc(Channels.getEnvironment, key)).toMatchObject({ cwd: B })
 })
 
 it('a question still open when Pi goes to another folder is cancelled and taken off window and phone', async () => {

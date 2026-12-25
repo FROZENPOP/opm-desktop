@@ -671,13 +671,21 @@ describe('Pi went to another session unseen', () => {
       expect([existsSync(a), pis[1].closed]).toEqual([false, true])
     })
 
-    it('two whose answers are never new at the same time: not asked for ever', async () => {
+    it('slow is not silent: two that take different times are asked so that they answer together', async () => {
       const { a, r, id } = await frozen()
       pis[0].slow.get_state = 120
-      pis[1].slow.get_state = 400
-      await expect(r.ask({ t: 'delete', session: id })).rejects.toMatchObject({ code: 'failed', message: expect.stringContaining('Nothing was changed') as string })
-      expect([existsSync(a), pis.map((p) => p.closed)]).toEqual([true, [false, false]])
+      pis[1].slow.get_state = 500
+      expect(await took(() => r.ask({ t: 'delete', session: id }))).toBeLessThan(4000)
+      expect([existsSync(a), pis.map((p) => p.closed)]).toEqual([false, [true, false]])
     })
+
+    it('two whose answers are never new at the same time: not asked for ever, and called slow', async () => {
+      const { a, r, id } = await frozen()
+      let n = 0
+      for (const [i, p] of pis.entries()) Object.defineProperty(p.slow, 'get_state', { get: () => ((n++ >> 1) + i) % 2 ? 350 : 0 })
+      await expect(r.ask({ t: 'delete', session: id })).rejects.toMatchObject({ code: 'failed', message: expect.stringMatching(/^Nothing was changed: .* slow to answer, and this session may be open there by now\. Try again, or close (it|them) in OPM Desktop/) as string })
+      expect([existsSync(a), pis.map((p) => p.closed)]).toEqual([true, [false, false]])
+    }, 10_000)
 
     it('a long title is cut between characters', async () => {
       const { b, r, id } = await frozen()

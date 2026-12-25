@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto'
-import { closeSync, createReadStream, openSync, readSync } from 'node:fs'
+import { closeSync, createReadStream, openSync, readSync, realpathSync } from 'node:fs'
 import { access, appendFile, mkdir, readdir, readFile, realpath, rename, rm, stat, writeFile } from 'node:fs/promises'
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { shell } from 'electron'
@@ -84,6 +84,17 @@ async function summarize(file: string): Promise<Summary | null> {
   const ended = endOf(last)
   if (header && ended) (header as Summary).ended = ended
   return header
+}
+
+/** The same folder, also when one of them goes through a link. One on a share isn't touched. */
+export function sameFolder(a: string, b: string): boolean {
+  if (resolve(a) === resolve(b)) return true
+  if (isNetworkPath(a) || isNetworkPath(b)) return false
+  try {
+    return realpathSync.native(a) === realpathSync.native(b)
+  } catch {
+    return false // one of them is gone
+  }
 }
 
 /**

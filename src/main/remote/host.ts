@@ -973,7 +973,7 @@ export class RemoteHost {
       if (e instanceof RemoteError) throw e
       if (e instanceof SessionBusy) throw new RemoteError('busy', e.message)
       if (e instanceof MissingFile) throw GONE()
-      if (e instanceof NotAnswering) throw new RemoteError('failed', new NotAnswering(e.titles.map((t) => titleWithoutPaths(t, this.deps.home))).message)
+      if (e instanceof NotAnswering) throw new RemoteError('failed', new NotAnswering(e.titles.map((t) => titleWithoutPaths(t, this.deps.home)), e.slow).message)
       throw new RemoteError('failed', scrub(withoutPaths(e instanceof Error ? e.message : String(e), file, this.deps.home), this.deps.home))
     }
   }

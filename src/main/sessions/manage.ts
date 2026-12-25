@@ -3,13 +3,14 @@
 import type { EventEmitter } from 'node:events'
 import { stat } from 'node:fs/promises'
 import { homedir } from 'node:os'
-import { dirname, resolve, sep } from 'node:path'
+import { sep } from 'node:path'
 import type { MoveResult, RpcCommandInput, RpcResult, SessionChange, SessionKey, SessionList } from '../../shared/ipc'
+import type { Told } from '../pi/pi-process'
 import type { HubEvents } from '../remote/host'
 import { withoutPaths } from '../remote/errors'
 import { DIALOG_METHODS } from '../remote/projection'
 import { shorten } from '../text'
-import { checked, deleteSession, folderIn, MissingFile, moveSession, renameSession, scanSessions, sessionDirFor, summaryOf } from '.'
+import { checked, deleteSession, folderIn, MissingFile, moveSession, renameSession, sameFolder, scanSessions, summaryOf } from '.'
 import type { Archive } from './archive'
 import { fileKey } from './file-key'
 import { sessionsRoot } from './root'
@@ -22,11 +23,15 @@ export class SessionBusy extends Error {
 
 /** Open sessions that don't answer, by the titles their rows have. */
 export class NotAnswering extends Error {
-  constructor(readonly titles: string[]) {
+  constructor(
+    readonly titles: string[],
+    /** They answer, but too slowly to say where all of them are at one moment. */
+    readonly slow = false
+  ) {
     const short = titles.slice(0, 3).map((t) => `“${shorten(t, 60)}”`)
-    const [dont, them] = titles.length > 1 ? ["don't answer", 'them'] : ["doesn't answer", 'it']
+    const [dont, are, them] = titles.length > 1 ? ["don't answer", 'are', 'them'] : ["doesn't answer", 'is', 'it']
     super(
-      `Nothing was changed: ${short.join(', ')} ${dont}, and this session may be open there by now. Close ${them} in OPM Desktop on the computer first.`
+      `Nothing was changed: ${short.join(', ')} ${slow ? `${are} slow to answer` : dont}, and this session may be open there by now. ${slow ? `Try again, or close` : 'Close'} ${them} in OPM Desktop on the computer first.`
     )
   }
 }
@@ -64,6 +69,11 @@ interface OpenSession {
   cwd?: string
   /** The file, by fileKey, for which `cwd` is certain ('' for none). */
   folderOf?: string
+  /** What opm-permissions said last. */
+  told?: Told
+  /** Where Pi was started, and the file of the conversation it was on when it first said; '\0' once it left that. */
+  startedIn?: string
+  first?: string
 }
 
 /** What of get_state is used here. */
@@ -110,8 +120,9 @@ export interface SessionManager {
    * it. Undefined when Pi didn't answer: then the file last known stays. */
   learn(key: SessionKey): Promise<PiState | undefined>
   /** Asks Pi where it is and returns the folder it runs in now, or undefined when that can't be known: then the session
-   * has no known folder either. `ask` sends in place of the session's own `send`. */
-  place(key: SessionKey, ask?: PiLike['send']): Promise<string | undefined>
+   * has no known folder either. `ask` sends in place of the session's own `send`; `told` is what opm-permissions said
+   * just now, and that is where Pi is. */
+  place(key: SessionKey, ask?: PiLike['send'], told?: Told): Promise<string | undefined>
   /** Every command to Pi, from the window or a phone, goes out in here: until its answer the session is busy, and a
    * message brings an archived session back. */
   sending<T>(key: SessionKey, cmd: RpcCommandInput, send: () => Promise<RpcResult<T>>): Promise<RpcResult<T>>
@@ -219,7 +230,7 @@ export function createSessionManager(deps: ManageDeps): SessionManager {
   }
 
   const setFolder = (key: SessionKey, s: OpenSession, cwd: string | undefined): void => {
-    if (cwd === s.cwd || (cwd !== undefined && s.cwd !== undefined && resolve(cwd) === resolve(s.cwd))) return
+    if (cwd === s.cwd || (cwd !== undefined && s.cwd !== undefined && sameFolder(cwd, s.cwd))) return
     s.cwd = cwd
     deps.hub.emit('folder', key, cwd)
     tell({ file: s.sessionFile ?? '', key, what: 'renamed', cwd: cwd ?? null }, true)
@@ -227,19 +238,22 @@ export function createSessionManager(deps: ManageDeps): SessionManager {
     if (cwd !== undefined) for (const [id, q] of [...(doing.get(key)?.dialogs ?? [])]) if (q.cwd !== undefined && q.cwd !== cwd) deps.withdraw(key, id)
   }
 
-  /** Pi is on `file` now; before this it was on `was`. */
-  const learnFolder = (key: SessionKey, s: OpenSession, file: string | undefined, was: string | undefined): void => {
+  /** Pi is on `file` now. The folder is known from what opm-permissions said of that file, or from its header, and from
+   * nothing else: a new conversation has no file yet, and its name and place don't say where it runs. */
+  const learnFolder = (key: SessionKey, s: OpenSession, file: string | undefined): void => {
     const at = file === undefined ? '' : fileKey(file)
+    s.first ??= at
+    if (s.first !== at) s.first = '\0'
+    if (s.told && at === (s.told.file === undefined ? '' : fileKey(s.told.file))) {
+      s.folderOf = at
+      return setFolder(key, s, s.told.cwd)
+    }
     if (s.folderOf === at) return
     const read = file === undefined ? undefined : folderIn(file)
-    if (read !== undefined) {
-      s.folderOf = read === null ? undefined : at
-      return setFolder(key, s, read ?? undefined)
-    }
-    // A new conversation has no file yet, and Pi starts it in the folder it is in: the one known here, unless Pi went
-    // somewhere else unseen in between. Its own sessions folder shows that, where every folder has one.
-    const same = file !== undefined && s.cwd !== undefined && fileKey(dirname(file)) === fileKey(sessionDirFor(s.cwd, root()))
-    if (was === undefined || same) s.folderOf = at
+    s.folderOf = typeof read === 'string' ? at : undefined
+    // Still on the conversation it was started with: in the folder it was started in, until the header says it.
+    const start = read === undefined && !s.told && s.first === at ? s.startedIn : undefined
+    setFolder(key, s, read ?? start)
   }
 
   const learn = async (key: SessionKey, ask?: PiLike['send']): Promise<PiState | undefined> => {
@@ -254,9 +268,8 @@ export function createSessionManager(deps: ManageDeps): SessionManager {
     const d = of(key)
     const now = file === undefined ? '' : fileKey(file)
     d.about ??= s.sessionFile === undefined ? now : fileKey(s.sessionFile)
-    const was = s.sessionFile
     s.sessionFile = file
-    learnFolder(key, s, file, was)
+    learnFolder(key, s, file)
     // The session it left took its queue and its compaction along, and Pi says no more of them. News since this answer
     // may be of the new session: then the next answer settles it.
     if (d.about !== now && d.heard === at) {
@@ -274,18 +287,19 @@ export function createSessionManager(deps: ManageDeps): SessionManager {
     return Promise.race([learn(key, ask), late]).finally(() => clearTimeout(timer))
   }
 
-  const place = async (key: SessionKey, ask?: PiLike['send']): Promise<string | undefined> => {
+  const place = async (key: SessionKey, ask?: PiLike['send'], told?: Told): Promise<string | undefined> => {
     const s = deps.get(key)
-    if (!s) return undefined
+    if (!s) return told?.cwd
+    if (told) s.told = told
     const state = await learned(key, ask)
-    if (deps.get(key) !== s) return undefined
+    if (deps.get(key) !== s) return told?.cwd
     if (!state) s.folderOf = undefined // it may be anywhere by now
-    if (s.folderOf === undefined || s.folderOf !== (s.sessionFile === undefined ? '' : fileKey(s.sessionFile))) setFolder(key, s, undefined)
+    if (told || !state) setFolder(key, s, told?.cwd)
     return s.cwd
   }
 
   /** Tells which open sessions don't answer, by the title their row has. */
-  const silent = async (keys: SessionKey[]): Promise<Error> => {
+  const silent = async (keys: SessionKey[], slow = false): Promise<Error> => {
     const titles = await Promise.all(
       keys.map(async (k) => {
         const file = deps.get(k)?.sessionFile
@@ -293,7 +307,7 @@ export function createSessionManager(deps: ManageDeps): SessionManager {
         return s?.name ?? s?.firstPrompt ?? 'New session'
       })
     )
-    return new NotAnswering(titles)
+    return new NotAnswering(titles, slow)
   }
 
   /** A run starts: the session it runs in isn't put away any more. */
@@ -394,17 +408,25 @@ export function createSessionManager(deps: ManageDeps): SessionManager {
     // wait, for a slow one or one that is closing, is asked again, and so is one opened meanwhile.
     const allConfirmed = async (): Promise<SessionKey | undefined> => {
       const heard = new Map<SessionKey, number>()
+      const took = new Map<SessionKey, number>()
       const due = (): SessionKey[] => deps.keys().filter((k) => performance.now() - (heard.get(k) ?? -Infinity) > FRESH_MS)
       for (let round = 0; ; round++) {
         // One that was closed for not answering may still wake up until it is gone.
         for (let going = deps.closing(); going; going = deps.closing()) await going
-        const rest = due()
-        if (!rest.length) return key()
-        if (round === ROUNDS) throw await silent(rest)
+        if (!due().length) return key()
+        const rest = deps.keys()
+        const slow = rest.filter((k) => (took.get(k) ?? 0) > FRESH_MS)
+        if (round === ROUNDS) throw await silent(slow.length ? slow : rest, true)
+        // Those that take longer are asked first, so that all their answers come at about the same time.
+        const longest = Math.max(...rest.map((k) => took.get(k) ?? 0))
         const said = await Promise.all(
           rest.map(async (k) => {
+            const wait = longest - (took.get(k) ?? 0)
+            if (wait > 0) await new Promise((r) => setTimeout(r, wait))
+            const asked = performance.now()
             const state = await learned(k)
             heard.set(k, performance.now())
+            took.set(k, performance.now() - asked)
             return state !== undefined
           })
         )
