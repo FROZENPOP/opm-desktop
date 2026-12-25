@@ -143,6 +143,9 @@ func auditAccessibility(_ app: XCUIApplication, _ screen: String) throws {
         if issue.auditType == .dynamicType, let e,
            app.buttons.matching(identifier: "waitingBanner").allElementsBoundByIndex.contains(where: { $0.frame.contains(e.frame) }) { return true }
         if issue.auditType == .contrast, let e, e.label.contains("windChill()") { return true }
+        // Likewise the session's title in the question card, now and then: thin text in the page's main colour on the
+        // card's, more than 11:1.
+        if issue.auditType == .contrast, let e, app.askCard.exists, e.label.hasPrefix("“"), e.label.hasSuffix("”") { return true }
         // Rows passing under the system's own glass bars are dimmed by them; the audit sometimes names no element.
         if issue.auditType == .contrast, screen == "a closed session" {
             let bottom = app.buttons["newSession"].frame

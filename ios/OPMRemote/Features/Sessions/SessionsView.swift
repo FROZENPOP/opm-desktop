@@ -14,10 +14,34 @@ struct SessionsView: View {
     private var scrolled: Bool { offset > headerHeight + searchHeight + 24 }
 
     var body: some View {
+        VStack(spacing: 0) {
+            // Holds the list off the status bar, so that its margins are the same with and without the banner.
+            Palette.bg.frame(height: 1)
+            // Once the waiting sessions may be out of sight, this says so instead. Beside the list, not over it: VoiceOver
+            // would find the rows underneath.
+            if scrolled { WaitingBanner() }
+            list
+        }
+        .background(Palette.bg)
+        .navigationTitle("Sessions") // what the way back is called
+        .toolbar(.hidden, for: .navigationBar)
+        .safeAreaInset(edge: .bottom, spacing: 0) {
+            Button { showNew = true } label: { Label("New session", systemImage: "plus") }
+                .buttonStyle(WideButtonStyle(primary: true))
+                .disabled(!model.isConnected)
+                .opacity(model.isConnected ? 1 : 0.45)
+                .accessibilityIdentifier("newSession")
+                .padding(.horizontal, 20)
+                .padding(.vertical, 10)
+                .background(Palette.bg)
+        }
+    }
+
+    private var list: some View {
         List {
             header
                 .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { headerHeight = $0 }
-                .plainRow(EdgeInsets(top: 4, leading: 20, bottom: 14, trailing: 20))
+                .plainRow(EdgeInsets(top: 3, leading: 20, bottom: 14, trailing: 20))
             search
                 .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { searchHeight = $0 }
                 .plainRow(EdgeInsets(top: 0, leading: 20, bottom: 6, trailing: 20))
@@ -38,24 +62,7 @@ struct SessionsView: View {
         .background(Palette.bg)
         .environment(\.defaultMinListRowHeight, 1)
         .scrollDismissesKeyboard(.immediately)
-        .navigationTitle("Sessions") // what the way back is called
-        .toolbar(.hidden, for: .navigationBar)
-        .onScrollGeometryChange(for: CGFloat.self) { max(0, $0.contentOffset.y + $0.contentInsets.top) } action: { _, y in offset = y }
-        // Once the waiting sessions may be out of sight, this says so instead. It lies over the list: as part of the
-        // list's own margin it would move what it depends on.
-        .overlay(alignment: .top) { if scrolled { WaitingBanner() } }
-        // Rows that scroll away go under the status bar, not behind its clock.
-        .overlay(alignment: .top) { Color.clear.frame(height: 0).background(Palette.bg, ignoresSafeAreaEdges: .top) }
-        .safeAreaInset(edge: .bottom, spacing: 0) {
-            Button { showNew = true } label: { Label("New session", systemImage: "plus") }
-                .buttonStyle(WideButtonStyle(primary: true))
-                .disabled(!model.isConnected)
-                .opacity(model.isConnected ? 1 : 0.45)
-                .accessibilityIdentifier("newSession")
-                .padding(.horizontal, 20)
-                .padding(.vertical, 10)
-                .background(Palette.bg)
-        }
+        .onScrollGeometryChange(for: CGFloat.self) { $0.contentOffset.y + $0.contentInsets.top } action: { _, y in offset = y }
         .refreshable { await model.loadSessions() }
     }
 

@@ -293,6 +293,7 @@ struct AskCard: View {
             .font(.body)
             .foregroundStyle(Palette.text)
             .lineLimit(lines)
+            .fixedSize(horizontal: false, vertical: true) // no taller than its text
             .focused($typing)
             .autocorrectionDisabled()
             .textInputAutocapitalization(.never)
