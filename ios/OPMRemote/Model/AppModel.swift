@@ -285,18 +285,21 @@ final class AppModel {
 
     // MARK: Sessions and the conversation
 
-    func loadSessions() async {
-        guard let conn = connection else { return }
+    /// Whether a fresh list came.
+    @discardableResult
+    func loadSessions() async -> Bool {
+        guard let conn = connection else { return false }
         do {
             let list = try await conn.request(Requests.Sessions()).sessions
-            guard connection === conn else { return }
+            guard connection === conn else { return false }
             sessions = list
             sessionsError = nil
-        } catch let error as RemoteError {
+            return true
+        } catch {
             // A lost connection says so itself, and loads the list when it's back.
-            guard connection === conn else { return }
-            if sessions == nil { sessionsError = error.message }
-        } catch {}
+            if connection === conn, sessions == nil { sessionsError = Self.sentence(error) }
+            return false
+        }
     }
 
     func open(_ session: String) {
@@ -329,8 +332,10 @@ final class AppModel {
             await confirm(store)
         } catch {
             guard connection === conn, conversation === store else { return }
+            let closed = await closedIfGone(store, error)
+            guard !closed, connection === conn, conversation === store else { return }
             rewatching = false
-            if isGone(error) { sessionGone(store) } else { store.problem = Self.sentence(error) }
+            store.problem = Self.sentence(error)
         }
     }
 
@@ -341,23 +346,23 @@ final class AppModel {
         Task { await watch(store) }
     }
 
-    private func isGone(_ error: Error) -> Bool {
-        if case RemoteError.server(.notFound, _) = error { return true }
-        return false
-    }
-
     private static func sentence(_ error: Error) -> String {
         (error as? RemoteError ?? .disconnected).message
     }
 
     /// The computer doesn't know the session any more (its ids are new on every run of OPM Desktop): back to the list,
-    /// which says so and keeps what was typed.
-    private func sessionGone(_ store: ConversationStore) {
+    /// which says so and keeps what was typed. `not-found` alone doesn't mean that: the session's folder may be gone, or
+    /// its Pi just stopped. The session is closed only when a fresh list no longer has it; otherwise the computer's
+    /// sentence is what to show.
+    private func closedIfGone(_ store: ConversationStore, _ error: Error) async -> Bool {
+        guard case RemoteError.server(.notFound, _) = error else { return false }
         let session = store.session
-        addClosed(session, title: store.state?.title ?? sessions?.first { $0.id == session }?.title)
+        let title = store.state?.title ?? sessions?.first { $0.id == session }?.title
+        guard await loadSessions(), conversation === store, sessions?.contains(where: { $0.id == session }) == false else { return false }
+        addClosed(session, title: title)
         conversation = nil
         composerError = nil
-        Task { await loadSessions() }
+        return true
     }
 
     private func addClosed(_ session: String, title: String?) {
@@ -397,8 +402,8 @@ final class AppModel {
             unconfirmed[store.session]?.ignore(reply.items)
             store.prepend(reply.items, more: reply.more)
         } catch {
-            guard conversation === store else { return }
-            if isGone(error) { sessionGone(store) } else { store.olderProblem = Self.sentence(error) }
+            // Whatever the reason, `not-found` included: only the older messages are missing, the session stays open.
+            store.olderProblem = Self.sentence(error)
         }
     }
 
@@ -435,14 +440,13 @@ final class AppModel {
             if drafts[session] == draft { drafts[session] = "" }
         } catch let error as RemoteError {
             guard era == sentIn else { return }
-            let here = conversation?.session == session
             if case .server(_, let message) = error {
-                if isGone(error), conversation === store { sessionGone(store) } else if here { composerError = message }
+                if await !closedIfGone(store, error), era == sentIn, conversation?.session == session { composerError = message }
                 return
             }
             // No answer: it may have arrived. Look once caught up, and never send it a second time unasked.
             unconfirmed[session] = outgoing
-            guard here, let shown = conversation else { return }
+            guard let shown = conversation, shown.session == session else { return }
             composerError = String(localized: "Your computer didn’t confirm your message. Checking whether it arrived…")
             checkUnconfirmed(shown)
             if connection === conn { await confirm(store) }
@@ -487,8 +491,7 @@ final class AppModel {
         do {
             _ = try await conn.request(Requests.Stop(session: store.session))
         } catch {
-            guard conversation === store else { return }
-            if isGone(error) { sessionGone(store) } else { composerError = Self.sentence(error) }
+            if await !closedIfGone(store, error), conversation === store { composerError = Self.sentence(error) }
         }
     }
 

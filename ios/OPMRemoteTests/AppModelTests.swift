@@ -317,6 +317,85 @@ import Testing
         m.suspend()
     }
 
+    // MARK: not-found: the session is gone, or only something it needs
+
+    /// The next request of this type gets `not-found` with this sentence, as src/main/remote/host.ts gives it.
+    private static func notFound(_ type: String, _ sentence: String) async throws {
+        var q = URLComponents()
+        q.queryItems = [.init(name: "t", value: type), .init(name: "code", value: "not-found"), .init(name: "message", value: sentence)]
+        try await control("/fail?\(q.percentEncodedQuery!)")
+    }
+
+    nonisolated private static let noFolder = "That folder is no longer on the computer."
+
+    @Test(arguments: [noFolder, "This session has ended."])
+    func aListedSessionThatWontOpenShowsTheComputersSentence(_ sentence: String) async throws {
+        let h = try await Self.paired()
+        let m = h.model
+        m.drafts["s-3"] = "Half a mess"
+        try await Self.notFound("watch", sentence)
+        m.open("s-3")
+        try await Self.eventually(5, "the sentence") { m.conversation?.problem == sentence || !m.closed.isEmpty }
+        #expect(m.closed.isEmpty && m.conversation?.problem == sentence && m.drafts["s-3"] == "Half a mess")
+        // Put back, it opens on Try again.
+        m.watchAgain()
+        try await Self.eventually(5, "snapshot") { m.conversation?.isLoaded == true }
+        m.suspend()
+    }
+
+    @Test(arguments: ["That part of the conversation is no longer there.", "This session isn't open on the computer."])
+    func olderHistoryThatIsGoneLeavesTheSessionOpen(_ sentence: String) async throws {
+        let h = try await Self.paired()
+        let m = h.model
+        m.open("s-big")
+        try await Self.eventually(5, "snapshot") { m.conversation?.isLoaded == true }
+        m.drafts["s-big"] = "Half a mess"
+        try await Self.notFound("history", sentence)
+        await m.loadOlder()
+        #expect(m.conversation?.session == "s-big" && m.conversation?.olderProblem == sentence)
+        #expect(m.closed.isEmpty && m.drafts["s-big"] == "Half a mess")
+        m.suspend()
+    }
+
+    @Test func sendAndStopInASessionWithoutItsFolderSayWhyAndLeaveItOpen() async throws {
+        let h = try await Self.paired()
+        let m = h.model
+        m.open("s-3")
+        try await Self.eventually(5, "snapshot") { m.conversation?.isLoaded == true }
+        m.drafts["s-3"] = "Add an install section"
+        try await Self.notFound("send", Self.noFolder)
+        await m.send()
+        #expect(m.composerError == Self.noFolder && m.drafts["s-3"] == "Add an install section")
+        #expect(m.conversation?.session == "s-3" && m.closed.isEmpty)
+        m.composerError = nil
+        try await Self.notFound("stop", Self.noFolder)
+        await m.stop()
+        #expect(m.composerError == Self.noFolder && m.conversation?.session == "s-3" && m.closed.isEmpty)
+        m.suspend()
+    }
+
+    @Test(arguments: ["watch", "send", "stop"])
+    func aSessionThatIsNoLongerListedIsClosedByAnyRequest(_ request: String) async throws {
+        let h = try await Self.paired()
+        let m = h.model
+        m.drafts["s-3"] = "Add an install section"
+        if request != "watch" {
+            m.open("s-3")
+            try await Self.eventually(5, "snapshot") { m.conversation?.isLoaded == true }
+        }
+        try await Self.control("/remove?session=s-3")
+        switch request {
+        case "send": await m.send()
+        case "stop": await m.stop()
+        default: m.open("s-3")
+        }
+        try await Self.eventually(5, "closed") { !m.closed.isEmpty }
+        #expect(m.conversation == nil && m.composerError == nil)
+        #expect(m.closed.first?.title == "Write the README" && m.closed.first?.unsent == "Add an install section")
+        #expect(m.closed.first?.maybeSent == false)
+        m.suspend()
+    }
+
     // MARK: A message whose answer got lost
 
     private static func sends() async throws -> [[String: Any]] {

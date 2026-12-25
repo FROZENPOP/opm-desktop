@@ -160,6 +160,12 @@ try {
   await control('/fail?t=watch')
   assert.equal((await phone.request('watch', { session: 's-3' })).code, 'failed')
   assert.equal((await phone.request('watch', { session: 's-3' })).t, 'ok')
+  await control('/fail?t=watch&code=not-found&message=That%20folder%20is%20gone.')
+  const told = await phone.request('watch', { session: 's-3' })
+  assert.deepEqual([told.code, told.message], ['not-found', 'That folder is gone.'])
+  await control('/remove?session=s-6')
+  assert.equal((await phone.request('watch', { session: 's-6' })).code, 'not-found')
+  assert.equal((await phone.request('sessions')).data.sessions.some((s) => s.id === 's-6'), false)
   for (const done of [1, 0]) {
     await control(`/lose?t=send&done=${done}`)
     const x = await signIn()
@@ -186,7 +192,7 @@ try {
   await renumbered.closed
   const after = await signIn()
   const list = (await after.request('sessions')).data.sessions
-  assert.ok(list.length === 6 && list.every((s) => s.id.endsWith('-r1')))
+  assert.ok(list.length === 5 && list.every((s) => s.id.endsWith('-r1')))
   assert.ok((await after.request('folders')).data.folders.every((f) => f.id.endsWith('-r1')))
   for (const t of ['watch', 'history', 'send', 'stop', 'answer', 'setModel', 'changes'])
     assert.equal((await after.request(t, { session: 's-2', dialog: 'd-1', before: 'x', text: 'x', mode: 'prompt' })).code, 'not-found')

@@ -147,6 +147,21 @@ final class ConnectionUITests: XCTestCase {
         XCTAssertFalse(app.buttons["problemTryAgain"].exists)
     }
 
+    /// `not-found` because the project folder was deleted: the session is still listed, so it isn't called closed.
+    func testASessionWithoutItsFolderSaysSo() {
+        let app = XCUIApplication.fresh()
+        app.launch()
+        app.pair()
+        app.waitForSessions()
+        FakeRemote.control("/fail?t=watch&code=not-found&message=That%20folder%20is%20no%20longer%20on%20the%20computer.")
+        app.openSession("s-3")
+        XCTAssertTrue(app.staticTexts["That folder is no longer on the computer."].waitForExistence(timeout: 10))
+        XCTAssertTrue(app.buttons["problemTryAgain"].exists)
+        app.navigationBars.buttons.firstMatch.tap()
+        XCTAssertTrue(app.buttons["session-s-3"].waitForExistence(timeout: 5))
+        XCTAssertFalse(app.staticTexts["closedSession"].exists)
+    }
+
     /// The answer to Send is lost with the connection, after the computer took the message.
     func testAMessageWithALostAnswerIsNotLeftInTheBox() {
         let app = XCUIApplication.fresh()

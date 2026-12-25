@@ -25,7 +25,9 @@
 //   /restart              the computer's app restarted: cuts every connection; session, folder and dialog ids are new
 //                         (s-1 becomes s-1-r1, then s-1-r2) and an old one answers not-found
 //   /renumber?session=ID  the session keeps its id but starts over: a new epoch, new item ids; cuts every connection
-//   /fail?t=TYPE          the next request of that type fails: "Pi stopped responding. Try again in a moment."
+//   /remove?session=ID    the session is gone from the computer while the app runs on: no longer listed, not-found
+//   /fail?t=TYPE&code=C&message=M  the next request of that type fails, with `failed` and "Pi stopped responding. Try
+//                         again in a moment." unless told otherwise
 //   /lose?t=TYPE&done=1   cuts the connection instead of answering the next request of that type, after doing it
 //                         (done=1) or without doing it (done=0)
 //   /reset                everything back to the start
@@ -70,7 +72,7 @@ function reset() {
   requests = []
   restarts = 0
   runs = {}
-  failNext = new Set()
+  failNext = new Map()
   loseNext = new Map()
   sims = new Map()
   if (process.env.FAKE_REMOTE_BIG === '1') {
@@ -322,7 +324,11 @@ function onConnection(ws) {
         ok({ ...replies.pair, protocol })
       })
     }
-    if (failNext.delete(req.t)) return fail('failed', 'Pi stopped responding. Try again in a moment.')
+    if (failNext.has(req.t)) {
+      const { code, message } = failNext.get(req.t)
+      failNext.delete(req.t)
+      return fail(code, message)
+    }
     if (loseNext.has(req.t)) {
       const done = loseNext.get(req.t)
       loseNext.delete(req.t)
@@ -475,8 +481,18 @@ const control = createServer((req, res) => {
       return done()
     }
     case '/fail':
-      failNext.add(url.searchParams.get('t'))
+      failNext.set(url.searchParams.get('t'), {
+        code: url.searchParams.get('code') ?? 'failed',
+        message: url.searchParams.get('message') ?? 'Pi stopped responding. Try again in a moment.'
+      })
       return done()
+    case '/remove': {
+      const id = url.searchParams.get('session')
+      if (sims.has(id)) stopTimers(sims.get(id))
+      sims.delete(id)
+      replies.sessions.sessions = replies.sessions.sessions.filter((s) => s.id !== id)
+      return done()
+    }
     case '/lose':
       loseNext.set(url.searchParams.get('t'), url.searchParams.get('done') === '1')
       return done()
