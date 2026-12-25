@@ -1,5 +1,6 @@
 import { useEffect, useId, useRef, useState, type KeyboardEvent } from 'react'
 import { ChevronDown, ShieldCheck } from 'lucide-react'
+import { useKeepInWindow } from '../controls/keep-in-window'
 import { LEVELS, applyLevel, onLevel, savedLevel, type Level } from './level'
 import styles from './permission-picker.module.css'
 
@@ -12,6 +13,7 @@ export function PermissionPicker(): React.JSX.Element {
   const root = useRef<HTMLDivElement>(null)
   const button = useRef<HTMLButtonElement>(null)
   const list = useRef<HTMLDivElement>(null)
+  const popover = useRef<HTMLDivElement>(null)
   const id = useId()
   const current = LEVELS.find((l) => l.id === level) ?? LEVELS[1]
 
@@ -46,6 +48,8 @@ export function PermissionPicker(): React.JSX.Element {
     document.addEventListener('mousedown', onDown)
     return () => document.removeEventListener('mousedown', onDown)
   }, [open])
+
+  useKeepInWindow(popover, open, LEVELS)
 
   const onKey = (e: KeyboardEvent): void => {
     const last = LEVELS.length - 1
@@ -84,7 +88,7 @@ export function PermissionPicker(): React.JSX.Element {
         <ChevronDown size={12} aria-hidden />
       </button>
       {open && (
-        <div className={styles.popover}>
+        <div ref={popover} className={styles.popover}>
           <div
             ref={list}
             id={`${id}-list`}

@@ -864,6 +864,57 @@ test('what a phone does shows at once: renamed, archived, brought back, deleted;
   expect(r.errors).toEqual([])
 })
 
+test('at 360 px, the permission menu stays in the window, and Stop in the message box once tok/s shows', async () => {
+  const r = await launch()
+  const { win } = r
+  await open(win, 'shop one')
+  await box(win).fill('hello')
+  await box(win).press('Enter')
+  const tps = win.getByTestId('tps')
+  const ring = win.getByRole('img', { name: /^Context:/ })
+  await expect(tps).toBeVisible()
+  await expect(ring).toBeVisible()
+  await expect(win.getByRole('button', { name: 'Send' })).toBeVisible()
+  const edges = (l: Locator): Promise<{ left: number; right: number; top: number; bottom: number }> => l.evaluate((el) => el.getBoundingClientRect().toJSON() as DOMRect)
+  /** The last button is inside the box's bar, and nothing in the bar is over anything else. */
+  const fits = async (last: string): Promise<void> => {
+    const bar = win.getByRole('button', { name: last }).locator('..')
+    const end = await edges(win.getByRole('button', { name: last }))
+    const b = await edges(bar)
+    expect(end.right).toBeLessThanOrEqual(b.right)
+    const row = [win.getByLabel('Attach files').locator('..'), win.getByRole('button', { name: /^Permissions: / }), win.getByRole('button', { name: /^Model: / }), ring, win.getByRole('button', { name: /voice input/ }), win.getByRole('button', { name: last })]
+    const all = await Promise.all(row.map(edges))
+    for (let i = 1; i < all.length; i++) expect(all[i].left).toBeGreaterThanOrEqual(all[i - 1].right)
+  }
+  // The figure is there whole, or not at all.
+  const figure = (): Promise<string> =>
+    tps.evaluate((el) => {
+      const [f, p] = [el.getBoundingClientRect(), el.parentElement!.getBoundingClientRect()]
+      return f.top >= p.bottom ? 'none' : f.left >= p.left && f.right <= p.right && f.bottom <= p.bottom + 1 ? 'whole' : 'cut'
+    })
+  for (const [width, there] of [[390, /^whole$/], [375, /whole|none/], [360, /whole|none/], [320, /^none$/]] as const) {
+    await win.setViewportSize({ width, height: 640 })
+    await expect.poll(() => win.evaluate(() => innerWidth)).toBe(width)
+    await fits('Send')
+    expect(await figure(), `${width}`).toMatch(there) // how wide it is goes by the speed and the font
+  }
+  await win.setViewportSize({ width: 360, height: 640 })
+
+  await win.getByRole('button', { name: /^Permissions: / }).click()
+  const m = await edges(win.getByRole('listbox', { name: 'Permission level' }).locator('..'))
+  expect([m.left >= 0, m.right <= 360, m.top >= 0]).toEqual([true, true, true])
+  await win.screenshot({ path: 'test-results/screens/permission-menu-narrow.png' })
+  await win.keyboard.press('Escape')
+
+  // A question keeps the run going: Stop is there.
+  await box(win).fill('select: Which one?')
+  await box(win).press('Enter')
+  await expect(win.getByRole('button', { name: 'Stop', exact: true })).toBeVisible()
+  await fits('Stop')
+  await win.screenshot({ path: 'test-results/screens/stop-narrow.png' })
+  expect(r.errors).toEqual([])
+})
+
 test('at 360 px, in both themes: the sidebar stays for Undo, and everything fits', async () => {
   const r = await launch()
   const { win } = r

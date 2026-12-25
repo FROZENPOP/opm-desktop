@@ -14,8 +14,10 @@
 .model {
   order: 2;
   margin-left: auto;
-  flex: 0 1 auto;
-  min-width: 60px; /* icon, an ellipsis and the chevron */
+  /* From an icon, an ellipsis and the chevron up to its own width, before anything else in the row gets narrower. */
+  flex: 1 0 60px;
+  max-width: max-content;
+  min-width: 60px;
   display: flex;
 }
 
