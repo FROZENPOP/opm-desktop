@@ -73,7 +73,8 @@ const slowBy = (dir: string, ms: number): void => writeFileSync(join(dir, 'slow'
 // Own profile, own sessions folder, the fake Pi and a stand-in for the Trash: nothing of the owner's is touched.
 // With `slow`, Pi says which file it is on only after the milliseconds in <dir>/slow (see `slowBy`), and one named
 // "Landed elsewhere" is on "blog one" from then on, whose messages come after `messagesMs`. One named
-// "Slipped away" doesn't have that name when it is asked. A new session has a file then.
+// "Slipped away" doesn't have that name when it is asked. A new session has a file then. A message with "on the blog"
+// has it on "blog one" too, before it asks anything; while <dir>/refuse is there, Pi refuses messages, 2.5 s late.
 async function launch(dir = temp(), slow = false, messagesMs = 0): Promise<Rig> {
   if (!existsSync(join(dir, 'sessions'))) seed(dir)
   const trash = join(dir, 'trash')
@@ -82,11 +83,16 @@ async function launch(dir = temp(), slow = false, messagesMs = 0): Promise<Rig> 
   let pi = resolve('test/fake-pi/fake-pi.mjs')
   if (slow) {
     slowBy(dir, 0)
-    const slowPi = `import { readFileSync } from 'node:fs'
+    const slowPi = `import { existsSync, readFileSync } from 'node:fs'
 const write = process.stdout.write.bind(process.stdout)
 let moved = false
 process.stdout.write = (line, ...rest) => {
   if (line.includes('session_info_changed') && line.includes('Landed elsewhere')) moved = true
+  if (line.includes('"message_start"') && line.includes('on the blog')) moved = true
+  if (line.includes('"disposition":"started"') && existsSync(${JSON.stringify(join(dir, 'refuse'))})) {
+    const { id, type, command } = JSON.parse(line)
+    return void setTimeout(() => write(JSON.stringify({ id, type, command, success: false, error: 'Not now.' }) + '\\n'), 2500)
+  }
   if (moved && line.includes('"command":"get_state"')) {
     const m = JSON.parse(line)
     m.data.sessionFile = ${JSON.stringify(join(dir, 'sessions', 'Session-2.jsonl'))}
@@ -454,8 +460,87 @@ test('a delete refused because another open session stays silent names that one,
   slowBy(r.dir, 0)
   expect(readdirSync(r.trash)).toEqual([])
   expect(await inside(win, 'shop')).toEqual(['shop one', 'shop two'])
-  await open(win, 'shop two')
+  await expect(win.getByRole('main').getByRole('textbox', { name: 'Session name' })).toHaveValue('shop two') // not closed
+  await expect(box(win)).toBeEnabled()
   await expect(box(win)).toHaveValue('half a thought')
+  await choose(win, 'shop two', 'Delete')
+  await sidebar(win).getByRole('button', { name: 'Delete', exact: true }).click()
+  await expect(empty(win)).toBeVisible()
+  await expect.poll(() => inside(win, 'shop')).toEqual(['shop one'])
+  expect(readdirSync(r.trash)).toEqual(['Session-1.jsonl'])
+  expect(r.errors).toEqual([])
+})
+
+test('an approval names the folder its command runs in: the new one after Pi went on elsewhere, and none that is not known', async () => {
+  const r = await launch(temp(), true)
+  const { win } = r
+  const folder = win.getByTestId('session-folder')
+  const [shop, blog] = ['shop', 'blog'].map((f) => join(r.dir, 'work', f))
+  const card = win.getByRole('dialog', { name: /^Allow bash/ })
+  await open(win, 'shop one')
+  await expect(folder).toHaveText(shop)
+  await box(win).fill('select: here')
+  await box(win).press('Enter')
+  await expect(card).toContainText(`In ${shop}`)
+  await win.screenshot({ path: 'test-results/screens/folder-known.png' })
+  await win.waitForTimeout(600) // the card's buttons do nothing at first
+  await card.getByRole('button', { name: 'Allow once' }).click()
+  await expect(card).toHaveCount(0)
+  await expect(win.getByRole('button', { name: 'Stop', exact: true })).toHaveCount(0)
+
+  // Whatever the card has said since it came up.
+  await win.evaluate(() => {
+    const seen: string[] = ((window as unknown as { seen: string[] }).seen = [])
+    new MutationObserver(() => {
+      const text = document.querySelector('[role=dialog]')?.textContent
+      if (text && seen.at(-1) !== text) seen.push(text)
+    }).observe(document.body, { subtree: true, childList: true, characterData: true })
+  })
+  await box(win).fill('select: on the blog')
+  await box(win).press('Enter')
+  await expect(card).toContainText(`In ${blog}`)
+  await expect(folder).toHaveText(blog)
+  await expect(win.getByRole('log')).toContainText('An old question')
+  expect((await win.evaluate(() => (window as unknown as { seen: string[] }).seen)).filter((t) => t.includes(shop))).toEqual([])
+  await win.waitForTimeout(600)
+  await card.getByRole('button', { name: 'Allow once' }).click()
+  await expect(win.getByRole('button', { name: 'Stop', exact: true })).toHaveCount(0)
+
+  // Pi doesn't say where it is for 12 s; main asks for 5.
+  slowBy(r.dir, 12_000)
+  await box(win).fill('select: again')
+  await box(win).press('Enter')
+  await expect(card).toContainText('Folder not known', { timeout: 9000 })
+  await expect(folder).toHaveText('Folder not known')
+  expect(await card.innerText()).not.toContain(blog)
+  slowBy(r.dir, 0)
+  for (const source of ['light', 'dark'] as const) {
+    await theme(r, source)
+    await win.setViewportSize({ width: 1100, height: 800 })
+    await win.screenshot({ path: `test-results/screens/folder-unknown-${source}.png` })
+    await win.setViewportSize({ width: 360, height: 640 })
+    await win.screenshot({ path: `test-results/screens/folder-unknown-phone-${source}.png` })
+  }
+  await win.setViewportSize({ width: 1100, height: 800 })
+  await expect(card).toContainText(`In ${blog}`, { timeout: 12_000 }) // once it is known again
+  await expect(folder).toHaveText(blog)
+  expect(r.errors).toEqual([])
+})
+
+test('a message refused after Pi went on elsewhere is back with the conversation it was written in', async () => {
+  const r = await launch(temp(), true)
+  const { win } = r
+  await open(win, 'shop one')
+  writeFileSync(join(r.dir, 'refuse'), '')
+  await box(win).fill('select: on the blog')
+  await box(win).press('Enter')
+  await expect(win.getByRole('log')).toContainText('An old question')
+  await expect(box(win)).toHaveValue('')
+  await expect(win.getByText("The message you sent last wasn't delivered. It's back with the one before.")).toBeVisible()
+  await expect(box(win)).toHaveValue('')
+  await win.screenshot({ path: 'test-results/screens/refused-elsewhere.png' })
+  await open(win, 'shop one')
+  await expect(box(win)).toHaveValue('select: on the blog')
   expect(r.errors).toEqual([])
 })
 

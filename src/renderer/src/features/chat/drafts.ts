@@ -19,9 +19,19 @@ const kept = new Map<string, { draft: Draft; title: string }>()
 export function keepDraft(key: string, file: string, title: string): boolean {
   const draft = drafts.get(key)
   drafts.delete(key)
-  if (draft) kept.set(samePath(file), { draft, title })
+  if (draft) keepFor(file, draft, title)
   return draft !== undefined
 }
+
+const both = (a: Draft | undefined, b: Draft): Draft => ({
+  text: [a?.text, b.text].filter(Boolean).join('\n'),
+  attachments: [...(a?.attachments ?? []), ...b.attachments.filter((x) => !a?.attachments.includes(x))]
+})
+/** Adds to the draft of an open session. */
+export const addDraft = (key: string, d: Draft): void => void drafts.set(key, both(drafts.get(key), d))
+/** Adds to what a conversation that isn't open is opened with. */
+export const keepFor = (file: string, d: Draft, title: string): void =>
+  void kept.set(samePath(file), { draft: both(kept.get(samePath(file))?.draft, d), title })
 
 /** What the composer starts with: the session's own draft, or the one it left the window with. */
 export function draftFor(key: string, file?: string): Draft | undefined {

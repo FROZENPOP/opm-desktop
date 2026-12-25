@@ -1,5 +1,5 @@
 import { useEffect, useId, useLayoutEffect, useRef, useState, type KeyboardEvent } from 'react'
-import { errorMessage } from '../../store'
+import { errorMessage, UNKNOWN_FOLDER } from '../../store'
 import { respondExtensionUi, type ExtensionUiResponse } from './api'
 import { usePending, type DialogRequest } from './pending'
 import styles from './dialog-card.module.css'
@@ -80,8 +80,11 @@ function useSettled(): {
 
 const STYLE_BY_INDEX = ['primary', 'secondary', 'danger'] as const
 
-/** One extension dialog (select, confirm, input, editor). Esc or Cancel answers `cancelled: true`. */
-export function DialogCard({ sessionKey, dialog }: { sessionKey: string; dialog: DialogRequest }): React.JSX.Element {
+/**
+ * One extension dialog (select, confirm, input, editor). Esc or Cancel answers `cancelled: true`. An approval names `cwd`,
+ * the folder its command runs in; undefined when that isn't known.
+ */
+export function DialogCard({ sessionKey, dialog, cwd }: { sessionKey: string; dialog: DialogRequest; cwd?: string }): React.JSX.Element {
   const remove = usePending((s) => s.remove)
   const [text, setText] = useState(
     dialog.method === 'editor' ? (dialog.prefill ?? '') : ''
@@ -89,6 +92,7 @@ export function DialogCard({ sessionKey, dialog }: { sessionKey: string; dialog:
   const [error, setError] = useState<string>()
   const card = useRef<HTMLDivElement>(null)
   const titleId = useId()
+  const folderId = useId()
   const approval = isApproval(dialog)
 
   const answered = useRef(false)
@@ -204,6 +208,7 @@ export function DialogCard({ sessionKey, dialog }: { sessionKey: string; dialog:
       role="dialog"
       tabIndex={-1}
       aria-labelledby={titleId}
+      aria-describedby={approval ? folderId : undefined}
       data-approval={approval || undefined}
       onKeyDown={onKey}
       {...keyGuard}
@@ -211,6 +216,11 @@ export function DialogCard({ sessionKey, dialog }: { sessionKey: string; dialog:
       <div id={titleId} className={styles.title}>
         {dialog.title}
       </div>
+      {approval && (
+        <p id={folderId} className={styles.message}>
+          {cwd === undefined ? UNKNOWN_FOLDER : `In ${cwd}`}
+        </p>
+      )}
       {body}
       <div className={styles.actions} {...guard}>
         {actions}

@@ -1,7 +1,7 @@
 import { Circle, CircleCheck } from 'lucide-react'
 import { useEffect, useMemo, useState } from 'react'
 import type { SessionKey } from '../../../../shared/ipc'
-import { usePiStore, type SessionState, type ToolRun } from '../../store'
+import { UNKNOWN_FOLDER, usePiStore, type SessionState, type ToolRun } from '../../store'
 import { elapsed, isBusy, runStart, toolStart } from './started'
 import styles from './panels.module.css'
 
@@ -163,7 +163,7 @@ function Session({ sessionKey, approvals, now }: { sessionKey: SessionKey; appro
           {isBusy(s.status) && start !== undefined && ` · ${elapsed(now - start)}`}
         </span>
         <span className={styles.path} title={s.cwd}>
-          {s.cwd}
+          {s.cwd ?? UNKNOWN_FOLDER}
         </span>
       </button>
       {todos.length > 0 && <Tasks todos={todos} />}

@@ -121,7 +121,7 @@ export function DiffPane(): React.JSX.Element | null {
         </div>
         <div className={styles.header}>
           <span className={styles.path} title={path} data-testid="diff-path">
-            {relativePath(cwd ?? '', path)}
+            {cwd === undefined ? path : relativePath(cwd, path)}
           </span>
           <div className={styles.views} role="group" aria-label="View">
             <button aria-pressed={view === 'diff'} onClick={() => setView('diff')}>
@@ -139,7 +139,7 @@ export function DiffPane(): React.JSX.Element | null {
           {!change ? (
             <p className={styles.message}>This tool call is no longer available.</p>
           ) : view === 'file' ? (
-            <FileView key={target} sessionKey={key} path={path} />
+            <FileView key={`${target} ${cwd}`} sessionKey={key} path={path} />
           ) : 'error' in change ? (
             <p className={styles.error} role="alert">
               {change.error}

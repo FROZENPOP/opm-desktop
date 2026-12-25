@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import { Folder } from 'lucide-react'
-import { errorMessage, usePiStore } from '../../store'
+import { errorMessage, UNKNOWN_FOLDER, usePiStore } from '../../store'
 import { Menu } from './menu'
 import { folderName, recentFolders, rememberFolder, shortPath } from './memory'
 import styles from './controls.module.css'
@@ -15,6 +15,7 @@ const OTHER = '\0other'
  */
 export function FolderChip(): React.JSX.Element {
   const cwd = usePiStore((s) => (s.activeKey ? s.sessions[s.activeKey]?.cwd : undefined))
+  const unknown = usePiStore((s) => s.activeKey !== undefined && s.sessions[s.activeKey] !== undefined) && cwd === undefined
   const opening = usePiStore((s) => s.opening)
   const openSession = usePiStore((s) => s.openSession)
   const [error, setError] = useState<string>()
@@ -48,7 +49,7 @@ export function FolderChip(): React.JSX.Element {
     <Menu
       name={name}
       label={label}
-      title={cwd ?? 'Recent folders'}
+      title={cwd ?? name}
       icon={cwd ? <Folder size={14} aria-hidden /> : undefined}
       disabled={opening !== undefined}
       items={[
@@ -62,6 +63,8 @@ export function FolderChip(): React.JSX.Element {
     <span ref={wrap} className={styles.contents}>
       {cwd ? (
         menu(`Folder: ${folderName(cwd)}`, folderName(cwd))
+      ) : unknown ? (
+        menu(UNKNOWN_FOLDER, UNKNOWN_FOLDER)
       ) : (
         <>
           <button

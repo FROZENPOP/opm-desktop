@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react'
 import { Check, Copy, RefreshCw } from 'lucide-react'
 import type { SessionKey } from '../../../../shared/ipc'
-import { errorMessage, usePiStore } from '../../store'
+import { errorMessage, UNKNOWN_FOLDER, usePiStore } from '../../store'
 import { getEnvironment, send, type EnvironmentInfo } from './api'
 import { recordBranch } from './summary'
 import styles from './panels.module.css'
@@ -39,27 +39,30 @@ function permissionLevel(): string {
 
 interface Data {
   key: SessionKey
+  /** The session's folder when this was asked: what it says is of that one. */
+  cwd?: string
   env?: EnvironmentInfo
   commands?: PiCommand[]
   error?: string
 }
 
-async function fetchData(key: SessionKey): Promise<Data> {
+async function fetchData(key: SessionKey, cwd?: string): Promise<Data> {
   try {
     const [env, cmds] = await Promise.all([
       getEnvironment(key),
       send<{ commands: PiCommand[] }>(key, { type: 'get_commands' })
     ])
-    if (!('error' in env)) recordBranch(key, env.git?.branch)
+    recordBranch(key, 'error' in env ? undefined : { cwd, name: env.git?.branch })
     return {
       key,
+      cwd,
       env: 'error' in env ? undefined : env,
       // opm- names are the app's internal aliases (`/opm-permissions`, `/opm-undo`); the owner types the short ones.
       commands: cmds.ok ? cmds.data.commands.filter((c) => !c.name.startsWith('opm-')) : undefined,
       error: 'error' in env ? env.error : !cmds.ok ? cmds.error : undefined
     }
   } catch (e) {
-    return { key, error: errorMessage(e) }
+    return { key, cwd, error: errorMessage(e) }
   }
 }
 
@@ -74,22 +77,21 @@ export function EnvironmentPanel(): React.JSX.Element {
   useEffect(() => {
     if (!key) return
     let live = true
-    void fetchData(key).then((d) => live && setData(d))
+    void fetchData(key, cwd).then((d) => live && setData(d))
     return () => {
       live = false
     }
-  }, [key])
+  }, [key, cwd])
 
   if (!key) return <p className={styles.empty}>Open a session to see its environment.</p>
 
-  const mine = data?.key === key ? data : undefined
+  const mine = data?.key === key && data.cwd === cwd ? data : undefined
   const env = mine?.env
-  const folder = env?.cwd ?? cwd ?? ''
   const provider = model && env?.providers.find((p) => p.name === model.provider)
   const loading = !mine || (!mine.env && !mine.error)
   const copy = async (): Promise<void> => {
     try {
-      await navigator.clipboard.writeText(folder)
+      await navigator.clipboard.writeText(cwd ?? '')
       setCopied(true)
     } catch {
       setCopied(false)
@@ -106,8 +108,8 @@ export function EnvironmentPanel(): React.JSX.Element {
           aria-label="Refresh"
           title="Refresh"
           onClick={() => {
-            setData({ key }) // shows Loading… until the answers arrive
-            void fetchData(key).then((d) => usePiStore.getState().activeKey === key && setData(d))
+            setData({ key, cwd }) // shows Loading… until the answers arrive
+            void fetchData(key, cwd).then((d) => usePiStore.getState().activeKey === key && setData(d))
           }}
         >
           <RefreshCw size={14} aria-hidden />
@@ -121,17 +123,19 @@ export function EnvironmentPanel(): React.JSX.Element {
       <dl className={styles.grid}>
         <dt>Folder</dt>
         <dd className={styles.folder}>
-          <span className={styles.mono}>{folder}</span>
-          <button
-            type="button"
-            className={styles.icon}
-            aria-label={copied ? 'Copied' : 'Copy folder path'}
-            title={copied === false ? 'Could not copy' : copied ? 'Copied' : 'Copy folder path'}
-            onClick={() => void copy()}
-            onBlur={() => setCopied(undefined)}
-          >
-            {copied ? <Check size={14} aria-hidden /> : <Copy size={14} aria-hidden />}
-          </button>
+          <span className={cwd === undefined ? undefined : styles.mono}>{cwd ?? UNKNOWN_FOLDER}</span>
+          {cwd !== undefined && (
+            <button
+              type="button"
+              className={styles.icon}
+              aria-label={copied ? 'Copied' : 'Copy folder path'}
+              title={copied === false ? 'Could not copy' : copied ? 'Copied' : 'Copy folder path'}
+              onClick={() => void copy()}
+              onBlur={() => setCopied(undefined)}
+            >
+              {copied ? <Check size={14} aria-hidden /> : <Copy size={14} aria-hidden />}
+            </button>
+          )}
         </dd>
         <dt>Git</dt>
         <dd>
@@ -139,7 +143,9 @@ export function EnvironmentPanel(): React.JSX.Element {
             ? 'Loading…'
             : env?.git
               ? `${env.git.branch} · ${env.git.changedFiles} changed`
-              : 'Not a git repository'}
+              : env
+                ? 'Not a git repository'
+                : 'Not known'}
         </dd>
         <dt>Pi</dt>
         <dd>{loading ? 'Loading…' : (env?.piVersion ?? 'Unknown version')}</dd>

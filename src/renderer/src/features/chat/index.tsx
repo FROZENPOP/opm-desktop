@@ -1,12 +1,13 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { useShallow } from 'zustand/react/shallow'
 import type { SessionKey } from '../../../../shared/ipc'
-import { usePiStore } from '../../store'
+import { UNKNOWN_FOLDER, usePiStore } from '../../store'
 import { sessionTitle, type AppActions } from './builtins'
 import { Composer, type ComposerSession } from './composer'
 import { GoneLines } from './gone-lines'
 import { NoticeStack } from './notice-stack'
 import { notify } from './notices'
+import { placeOf } from './returns'
 import { Transcript } from './transcript'
 import styles from './conversation.module.css'
 
@@ -104,7 +105,7 @@ export function Conversation({
   const [renameRequest, setRenameRequest] = useState(0)
 
   // What is typed belongs to one conversation: not to another session's, nor to the next one of a Pi that moved on.
-  const conversation = session && `${session.key} ${session.switches ?? 0}`
+  const conversation = session && placeOf(session)
 
   // One tree for both screens, with the composer keyed in the same place, so sending the first message docks it
   // without remounting (focus, attachments and a pending send survive).
@@ -114,7 +115,7 @@ export function Conversation({
         <header className={styles.top}>
           <Title key={conversation} sessionKey={session.key} editRequest={renameRequest} />
           <span className={styles.folder} data-testid="session-folder" title={cwd}>
-            {cwd}
+            {cwd ?? UNKNOWN_FOLDER}
           </span>
         </header>
       )}

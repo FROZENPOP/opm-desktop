@@ -202,8 +202,9 @@ describe('Sidebar', () => {
     expect(await screen.findByRole('alert')).toHaveTextContent('disk full')
   })
 
-  it('delete asks first, does nothing when cancelled, closes an open session before deleting', async () => {
+  it('delete asks first, does nothing when cancelled; an open session is closed by main, not before', async () => {
     openOne('idle')
+    pi.send.mockResolvedValue({ ok: false, error: 'Pi is not running.' })
     const user = userEvent.setup()
     render(<Sidebar />)
     await user.pointer({ keys: '[MouseRight]', target: (await rows())[2] })
@@ -218,7 +219,8 @@ describe('Sidebar', () => {
     await user.click(screen.getByRole('menuitem', { name: 'Delete' }))
     await user.click(within(screen.getByRole('alertdialog')).getByRole('button', { name: 'Delete' }))
     await waitFor(() => expect(pi.deleteSession).toHaveBeenCalledWith('C:\\s\\--b--\\2.jsonl'))
-    expect(usePiStore.getState().closeSession).toHaveBeenCalledWith('k1')
+    await waitFor(() => expect(usePiStore.getState().sessions.k1).toBeUndefined())
+    expect(usePiStore.getState().closeSession).not.toHaveBeenCalled()
   })
 
   it('Move to folder moves a closed session by its file, and a live one through the store', async () => {

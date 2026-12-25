@@ -4,7 +4,10 @@ import { useShallow } from 'zustand/react/shallow'
 import type { SessionKey } from '../../../../shared/ipc'
 import type { ExtensionUiRequest } from './api'
 
-export type DialogRequest = Extract<ExtensionUiRequest, { method: 'select' | 'confirm' | 'input' | 'editor' }>
+export type DialogRequest = Extract<ExtensionUiRequest, { method: 'select' | 'confirm' | 'input' | 'editor' }> & {
+  /** The folder the session was in when Pi asked; absent when that wasn't known. */
+  from?: string
+}
 export type NotifyRequest = Extract<ExtensionUiRequest, { method: 'notify' }>
 export interface Toast {
   key: SessionKey
@@ -16,9 +19,13 @@ export interface Toast {
 interface Pending {
   dialogs: Record<SessionKey, DialogRequest[]>
   toasts: Toast[]
-  add(key: SessionKey, request: ExtensionUiRequest): void
+  /** `from`: the folder the session is in. */
+  add(key: SessionKey, request: ExtensionUiRequest, from?: string): void
   remove(key: SessionKey, id: string): void
   dismissToast(id: string): void
+  /** Its Pi runs in `cwd` now. What it asked in the folder it left is withdrawn by main, a moment later: until then it must
+   * neither stand under the new folder's name nor be answered. */
+  movedTo(key: SessionKey, cwd: string): void
   /** The session settled or exited (its dialogs are moot), or closed (its toasts go too). */
   dropSession(key: SessionKey, closed: boolean): void
 }
@@ -28,7 +35,7 @@ const DIALOGS = new Set(['select', 'confirm', 'input', 'editor'])
 export const usePending = create<Pending>()((set, get) => ({
   dialogs: {},
   toasts: [],
-  add(key, r) {
+  add(key, r, from) {
     if (typeof r.id !== 'string') return
     if (r.method === 'notify') {
       const kind = r.notifyType === 'warning' || r.notifyType === 'error' ? r.notifyType : 'info'
@@ -37,7 +44,7 @@ export const usePending = create<Pending>()((set, get) => ({
     }
     // setStatus, setWidget, setTitle, set_editor_text: ignored for now.
     if (!DIALOGS.has(r.method) || (r.method === 'select' && !Array.isArray(r.options))) return
-    const dialog = r as DialogRequest
+    const dialog = { ...r, from } as DialogRequest
     set((s) => ({ dialogs: { ...s.dialogs, [key]: [...(s.dialogs[key] ?? []), dialog] } }))
     // Pi resolves a timed-out dialog itself; the card just goes away.
     if ('timeout' in dialog && typeof dialog.timeout === 'number' && dialog.timeout > 0) {
@@ -58,6 +65,9 @@ export const usePending = create<Pending>()((set, get) => ({
   dismissToast(id) {
     set((s) => ({ toasts: s.toasts.filter((t) => t.id !== id) }))
   },
+  movedTo(key, cwd) {
+    for (const d of get().dialogs[key] ?? []) if (d.from !== undefined && bare(d.from) !== bare(cwd)) get().remove(key, d.id)
+  },
   dropSession(key, closed) {
     set((s) => {
       const dialogs = { ...s.dialogs }
@@ -67,6 +77,7 @@ export const usePending = create<Pending>()((set, get) => ({
   }
 }))
 
+const bare = (p: string): string => p.replace(/\//g, '\\').replace(/\\+$/, '')
 const counts = (dialogs: Record<SessionKey, DialogRequest[]>): Record<SessionKey, number> =>
   Object.fromEntries(Object.entries(dialogs).map(([k, list]) => [k, list.length]))
 

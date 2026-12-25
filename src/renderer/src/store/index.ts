@@ -88,6 +88,8 @@ export interface PiStore {
   adoptName(key: SessionKey, name: string): void
   /** Main says that this session's Pi went on in the conversation of another file: that one is shown from now on. */
   wentOn(key: SessionKey, file: string): void
+  /** Main says which folder this session's Pi runs in now; null when that isn't known. */
+  setFolder(key: SessionKey, cwd: string | null): void
   /** Resolves false when Pi rejected the prompt (the error is in the session). */
   prompt(key: SessionKey, text: string, images?: ImageContent[]): Promise<boolean>
   /** Resolves false when Pi rejected it (the error is in the session). */
@@ -125,14 +127,14 @@ export interface PiStore {
   /**
    * Restart the session's Pi on the same session file (a session with no messages starts afresh), so changed
    * instructions, extensions, skills and templates load. Resolves to the new key, or undefined if it failed to open
-   * (the error is the store's). Throws, closing nothing, while another session is opening. `onKey` runs with the new
+   * (the error is the store's). Throws, closing nothing, while another session is opening or the folder isn't known. `onKey` runs with the new
    * key before the session appears, so its composer can start with the old one's draft.
    */
   reload(key: SessionKey, onKey?: (key: SessionKey) => void): Promise<SessionKey | undefined>
   /**
    * Move a session to another folder: its Pi closes, the file is pointed at `cwd` and the session resumes there.
    * Resolves to the new key, or undefined when it couldn't reopen (the error is the store's). Throws, changing
-   * nothing, while a run is going or another session is opening. An empty session just becomes a new one in `cwd`.
+   * nothing, while a run is going, another session is opening or the folder it is in isn't known. An empty session just becomes a new one in `cwd`.
    */
   moveSession(key: SessionKey, cwd: string): Promise<SessionKey | undefined>
 
@@ -153,6 +155,8 @@ export function errorMessage(e: unknown): string {
 // Exits for keys the store doesn't hold: Pi died after main answered `open` but before openSession stored the
 // session (openSession picks it up), or the exit of a session closeSession already removed (closeSession drops it).
 const earlyExits = new Map<SessionKey, ExitInfo>()
+// The same for the folder, which is another one than asked for when the session's file says so.
+const earlyFolders = new Map<SessionKey, string | null>()
 
 // Sessions opened without a session file, until their Pi goes on in another conversation by itself: only these can be
 // empty (any other is the user's history).
@@ -187,6 +191,8 @@ const stateAt = new Map<SessionKey, number>()
 let clock = 0
 // A Fork or Clone under way, until the window shows the new file.
 const goingOn = new Map<SessionKey, Promise<unknown>>()
+// Meanwhile Pi was seen in another file. That is most likely the new one, but not when the Fork or Clone is cancelled.
+const seenElsewhere = new Set<SessionKey>()
 
 /** Told right before a session shows another conversation because its Pi went there by itself. `saved`: the one it leaves
  * can be opened again; a new one that nothing was said in can't. */
@@ -195,6 +201,17 @@ const switchListeners = new Set<SwitchListener>()
 export function onSwitch(cb: SwitchListener): () => void {
   switchListeners.add(cb)
   return () => void switchListeners.delete(cb)
+}
+// Sessions that went on in another conversation with messages in Pi's queue, as they were, until Pi says whether it has
+// any now. Pi drops the queue of the one it leaves, and says nothing of it.
+const queued = new Map<SessionKey, SessionState>()
+const texts = (q: SessionState['queue']): string[] => [...q.steering, ...q.followUp]
+/** Told when messages in Pi's queue were lost because it went on elsewhere. `s`: the session as it was before that. */
+type DroppedListener = (s: SessionState, texts: string[]) => void
+const droppedListeners = new Set<DroppedListener>()
+export function onDropped(cb: DroppedListener): () => void {
+  droppedListeners.add(cb)
+  return () => void droppedListeners.delete(cb)
 }
 // The open in progress; opened() waits on it.
 let pending: Promise<unknown> = Promise.resolve()
@@ -243,6 +260,16 @@ export const usePiStore = create<PiStore>()((set, get) => {
     return true
   }
 
+  /** Pi has said how many messages wait in its queue, after it went on elsewhere. */
+  const settleQueue = (key: SessionKey, waiting: number): void => {
+    const was = queued.get(key)
+    if (!was) return
+    queued.delete(key)
+    // What the window last heard of the queue was of the new conversation already: that is still so.
+    if (waiting > 0 && !texts(get().sessions[key]?.queue ?? was.queue).length) return patch(key, (s) => ({ ...s, queue: was.queue }))
+    for (const f of droppedListeners) f(was, texts(was.queue))
+  }
+
   /** Pi went on in the conversation of another file by itself: nothing of the one before stays under it. */
   const switchTo = (key: SessionKey, file: string): void => {
     const s = get().sessions[key]
@@ -253,6 +280,8 @@ export const usePiStore = create<PiStore>()((set, get) => {
     moves.delete(key) // asked for in the one before
     unread.set(key, ++clock)
     if (nameAt.get(key)?.file !== undefined) nameAt.delete(key)
+    settleQueue(key, 0)
+    if (texts(s.queue).length) queued.set(key, s)
     patch(key, (s) => ({
       ...s,
       sessionFile: file,
@@ -270,6 +299,8 @@ export const usePiStore = create<PiStore>()((set, get) => {
 
   /** Take the session out of the window. */
   const forget = (key: SessionKey): void => {
+    settleQueue(key, 0)
+    seenElsewhere.delete(key)
     fresh.delete(key)
     drafted.delete(key)
     moves.delete(key)
@@ -318,15 +349,24 @@ export const usePiStore = create<PiStore>()((set, get) => {
     return unlevelled.get(key) === waiting ? relevel(key, Promise.resolve(true)) : levelled(key)
   }
 
-  /** A message for the model (prompt, steer, follow_up), never sent to a session that lost the app's level. */
-  const sendMessage = async (key: SessionKey, command: RpcCommandInput): Promise<RpcResult<unknown>> => {
+  /** How often Pi went on elsewhere: the same number, the same conversation. */
+  const switchesOf = (key: SessionKey): number => get().sessions[key]?.switches ?? 0
+
+  /** A message for the model (prompt, steer, follow_up), never sent to a session that lost the app's level, nor to another
+   * conversation than the one it was written in (`on`, by switchesOf). */
+  const sendMessage = async (key: SessionKey, command: RpcCommandInput, on = switchesOf(key)): Promise<RpcResult<unknown>> => {
     if (unlevelled.has(key) && !(await levelled(key))) return { ok: false, error: 'No permission level.' }
+    if (switchesOf(key) !== on) return { ok: false, error: 'Pi went on in another conversation.' }
     return send(key, command)
   }
 
   /** Fork or clone: Pi goes on in a new file and starts its extensions again, unless an extension cancelled it. */
   const moveOn = <T extends { cancelled: boolean }>(key: SessionKey, command: RpcCommandInput): Promise<RpcResult<T>> => {
-    const p = moveOnNow<T>(key, command).finally(() => goingOn.get(key) === p && goingOn.delete(key))
+    const p = moveOnNow<T>(key, command).finally(() => {
+      if (goingOn.get(key) !== p) return
+      goingOn.delete(key)
+      if (seenElsewhere.delete(key)) void get().refreshState(key)
+    })
     goingOn.set(key, p)
     return p
   }
@@ -342,11 +382,21 @@ export const usePiStore = create<PiStore>()((set, get) => {
     return r
   }
 
+  /** The folder of a session that is about to be opened again; throws when even main, asked once more, doesn't know it:
+   * Pi would start in some other one. */
+  const askFolder = async (key: SessionKey): Promise<string> => {
+    await api().getEnvironment(key).catch(() => undefined) // main asks Pi where it is, and tells us (setFolder)
+    const cwd = get().sessions[key]?.cwd
+    if (cwd === undefined) throw new Error("The folder this session runs in isn't known right now, so nothing was changed. Try again.")
+    if (get().opening) throw new Error('Wait for the other session to open')
+    return cwd
+  }
+
   // The open itself; openSession guards it and remembers it for opened().
   const open = async (opts: OpenOptions, onKey?: (key: SessionKey) => void): Promise<SessionKey | undefined> => {
     const st = get()
     const empty = Object.values(st.sessions).find(isEmpty)
-    if (empty && empty.status !== 'exited' && !opts.sessionFile && norm(empty.cwd) === norm(opts.cwd)) {
+    if (empty && empty.status !== 'exited' && !opts.sessionFile && empty.cwd !== undefined && norm(empty.cwd) === norm(opts.cwd)) {
       onKey?.(empty.key)
       set({ activeKey: empty.key, composerFocus: st.composerFocus + 1 })
       return empty.key
@@ -364,7 +414,9 @@ export const usePiStore = create<PiStore>()((set, get) => {
       const early = earlyExits.get(key)
       earlyExits.delete(key)
       if (!opts.sessionFile) fresh.add(key)
-      const s = emptySession(key, opts.cwd, opts.sessionFile)
+      const folder = earlyFolders.get(key)
+      earlyFolders.delete(key)
+      const s = emptySession(key, folder === null ? undefined : (folder ?? opts.cwd), opts.sessionFile)
       set((st) => ({
         sessions: { ...st.sessions, [key]: early ? reduceExit(s, early, Date.now()) : s },
         activeKey: key,
@@ -401,6 +453,7 @@ export const usePiStore = create<PiStore>()((set, get) => {
       await get().closeSession(key)
       return back(await start({ cwd }))
     }
+    const from = s.cwd ?? (await askFolder(key))
     set({ opening: { cwd } })
     await get().closeSession(key)
     let to = { cwd, sessionFile: s.sessionFile }
@@ -411,7 +464,7 @@ export const usePiStore = create<PiStore>()((set, get) => {
       if (r.leftover) problem = leftoverNote(r.leftover, TRASH)
     } catch (e) {
       problem = `Couldn't move the session: ${errorMessage(e)}`
-      to = { cwd: s.cwd, sessionFile: s.sessionFile } // reopen it where it was
+      to = { cwd: from, sessionFile: s.sessionFile } // reopen it where it was
     }
     set({ opening: undefined })
     const next = await start(to)
@@ -464,6 +517,7 @@ export const usePiStore = create<PiStore>()((set, get) => {
         if (message !== 'Session file not found.') set({ error: message }) // nothing was written: nothing to delete
       } finally {
         earlyExits.delete(key) // main sends the exit before close resolves
+        earlyFolders.delete(key)
       }
     },
 
@@ -497,10 +551,15 @@ export const usePiStore = create<PiStore>()((set, get) => {
     wentOn(key, file) {
       const on = get().sessions[key]?.sessionFile
       // A Fork or Clone of ours is the other reason to be on another file, and shows itself.
-      if (on === undefined || norm(on) === norm(file) || goingOn.has(key)) return
+      if (on === undefined || norm(on) === norm(file)) return
+      if (goingOn.has(key)) return void seenElsewhere.add(key)
       switchTo(key, file)
       stateAt.set(key, ++clock) // a state on its way may still be of the one before
       void get().refreshState(key, true)
+    },
+    setFolder(key, cwd) {
+      if (!get().sessions[key]) return void earlyFolders.set(key, cwd)
+      patch(key, (s) => ({ ...s, cwd: cwd ?? undefined }))
     },
 
     async prompt(key, text, images) {
@@ -522,6 +581,7 @@ export const usePiStore = create<PiStore>()((set, get) => {
       return r.ok ? [...r.data.steering, ...r.data.followUp] : []
     },
     async removeQueued(key, kind, text) {
+      const on = switchesOf(key)
       const r = await send<QueueData>(key, { type: 'clear_queue' })
       if (!r.ok) return []
       const { steering, followUp } = r.data
@@ -533,7 +593,7 @@ export const usePiStore = create<PiStore>()((set, get) => {
         ...followUp.map((message) => ({ type: 'follow_up', message }))
       ]
       for (const [n, command] of rest.entries()) {
-        if (!(await sendMessage(key, command)).ok) return rest.slice(n).map((c) => c.message)
+        if (!(await sendMessage(key, command, on)).ok) return rest.slice(n).map((c) => c.message)
       }
       return []
     },
@@ -595,11 +655,15 @@ export const usePiStore = create<PiStore>()((set, get) => {
       if (withMessages && get().sessions[key]) unread.set(key, at)
       const r = await send<RpcSessionState>(key, { type: 'get_state' })
       const from = get().sessions[key]
-      if (r.ok && from && at >= (stateAt.get(key) ?? 0)) {
+      const on = from?.sessionFile
+      const elsewhere = r.ok && on !== undefined && r.data.sessionFile !== undefined && norm(on) !== norm(r.data.sessionFile)
+      if (!r.ok) settleQueue(key, 0)
+      // Only the Fork or Clone itself (it asks for the messages too) can say whether that is its new file.
+      else if (elsewhere && goingOn.has(key) && !withMessages) return void seenElsewhere.add(key)
+      else if (from && at >= (stateAt.get(key) ?? 0)) {
         stateAt.set(key, at)
         const d = r.data
-        const { sessionFile: on } = from
-        if (on !== undefined && d.sessionFile !== undefined && norm(on) !== norm(d.sessionFile) && !goingOn.has(key)) switchTo(key, d.sessionFile)
+        if (elsewhere && !goingOn.has(key)) switchTo(key, d.sessionFile!)
         // Messages the window never heard of: this isn't the new session it was opened as.
         else if (d.messageCount > 0 && from.messages.length === 0) fresh.delete(key)
         const named = isNewestName(key, at)
@@ -614,6 +678,7 @@ export const usePiStore = create<PiStore>()((set, get) => {
           usage: { input: s.usage?.input ?? 0, output: s.usage?.output ?? 0, contextWindow: d.model?.contextWindow },
           status: s.status === 'exited' ? s.status : d.isCompacting ? 'compacting' : d.isStreaming ? 'running' : 'idle'
         }))
+        settleQueue(key, d.pendingMessageCount ?? 0)
       }
       const wanted = unread.get(key)
       if (wanted === undefined) return
@@ -637,12 +702,13 @@ export const usePiStore = create<PiStore>()((set, get) => {
       const s = get().sessions[key]
       if (!s) return undefined
       if (get().opening) throw new Error('Wait for the other session to open to run /reload')
+      const cwd = s.cwd ?? (await askFolder(key))
       const file = s.messages.length > 0 || unread.has(key) ? s.sessionFile : undefined
       // Hold the one-open slot while the old Pi closes, so nothing else can start and leave this one unopened.
-      set({ opening: { cwd: s.cwd } })
+      set({ opening: { cwd } })
       await get().closeSession(key)
       set({ opening: undefined })
-      return start({ cwd: s.cwd, sessionFile: file }, onKey)
+      return start({ cwd, sessionFile: file }, onKey)
     },
 
     moveSession(key, cwd) {
@@ -677,6 +743,14 @@ export const usePiStore = create<PiStore>()((set, get) => {
       })
       for (const { key, event } of batch) {
         if (event.type === 'session_info_changed') isNewestName(key, ++clock) // the reducer has shown it
+        const was = event.type === 'queue_update' ? queued.get(key) : undefined
+        if (was) {
+          // It goes on from what the window had last: that was the new conversation's queue.
+          const now = texts(get().sessions[key]?.queue ?? was.queue)
+          if (!now.length || texts(was.queue).some((t) => now.includes(t))) queued.delete(key)
+        }
+        // A run that begins delivers what waits, so this one is most likely in another conversation.
+        if (event.type === 'agent_start' && texts(get().sessions[key]?.queue ?? { steering: [], followUp: [] }).length) void get().refreshState(key)
         const to = moveTarget(event)
         if (to) moves.set(key, to)
         // agent_settled: the run and anything queued after it are done.
