@@ -962,7 +962,7 @@ export class RemoteHost {
       if (e instanceof RemoteError) throw e
       if (e instanceof SessionBusy) throw new RemoteError('busy', e.message)
       if (e instanceof MissingFile) throw GONE()
-      throw new RemoteError('failed', scrub(withoutPaths(e instanceof Error ? e.message : String(e), file), this.deps.home))
+      throw new RemoteError('failed', scrub(withoutPaths(e instanceof Error ? e.message : String(e), file, this.deps.home), this.deps.home))
     }
   }
 

@@ -36,7 +36,56 @@ it.each([
   // A folder with a space in its name.
   ['No access to C:\\Users\\Some One\\a.txt now', 'No access to the file now'],
   ['No access [/Users/Some One/a.txt] now', 'No access [the file] now'],
+  // Someone's home folder, variables, and a path from where a drive stands.
+  ['No access to ~jo/notes/a.txt now', 'No access to the file now'],
+  ['No access to $HOME/a.txt or ${HOME}/b.txt', 'No access to the file or the file'],
+  ['No access to %USERPROFILE%\\a.txt or $env:USERPROFILE\\b.txt', 'No access to the file or the file'],
+  ['No access to %ProgramFiles(x86)%\\a.txt', 'No access to the file'],
+  ['No access to C:Users\\Me\\a.txt now', 'No access to the file now'],
+  ['It costs $5/month, €/day or US$/day, ~5/6 is 50%/50%, a:b/c', 'It costs $5/month, €/day or US$/day, ~5/6 is 50%/50%, a:b/c'],
+  // The home folder this computer has, with a space at the very end of a path too.
+  ['No access to /Users/Jo Smith', 'No access to ~'],
+  ['No access to /Users/Jo Smith, sorry', 'No access to ~, sorry'],
+  ['No access to /users/jo smith/a.txt now', 'No access to the file now'],
+  ['No access to file:///Users/Jo Smith/a.txt now', 'No access to the file now'],
+  ['No access to /Users/Jo Smithers/a.txt now', 'No access to the file now'],
+  ['No access to /Users/Jo Smith.old/a.txt now', 'No access to the file now'],
+  // Of what stands between a path and a session's file only the paths go.
+  ['Moved /Users/me/a.txt but kept /Users/me/b.jsonl here', 'Moved the file but kept the file here'],
+  ['No access to /Users/me/a.txt, so look at b.jsonl', 'No access to the file, so look at b.jsonl'],
+  ['No access to /Users/me/dir so please look at b.jsonl', 'No access to the file so please look at b.jsonl'],
+  ['No access to /Users/Some Big One/x.jsonl now', 'No access to the file now'],
+  ['No access to /Users/Some One/two words more.jsonl now', 'No access to the file now'],
   ['“known.jsonl” is in use', 'the file is in use']
 ])('%s', (text, told) => {
-  expect(withoutPaths(text, '/s/known.jsonl')).toBe(told)
+  expect(withoutPaths(text, '/s/known.jsonl', '/Users/Jo Smith')).toBe(told)
+})
+
+it.each([
+  ['No access to C:\\Users\\Jo Smith', 'No access to ~'],
+  ['No access to c:/users/jo smith/a.txt now', 'No access to the file now'],
+  ['{"path":"C:\\\\Users\\\\Jo Smith\\\\a b.txt"} failed', '{"path":the file} failed'],
+  ['No access to \\\\?\\C:\\Users\\Jo Smith\\a.txt now', 'No access to the file now']
+])("Windows' home folder: %s", (text, told) => {
+  expect(withoutPaths(text, undefined, 'C:\\Users\\Jo Smith\\')).toBe(told)
+})
+
+it('no home folder known, or the whole disk: nothing is taken for it', () => {
+  for (const home of ['', '/', '\\']) expect(withoutPaths('1 / 2 and a/b', undefined, home)).toBe('1 / 2 and a/b')
+})
+
+it.each([
+  ['paths', '/a b '],
+  ['words after a path', '/a ' + 'b '],
+  ['homes', '~a'],
+  ['variables', '$a%a%'],
+  ['drives', 'a:b'],
+  ['slashes', '-/'],
+  ['quotes', '"/a '],
+  ['spaces', '/a' + ' '.repeat(200)]
+])('hostile %s take no time', (_what, piece) => {
+  const texts = [piece.repeat(1000), `/a ${piece.slice(3)}`.padEnd(2000, piece.slice(-2))]
+  const at = performance.now()
+  for (const t of texts) withoutPaths(t, '/s/known.jsonl', '/Users/Jo Smith')
+  expect(performance.now() - at).toBeLessThan(300)
 })
