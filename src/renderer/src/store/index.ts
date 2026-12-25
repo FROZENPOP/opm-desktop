@@ -81,7 +81,7 @@ export interface PiStore {
   adoptSession(s: RemoteOpenedSession): Promise<void>
   /** The phone chose this session's model; `model` is Pi's set_model answer. */
   adoptModel(key: SessionKey, model: unknown): void
-  /** The phone renamed this session. Only for an exited one: a running Pi has said so itself, in its place among newer names. */
+  /** The phone renamed this session in its file. When its Pi took the name, Pi has said so itself, in order with newer names. */
   adoptName(key: SessionKey, name: string): void
   /** Resolves false when Pi rejected the prompt (the error is in the session). */
   prompt(key: SessionKey, text: string, images?: ImageContent[]): Promise<boolean>
@@ -103,8 +103,8 @@ export interface PiStore {
   listModels(key: SessionKey): Promise<RpcResult<{ models: PiModel[] }>>
   listThinkingLevels(key: SessionKey): Promise<RpcResult<{ levels: string[] }>>
   /**
-   * Through Pi (set_session_name) while it runs, and then the new name comes with Pi's session_info_changed; once it has
-   * exited, straight to the session file.
+   * Through main, which has the session's Pi do it while that runs and is still on this session, and otherwise writes the
+   * file. Refused, with the reason, when Pi went on in another conversation meanwhile.
    */
   renameSession(key: SessionKey, name: string): Promise<RpcResult<unknown>>
   refreshState(key: SessionKey, withMessages?: boolean): Promise<void>
@@ -435,7 +435,7 @@ export const usePiStore = create<PiStore>()((set, get) => {
       if (get().sessions[key]) void get().refreshState(key) // its context window, and a thinking level Pi clamped
     },
     adoptName(key, name) {
-      if (get().sessions[key]?.status === 'exited' && isNewestName(key, ++clock)) patch(key, (s) => ({ ...s, name }))
+      if (isNewestName(key, ++clock)) patch(key, (s) => ({ ...s, name }))
     },
 
     async prompt(key, text, images) {
@@ -499,27 +499,25 @@ export const usePiStore = create<PiStore>()((set, get) => {
       return send(key, { type: 'get_available_thinking_levels' })
     },
     async renameSession(key, name) {
-      const s = get().sessions[key]
-      // A dead Pi can't rename; with nothing running on the file, write the name to it directly.
-      if (s?.status === 'exited' && s.sessionFile) {
-        const file = norm(s.sessionFile)
-        const at = ++clock
-        try {
-          await api().renameSession(s.sessionFile, name)
-        } catch (e) {
-          return { ok: false, error: errorMessage(e) }
-        }
-        if (isNewestName(key, at)) patch(key, (s) => ({ ...s, name }))
-        else {
-          // Another name came meanwhile, maybe the phone's. Which one was written last, only the file knows.
-          const read = ++clock
-          const row = await api().listSessions().then((l) => l.sessions.find((x) => norm(x.file) === file), () => undefined)
-          if (row && isNewestName(key, read)) patch(key, (s) => ({ ...s, name: row.name }))
-        }
-        return { ok: true, data: undefined }
+      const sessionFile = get().sessions[key]?.sessionFile
+      // Main knows a session by its file. Pi hasn't named one yet: nothing it could have moved away from either.
+      if (sessionFile === undefined) return send(key, { type: 'set_session_name', name })
+      const at = ++clock
+      try {
+        await api().renameSession(sessionFile, name)
+      } catch (e) {
+        return { ok: false, error: errorMessage(e) }
       }
-      // Pi says the new name in an event, in order with every other one. This answer can come after a newer name's.
-      return send(key, { type: 'set_session_name', name })
+      // A Pi that took the name has said so in an event, in order with every other one: this answer can come after a
+      // newer name's. Without that event main wrote the file.
+      if (isNewestName(key, at)) patch(key, (s) => ({ ...s, name }))
+      else if (get().sessions[key]?.status === 'exited') {
+        // Another name came meanwhile, maybe the phone's. Which one was written last, only the file knows.
+        const read = ++clock
+        const row = await api().listSessions().then((l) => l.sessions.find((x) => norm(x.file) === norm(sessionFile)), () => undefined)
+        if (row && isNewestName(key, read)) patch(key, (s) => ({ ...s, name: row.name }))
+      }
+      return { ok: true, data: undefined }
     },
 
     async refreshState(key, withMessages = false) {

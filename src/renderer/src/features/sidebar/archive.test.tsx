@@ -529,6 +529,41 @@ describe('from the phone', () => {
     expect(screen.getByRole('textbox', { name: 'Session name' })).toHaveValue('Open, renamed')
   })
 
+  it("late news of the phone's rename doesn't replace a newer name; with no Pi on it, the news is the name", async () => {
+    hold()
+    await show(true)
+    const title = screen.getByRole('textbox', { name: 'Session name' })
+    act(() => {
+      for (const name of ['Phone', 'Newer']) usePiStore.getState().applyEvent('k', { type: 'session_info_changed', name })
+      tell({ file: B, key: 'k', what: 'renamed', name: 'Phone' }) // main has asked Pi again before it says so
+    })
+    expect(title).toHaveValue('Newer')
+    act(() => tell({ file: B, what: 'renamed', name: 'In its file' }))
+    expect(title).toHaveValue('In its file')
+  })
+
+  it('a rename that landed on another conversation: says why, and shows that one under its name', async () => {
+    hold()
+    const why = 'This session went on in another conversation just then, and the new name may be on that one. Look at both.'
+    send.mockImplementation(async (_k: string, c: { type: string }) => ({
+      ok: true,
+      data: c.type === 'get_messages' ? { messages: [{ role: 'user', content: 'the other one', timestamp: 1 }] } : c.type === 'get_commands' ? { commands: [] } : { sessionFile: C, sessionName: 'New name' }
+    }))
+    window.pi.renameSession = vi.fn(async () => {
+      usePiStore.getState().applyEvent('k', { type: 'session_info_changed', name: 'New name' })
+      tell({ file: C, key: 'k', what: 'renamed', name: 'New name' })
+      throw new Error(`Error invoking remote method 'sessions:rename': Error: ${why}`)
+    })
+    await show(true)
+    await pick(/^middle one/, 'Rename')
+    await user.clear(screen.getAllByRole('textbox', { name: 'Session name' })[0])
+    await user.type(screen.getAllByRole('textbox', { name: 'Session name' })[0], 'New name{Enter}')
+    expect(window.pi.renameSession).toHaveBeenCalledWith('c:/s/--a--/2.jsonl', 'New name')
+    expect(await screen.findByRole('alert')).toHaveTextContent(why)
+    expect(await screen.findByText('the other one')).toBeInTheDocument()
+    expect(groups()).toEqual(['alpha: Newest, middle one', 'beta: New name'])
+  })
+
   it('archived in front: the empty state says what happened, and the draft is there when it is opened again', async () => {
     hold()
     await show(true)

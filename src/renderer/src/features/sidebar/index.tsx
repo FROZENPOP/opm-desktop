@@ -215,7 +215,7 @@ export function Sidebar(): React.JSX.Element {
   const rename = (s: SessionSummary, name: string): Promise<unknown> =>
     act(s, 'Renaming', async () => {
       const key = openByFile.get(samePath(s.file))
-      // A live Pi owns its file: the store renames through it, and writes the file only once that Pi has exited.
+      // The store shows the new name in its order among others that come meanwhile.
       if (key) {
         const r = await usePiStore.getState().renameSession(key, name)
         if (!r.ok) throw new Error(r.error)

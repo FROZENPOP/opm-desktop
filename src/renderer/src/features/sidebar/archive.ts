@@ -126,7 +126,13 @@ function onChange(c: SessionChange): void {
   if ((c.what === 'unarchived' || c.what === 'deleted') && isUndo(c.file)) forgetUndo()
   const st = usePiStore.getState()
   const key = held(c)
-  if (c.what === 'renamed' && key !== undefined && c.name !== undefined) st.adoptName(key, c.name)
+  if (c.what === 'renamed' && key !== undefined) {
+    const on = st.sessions[key].sessionFile
+    // With a key its Pi took the name, and has said so in its place among newer names. On another file: Pi went on in
+    // another conversation just as it was renamed, so that one is shown from now on, not its name over this one.
+    if (c.key === undefined) c.name !== undefined && st.adoptName(key, c.name)
+    else if (on && c.file && samePath(on) !== samePath(c.file)) void st.refreshState(key, true)
+  }
   if (c.what === 'unarchived') {
     unsayGone(c.file)
     if (own.get(samePath(c.file)) === 'archived') broughtBack.add(samePath(c.file))

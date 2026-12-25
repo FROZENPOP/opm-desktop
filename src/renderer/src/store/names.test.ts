@@ -13,6 +13,8 @@ const FILE = 'C:\\s\\--w--\\1.jsonl'
 let asked: Asked[]
 let event: (key: string, e: PiEvent) => void
 let listed: string | undefined
+let send: ReturnType<typeof vi.fn>
+let renameSession: ReturnType<typeof vi.fn>
 const st = (): ReturnType<typeof usePiStore.getState> => usePiStore.getState()
 const shown = (): string | undefined => st().sessions.k?.name
 
@@ -30,9 +32,11 @@ const named = (name?: string): void => event('k', { type: 'session_info_changed'
 beforeEach(() => {
   asked = []
   listed = undefined
+  send = vi.fn((_k: string, c: RpcCommandInput) => wait(c.type))
+  renameSession = vi.fn((_f: string, name: string) => wait(`rename ${name}`))
   const pi = {
-    send: (_k: string, c: RpcCommandInput) => wait(c.type === 'set_session_name' ? `rename ${String(c.name)}` : c.type),
-    renameSession: (_f: string, name: string) => wait(`rename ${name}`),
+    send,
+    renameSession,
     listSessions: async () => ({ sessions: [{ file: 'c:/s/--w--/1.jsonl', id: '1', cwd: 'C:\\w', name: listed, updatedAt: 0 } as SessionSummary], unreadable: 0 }),
     onEvent: (cb: typeof event) => ((event = cb), () => {}),
     onExit: () => () => {}
@@ -61,7 +65,7 @@ describe('an open session', () => {
     void st().renameSession('k', 'A')
     const b = st().renameSession('k', 'B')
     named('A')
-    await answer('rename B', { ok: false, error: 'No.' })
+    await settle('rename B', (a) => a.refuse(new Error("Error invoking remote method 'sessions:rename': Error: No.")))
     expect(shown()).toBe('A')
     await answer('rename A')
     expect(shown()).toBe('A')
@@ -72,18 +76,24 @@ describe('an open session', () => {
     void st().renameSession('k', 'A')
     named('A')
     named('Phone')
-    st().adoptName('k', 'Phone')
     await answer('rename A')
     expect(shown()).toBe('Phone')
   })
 
-  it("late news of the phone's rename doesn't replace a newer name set here", async () => {
-    named('Phone')
+  it('goes through main, which looks where Pi is; a session with no file yet goes to its Pi', async () => {
+    void st().renameSession('k', 'A')
+    expect(renameSession).toHaveBeenCalledWith(FILE, 'A')
+    expect(send).not.toHaveBeenCalled()
+    usePiStore.setState((s) => ({ sessions: { k: { ...s.sessions.k, sessionFile: undefined } } }))
     void st().renameSession('k', 'B')
-    named('B')
-    await answer('rename B')
-    st().adoptName('k', 'Phone') // main says it only once it has asked Pi again
-    expect(shown()).toBe('B')
+    expect(renameSession).toHaveBeenCalledTimes(1)
+    expect(send).toHaveBeenCalledWith('k', { type: 'set_session_name', name: 'B' })
+  })
+
+  it('whose Pi had gone on elsewhere is renamed in its file: no Pi says so, and the name shows', async () => {
+    void st().renameSession('k', 'A')
+    await answer('rename A')
+    expect(shown()).toBe('A')
   })
 
   it('a state Pi gave before a rename, arriving after it, leaves the new name', async () => {

@@ -71,7 +71,8 @@ function seed(dir: string): void {
 const slowBy = (dir: string, ms: number): void => writeFileSync(join(dir, 'slow'), String(ms))
 
 // Own profile, own sessions folder, the fake Pi and a stand-in for the Trash: nothing of the owner's is touched.
-// With `slow`, Pi says which file it is on only after the milliseconds in <dir>/slow (see `slowBy`).
+// With `slow`, Pi says which file it is on only after the milliseconds in <dir>/slow (see `slowBy`), and one named
+// "Landed elsewhere" is on "blog one" from then on.
 async function launch(dir = temp(), slow = false): Promise<Rig> {
   if (!existsSync(join(dir, 'sessions'))) seed(dir)
   const trash = join(dir, 'trash')
@@ -82,7 +83,14 @@ async function launch(dir = temp(), slow = false): Promise<Rig> {
     slowBy(dir, 0)
     const slowPi = `import { readFileSync } from 'node:fs'
 const write = process.stdout.write.bind(process.stdout)
+let moved = false
 process.stdout.write = (line, ...rest) => {
+  if (line.includes('session_info_changed') && line.includes('Landed elsewhere')) moved = true
+  if (moved && line.includes('"command":"get_state"')) {
+    const m = JSON.parse(line)
+    m.data.sessionFile = ${JSON.stringify(join(dir, 'sessions', 'Session-2.jsonl'))}
+    line = JSON.stringify(m) + '\\n'
+  }
   const ms = line.includes('"command":"get_state"') ? Number(readFileSync(${JSON.stringify(join(dir, 'slow'))}, 'utf8')) : 0
   if (!ms) return write(line, ...rest)
   setTimeout(() => write(line, ...rest), ms)
@@ -339,10 +347,10 @@ test('a new name stays when the answer to an older rename, or the news of a phon
     const late: (() => void)[] = []
     Object.assign(globalThis, { late })
     const handlers = (ipcMain as unknown as { _invokeHandlers: Map<string, (...a: unknown[]) => Promise<unknown>> })._invokeHandlers
-    const send = handlers.get('pi:send')!
-    handlers.set('pi:send', async (...a) => {
-      const answer = await send(...a)
-      if ((a[2] as { name?: string }).name === 'Older') await new Promise<void>((go) => late.push(go))
+    const rename = handlers.get('sessions:rename')!
+    handlers.set('sessions:rename', async (...a) => {
+      const answer = await rename(...a)
+      if (a[2] === 'Older') await new Promise<void>((go) => late.push(go))
       return answer
     })
     const web = BrowserWindow.getAllWindows()[0].webContents
@@ -376,6 +384,19 @@ test('a new name stays when the answer to an older rename, or the news of a phon
   await letGo()
   await expect(title).toHaveValue('Newest')
   await expect(row(win, 'Newest')).toBeVisible()
+  expect(r.errors).toEqual([])
+})
+
+test("a rename that lands on another conversation says so, and the window shows that one's name on its own row", async () => {
+  const r = await launch(temp(), true)
+  const { win } = r
+  await open(win, 'shop one')
+  const title = win.getByRole('main').getByRole('textbox', { name: 'Session name' })
+  await title.fill('Landed elsewhere')
+  await title.press('Enter')
+  await expect(win.getByText(/Couldn't rename: This session went on in another conversation just then/)).toBeVisible()
+  await expect.poll(() => inside(win, 'blog')).toEqual(['Landed elsewhere'])
+  expect(await inside(win, 'shop')).toEqual(['shop one', 'shop two'])
   expect(r.errors).toEqual([])
 })
 

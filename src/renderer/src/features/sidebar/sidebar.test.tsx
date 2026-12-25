@@ -143,23 +143,25 @@ describe('Sidebar', () => {
   })
 
   it.each([
-    ['succeeds', { ok: true, data: null }, undefined],
-    ['fails', { ok: false, error: 'Pi refused the name' }, 'Pi refused the name']
-  ])('renames an open session through the store (set_session_name), never the file: RPC %s', async (_, reply, shown) => {
+    ['done', undefined],
+    ['refused', 'This session went on in another conversation just then.']
+  ])('renames an open session through main, which has its Pi do it: %s', async (_, shown) => {
     openOne('idle')
-    pi.send.mockImplementation(async () => {
-      if (reply.ok) usePiStore.getState().applyEvent('k1', { type: 'session_info_changed', name: 'Beta' }) // Pi says it, then answers
-      return reply
+    pi.renameSession.mockImplementation(async () => {
+      if (shown) throw new Error(`Error invoking remote method 'sessions:rename': Error: ${shown}`)
+      usePiStore.getState().applyEvent('k1', { type: 'session_info_changed', name: 'Beta' }) // Pi says it, then main answers
     })
     const user = userEvent.setup()
     render(<Sidebar />)
     await user.pointer({ keys: '[MouseRight]', target: (await rows())[2] })
     await user.click(screen.getByRole('menuitem', { name: 'Rename' }))
     await user.type(screen.getByRole('textbox', { name: 'Session name' }), '{Control>}a{/Control}Beta{Enter}')
-    await waitFor(() => expect(pi.send).toHaveBeenCalledWith('k1', { type: 'set_session_name', name: 'Beta' }))
-    expect(pi.renameSession).not.toHaveBeenCalled()
-    if (shown) expect(await screen.findByRole('alert')).toHaveTextContent(shown)
-    else {
+    await waitFor(() => expect(pi.renameSession).toHaveBeenCalledWith('c:/s/--b--/2.jsonl', 'Beta'))
+    expect(pi.send).not.toHaveBeenCalled()
+    if (shown) {
+      expect(await screen.findByRole('alert')).toHaveTextContent(shown)
+      expect(usePiStore.getState().sessions.k1.name).toBeUndefined()
+    } else {
       await waitFor(() => expect(usePiStore.getState().sessions.k1.name).toBe('Beta'))
       expect(await screen.findByText('Beta')).toBeInTheDocument() // shown before Pi writes it to the file
       expect(screen.queryByRole('alert')).toBeNull()
@@ -168,15 +170,13 @@ describe('Sidebar', () => {
 
   it('a double-click on a row starts the same inline rename (the store action for an open session)', async () => {
     openOne('idle')
-    pi.send.mockResolvedValue({ ok: true, data: null })
     const user = userEvent.setup()
     render(<Sidebar />)
     await user.dblClick((await rows())[2])
     const input = screen.getByRole('textbox', { name: 'Session name' })
     expect(input).toHaveFocus()
     await user.type(input, '{Control>}a{/Control}Twice{Enter}')
-    await waitFor(() => expect(pi.send).toHaveBeenCalledWith('k1', { type: 'set_session_name', name: 'Twice' }))
-    expect(pi.renameSession).not.toHaveBeenCalled()
+    await waitFor(() => expect(pi.renameSession).toHaveBeenCalledWith('c:/s/--b--/2.jsonl', 'Twice'))
   })
 
   it('renames an open session whose Pi exited through its file, not through Pi', async () => {
