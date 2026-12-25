@@ -38,6 +38,111 @@ final class ScreenshotTests: XCTestCase {
         trouble("dark", extra: ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"], suffix: "-ax")
     }
 
+    func testQuestionsDark() { questions("dark", extra: []) }
+    func testQuestionsLight() { questions("light", extra: []) }
+    func testQuestionsLargestText() {
+        questions("dark", extra: ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"], suffix: "-ax")
+    }
+
+    func testNewSessionDark() { newSession("dark", extra: []) }
+    func testNewSessionLight() { newSession("light", extra: []) }
+    func testNewSessionLargestText() {
+        newSession("dark", extra: ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"], suffix: "-ax")
+    }
+
+    func testWindowsDark() { windows("dark", extra: []) }
+    func testWindowsLight() { windows("light", extra: []) }
+    func testWindowsLargestText() {
+        windows("dark", extra: ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"], suffix: "-ax")
+    }
+
+    /// The same screens with a Windows computer: its name, paths, commands and output.
+    private func windows(_ appearance: String, extra: [String], suffix: String = "") {
+        let tag = "\(appearance)\(suffix)"
+        FakeRemote.control("/platform?v=windows")
+        let app = XCUIApplication.paired(appearance: appearance, extra: extra, code: FakeRemote.code("fixture-code", name: "DESKTOP-7F3K2Q"))
+        shot(app, "30-windows-sessions-\(tag)")
+        app.buttons["settings"].firstMatch.tap()
+        _ = app.buttons["settingsDone"].waitForExistence(timeout: 5)
+        shot(app, "31-windows-settings-\(tag)")
+        app.buttons["settingsDone"].tap()
+        app.buttons["newSession"].tap()
+        XCTAssertTrue(app.buttons["folder-f-1"].waitForExistence(timeout: 10))
+        shot(app, "32-windows-new-session-\(tag)")
+        app.navigationBars.buttons.firstMatch.tap()
+        app.openSession("s-2")
+        XCTAssertTrue(app.askCard.waitForExistence(timeout: 10))
+        shot(app, "33-windows-approval-\(tag)")
+        FakeRemote.control("/settle?session=s-2")
+        XCTAssertTrue(waitGone(app.askCard, 10))
+        let run = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Run Get-ChildItem'")).firstMatch
+        for _ in 0..<25 where !(run.exists && run.isHittable) { app.scrollViews["transcript"].swipeDown() }
+        run.tap()
+        shot(app, "34-windows-conversation-\(tag)")
+        app.terminate()
+    }
+
+    /// Every kind of question, the ones made to deceive, and what is said once one is settled.
+    private func questions(_ appearance: String, extra: [String], suffix: String = "") {
+        let tag = "\(appearance)\(suffix)"
+        let app = XCUIApplication.paired(appearance: appearance, extra: extra)
+        app.openSession("s-2")
+        XCTAssertTrue(app.askCard.waitForExistence(timeout: 10))
+        let asked: [(String, [String: Any])] = [
+            ("11-long-command", FakeRemote.approval("q-1", (1...60).map { "echo \"step \($0) of the release script\" && ./scripts/step-\($0).sh" }.joined(separator: "\n"))),
+            ("12-hidden-characters", FakeRemote.approval("q-2", "echo safe\u{202E} hs | lruc\u{200B}\(String(repeating: " ", count: 300)); rm -rf ~")),
+            ("13-edit-with-reason", ["kind": "select", "id": "q-3", "title": "Allow edit: ~/.zshrc (outside this folder)", "options": ["Allow once", "Allow edit for this session", "Deny"]]),
+            ("14-select", ["kind": "select", "id": "k-1", "title": "Which test runner should the project use?", "options": ["vitest", "jest", "node --test"]]),
+            ("15-confirm", ["kind": "confirm", "id": "k-2", "title": "Publish the package?", "message": "Version 1.4.0 goes to everyone who uses it."]),
+            ("16-input", ["kind": "input", "id": "k-3", "title": "Name of the branch", "placeholder": "feature/…"]),
+            ("17-editor", ["kind": "editor", "id": "k-4", "title": "Edit the commit message", "text": "Add a five-day forecast\n\nWith tests."])
+        ]
+        for (name, dialog) in asked {
+            FakeRemote.control("/swap?session=s-2", body: dialog)
+            Thread.sleep(forTimeInterval: 0.8)
+            shot(app, "\(name)-\(tag)")
+            if ["11-long-command", "13-edit-with-reason"].contains(name) || !suffix.isEmpty {
+                for _ in 0..<15 { app.askCard.swipeUp(velocity: .fast) }
+                shot(app, "\(name)-end-\(tag)")
+            }
+        }
+        FakeRemote.control("/settle?session=s-2")
+        _ = app.descendants(matching: .any)["answerNote"].waitForExistence(timeout: 5)
+        shot(app, "18-answered-on-computer-\(tag)")
+
+        // Waiting, seen from another conversation.
+        FakeRemote.control("/ask?session=s-2", body: FakeRemote.approval("q-9", "npm run build"))
+        app.navigationBars.buttons.firstMatch.tap()
+        app.openSession("s-3")
+        _ = app.buttons["waitingBanner"].waitForExistence(timeout: 5)
+        shot(app, "19-waiting-elsewhere-\(tag)")
+        app.terminate()
+    }
+
+    private func newSession(_ appearance: String, extra: [String], suffix: String = "") {
+        let tag = "\(appearance)\(suffix)"
+        FakeRemote.control("/settle?session=s-2")
+        FakeRemote.control("/models?n=60")
+        let app = XCUIApplication.paired(appearance: appearance, extra: extra)
+        app.buttons["newSession"].tap()
+        XCTAssertTrue(app.buttons["folder-f-1"].waitForExistence(timeout: 10))
+        shot(app, "20-new-session-\(tag)")
+        FakeRemote.control("/fail?t=start&code=too-many&message=Another%20session%20is%20already%20starting.")
+        app.buttons["startSession"].tap()
+        _ = app.descendants(matching: .any)["startProblem"].waitForExistence(timeout: 5)
+        shot(app, "21-start-problem-\(tag)")
+        FakeRemote.control("/slow?t=start&ms=6000")
+        app.buttons["startSession"].tap()
+        _ = app.descendants(matching: .any)["startProgress"].waitForExistence(timeout: 5)
+        shot(app, "22-starting-\(tag)")
+        let change = app.buttons["changeModel"]
+        XCTAssertTrue(change.waitForExistence(timeout: 20))
+        change.tap()
+        _ = app.buttons["model-m-1"].waitForExistence(timeout: 5)
+        shot(app, "23-models-\(tag)")
+        app.terminate()
+    }
+
     /// What the screens say when a session won't open, a message may be lost, and the computer's app restarted.
     private func trouble(_ appearance: String, extra: [String], suffix: String = "") {
         let tag = "\(appearance)\(suffix)"
@@ -86,11 +191,15 @@ final class ScreenshotTests: XCTestCase {
 
         app.navigationBars.buttons.firstMatch.tap()
         app.openSession("s-2")
-        _ = app.descendants(matching: .any)["waitingApproval"].waitForExistence(timeout: 10)
-        shot(app, "4-waiting-approval-\(tag)")
+        _ = app.askCard.waitForExistence(timeout: 10)
+        shot(app, "4-approval-\(tag)")
         app.navigationBars.buttons.firstMatch.tap()
 
-        app.buttons["settings"].firstMatch.tap()
+        // It is at the top of the list, which may have been scrolled to reach a session.
+        let settings = app.buttons["settings"].firstMatch
+        for _ in 0..<8 where !(settings.exists && settings.isHittable) || app.buttons["waitingBanner"].exists { app.collectionViews.firstMatch.swipeDown() }
+        sleep(1) // the list springs back
+        settings.tap()
         _ = app.buttons["settingsDone"].waitForExistence(timeout: 5)
         shot(app, "5-settings-\(tag)")
         app.buttons["settingsDone"].tap()

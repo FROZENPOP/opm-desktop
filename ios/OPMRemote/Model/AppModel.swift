@@ -40,6 +40,8 @@ final class AppModel {
         var offlineAfter: Double = 30
         var heartbeat: Duration = .seconds(15)
         var pairTimeout: Duration = .seconds(150)
+        /// Starting a session or loading a model can take the computer a while.
+        var startTimeout: Duration = .seconds(180)
         var appVersion = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0"
         var build = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "0"
         var phoneName = "iPhone"
@@ -68,6 +70,16 @@ final class AppModel {
     private(set) var sending = false
     /// Sessions that went away while the phone still showed them or held a message for them, newest first.
     private(set) var closed: [ClosedSession] = []
+    /// Questions of the open session: what was typed for them and how their answers stand, by dialog id.
+    var asks: [String: AskState] = [:]
+    /// Said for a moment after a question went away without an answer from here.
+    var answerNote: AnswerNote?
+    /// The session being started, or why it didn't.
+    var starting: Starting?
+    /// A session to show now, whatever is on screen.
+    var route: Route?
+    /// A session just started here: what was typed for it goes out as soon as it is open.
+    var firstMessage: String?
 
     // MARK: Parts
 
@@ -77,7 +89,7 @@ final class AppModel {
     private var factory: TransportFactory { isDemo ? DemoTransportFactory() : realFactory }
     private let tokens: TokenStore
     private let paired: PairedComputers
-    private var connection: RemoteConnection?
+    private(set) var connection: RemoteConnection?
     private var generation = 0
     /// Goes up when the phone turns to another computer: what was asked of, or shown for, the last one no longer counts.
     private(set) var era = 0
@@ -113,6 +125,7 @@ final class AppModel {
         let gen = generation
         connection?.close()
         connection = nil
+        outOfTouch()
         switch link {
         case .offline, .blocked: break
         default: link = attempt == 0 ? .connecting : .reconnecting(attempt: attempt)
@@ -138,7 +151,14 @@ final class AppModel {
         generation += 1
         connection?.close()
         connection = nil
+        outOfTouch()
         if link == .connected { link = .idle }
+    }
+
+    /// Nothing on screen is certain any more: no question can be answered, and nothing goes out by itself later.
+    private func outOfTouch() {
+        conversation?.setLive(false)
+        firstMessage = nil
     }
 
     private func run(_ computer: PairedComputer, gen: Int) async {
@@ -221,6 +241,7 @@ final class AppModel {
         guard gen == generation else { return }
         generation += 1
         connection = nil
+        outOfTouch()
         if case .closed(let code) = error {
             Log.info("connection ended, code \(code.map(String.init) ?? "none")")
             if code == Remote.Close.unauthorized || code == Remote.Close.removed, let c = current {
@@ -258,18 +279,28 @@ final class AppModel {
             sessions = list
         case .snapshot(let snap):
             guard let store = conversation, store.session == snap.session else { return }
+            let before = (store.epoch, store.dialogs)
             store.apply(snap)
             rewatching = false
             checkUnconfirmed(store)
+            // After a new epoch the same questions have new ids: nothing says they were answered.
+            if before.0 == store.epoch { settled(store, before: before.1) }
+            if firstMessage == store.session {
+                firstMessage = nil
+                Task { await send() }
+            }
         case .update(let update):
             guard let store = conversation else { return }
+            let before = store.dialogs
             switch store.apply(update) {
             case .applied:
                 rewatching = false
                 checkUnconfirmed(store)
+                settled(store, before: before)
             case .ignored:
                 break
             case let .rewatch(epoch, after):
+                store.setLive(false)
                 // After a refusal it's up to the person: asking on every update would only repeat it.
                 guard !rewatching, store.problem == nil else { return }
                 rewatching = true
@@ -307,6 +338,8 @@ final class AppModel {
         let store = ConversationStore(session: session)
         conversation = store
         composerError = nil
+        answerNote = nil
+        if firstMessage != session { firstMessage = nil }
         rewatching = false
         Task { await watch(store) }
     }
@@ -322,13 +355,14 @@ final class AppModel {
         await watch(store, epoch: store.epoch, after: store.isLoaded ? store.seq : nil)
     }
 
-    private func watch(_ store: ConversationStore, epoch: String?, after: Int?) async {
+    func watch(_ store: ConversationStore, epoch: String?, after: Int?) async {
         guard let conn = connection else { return }
         do {
             _ = try await conn.request(Requests.Watch(session: store.session, epoch: epoch, after: after))
             guard connection === conn, conversation === store else { return }
             store.problem = nil
             store.olderProblem = nil
+            store.setLive(true)
             await confirm(store)
         } catch {
             guard connection === conn, conversation === store else { return }
@@ -346,7 +380,7 @@ final class AppModel {
         Task { await watch(store) }
     }
 
-    private static func sentence(_ error: Error) -> String {
+    static func sentence(_ error: Error) -> String {
         (error as? RemoteError ?? .disconnected).message
     }
 
@@ -354,7 +388,7 @@ final class AppModel {
     /// which says so and keeps what was typed. `not-found` alone doesn't mean that: the session's folder may be gone, or
     /// its Pi just stopped. The session is closed only when a fresh list no longer has it; otherwise the computer's
     /// sentence is what to show.
-    private func closedIfGone(_ store: ConversationStore, _ error: Error) async -> Bool {
+    func closedIfGone(_ store: ConversationStore, _ error: Error) async -> Bool {
         guard case RemoteError.server(.notFound, _) = error else { return false }
         let session = store.session
         let title = store.state?.title ?? sessions?.first { $0.id == session }?.title
@@ -363,6 +397,12 @@ final class AppModel {
         conversation = nil
         composerError = nil
         return true
+    }
+
+    /// A session that couldn't be started, after the person went on to something else: said on the list, with its message.
+    func addNotStarted(_ said: String, message: String) {
+        let blank = message.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        closed.insert(ClosedSession(session: "start-\(UUID().uuidString)", said: said, unsent: blank ? nil : message), at: 0)
     }
 
     private func addClosed(_ session: String, title: String?) {
@@ -648,6 +688,11 @@ final class AppModel {
         era += 1
         unconfirmed = [:]
         closed = []
+        asks = [:]
+        answerNote = nil
+        starting = nil
+        route = nil
+        firstMessage = nil
         retryTask?.cancel()
         retryTask = nil
         generation += 1

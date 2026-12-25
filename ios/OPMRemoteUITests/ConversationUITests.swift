@@ -119,7 +119,9 @@ final class ConversationUITests: XCTestCase {
             XCTAssertTrue(app.scrollViews["transcript"].waitForExistence(timeout: 10))
             sleep(1)
             let first = text(containing: "You: ", in: app)
-            let gap = first.frame.minY - app.navigationBars.firstMatch.frame.maxY
+            let banner = app.buttons["waitingBanner"] // over s-3, for the question in s-2
+            XCTAssertEqual(banner.exists, id == "s-3")
+            let gap = first.frame.minY - (banner.exists ? banner.frame.maxY : app.navigationBars.firstMatch.frame.maxY)
             XCTAssertTrue((0..<40).contains(gap), "\(id): a short conversation starts under the header, not \(gap) pt below")
             for e in app.scrollViews["transcript"].staticTexts.allElementsBoundByIndex where e.frame.width > 0 {
                 XCTAssertGreaterThanOrEqual(e.frame.minX, 8, "\(id): \(e.label)")
@@ -147,32 +149,33 @@ final class ConversationUITests: XCTestCase {
     func testAccessibilityAudit() throws {
         let app = XCUIApplication.fresh()
         app.launch()
-        try audit(app, "pair")
+        try auditAccessibility(app, "pair")
         app.pair()
         app.waitForSessions()
-        try audit(app, "sessions")
+        try auditAccessibility(app, "sessions")
         app.openSession("s-1")
         XCTAssertTrue(text(containing: "all three pass", in: app).waitForExistence(timeout: 15))
-        try audit(app, "conversation")
+        try auditAccessibility(app, "conversation")
         app.navigationBars.buttons.firstMatch.tap()
+        FakeRemote.control("/settle?session=s-2") // it runs on, without its question
         app.openSession("s-2")
         XCTAssertTrue(app.buttons["stop"].waitForExistence(timeout: 10))
-        try audit(app, "conversation while running")
+        try auditAccessibility(app, "conversation while running")
         app.navigationBars.buttons.firstMatch.tap()
         FakeRemote.control("/fail?t=watch")
         app.openSession("s-3")
         XCTAssertTrue(app.buttons["problemTryAgain"].waitForExistence(timeout: 10))
-        try audit(app, "a session that won't open")
+        try auditAccessibility(app, "a session that won't open")
         app.buttons["problemTryAgain"].tap()
         XCTAssertTrue(text(containing: "the tests pass", in: app).waitForExistence(timeout: 10))
         FakeRemote.control("/restart")
         XCTAssertTrue(app.staticTexts["closedSession"].waitForExistence(timeout: 15))
-        try audit(app, "a closed session")
+        try auditAccessibility(app, "a closed session")
     }
 
     func testEveryControlHasALabelAndA44PointTarget() {
         let app = pairedApp()
-        app.openSession("s-2")
+        app.openSession("s-big")
         XCTAssertTrue(app.buttons["stop"].waitForExistence(timeout: 10))
         for id in ["stop", "send"] where app.buttons[id].exists {
             let b = app.buttons[id]
@@ -183,25 +186,6 @@ final class ConversationUITests: XCTestCase {
         XCTAssertEqual(app.buttons["stop"].label, "Stop")
         for b in app.buttons.allElementsBoundByIndex where b.isHittable {
             XCTAssertFalse(b.label.isEmpty, "a button without a label: \(b.identifier)")
-        }
-    }
-
-    private func audit(_ app: XCUIApplication, _ screen: String) throws {
-        try app.performAccessibilityAudit(for: [.contrast, .elementDetection, .hitRegion, .sufficientElementDescription, .textClipped, .trait, .dynamicType]) { issue in
-            let e = issue.element
-            // Findings that aren't faults: a navigation bar's text keeps its size in iOS (holding it shows it large),
-            // and the audit measures an inline code chip against the page instead of its text; ContrastTests has the
-            // real ratios.
-            if issue.auditType == .dynamicType, let e, app.navigationBars.firstMatch.frame.contains(e.frame) { return true }
-            if issue.auditType == .contrast, let e, e.label.contains("windChill()") { return true }
-            // Rows passing under the system's own glass bars are dimmed by them; the audit sometimes names no element.
-            if issue.auditType == .contrast, screen == "a closed session" {
-                let bar = app.searchFields.firstMatch.frame
-                if e.map({ $0.frame.maxY > bar.minY - 20 }) ?? true { return true }
-            }
-            // Report, with the screen, and fail on it.
-            XCTFail("\(screen): \(issue.auditType) – \(issue.compactDescription) – \(e.map { "\($0.elementType.rawValue) “\($0.label)” id=\($0.identifier) \($0.frame)" } ?? "no element")")
-            return true
         }
     }
 }

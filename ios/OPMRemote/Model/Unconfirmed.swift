@@ -59,6 +59,8 @@ struct ClosedSession: Equatable, Identifiable {
     /// The id it had; the computer gives it a new one if it still has the session.
     let session: String
     var title: String?
+    /// What to say instead of that it was closed.
+    var said: String?
     var unsent: String?
     /// The message went out and no answer came, so it may have arrived after all.
     var maybeSent = false

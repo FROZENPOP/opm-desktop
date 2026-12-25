@@ -14,13 +14,13 @@ struct OfflineView: View {
                     .foregroundStyle(Palette.text)
                     .accessibilityAddTraits(.isHeader)
                 Spacer()
-                Button { showSettings = true } label: { Image(systemName: "slider.horizontal.3") }
+                Button { showSettings = true } label: { LineIcon.sliders.drawn() }
                     .buttonStyle(CircleButtonStyle())
                     .accessibilityLabel("Settings")
             }
             .padding(.horizontal, 20)
             .padding(.top, 4)
-            ScrollView {
+            UpperScroll {
                 VStack(alignment: .leading, spacing: 12) {
                     Image(systemName: blocked == nil ? "wifi.slash" : "arrow.down.app")
                         .font(.system(size: 40))
@@ -44,7 +44,6 @@ struct OfflineView: View {
                     }
                 }
                 .padding(.horizontal, 24)
-                .padding(.top, 48)
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
             VStack(spacing: 10) {

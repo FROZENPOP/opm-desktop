@@ -68,15 +68,17 @@ struct MainView: View {
     @State private var path: [String] = []
     @State private var showSettings = false
     @State private var showPairing = false
+    @State private var showNew = false
 
     var body: some View {
         VStack(spacing: 0) {
             if model.isDemo { DemoBanner() }
             ZStack {
                 NavigationStack(path: $path) {
-                    SessionsView(showSettings: $showSettings)
+                    SessionsView(showSettings: $showSettings, showNew: $showNew)
                         .navigationDestination(for: String.self) { id in
-                            ConversationView(sessionID: id)
+                            // Going from one session straight to another is a new screen.
+                            ConversationView(sessionID: id).id(id)
                         }
                 }
                 // Another computer, or out of the demo: nothing typed or scrolled in the last one stays.
@@ -100,8 +102,17 @@ struct MainView: View {
                     }
             }
         }
+        .sheet(isPresented: $showNew) { NewSessionView() }
+        .onChange(of: model.route) { _, route in
+            guard let route else { return }
+            showSettings = false
+            showPairing = false
+            showNew = false
+            path = [route.session]
+        }
         .onChange(of: model.era) {
             showPairing = false
+            showNew = false
             path = []
         }
         .onChange(of: model.closed) { old, new in
