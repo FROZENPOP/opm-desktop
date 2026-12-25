@@ -11,6 +11,8 @@ export type UnknownPiEvent = { type: string; [k: string]: unknown }
 export type PiEvent = KnownPiEvent | UnknownPiEvent
 
 export interface SessionSummary {
+  /** Put away (v14): shown under Archived. Absent when not. */
+  archived?: true
   file: string
   id: string
   cwd: string
@@ -126,6 +128,15 @@ export interface RemoteOpenedSession {
   sessionFile?: string
 }
 
+/** `key` when it was open here. For 'archived' and 'deleted' main has already closed its Pi: drop it, don't close it. */
+export interface SessionChange {
+  file: string
+  key?: SessionKey
+  what: 'renamed' | 'archived' | 'unarchived' | 'deleted'
+  /** With 'renamed'. */
+  name?: string
+}
+
 export interface PiApi {
   open(opts: OpenOptions): Promise<{ key: SessionKey }>
   close(key: SessionKey): Promise<void>
@@ -135,6 +146,11 @@ export interface PiApi {
   listSessions(): Promise<SessionList>
   renameSession(file: string, name: string): Promise<void>
   deleteSession(file: string): Promise<void>
+  /** Puts a session away or brings it back (v14). The caller closes its Pi first, as for deleteSession. Optional like
+   * getTheme. */
+  archiveSession?(file: string, archived: boolean): Promise<void>
+  /** A session's file changed without the window asking: from a phone, or a message that brought it back. */
+  onSessionChanged?(cb: (change: SessionChange) => void): () => void
   /** Points a closed session at another folder (see main's moveSession). */
   moveSession(file: string, cwd: string): Promise<MoveResult>
   pickFolder(): Promise<string | null>
@@ -209,6 +225,8 @@ export const Channels = {
   listSessions: 'sessions:list',
   renameSession: 'sessions:rename',
   deleteSession: 'sessions:delete',
+  archiveSession: 'sessions:archive',
+  sessionChanged: 'sessions:changed',
   moveSession: 'sessions:move',
   pickFolder: 'host:pick-folder',
   readFile: 'host:read-file',

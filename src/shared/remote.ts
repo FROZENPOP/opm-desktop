@@ -37,7 +37,12 @@ export interface RemoteComputer {
   platform: 'mac' | 'windows'
   /** OPM Desktop's version. */
   app: string
+  /** What this computer can do beyond the first version (v14). The phone leaves out what isn't listed. */
+  features?: RemoteFeature[]
 }
+
+/** `manage`: rename, archive, unarchive and delete. `subagents`: the `subagent` request. */
+export type RemoteFeature = 'manage' | 'subagents'
 
 export type RemoteStatus = 'idle' | 'running' | 'compacting' | 'retrying' | 'exited'
 
@@ -52,8 +57,14 @@ export interface RemoteSession {
   status: RemoteStatus
   /** Dialogs waiting for an answer. */
   waiting: number
-  /** One short line: the running tool, or what it asks for. */
+  /** One short line: the running tool, or what it asks for ("wants to run npm test", or the question itself). */
   activity?: string
+  /** Put away: listed on its own. Sending a message brings it back. */
+  archived?: true
+  /** How its last run ended, when not normally. */
+  ended?: 'stopped' | 'failed'
+  /** With `waiting`: a tool call to allow, or a question. */
+  waitingFor?: 'approval' | 'question'
 }
 
 export interface RemoteFolder {
@@ -89,12 +100,49 @@ export type RemoteItem =
       /** One line: the path or command. */
       title: string
       state: 'running' | 'done' | 'error'
+      /** With 'error': the run was stopped, nothing failed. */
+      stopped?: true
+      /** When it began, by the computer's clock; compare with the snapshot's `now`. */
+      startedAt?: number
       seconds?: number
       /** The last `outputChars` characters. */
       output?: string
       change?: { path: string; added: number; removed: number }
+      /** Only on Pi's `subagent` tool. */
+      subagents?: { mode: 'single' | 'chain' | 'parallel'; list: RemoteSubagent[] }
     }
   | { id: string; kind: 'note'; text: string; tone: 'info' | 'error' }
+
+/** One helper of a `subagent` call, in the call's order. A chain lists every step from the start. */
+export interface RemoteSubagent {
+  /** The agent: scout, researcher. */
+  kind: string
+  /** The task's first line, at most 200 characters. */
+  task: string
+  /** `waiting`: an earlier step still runs. `notRun`: an earlier step failed or was stopped. */
+  state: 'waiting' | 'running' | 'done' | 'failed' | 'stopped' | 'notRun'
+  /** One line, at most 200 characters: the last tool and its subject, the result's first line, or why it failed. */
+  line?: string
+}
+
+export interface RemoteSubagentDetail {
+  kind: string
+  /** In full. */
+  task: string
+  state: RemoteSubagent['state']
+  /** The tools it used, oldest first, as far as Pi keeps them. */
+  steps: { name: string; title: string }[]
+  /** Earlier steps aren't kept. */
+  cut?: true
+  /** Markdown, once done. */
+  result?: string
+  /** Why it failed, in full. */
+  reason?: string
+  turns?: number
+  /** Tokens read. */
+  tokens?: number
+  model?: string
+}
 
 /** Pi's extension dialogs, text in full: the phone must be able to show all of what it approves. */
 export type RemoteDialog =
@@ -170,10 +218,21 @@ export interface RemoteRequests {
     in: { session: string; text: string; images?: { mimeType: 'image/jpeg' | 'image/png'; data: string }[]; mode: 'prompt' | 'steer' | 'followUp' }
     out: object
   }
-  stop: { in: { session: string }; out: object }
+  /** `queued`: the texts Pi still held and now won't get, steering first, for the phone to put back in its box. A message
+   * that was answered `failed` because of this stop isn't in it. */
+  stop: { in: { session: string }; out: { queued?: string[] } }
+  /** The four below work on open and closed sessions, and asking twice does no harm. All but `rename` refuse a session
+   * that works or waits for an answer (`busy`). */
+  rename: { in: { session: string; name: string }; out: object }
+  archive: { in: { session: string }; out: object }
+  unarchive: { in: { session: string }; out: object }
+  /** Closes it and moves its file to the Trash or the Recycle Bin, never further. */
+  delete: { in: { session: string }; out: object }
   setModel: { in: { session: string; model: string }; out: object }
   answer: { in: { session: string; dialog: string; answer: RemoteAnswer }; out: object }
   changes: { in: { session: string }; out: { files: RemoteFileChange[] } }
+  /** One helper of the tool item `item`; `index` counts from 0. Asked again when that item changes. */
+  subagent: { in: { session: string; item: string; index: number }; out: RemoteSubagentDetail }
   /** `data` is base64. */
   image: { in: { session: string; image: string }; out: { mimeType: string; data: string } }
 }
@@ -194,6 +253,8 @@ export type RemoteErrorCode =
   | 'not-found'
   | 'already-answered'
   | 'invalid'
+  /** The session works or waits for an answer: stop it first. */
+  | 'busy'
   | 'too-many'
   | 'failed'
 
@@ -208,8 +269,8 @@ export type RemotePush =
   /** The whole list, whenever it changes. */
   | { t: 'sessions'; sessions: RemoteSession[] }
   /** Everything the phone needs to show the session. `seq` goes up by one per update; `epoch` changes when the
-   * numbering starts again. `more`: older items exist (`history`). */
-  | { t: 'snapshot'; session: string; epoch: string; seq: number; state: RemoteState; items: RemoteItem[]; more: boolean; dialogs: RemoteDialog[] }
+   * numbering starts again. `more`: older items exist (`history`). `now`: the computer's clock when it was sent. */
+  | { t: 'snapshot'; session: string; epoch: string; seq: number; now?: number; state: RemoteState; items: RemoteItem[]; more: boolean; dialogs: RemoteDialog[] }
   | { t: 'update'; session: string; epoch: string; seq: number; ops: RemoteOp[] }
   /** The watched session was closed on the computer, or its Pi died (`message` says why). */
   | { t: 'ended'; session: string; message?: string }

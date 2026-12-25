@@ -525,7 +525,7 @@ Owner decisions 2026-12-24: OPM Desktop can be controlled from an iPhone app; th
 
 **First thing that must work:** pair, open one running session, watch text stream, send one message.
 
-**Out of scope for this version:** push notifications (Apple only accepts them from a server that holds our key; a small notification service is a later decision), Android, iPad layout, changing the permission level or Pi's instructions from the phone, picking a folder no session has used, deleting or moving sessions, more than one computer connected at once (several can be paired).
+**Out of scope for this version:** push notifications (Apple only accepts them from a server that holds our key; a small notification service is a later decision), Android, iPad layout, changing the permission level or Pi's instructions from the phone, picking a folder no session has used, moving sessions to another folder, more than one computer connected at once (several can be paired).
 
 ### How it fits
 
@@ -539,6 +539,7 @@ Owner decisions 2026-12-24: OPM Desktop can be controlled from an iPhone app; th
 ### Connection and pairing
 
 - **Transport:** WebSocket (`ws`, MIT, no dependencies) on port 47615, bound only to this computer's Tailscale IPv4 address: the 100.64.0.0/10 address of an interface that also has an address in `fd7a:115c:a1e0::/48` (a carrier can hand out 100.64 addresses too). Never `0.0.0.0`, never another interface. No Tailscale address: Settings says what to install, and nothing listens. The address is checked again every 10 s and after sleep. Tailscale encrypts the traffic between the two devices end to end, so there is no second TLS layer.
+- **Windows Firewall.** Tailscale adds an allow rule for its own address, but Windows may still ask the first time the app listens, and answering no leaves a block rule that wins. Settings says so on Windows. The app never changes the firewall itself.
 - **Development and tests:** an unpackaged build listens on `OPM_REMOTE_HOST` when it is `127.0.0.1`; a packaged build ignores it.
 - **A browser can't use it.** An upgrade request with an `Origin` header is refused.
 - **Pairing:** the QR code holds `{ v, host, port, name, code }`. `code` is 32 random bytes, valid once and for 2 minutes. The phone sends it with its own name; the computer then shows "Allow <phone> to control OPM Desktop?" and only Allow there finishes pairing. The phone gets a 32-byte token, kept in its Keychain (this device only); main stores only the token's SHA-256, the phone's name and the last time it connected, in `<userData>/opm-remote.json`.
@@ -589,6 +590,30 @@ Same identity as the desktop: its tokens, light and dark, its quiet tone, blue a
 | 4 | `ios-store`: icon, privacy details, App Store text and screenshots, setup guide, CI | builder | `ios/store/*`, `docs/*`, `.github/*` |
 
 `rc-host` and `ios-core` run together. The architect owns `src/shared/remote.ts` and the fixtures' shapes. A security review of `rc-host` is part of its merge gate.
+
+## v14: managing sessions, subagents, and both systems (rc-manage, rc-window, ios-manage)
+
+Owner's wishes 2026-12-24: swipe out of and back into sessions; swipe a session in the list to archive, delete and the like; see a main agent's subagents; add what is missing; and all of it with the Windows and the Mac build. The screens and the words are in the designer's spec (`.claude/briefs/design2/SPEC.md` and `screens/`; each builder's brief says where). This section says what the spec can't.
+
+**Done, from the outside:** on the phone, swipe a quiet session to archive or delete it, hold it to rename it, find it under Archived, pull in from the right edge to return to the last one, and follow four subagents at once. The window archives too. What one side does shows on the other within a second, on Windows and on a Mac.
+
+- **Only additions.** `REMOTE_PROTOCOL` stays 1. `RemoteComputer.features` says what the computer can do; the phone leaves out what it doesn't list.
+- **Archive is a mark, not a move.** `<userData>/opm-archive.json` holds the archived files, written atomically and compared with `fileKey` (both systems ignore case). Pi's own files are never touched for it. A move to another folder carries the mark along; a file that is gone loses it, but only when its folder could be read. An unreadable or broken archive file never blocks the session list, and is never overwritten with an empty one: archiving then fails with the reason.
+- **One place in main** does rename, archive, unarchive and delete, for the window's calls and the phone's. It tells the other side: the window through `onSessionChanged`, the phones through a fresh `sessions` push. For the phone it also closes an open session first, the way the window's Delete does; the watching phones get `ended`.
+- **Busy.** A session that runs, compacts, retries, waits for an answer or has a message on its way is refused (`busy`), checked in the same step that closes it, so nothing can start in between. The phone's `delete` and `archive` of a session with no file yet: delete closes it, archive answers `failed` with "Send a message first."
+- **Coming back.** Any message to Pi that starts or steers a run (window or phone) unarchives the session first. Opening one to read doesn't.
+- **Delete only ever moves to the Trash or the Recycle Bin.** When the system can't, it fails and the file stays.
+- **The list** keeps its cap for sessions that aren't archived; archived ones have a cap of their own, so neither pushes the other out.
+- **Subagents.** The projection reads Pi's `subagent` details (at most 20 messages per helper) and sends one line per helper with the tool item; the rest only on request. Unknown shapes show the tool as an ordinary one. Pi gives no time per helper, so none is sent.
+- **Windows.** Folder paths go out as the system writes them (`~\Projects\shop`). `powershell` counts as a command like `bash` everywhere. The phone chooses Trash or Recycle Bin by `platform`, and says "the trash" when it doesn't know. CI runs remote control's end-to-end tests on both systems.
+- **Swiping back is iOS's own** and gets tests only. The pull from the right edge must win over row actions, or it archives a session.
+
+| Order | Task | Role | Owns |
+|---|---|---|---|
+| 1 | `rc-manage`: the above in main, and what the spec's repairs need from the computer | backend | `src/main/*`, `src/preload/*`, `src/shared/ipc.ts` |
+| 2 | `rc-window`: Archive in the sidebar, Undo, the Archived group, changes from the phone | frontend | `src/renderer/*`, its e2e specs |
+| 2 | `ios-manage`: spec sections A to F on the phone | frontend | `ios/*`, `test/fake-remote/*` |
+| 3 | `ios-changes-media`, then `ios-store` | frontend, builder | as in v13 |
 
 ## Versions
 
