@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os'
 import { basename, join, parse, sep } from 'node:path'
 import { afterAll, afterEach, describe, expect, it, vi, type Mock } from 'vitest'
 import type { ExtensionAPI, ToolCallEvent, ToolCallEventResult } from '@earendil-works/pi-coding-agent'
-import opmPermissions, { ALLOW_ONCE, DENY, SCAN_BUDGET, TOO_LARGE, allowForSession, isInside, resolveToolPath, scanTree, UNFINISHED } from './opm-permissions'
+import opmPermissions, { ALLOW_ONCE, DENY, LEVEL_KEY, SCAN_BUDGET, TOO_LARGE, allowForSession, isInside, resolveToolPath, scanTree, UNFINISHED } from './opm-permissions'
 
 // Spies around the real fs calls, so the tree scan can be shown to use readdir only.
 vi.mock('node:fs', async (importOriginal) => {
@@ -58,7 +58,9 @@ interface Ext {
   transcript: Record<string, Mock>
 }
 
-function load(select: Select = async () => DENY, hasUI = true, dir = cwd): Ext {
+/** In a new Pi process, or `again` in the same one: what a fork, clone, reload or new session does. */
+function load(select: Select = async () => DENY, hasUI = true, dir = cwd, again = false): Ext {
+  if (!again) Reflect.deleteProperty(globalThis, LEVEL_KEY)
   const handlers = new Map<string, Handler>()
   const commands = new Map<string, CommandHandler>()
   const transcript = { sendMessage: vi.fn(), sendUserMessage: vi.fn(), appendEntry: vi.fn() }
@@ -1233,6 +1235,40 @@ describe('without UI', () => {
     expect(await ext.call('read', { path: '//host.invalid/share/x' })).toMatchObject({ block: true })
     expect(ext.ui.select).not.toHaveBeenCalled()
     expect(await ext.call('read', { path: 'sub' })).toBeUndefined()
+  })
+})
+
+describe('Pi loads its extensions again in the same process', () => {
+  const again = (): Ext => load(undefined, true, cwd, true)
+
+  it('the level that was set stays, and the one from before the reload hears later changes too', async () => {
+    const first = load()
+    await first.setLevel('full')
+    const second = again()
+    expect(await second.call('bash', { command: 'ls' })).toBeUndefined()
+    expect(second.ui.select).not.toHaveBeenCalled()
+    await second.setLevel('read-only')
+    expect(await first.call('bash', { command: 'ls' })).toMatchObject({ block: true })
+    expect(await again().call('bash', { command: 'ls' })).toMatchObject({ block: true, reason: expect.stringContaining('read-only') })
+  })
+
+  it('without a level that was set, or with something else in its place, it is the start level', async () => {
+    load()
+    const second = again()
+    await second.call('bash', { command: 'ls' })
+    expect(second.ui.select).toHaveBeenCalledOnce()
+    Reflect.set(globalThis, LEVEL_KEY, 'everything')
+    const third = again()
+    await third.call('bash', { command: 'ls' })
+    expect(third.ui.select).toHaveBeenCalledOnce()
+  })
+
+  it('"Allow for this session" does not carry over', async () => {
+    const first = load(async () => allowForSession('bash'))
+    await first.call('bash', { command: 'ls' })
+    const second = again()
+    await second.call('bash', { command: 'ls' })
+    expect(second.ui.select).toHaveBeenCalledOnce()
   })
 })
 

@@ -525,12 +525,23 @@ export const UNFINISHED = {
   edit: 'a search approved just before it has not finished, and could follow what this changes'
 }
 
-const isLevel = (s: string | undefined): s is Level => (LEVELS as readonly (string | undefined)[]).includes(s)
+const isLevel = (s: unknown): s is Level => (LEVELS as readonly unknown[]).includes(s)
+
+/**
+ * Where the level that was set is kept: on globalThis, for as long as this Pi process lives. Pi loads its extensions
+ * again in the same process on a fork, clone, reload or new session, and gives no sign of a reload; a level kept in the
+ * extension would silently be the start level again.
+ */
+export const LEVEL_KEY = Symbol.for('opm-desktop.permission-level')
+const kept = globalThis as { [LEVEL_KEY]?: unknown }
 
 export default function opmPermissions(pi: ExtensionAPI): void {
   // A subagent's child starts at read-only through this env; anything else starts at ask.
   const start = process.env.OPM_PERMISSION_LEVEL
-  let level: Level = isLevel(start) ? start : 'ask'
+  const level = (): Level => {
+    const set = kept[LEVEL_KEY]
+    return isLevel(set) ? set : isLevel(start) ? start : 'ask'
+  }
   const allowed = new Set<string>() // "Allow <tool> for this session": until this Pi process ends
   // Tree scans by search folder; dropped when any tool but read, grep, find, ls runs (it could change the tree), or after 5 minutes.
   const scans = new Map<string, { at: number; result: TreeScan }>()
@@ -601,7 +612,7 @@ export default function opmPermissions(pi: ExtensionAPI): void {
     description: `Set the permission level: ${LEVELS.join(', ')}`,
     handler: async (args, ctx) => {
       const next = args.trim()
-      if (isLevel(next)) level = next
+      if (isLevel(next)) kept[LEVEL_KEY] = next
       else ctx.ui.notify(`Unknown permission level "${next}". Use one of: ${LEVELS.join(', ')}.`, 'error')
     }
   }
@@ -617,19 +628,19 @@ export default function opmPermissions(pi: ExtensionAPI): void {
     // grep, find and ls search cwd when `path` is absent or empty, as Pi's tools do.
     else if (READ_PATH_TOOLS.has(tool)) path = resolveToolPath(typeof input.path === 'string' && input.path ? input.path : '.', ctx.cwd)
     const kind = kindOf(tool)
-    const overlaps = (): boolean => level !== 'full' && kind !== undefined && [...unfinished].some((u) => u.kind !== kind)
+    const overlaps = (): boolean => level() !== 'full' && kind !== undefined && [...unfinished].some((u) => u.kind !== kind)
     const approve = (): undefined => {
       if (kind !== undefined) unfinished.add({ id: event.toolCallId, kind })
       return undefined
     }
-    let decision = decide(level, tool, path, ctx.cwd)
+    let decision = decide(level(), tool, path, ctx.cwd)
     const overlap = overlaps()
     if (overlap && decision === 'run') decision = 'ask'
     // Below full, a grep/find that passed the path checks still asks when its tree holds a way to a share.
     // rg's --glob overrides ignore files, so a grep with a glob prunes nothing.
     const prune = !(tool === 'grep' && typeof input.glob === 'string' && input.glob !== '')
     const tree =
-      decision === 'run' && level !== 'full' && (tool === 'grep' || tool === 'find') && path !== undefined
+      decision === 'run' && level() !== 'full' && (tool === 'grep' || tool === 'find') && path !== undefined
         ? scan(tool, path, ctx.cwd, prune)
         : 'ok'
     if (tree !== 'ok') decision = 'ask'

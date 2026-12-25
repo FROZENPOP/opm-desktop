@@ -7,6 +7,7 @@ import { Controls } from '../features/controls'
 import { openModelMenu } from '../features/controls/open-request'
 import { ExtensionUiCard, ExtensionUiHost, PermissionPicker } from '../features/permissions'
 import { applyLevelText } from '../features/permissions/level'
+import { PairRequestHost } from '../features/remote'
 import { VoiceButton } from '../features/voice'
 import { SettingsDialog } from '../features/settings'
 import { keyLabel } from '../platform'
@@ -379,6 +380,10 @@ export function App(): React.JSX.Element {
           <SettingsDialog focus={settings.focus} onClose={() => setSettings(undefined)} />
         </FeatureBoundary>
       )}
+      {/* A phone asking to pair (remote control): over everything else. */}
+      <FeatureBoundary name="Pairing">
+        <PairRequestHost />
+      </FeatureBoundary>
     </div>
   )
 }

@@ -14,6 +14,8 @@ import styles from './toasts.module.css'
  */
 export function ExtensionUiHost(): React.JSX.Element | null {
   useEffect(() => onExtensionUiRequest((key, request) => usePending.getState().add(key, request)), [])
+  // Answered on the phone: its card and its count of approvals waiting go.
+  useEffect(() => window.pi.onDialogSettled?.((key, id) => usePending.getState().remove(key, id)), [])
 
   useEffect(
     () =>

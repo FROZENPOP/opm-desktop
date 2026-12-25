@@ -3,19 +3,24 @@
   inset: 0;
   z-index: 100;
   display: grid;
+  grid-template: minmax(0, 1fr) / minmax(0, 1fr); /* the window's size, so the dialog scrolls instead of growing past it */
   place-items: center;
   padding: var(--space-4);
   background: rgb(0 0 0 / 0.35);
 }
 
 .dialog {
-  width: min(560px, 100%);
+  --header: 65px;
+  width: min(680px, 100%);
+  min-height: min(560px, 100%); /* about the same height in every section */
   max-height: 100%;
+  display: flex;
+  flex-direction: column;
   overflow-y: auto;
-  background: var(--bg-raised);
+  scroll-padding: calc(var(--header) + var(--space-2)) 0 var(--space-2); /* what Tab scrolls to stops below the header */
+  background: var(--bg);
   border: 1px solid var(--border);
   border-radius: var(--radius);
-  padding: var(--space-4) var(--space-6) var(--space-6);
 }
 
 .dialog:focus {
@@ -26,12 +31,78 @@
   display: flex;
   align-items: center;
   justify-content: space-between;
-  margin-bottom: var(--space-4);
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  flex: none;
+  box-sizing: border-box;
+  height: var(--header);
+  padding: 0 var(--space-4) 0 20px;
+  border-bottom: 1px solid var(--border);
+  background: var(--bg);
+}
+
+.body {
+  flex: 1 0 auto;
+  display: flex;
+}
+
+/* The sections: a column on the left, a row on top when the window is narrow. */
+.tabs {
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  width: 148px;
+  padding: 14px 10px;
+  border-right: 1px solid var(--border);
+}
+
+.tab {
+  padding: 8px 12px;
+  border-color: transparent;
+  background: transparent;
+  color: var(--text-muted);
+  text-align: left;
+}
+
+.tab:hover {
+  color: var(--text);
+}
+
+.tab[aria-selected='true'] {
+  background: var(--bg-raised);
+  color: var(--text);
+  font-weight: 600;
+}
+
+.panel {
+  flex: 1;
+  min-width: 0;
+  padding: 20px var(--space-6) var(--space-6);
+}
+
+@media (max-width: 600px) {
+  .body {
+    flex-direction: column;
+  }
+
+  .tabs {
+    flex-direction: row;
+    width: auto;
+    border-right: 0;
+    border-bottom: 1px solid var(--border);
+  }
+
+  .panel {
+    flex: 1 0 auto;
+    padding: var(--space-4);
+  }
 }
 
 .title {
   margin: 0;
-  font-size: 16px;
+  font-size: 17px;
   font-weight: 600;
 }
 
@@ -144,7 +215,7 @@
   padding: var(--space-2);
   border: 1px solid var(--border);
   border-radius: var(--radius);
-  background: var(--bg);
+  background: var(--bg-raised);
   color: var(--text);
   font-family: var(--font-mono);
   font-size: 13px;

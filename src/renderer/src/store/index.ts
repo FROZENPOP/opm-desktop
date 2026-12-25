@@ -5,12 +5,14 @@ import type {
   OpenOptions,
   PiApi,
   PiEvent,
+  RemoteOpenedSession,
   RpcCommandInput,
   RpcResult,
   SessionKey
 } from '../../../shared/ipc'
 import { leftoverNote } from '../../../shared/ipc'
 import { TRASH } from '../platform'
+import { levelCommand, levelRefusal, ranAsCommand, savedLevel } from './permission-level'
 import { reduce, reduceExit } from './reduce'
 import { emptySession, type ImageContent, type ModelInput, type SessionState, type UiMessage } from './types'
 
@@ -70,6 +72,13 @@ export interface PiStore {
   opened(): Promise<void>
   /** The composer says whether a session has unsent text or attachments; such a session is never empty. */
   setDraft(key: SessionKey, has: boolean): void
+  /**
+   * A session the phone opened, through main's same open path: it appears here without becoming the active one. Does
+   * nothing for a key the store already holds.
+   */
+  adoptSession(s: RemoteOpenedSession): Promise<void>
+  /** The phone chose this session's model; `model` is Pi's set_model answer. */
+  adoptModel(key: SessionKey, model: unknown): void
   /** Resolves false when Pi rejected the prompt (the error is in the session). */
   prompt(key: SessionKey, text: string, images?: ImageContent[]): Promise<boolean>
   /** Resolves false when Pi rejected it (the error is in the session). */
@@ -148,6 +157,13 @@ const moveTarget = (event: PiEvent): string | undefined => {
   const to = (event.result as { details?: { moveTo?: unknown } } | undefined)?.details?.moveTo
   return typeof to === 'string' ? to : undefined
 }
+/**
+ * Sessions whose Pi may have lost the app's permission level: Fork, Clone and an extension's command can start Pi's
+ * extensions again, and the level is then the permissions extension's own default. The value resolves to true once
+ * the session has the saved level again; no message goes to the session before that. After a failure the next message
+ * tries again first.
+ */
+const unlevelled = new Map<SessionKey, Promise<boolean>>()
 // The open in progress; opened() waits on it.
 let pending: Promise<unknown> = Promise.resolve()
 
@@ -187,6 +203,59 @@ export const usePiStore = create<PiStore>()((set, get) => {
     return r
   }
 
+  /** Give the session the saved level; false when it didn't take it (why is in the session). */
+  const sendLevel = async (key: SessionKey): Promise<boolean> => {
+    const level = savedLevel()
+    let refusal: string | undefined
+    try {
+      refusal = levelRefusal(await api().send(key, levelCommand(level)))
+    } catch (e) {
+      refusal = errorMessage(e)
+    }
+    if (refusal === undefined) return true
+    fail(key, `This session didn't take the permission level "${level}", so no message is sent to it: ${refusal}`)
+    return false
+  }
+
+  /** Hold this session's messages until `work` is done and, if `work` says the level may be lost, sent again. */
+  const relevel = (key: SessionKey, work: Promise<boolean>): Promise<boolean> => {
+    const p: Promise<boolean> = work
+      .then((lost) => !lost || sendLevel(key))
+      .then((ok) => {
+        if (ok && unlevelled.get(key) === p) unlevelled.delete(key)
+        return ok
+      })
+    unlevelled.set(key, p)
+    return p
+  }
+
+  /** Before a message: true when the session has the app's level. */
+  const levelled = async (key: SessionKey): Promise<boolean> => {
+    const waiting = unlevelled.get(key)
+    if (!waiting || (await waiting)) return true
+    // It failed. One retry, shared by everything that waits.
+    return unlevelled.get(key) === waiting ? relevel(key, Promise.resolve(true)) : levelled(key)
+  }
+
+  /** A message for the model (prompt, steer, follow_up), never sent to a session that lost the app's level. */
+  const sendMessage = async (key: SessionKey, command: RpcCommandInput): Promise<RpcResult<unknown>> => {
+    if (unlevelled.has(key) && !(await levelled(key))) return { ok: false, error: 'No permission level.' }
+    return send(key, command)
+  }
+
+  /** Fork or clone: Pi goes on in a new file and starts its extensions again, unless an extension cancelled it. */
+  const moveOn = async <T extends { cancelled: boolean }>(key: SessionKey, command: RpcCommandInput): Promise<RpcResult<T>> => {
+    const running = send<T>(key, command)
+    // A failed one may have got as far as stopping the old extensions.
+    const has = relevel(key, running.then((r) => !r.ok || !r.data.cancelled))
+    const r = await running
+    await has
+    if (r.ok && !r.data.cancelled) await get().refreshState(key, true)
+    // The first failure is the one to show, whatever the level's own send said after it.
+    if (!r.ok) fail(key, r.error)
+    return r
+  }
+
   // The open itself; openSession guards it and remembers it for opened().
   const open = async (opts: OpenOptions, onKey?: (key: SessionKey) => void): Promise<SessionKey | undefined> => {
     const st = get()
@@ -201,6 +270,11 @@ export const usePiStore = create<PiStore>()((set, get) => {
     try {
       const { key } = await api().open(opts)
       onKey?.(key)
+      // The phone opened this file first: the same Pi, which the store may hold already.
+      if (get().sessions[key]) {
+        set((st) => ({ activeKey: key, error: undefined, opening: undefined, composerFocus: st.composerFocus + 1 }))
+        return key
+      }
       const early = earlyExits.get(key)
       earlyExits.delete(key)
       if (!opts.sessionFile) fresh.add(key)
@@ -269,7 +343,8 @@ export const usePiStore = create<PiStore>()((set, get) => {
       const st = get()
       if (st.launched) return undefined
       set({ launched: true })
-      if (st.opening || Object.keys(st.sessions).length > 0) return undefined
+      // A session the phone opened meanwhile isn't on screen, so it doesn't stand in for the window's own.
+      if (st.opening || Object.values(st.sessions).some((s) => !s.fromPhone)) return undefined
       const key = await get().openSession({ cwd })
       return key === undefined ? { error: get().error ?? 'Pi did not start.' } : undefined
     },
@@ -293,6 +368,7 @@ export const usePiStore = create<PiStore>()((set, get) => {
       fresh.delete(key)
       drafted.delete(key)
       moves.delete(key)
+      unlevelled.delete(key)
       set((st) => {
         const sessions = { ...st.sessions }
         delete sessions[key]
@@ -317,15 +393,34 @@ export const usePiStore = create<PiStore>()((set, get) => {
       if (prev && prev.key !== key && isEmpty(prev)) void get().closeSession(prev.key)
     },
 
+    async adoptSession({ key, cwd, sessionFile }) {
+      if (get().sessions[key]) return
+      const s: SessionState = { ...emptySession(key, cwd, sessionFile), fromPhone: true }
+      const early = earlyExits.get(key)
+      earlyExits.delete(key)
+      set((st) => ({ sessions: { ...st.sessions, [key]: early ? reduceExit(s, early, Date.now()) : s } }))
+      if (!early) await get().refreshState(key, true)
+    },
+    adoptModel(key, model) {
+      if (typeof model !== 'object' || model === null || !('provider' in model) || !('id' in model)) return
+      const { provider, id } = model
+      if (typeof provider !== 'string' || typeof id !== 'string') return
+      patch(key, (s) => ({ ...s, model: { provider, id, input: modelInput(model) } }))
+      if (get().sessions[key]) void get().refreshState(key) // its context window, and a thinking level Pi clamped
+    },
+
     async prompt(key, text, images) {
       patch(key, (s) => (s.status === 'exited' ? s : { ...s, error: undefined })) // the exit reason stays
-      return (await send(key, withImages('prompt', text, images))).ok
+      const r = await sendMessage(key, withImages('prompt', text, images))
+      // An extension's command can fork or reload Pi, and Pi gives no sign of a reload.
+      if (ranAsCommand(r)) await relevel(key, Promise.resolve(true))
+      return r.ok
     },
     async steer(key, text, images) {
-      return (await send(key, withImages('steer', text, images))).ok
+      return (await sendMessage(key, withImages('steer', text, images))).ok
     },
     async followUp(key, text, images) {
-      return (await send(key, withImages('follow_up', text, images))).ok
+      return (await sendMessage(key, withImages('follow_up', text, images))).ok
     },
     async abort(key) {
       const r = await send<QueueData>(key, { type: 'clear_queue' })
@@ -344,7 +439,7 @@ export const usePiStore = create<PiStore>()((set, get) => {
         ...followUp.map((message) => ({ type: 'follow_up', message }))
       ]
       for (const [n, command] of rest.entries()) {
-        if (!(await send(key, command)).ok) return rest.slice(n).map((c) => c.message)
+        if (!(await sendMessage(key, command)).ok) return rest.slice(n).map((c) => c.message)
       }
       return []
     },
@@ -416,15 +511,11 @@ export const usePiStore = create<PiStore>()((set, get) => {
       const text = instructions?.trim()
       return send(key, text ? { type: 'compact', customInstructions: text } : { type: 'compact' })
     },
-    async fork(key, entryId) {
-      const r = await send<{ text?: string; cancelled: boolean }>(key, { type: 'fork', entryId })
-      if (r.ok && !r.data.cancelled) await get().refreshState(key, true)
-      return r
+    fork(key, entryId) {
+      return moveOn<{ text?: string; cancelled: boolean }>(key, { type: 'fork', entryId })
     },
-    async clone(key) {
-      const r = await send<{ cancelled: boolean }>(key, { type: 'clone' })
-      if (r.ok && !r.data.cancelled) await get().refreshState(key, true)
-      return r
+    clone(key) {
+      return moveOn(key, { type: 'clone' })
     },
     async reload(key, onKey) {
       const s = get().sessions[key]
@@ -483,7 +574,16 @@ export const usePiStore = create<PiStore>()((set, get) => {
     },
 
     applyExit(key, info) {
-      if (!get().sessions[key]) earlyExits.set(key, info)
+      const s = get().sessions[key]
+      if (!s) earlyExits.set(key, info)
+      // A session the phone was opening closes again when the phone goes away; nobody saw it here. It ended cleanly, so
+      // there is no reason to show, and its row in the sidebar opens it afresh.
+      else if (s.fromPhone && get().activeKey !== key && !drafted.has(key) && info.code === 0 && !info.stderrTail.trim())
+        set((st) => {
+          const sessions = { ...st.sessions }
+          delete sessions[key]
+          return { sessions }
+        })
       else patch(key, (s) => reduceExit(s, info, Date.now()))
     }
   }
@@ -521,9 +621,14 @@ export function connectPi(pi: PiApi = window.pi): () => void {
     flush()
     applyExit(key, info)
   })
+  // What a phone does (remote control). Main tells of a session before its first event.
+  const offOpened = pi.onRemoteOpened?.((s) => void usePiStore.getState().adoptSession(s))
+  const offModel = pi.onRemoteModel?.((key, model) => usePiStore.getState().adoptModel(key, model))
   return () => {
     flush()
     offEvent()
     offExit()
+    offOpened?.()
+    offModel?.()
   }
 }
