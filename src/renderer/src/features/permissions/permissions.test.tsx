@@ -1,11 +1,12 @@
 // @vitest-environment jsdom
 import '@testing-library/jest-dom/vitest'
-import { act, cleanup, render, screen, within } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { PiApi, PiEvent, RpcCommandInput } from '../../../../shared/ipc'
 import { emptySession, usePiStore, type SessionState } from '../../store'
 import { ExtensionUiCard, ExtensionUiHost, PermissionPicker } from '.'
+import { SETTLE_MS } from './dialog-card'
 import { applyLevelText } from './level'
 import { usePending, usePendingApprovals } from './pending'
 
@@ -52,6 +53,12 @@ const select = (id: string, extra: Record<string, unknown> = {}): PiEvent => ({
   options: ['Allow once', 'Allow bash for this session', 'Deny'],
   ...extra
 })
+
+/** The card's button, once the card has been there long enough for it to work. */
+async function ready(name: string): Promise<HTMLElement> {
+  await waitFor(() => expect(screen.getByRole('button', { name })).not.toHaveAttribute('aria-disabled'))
+  return screen.getByRole('button', { name })
+}
 
 function App(): React.JSX.Element {
   return (
@@ -157,7 +164,7 @@ describe('ExtensionUiHost and ExtensionUiCard', () => {
     await userEvent.keyboard('{Enter} ')
     expect(pi.respondExtensionUi).not.toHaveBeenCalled()
     expect(buttons.map((b) => b.dataset.style)).toEqual(['primary', 'secondary', 'danger'])
-    await userEvent.click(buttons[1])
+    await userEvent.click(await ready('Allow for session'))
     expect(pi.respondExtensionUi).toHaveBeenCalledWith('a', { id: 'ui1', value: 'Allow bash for this session' })
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
   })
@@ -181,14 +188,14 @@ describe('ExtensionUiHost and ExtensionUiCard', () => {
       emit('a', { type: 'extension_ui_request', id: 'e', method: 'editor', title: 'Edit', prefill: 'one' })
     })
     expect(screen.getByText('All lost.')).toBeInTheDocument()
-    await userEvent.click(screen.getByRole('button', { name: 'No' }))
+    await userEvent.click(await ready('No'))
     expect(pi.respondExtensionUi).toHaveBeenLastCalledWith('a', { id: 'c', confirmed: false })
     const input = screen.getByRole('textbox', { name: 'Name' })
     await userEvent.type(input, 'hello{Enter}')
     expect(pi.respondExtensionUi).toHaveBeenLastCalledWith('a', { id: 'i', value: 'hello' })
     const editor = screen.getByRole('textbox', { name: 'Edit' })
     await userEvent.type(editor, '{End}{Enter}two')
-    await userEvent.click(screen.getByRole('button', { name: 'Submit' }))
+    await userEvent.click(await ready('Submit'))
     expect(pi.respondExtensionUi).toHaveBeenLastCalledWith('a', { id: 'e', value: 'one\ntwo' })
   })
 
@@ -203,7 +210,7 @@ describe('ExtensionUiHost and ExtensionUiCard', () => {
     expect(pi.respondExtensionUi).toHaveBeenLastCalledWith('a', { id: 's1', cancelled: true })
     expect(onWindowEsc).not.toHaveBeenCalled()
     act(() => emit('a', { type: 'extension_ui_request', id: 'c1', method: 'confirm', title: 'Sure?', message: '' }))
-    await userEvent.click(screen.getByRole('button', { name: 'Cancel' }))
+    await userEvent.click(await ready('Cancel'))
     expect(pi.respondExtensionUi).toHaveBeenLastCalledWith('a', { id: 'c1', cancelled: true })
     window.removeEventListener('keydown', onKey)
   })
@@ -214,7 +221,7 @@ describe('ExtensionUiHost and ExtensionUiCard', () => {
     openSessions('a', 'a')
     render(<App />)
     act(() => emit('a', select('d1')))
-    await userEvent.dblClick(screen.getByRole('button', { name: 'Deny' }))
+    await userEvent.dblClick(await ready('Deny'))
     await userEvent.keyboard('{Escape}')
     await act(async () => finish())
     expect(pi.respondExtensionUi).toHaveBeenCalledTimes(1)
@@ -240,7 +247,7 @@ describe('ExtensionUiHost and ExtensionUiCard', () => {
       emit('a', select('f1'))
       emit('a', select('f2'))
     })
-    await userEvent.click(screen.getByRole('button', { name: 'Allow once' }))
+    await userEvent.click(await ready('Allow once'))
     expect(screen.getByRole('dialog')).toHaveFocus() // the next card takes focus
     await userEvent.keyboard('{Escape}')
     expect(screen.getByRole('textbox', { name: 'Message' })).toHaveFocus()
@@ -251,10 +258,10 @@ describe('ExtensionUiHost and ExtensionUiCard', () => {
     openSessions('a', 'a')
     render(<App />)
     act(() => emit('a', select('r1')))
-    await userEvent.click(screen.getByRole('button', { name: 'Deny' }))
+    await userEvent.click(await ready('Deny'))
     expect(screen.getByRole('alert')).toHaveTextContent("Couldn't send the answer to Pi: pipe closed")
     expect(screen.getByRole('dialog')).toBeInTheDocument()
-    await userEvent.click(screen.getByRole('button', { name: 'Allow once' }))
+    await userEvent.click(await ready('Allow once'))
     expect(pi.respondExtensionUi).toHaveBeenCalledTimes(2)
     expect(pi.respondExtensionUi).toHaveBeenLastCalledWith('a', { id: 'r1', value: 'Allow once' })
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
@@ -323,5 +330,75 @@ describe('ExtensionUiHost and ExtensionUiCard', () => {
     vi.useRealTimers()
     await userEvent.click(screen.getByRole('button', { name: 'Dismiss notification' }))
     expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+  })
+})
+
+describe('a card that has just appeared', () => {
+  const command = (name: string): string => screen.getByRole('dialog', { name: `Allow bash: ${name}` }).textContent ?? ''
+  const wait = (ms: number): void => act(() => void vi.advanceTimersByTime(ms))
+  const allow = (): HTMLElement => screen.getByRole('button', { name: 'Allow once' })
+  const press = (el: Element): boolean => fireEvent.pointerDown(el)
+  const letGo = (el: Element): boolean => fireEvent.pointerUp(el) && fireEvent.click(el, { detail: 1 })
+  let settled: (key: string, id: string) => void
+
+  beforeEach(() => {
+    vi.useFakeTimers()
+    window.pi.onDialogSettled = (cb) => ((settled = cb), () => {})
+    openSessions('a', 'a')
+    render(<App />)
+    act(() => {
+      emit('a', select('1', { title: 'Allow bash: ls' }))
+      emit('a', select('2'))
+    })
+    wait(SETTLE_MS)
+    command('ls')
+  })
+
+  it.each([0, 100, SETTLE_MS - 1])('a click %i ms after the phone answered the one before it approves nothing', (ms) => {
+    act(() => settled('a', '1'))
+    command('rm -rf build')
+    wait(ms)
+    press(allow())
+    letGo(allow())
+    fireEvent.click(allow()) // from the keyboard
+    expect(allow()).toHaveAttribute('aria-disabled', 'true')
+    expect(pi.respondExtensionUi).not.toHaveBeenCalled()
+  })
+
+  it('a press that began before it appeared, or too early, does nothing however late it lets go', () => {
+    press(allow())
+    act(() => settled('a', '1'))
+    wait(SETTLE_MS * 3)
+    letGo(allow())
+    expect(pi.respondExtensionUi).not.toHaveBeenCalled()
+
+    act(() => usePending.getState().remove('a', '2'))
+    act(() => emit('a', select('3')))
+    press(allow())
+    wait(SETTLE_MS)
+    letGo(allow())
+    expect(pi.respondExtensionUi).not.toHaveBeenCalled()
+  })
+
+  it('from then on a click works, and so do the keys', async () => {
+    act(() => settled('a', '1'))
+    wait(SETTLE_MS)
+    expect(allow()).not.toHaveAttribute('aria-disabled')
+    press(allow())
+    await act(async () => void letGo(allow()))
+    expect(pi.respondExtensionUi).toHaveBeenLastCalledWith('a', { id: '2', value: 'Allow once' })
+    act(() => emit('a', select('3')))
+    wait(SETTLE_MS)
+    await act(async () => void fireEvent.click(allow())) // Enter on the button: a click without a press
+    expect(pi.respondExtensionUi).toHaveBeenLastCalledWith('a', { id: '3', value: 'Allow once' })
+  })
+
+  it('a yes-or-no question waits too', () => {
+    act(() => usePending.setState({ dialogs: {} }))
+    act(() => emit('a', { type: 'extension_ui_request', id: 'c', method: 'confirm', title: 'Clear?', message: '' }))
+    const yes = screen.getByRole('button', { name: 'Yes' })
+    press(yes)
+    letGo(yes)
+    expect(pi.respondExtensionUi).not.toHaveBeenCalled()
   })
 })

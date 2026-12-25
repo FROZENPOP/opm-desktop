@@ -18,7 +18,7 @@ export function FocusReturn({ answeredHere, children }: { answeredHere: RefObjec
     const onKeyDown = (e: KeyboardEvent): void => {
       if (e.key === 'Enter' || e.key === ' ') pressedAt = Date.now()
     }
-    const onPointer = (e: PointerEvent): void => void (down = e.type === 'pointerdown')
+    const onPointer = (e: PointerEvent): void => void (down = e.type === 'pointerdown' && e.button === 0)
     const off = listen({ keydown: onKeyDown, pointerdown: onPointer, pointerup: onPointer, pointercancel: onPointer })
     const over = (): void => {
       off()
@@ -88,7 +88,7 @@ function ignoreLeftovers({ enter, clicks, down }: { enter: boolean; clicks: bool
     pointerdown: (e) => {
       if (!early()) return offPointer() // a press of its own, and so is its click
       if (!clicks) return
-      down = true
+      down = e.button === 0 // no click follows another button's press
       stop(e)
     },
     mousedown: (e) => {

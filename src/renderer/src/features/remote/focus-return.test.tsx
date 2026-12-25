@@ -80,7 +80,8 @@ describe('over an approval card', () => {
     expect(screen.queryByRole('alertdialog')).toBeNull()
     fireEvent.click(button('Allow once'), { detail: 2 })
     expect(respond).not.toHaveBeenCalled()
-    fireEvent.click(button('Allow once'), { detail: 1 })
+    press(button('Allow once'))
+    letGo(button('Allow once'))
     expect(respond).toHaveBeenCalledOnce()
   })
 
@@ -111,6 +112,19 @@ describe('over an approval card', () => {
     wait(AFTER_MS * 3)
     letGo(button('Allow once'))
     expect(respond).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    ['on the dialog', () => fireEvent.pointerDown(screen.getByRole('alertdialog'), { button: 2 }), () => {}],
+    ['just after it', () => {}, () => fireEvent.pointerDown(button('Allow once'), { button: 2 })]
+  ])('a right click %s takes nothing from the keyboard later: no click follows it', async (_where, before, after) => {
+    before()
+    act(() => ended('1'))
+    after()
+    wait(2000)
+    button('Deny').focus()
+    await user.keyboard('{Enter}')
+    expect(respond).toHaveBeenCalledExactlyOnceWith('a', { id: 'x', value: 'Deny' })
   })
 
   it('the guard and the focus are there the moment the dialog is gone, before any effect could run', () => {

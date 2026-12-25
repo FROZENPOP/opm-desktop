@@ -21,6 +21,34 @@ function messageBox(card: HTMLElement): HTMLElement | null | undefined {
   return card.closest(`:has(${message})`)?.querySelector<HTMLElement>(message)
 }
 
+/** For this long after a card appears its buttons do nothing. */
+export const SETTLE_MS = 500
+
+/**
+ * A card comes unasked, often right where another was: the phone answers one and the next takes its place. A click meant
+ * for the first must not approve the second, so a button works only once the card has been there for SETTLE_MS, and only
+ * for a press that began on it after that. `aria-disabled` says so to whoever can't see it.
+ */
+function useSettled(): { settled: boolean; guard: Pick<React.DOMAttributes<HTMLElement>, 'onPointerDownCapture' | 'onClickCapture'> } {
+  const [settled, setSettled] = useState(false)
+  const pressed = useRef(false)
+  useEffect(() => {
+    const timer = setTimeout(() => setSettled(true), SETTLE_MS)
+    return () => clearTimeout(timer)
+  }, [])
+  return {
+    settled,
+    guard: {
+      onPointerDownCapture: () => void (pressed.current = settled),
+      onClickCapture: (e) => {
+        const own = e.detail === 0 || pressed.current // 0: from the keyboard, or a screen reader
+        pressed.current = false
+        if (!settled || !own) e.stopPropagation()
+      }
+    }
+  }
+}
+
 const STYLE_BY_INDEX = ['primary', 'secondary', 'danger'] as const
 
 /** One extension dialog (select, confirm, input, editor). Esc or Cancel answers `cancelled: true`. */
@@ -35,6 +63,8 @@ export function DialogCard({ sessionKey, dialog }: { sessionKey: string; dialog:
   const approval = isApproval(dialog)
 
   const answered = useRef(false)
+  const { settled, guard } = useSettled()
+  const waiting = !settled || undefined
 
   // Focus moves to the card itself, never to a button: Enter or Space from someone mid-typing must not approve.
   useEffect(() => {
@@ -85,6 +115,7 @@ export function DialogCard({ sessionKey, dialog }: { sessionKey: string; dialog:
       <button
         key={`${i} ${option}`}
         type="button"
+        aria-disabled={waiting}
         className={styles.button}
         data-style={approval ? STYLE_BY_INDEX[i] : 'secondary'}
         onClick={() => void answer({ value: option })}
@@ -96,10 +127,10 @@ export function DialogCard({ sessionKey, dialog }: { sessionKey: string; dialog:
     body = dialog.message && <p className={styles.message}>{dialog.message}</p>
     actions = (
       <>
-        <button type="button" className={styles.button} data-style="primary" onClick={() => void answer({ confirmed: true })}>
+        <button type="button" aria-disabled={waiting} className={styles.button} data-style="primary" onClick={() => void answer({ confirmed: true })}>
           Yes
         </button>
-        <button type="button" className={styles.button} data-style="secondary" onClick={() => void answer({ confirmed: false })}>
+        <button type="button" aria-disabled={waiting} className={styles.button} data-style="secondary" onClick={() => void answer({ confirmed: false })}>
           No
         </button>
       </>
@@ -131,7 +162,7 @@ export function DialogCard({ sessionKey, dialog }: { sessionKey: string; dialog:
         />
       )
     actions = (
-      <button type="button" className={styles.button} data-style="primary" onClick={() => void submit()}>
+      <button type="button" aria-disabled={waiting} className={styles.button} data-style="primary" onClick={() => void submit()}>
         Submit
       </button>
     )
@@ -151,10 +182,10 @@ export function DialogCard({ sessionKey, dialog }: { sessionKey: string; dialog:
         {dialog.title}
       </div>
       {body}
-      <div className={styles.actions}>
+      <div className={styles.actions} {...guard}>
         {actions}
         {!approval && (
-          <button type="button" className={styles.button} data-style="quiet" onClick={() => void cancel()}>
+          <button type="button" aria-disabled={waiting} className={styles.button} data-style="quiet" onClick={() => void cancel()}>
             Cancel
           </button>
         )}
