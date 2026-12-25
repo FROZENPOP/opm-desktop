@@ -4,7 +4,9 @@ import SwiftUI
 struct SessionsView: View {
     @Environment(AppModel.self) private var model
     @Binding var showSettings: Bool
+    @Binding var showNew: Bool
     @State private var query = ""
+    @State private var scrolled = false
 
     var body: some View {
         List {
@@ -26,7 +28,23 @@ struct SessionsView: View {
         .scrollContentBackground(.hidden)
         .background(Palette.bg)
         .navigationTitle("Sessions")
-        .searchable(text: $query, prompt: "Search")
+        .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always), prompt: "Search")
+        // The waiting sessions are first in the list; once they may be out of sight, this says so instead.
+        .onScrollGeometryChange(for: Bool.self) { $0.contentOffset.y + $0.contentInsets.top > 60 } action: { _, down in scrolled = down }
+        .safeAreaInset(edge: .top, spacing: 0) {
+            if scrolled || !query.isEmpty { WaitingBanner() }
+        }
+        .safeAreaInset(edge: .bottom, spacing: 0) {
+            Button { showNew = true } label: { Label("New session", systemImage: "plus") }
+                .buttonStyle(WideButtonStyle(primary: true))
+                .dynamicTypeSize(...DynamicTypeSize.accessibility3) // it stays over the list, so it leaves it room
+                .disabled(!model.isConnected)
+                .opacity(model.isConnected ? 1 : 0.45)
+                .accessibilityIdentifier("newSession")
+                .padding(.horizontal, 20)
+                .padding(.vertical, 10)
+                .background(Palette.bg)
+        }
         .refreshable { await model.loadSessions() }
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
@@ -46,7 +64,7 @@ struct SessionsView: View {
             let groups = Self.groups(sessions, matching: query)
             if sessions.isEmpty {
                 message(String(localized: "No sessions yet"),
-                        String(localized: "Start one in OPM Desktop on \(model.current?.name ?? "your computer") and it shows here."),
+                        String(localized: "Start one here, or in OPM Desktop on \(model.current?.name ?? "your computer")."),
                         icon: "text.bubble")
             } else if groups.isEmpty {
                 message(String(localized: "Nothing matches “\(query)”"), nil, icon: "magnifyingglass")
@@ -102,12 +120,12 @@ struct SessionsView: View {
         var sessions: [RemoteSession]
     }
 
-    /// Folders in the order of their newest session; sessions newest first.
+    /// Folders in the order of their newest session; sessions newest first. What waits for an answer comes before both.
     nonisolated static func groups(_ sessions: [RemoteSession], matching query: String) -> [Group] {
         let q = query.trimmingCharacters(in: .whitespaces)
         let matching = sessions
             .filter { q.isEmpty || $0.title.localizedCaseInsensitiveContains(q) || $0.folder.localizedCaseInsensitiveContains(q) }
-            .sorted { $0.updatedAt > $1.updatedAt }
+            .sorted { ($0.waiting > 0 ? 1 : 0, $0.updatedAt) > ($1.waiting > 0 ? 1 : 0, $1.updatedAt) }
         var order: [String] = []
         var by: [String: [RemoteSession]] = [:]
         for s in matching {
@@ -124,6 +142,7 @@ struct ClosedSessionCard: View {
     var dismiss: () -> Void
 
     static func title(_ closed: ClosedSession) -> String {
+        if let said = closed.said { return said }
         guard let title = closed.title else { return String(localized: "The session was closed on the computer.") }
         return String(localized: "“\(title)” was closed on the computer.")
     }
@@ -159,7 +178,7 @@ struct ClosedSessionCard: View {
                     .accessibilityIdentifier("unsentMessage")
                 Button { UIPasteboard.general.string = unsent } label: { Text("Copy message").textTarget() }
                     .accessibilityIdentifier("copyUnsent")
-            } else {
+            } else if closed.said == nil {
                 Text("If it’s still in the list, open it again to go on.")
                     .font(.subheadline)
                     .foregroundStyle(Palette.muted)

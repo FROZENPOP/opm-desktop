@@ -102,6 +102,13 @@ import Testing
         #expect(SessionsView.groups(list, matching: "dark").map(\.folder) == ["notes"])
         #expect(SessionsView.groups(list, matching: "WEATHER").first?.sessions.count == 2)
     }
+
+    @Test func whatWaitsForAnAnswerComesFirst() {
+        var old = s("c", "weather", 1)
+        old.waiting = 1
+        let groups = SessionsView.groups([s("a", "photo", 5), s("b", "weather", 2), old], matching: "")
+        #expect(groups.map(\.folder) == ["weather", "photo"] && groups[0].sessions.map(\.id) == ["c", "b"])
+    }
 }
 
 /// WCAG contrast of every text colour on every background it's drawn on, in both appearances.
@@ -114,7 +121,8 @@ import Testing
             ("muted on raised", Palette.muted, Palette.raised), ("muted on sunken", Palette.muted, Palette.bgSunken),
             ("accent on page", Palette.accent, Palette.bg), ("accent on raised", Palette.accent, Palette.raised),
             ("on accent", Palette.onAccent, Palette.accent), ("danger on page", Palette.danger, Palette.bg),
-            ("attention on page", Palette.attention, Palette.bg)
+            ("attention on page", Palette.attention, Palette.bg), ("attention on raised", Palette.attention, Palette.raised),
+            ("attention on code", Palette.attention, Palette.bgSunken)
         ]
         for (name, front, back) in on {
             #expect(contrast(front, back, style) >= 4.5, "\(name)")

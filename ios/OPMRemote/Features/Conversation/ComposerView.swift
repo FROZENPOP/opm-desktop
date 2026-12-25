@@ -9,6 +9,7 @@ struct ComposerView: View {
     var onSend: () -> Void = {}
     @State private var mode: AppModel.BusyMode = .steer
     @FocusState private var focused: Bool
+    @State private var choosingModel = false
 
     private var busy: Bool { store.state?.status.isBusy ?? false }
 
@@ -63,6 +64,7 @@ struct ComposerView: View {
         .padding(.bottom, 8)
         .padding(.top, 4)
         .background(Palette.bg)
+        .sheet(isPresented: $choosingModel) { ModelSheet(store: store) }
     }
 
     private var placeholder: String {
@@ -88,12 +90,19 @@ struct ComposerView: View {
                 .accessibilityIdentifier("sendMode")
             }
             if !typeSize.isAccessibilitySize { Spacer(minLength: 4) }
-            if let modelName = store.state?.model?.name {
-                Text(meta(modelName))
+            Button { choosingModel = true } label: {
+                Text(meta(store.state?.model?.name ?? String(localized: "Choose a model")))
                     .font(.footnote)
                     .foregroundStyle(Palette.muted)
                     .lineLimit(1)
+                    .frame(minWidth: Metrics.target, minHeight: Metrics.target, alignment: .trailing)
+                    .contentShape(Rectangle())
             }
+            .buttonStyle(.plain)
+            .disabled(!model.isConnected)
+            .accessibilityLabel(String(localized: "Model: \(store.state?.model?.name ?? String(localized: "none"))"))
+            .accessibilityHint("Changes the model")
+            .accessibilityIdentifier("changeModel")
             HStack(spacing: 8) {
                 if busy {
                     Button { Task { await model.stop() } } label: {

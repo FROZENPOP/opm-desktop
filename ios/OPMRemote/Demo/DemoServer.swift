@@ -91,7 +91,19 @@ actor DemoServer {
         var text: String?
         var mode: String?
         var before: String?
+        var dialog: String?
+        var answer: Answer?
+        var folder: String?
+        var model: String?
+
+        struct Answer: Decodable {
+            var value: String?
+            var confirmed: Bool?
+        }
     }
+
+    /// Sessions started in the demo: the first is demo-new-1.
+    private var started = 0
 
     func handle(_ text: String) async {
         guard let head = try? JSONDecoder().decode(Head.self, from: Data(text.utf8)) else { return }
@@ -139,8 +151,56 @@ actor DemoServer {
             state.status = .idle
             state.queue = .empty
             await emit(id, [.put(.note(id: "stop-\(sim(id).seq)", text: "Stopped.", tone: "info")), .state(state)])
+        case "answer":
+            guard let id = head.session, let dialog = sim(id).dialogs.first(where: { $0.id == head.dialog }) else {
+                return await fail(head.id, "already-answered", "Already answered")
+            }
+            await emit(id, [.dialogGone(id: dialog.id)])
+            await reply(head.id, Empty())
+            goOn(id, dialog.id, head.answer)
+        case "folders":
+            await reply(head.id, ["folders": DemoData.folders])
+        case "models":
+            await reply(head.id, ModelsOut(models: DemoData.models, current: DemoData.model.id))
+        case "setModel":
+            guard let id = head.session, let model = DemoData.models.first(where: { $0.id == head.model }) else {
+                return await fail(head.id, "not-found", "That model isn’t in the demo.")
+            }
+            var state = sim(id).state
+            state.model = model
+            await emit(id, [.state(state)])
+            await reply(head.id, Empty())
+        case "start":
+            guard let folder = DemoData.folders.first(where: { $0.id == head.folder }) else {
+                return await fail(head.id, "not-found", "That folder isn’t in the demo.")
+            }
+            started += 1
+            let id = "demo-new-\(started)"
+            // A real computer needs a moment to start Pi.
+            try? await Task.sleep(for: .milliseconds(900))
+            sessions.insert(RemoteSession(id: id, title: String(localized: "New session"), folder: folder.name,
+                                          updatedAt: Date().timeIntervalSince1970 * 1000, open: true, status: .idle, waiting: 0), at: 0)
+            sims[id] = Sim(epoch: "demo", state: RemoteState(title: String(localized: "New session"), folder: folder.name, status: .idle,
+                                                            model: DemoData.models.first { $0.id == head.model } ?? DemoData.model),
+                           items: [], dialogs: [])
+            await emitFrame(SessionsOut(sessions: sessions))
+            await reply(head.id, ["session": id])
         default:
             await fail(head.id, "invalid", "The demo can’t do that.")
+        }
+    }
+
+    /// The run goes on with the answer, up to its next question.
+    private func goOn(_ id: String, _ dialog: String, _ answer: Head.Answer?) {
+        let script = DemoData.after(dialog, value: answer?.value, confirmed: answer?.confirmed)
+        tasks[id] = Task { [weak self] in
+            for (delay, ops) in script {
+                try? await Task.sleep(for: .milliseconds(delay))
+                if Task.isCancelled { return }
+                await self?.emit(id, ops)
+            }
+            guard let self, await self.sim(id).dialogs.isEmpty else { return }
+            await self.settle(id)
         }
     }
 
@@ -207,6 +267,10 @@ actor DemoServer {
                 }
             case .state(let state):
                 s.state = state
+            case .dialog(let dialog):
+                s.dialogs.append(dialog)
+            case .dialogGone(let gone):
+                s.dialogs.removeAll { $0.id == gone }
             default:
                 break
             }
@@ -218,8 +282,10 @@ actor DemoServer {
             sessions[i].status = s.state.status
             sessions[i].open = true
             sessions[i].updatedAt = Date().timeIntervalSince1970 * 1000
+            sessions[i].waiting = s.dialogs.count
             if !s.state.status.isBusy { sessions[i].activity = nil }
-            if before.status != sessions[i].status { await emitFrame(SessionsOut(sessions: sessions)) }
+            if let asked = s.dialogs.first { sessions[i].activity = asked.title }
+            if before.status != sessions[i].status || before.waiting != sessions[i].waiting { await emitFrame(SessionsOut(sessions: sessions)) }
         }
         if watching == id { await emitFrame(UpdateOut(session: id, epoch: s.epoch, seq: s.seq, ops: ops)) }
     }
@@ -263,6 +329,11 @@ actor DemoServer {
         var ops: [RemoteOp]
     }
 
+    private struct ModelsOut: Encodable {
+        var models: [RemoteModel]
+        var current: String
+    }
+
     private struct HistoryOut: Encodable {
         var items: [RemoteItem]
         var more: Bool
@@ -286,6 +357,38 @@ actor DemoServer {
 enum DemoData {
     static let liveID = "demo-1"
     static let model = RemoteModel(id: "m-1", name: "qwen3:8b", provider: "Ollama", images: false)
+    static let models = [model, RemoteModel(id: "m-2", name: "Glimmer 1.5", provider: "llama.cpp", images: true)]
+
+    static var folders: [RemoteFolder] {
+        ["weather-cli", "photo-sorter", "notes-site"].enumerated().map { i, name in
+            RemoteFolder(id: "f-\(i + 1)", name: name, path: "~/Projects/\(name)", lastUsed: 0)
+        }
+    }
+
+    /// What the forecast session does after each answer: its tests, then the three other kinds of question.
+    static func after(_ dialog: String, value: String?, confirmed: Bool?) -> [(Int, [RemoteOp])] {
+        func say(_ id: String, _ text: String) -> (Int, [RemoteOp]) { (400, [.put(.text(id: id, markdown: text))]) }
+        let command = "npm test -- --run src/forecast.test.ts"
+        switch dialog {
+        case "d-1":
+            guard let value, value != "Deny" else { return [say("j-9", "I won’t run them. The command and its tests are there for you to look at.")] }
+            return [
+                (300, [.put(.tool(.init(id: "j-5", name: "bash", title: command, state: "running")))]),
+                (1400, [.put(.tool(.init(id: "j-5", name: "bash", title: command, state: "done", seconds: 1.4,
+                                         output: "✓ src/forecast.test.ts (6 tests)\n")))]),
+                say("j-6", "All six tests pass."),
+                (500, [.dialog(.confirm(id: "d-2", title: "Commit the forecast?", message: "This commits src/forecast.ts and src/forecast.test.ts."))])
+            ]
+        case "d-2":
+            guard confirmed == true else { return [say("j-9", "I’ll leave the changes uncommitted.")] }
+            return [(500, [.dialog(.input(id: "d-3", title: "Name of the branch", placeholder: "feature/…"))])]
+        case "d-3":
+            guard value != nil else { return [say("j-9", "I’ll leave the changes uncommitted.")] }
+            return [(500, [.dialog(.editor(id: "d-4", title: "Edit the commit message", text: "Add a five-day forecast\n\nWith tests."))])]
+        default:
+            return [say("j-9", value == nil ? "I’ll leave the changes uncommitted." : "Committed. The five-day forecast is ready.")]
+        }
+    }
 
     static var hello: HelloOut {
         HelloOut(protocolVersion: Remote.protocolVersion,

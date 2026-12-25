@@ -10,6 +10,11 @@ struct ConversationView: View {
     @State private var position = ScrollPosition(edge: .bottom)
     @State private var atEnd = true
     @State private var viewHeight: CGFloat = 0
+    @State private var height: CGFloat = 0
+    @State private var taps = TapGuard()
+    /// The computer waits for an answer to something this version can't show.
+    @State private var askedThere = false
+    @Environment(\.dynamicTypeSize) private var typeSize
 
     private var following: Bool { position.edge == .bottom }
 
@@ -29,8 +34,17 @@ struct ConversationView: View {
                             .padding(.horizontal, 20)
                             .background(Palette.bg)
                     }
-                    if store.ended == nil { ComposerView(store: store, onSend: { position.scrollTo(edge: .bottom) }) }
+                    if let note = model.answerNote, note.session == sessionID { AnswerNoteView(note: note) }
+                    if let dialog = store.asked {
+                        // Another turn is another card: nothing of the last one, a finger on it included, carries over.
+                        AskCard(store: store, dialog: dialog, turn: store.turn, taps: taps, maxHeight: cardHeight)
+                            .id(store.turn)
+                    } else if store.ended == nil {
+                        ComposerView(store: store, onSend: { position.scrollTo(edge: .bottom) })
+                    }
                 }
+                .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height = $0 }
+                .background(TouchWatch(taps: taps))
             } else if let ended = store?.ended {
                 ContentUnavailableView("Session ended", systemImage: "stop.circle", description: Text(ended))
             } else if let problem = store?.problem {
@@ -49,10 +63,29 @@ struct ConversationView: View {
             ToolbarItem(placement: .principal) { header }
         }
         .safeAreaInset(edge: .top, spacing: 0) {
-            ConnectionBanner()
+            VStack(spacing: 0) {
+                WaitingBanner()
+                ConnectionBanner()
+            }
+        }
+        .task(id: waitsForSomethingElse) {
+            askedThere = false
+            // The list and the conversation don't change at the same moment.
+            guard waitsForSomethingElse, (try? await Task.sleep(for: .seconds(2))) != nil else { return }
+            askedThere = true
         }
         .onAppear { model.open(sessionID) }
         .onDisappear { model.close(sessionID) }
+    }
+
+    /// Room for some of the conversation above the card, unless the text is so large that the card needs it all.
+    private var cardHeight: CGFloat {
+        height > 420 && !typeSize.isAccessibilitySize ? height - 120 : height
+    }
+
+    private var waitsForSomethingElse: Bool {
+        guard let store, store.isLoaded, store.dialogs.isEmpty, store.ended == nil else { return false }
+        return (model.sessions?.first { $0.id == sessionID }?.waiting ?? 0) > 0
     }
 
     private var title: String {
@@ -61,7 +94,7 @@ struct ConversationView: View {
 
     private var subtitle: String {
         guard let store, let state = store.state else { return "" }
-        let status = store.dialogs.isEmpty ? SessionWords.status(state.status) : String(localized: "Needs approval")
+        let status = store.asked == nil && !askedThere ? SessionWords.status(state.status) : String(localized: "Needs approval")
         return "\(state.folder) · \(status)"
     }
 
@@ -114,7 +147,7 @@ struct ConversationView: View {
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .padding(.horizontal, 20)
                 }
-                if !store.dialogs.isEmpty {
+                if askedThere {
                     Label("Waiting for approval on your computer", systemImage: "checkmark.shield")
                         .font(.subheadline)
                         .foregroundStyle(Palette.attention)

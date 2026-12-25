@@ -30,6 +30,13 @@
 //                         again in a moment." unless told otherwise
 //   /lose?t=TYPE&done=1   cuts the connection instead of answering the next request of that type, after doing it
 //                         (done=1) or without doing it (done=0)
+//   /ask?session=ID       Pi asks something: the body is a RemoteDialog as JSON. The session runs meanwhile
+//   /settle?session=ID&dialog=ID  the question was answered on the computer; without `dialog`, the oldest one
+//   /swap?session=ID      the oldest question is answered on the computer and the body's is asked, in one update
+//   /reask?session=ID     the oldest question asks something else under the same id: the body, without its id
+//   /drop, /ask, /settle, /swap and /reask take ms=N: it happens N ms from now
+//   /models?n=N           the computer has N models
+//   /slow?t=TYPE&ms=N     every request of that type is answered N ms late from now on (start: the session comes then)
 //   /reset                everything back to the start
 //   GET /requests         every request received, as JSON, oldest first
 import { readFileSync } from 'node:fs'
@@ -64,6 +71,9 @@ let restarts = 0
 let runs // how often each session started over
 let failNext
 let loseNext
+let slow
+let started // sessions started from the phone
+const pendingControls = new Set()
 
 function reset() {
   for (const sim of sims?.values() ?? []) stopTimers(sim)
@@ -74,6 +84,10 @@ function reset() {
   runs = {}
   failNext = new Map()
   loseNext = new Map()
+  slow = new Map()
+  started = []
+  for (const t of pendingControls) clearTimeout(t)
+  pendingControls.clear()
   sims = new Map()
   if (process.env.FAKE_REMOTE_BIG === '1') {
     replies.sessions.sessions.unshift({
@@ -109,6 +123,7 @@ function newSim(id) {
       model: replies.models.models[0], queue: { steering: [], followUp: [] }
     },
     items: snap?.items ?? [],
+    gone: new Set(),
     dialogs: (snap?.dialogs ?? []).map((d) => (restarts ? { ...d, id: `${d.id}-r${restarts}` } : d)),
     buffer: [],
     timers: new Set(),
@@ -117,7 +132,7 @@ function newSim(id) {
   }
   if (base === 's-big') {
     for (let i = 0; i < 400; i++) sim.items.push(bigItem(i, run))
-  } else if (!snap) {
+  } else if (!snap && !started.includes(id)) {
     sim.items.push({ id: `${id}-u1`, kind: 'user', text: meta.title, images: [] })
     sim.items.push({ id: `${id}-t1`, kind: 'text', markdown: 'Done. Everything it asked for is in place, and the tests pass.' })
   }
@@ -171,13 +186,16 @@ function emit(s, ops) {
     } else if (op.op === 'drop') s.items = s.items.filter((it) => it.id !== op.id)
     else if (op.op === 'state') s.state = op.state
     else if (op.op === 'dialog') s.dialogs = [...s.dialogs.filter((d) => d.id !== op.dialog.id), op.dialog]
-    else if (op.op === 'dialogGone') s.dialogs = s.dialogs.filter((d) => d.id !== op.id)
+    else if (op.op === 'dialogGone') {
+      s.dialogs = s.dialogs.filter((d) => d.id !== op.id)
+      s.gone.add(op.id)
+    }
   }
   const msg = { t: 'update', session: s.id, epoch: s.epoch, seq: ++s.seq, ops }
   s.buffer.push(msg)
   if (s.buffer.length > REPLAY) s.buffer.shift()
   for (const c of conns) if (c.watching === s.id) c.send(msg)
-  if (ops.some((o) => o.op === 'state')) touchSession(s)
+  if (ops.some((o) => ['state', 'dialog', 'dialogGone'].includes(o.op))) touchSession(s)
 }
 
 function touchSession(s) {
@@ -188,7 +206,26 @@ function touchSession(s) {
   row.updatedAt = Date.now()
   row.waiting = s.dialogs.length
   if (s.state.status !== 'running') delete row.activity
+  if (s.dialogs.length) row.activity = s.dialogs[0].title.replace(/\s+/g, ' ').slice(0, 100)
   pushSessions()
+}
+
+/** The questions of a run: asked, and answered on either side. */
+function ask(s, dialog) {
+  emit(s, [{ op: 'dialog', dialog }, { op: 'state', state: { ...s.state, status: 'running' } }])
+}
+
+/** What Pi does with an answer from the phone. The last one ends the run. */
+function afterAnswer(s, dialog, a) {
+  const said = 'value' in a ? a.value : 'confirmed' in a ? (a.confirmed ? 'yes' : 'no') : 'cancelled'
+  const command = /^Allow bash: ([\s\S]*)$/.exec(dialog.title)?.[1]
+  const allowed = command !== undefined && said.startsWith('Allow')
+  const n = s.seq + 1
+  const ops = []
+  if (allowed) ops.push({ op: 'put', item: { id: `run-${n}`, kind: 'tool', name: 'bash', title: command.replace(/\s+/g, ' ').slice(0, 200), state: 'done', seconds: 1.2, output: '✓ passed\n' } })
+  ops.push({ op: 'put', item: { id: `said-${n}`, kind: 'text', markdown: allowed ? 'It ran, and everything passes.' : command !== undefined ? 'I won’t run it.' : `Your answer: ${said}` } })
+  if (!s.dialogs.length) ops.push({ op: 'state', state: { ...s.state, status: 'idle' } })
+  emit(s, ops)
 }
 
 function pushSessions() {
@@ -335,6 +372,7 @@ function onConnection(ws) {
       if (!done) return ws.terminate()
       ok = () => ws.terminate()
     }
+    if (slow.has(req.t)) return later(slow.get(req.t), () => handle(c, req, ok, fail))
     handle(c, req, ok, fail)
   })
 }
@@ -412,11 +450,38 @@ function handle(c, req, ok, fail) {
       ])
       return
     }
-    case 'answer':
-    case 'setModel':
+    case 'answer': {
+      const s = sim(req.session)
+      const dialog = s.dialogs.find((d) => d.id === req.dialog)
+      if (!dialog) return s.gone.has(req.dialog) ? fail('already-answered', 'Already answered') : fail('not-found', 'That question is no longer asked.')
+      const a = req.answer ?? {}
+      const fits = a.cancelled === true || (dialog.kind === 'confirm' ? typeof a.confirmed === 'boolean' : typeof a.value === 'string')
+      if (!fits) return fail('invalid', 'That answer does not fit the question.')
+      if (dialog.kind === 'select' && 'value' in a && !dialog.options.includes(a.value)) return fail('invalid', 'That is not one of the choices.')
+      emit(s, [{ op: 'dialogGone', id: dialog.id }])
+      ok()
+      schedule(s, 150, () => afterAnswer(s, dialog, a))
+      return
+    }
+    case 'setModel': {
+      const model = replies.models.models.find((m) => m.id === req.model)
+      if (!model) return fail('not-found', 'That model is not on the computer.')
+      const s = sim(req.session)
+      emit(s, [{ op: 'state', state: { ...s.state, model } }])
       return ok()
-    case 'start':
-      return ok(replies.start)
+    }
+    case 'start': {
+      const folder = replies.folders.folders.find((f) => f.id === req.folder)
+      const model = req.model === undefined ? undefined : replies.models.models.find((m) => m.id === req.model)
+      if (req.model !== undefined && !model) return fail('not-found', 'That model is not on the computer.')
+      const id = started.length ? `${replies.start.session}-${started.length + 1}` : replies.start.session
+      started.push(id)
+      replies.sessions.sessions.unshift({ id, title: 'New session', folder: folder.name, updatedAt: Date.now(), open: true, status: 'idle', waiting: 0 })
+      const s = sim(id)
+      if (model) s.state.model = model
+      pushSessions()
+      return ok({ session: id })
+    }
     case 'changes':
       return ok(replies.changes)
     case 'image':
@@ -431,13 +496,77 @@ function handle(c, req, ok, fail) {
 
 const control = createServer((req, res) => {
   const url = new URL(req.url, 'http://127.0.0.1')
+  let text = ''
+  req.on('data', (d) => (text += d))
+  req.on('end', () => {
+    try {
+      command(url, res, text)
+    } catch (e) {
+      res.writeHead(400)
+      res.end(String(e))
+    }
+  })
+})
+
+function command(url, res, text) {
+  /** Now, or `ms` from now: the answer to the control request doesn't wait for it. */
+  const at = (fn) => {
+    const ms = Number(url.searchParams.get('ms') ?? 0)
+    if (!ms) return fn()
+    const t = setTimeout(() => {
+      pendingControls.delete(t)
+      fn()
+    }, ms)
+    pendingControls.add(t)
+  }
+  const target = () => sim(url.searchParams.get('session'))
   const done = (body = { ok: true }) => {
     res.writeHead(200, { 'content-type': 'application/json' })
     res.end(JSON.stringify(body))
   }
   switch (url.pathname) {
     case '/drop':
-      for (const c of conns) c.ws.terminate()
+      at(() => {
+        for (const c of conns) c.ws.terminate()
+      })
+      return done()
+    case '/ask': {
+      const dialog = JSON.parse(text)
+      at(() => ask(target(), dialog))
+      return done()
+    }
+    case '/settle':
+      at(() => {
+        const s = target()
+        const id = url.searchParams.get('dialog') ?? s.dialogs[0]?.id
+        if (s.dialogs.some((d) => d.id === id)) emit(s, [{ op: 'dialogGone', id }])
+      })
+      return done()
+    case '/swap': {
+      const dialog = JSON.parse(text)
+      at(() => {
+        const s = target()
+        emit(s, [{ op: 'dialogGone', id: s.dialogs[0].id }, { op: 'dialog', dialog }])
+      })
+      return done()
+    }
+    case '/reask': {
+      const dialog = JSON.parse(text)
+      at(() => {
+        const s = target()
+        emit(s, [{ op: 'dialog', dialog: { ...dialog, id: s.dialogs[0].id } }])
+      })
+      return done()
+    }
+    case '/models': {
+      const n = Number(url.searchParams.get('n') ?? 2)
+      const { models } = fixture('replies.json').models
+      for (let i = models.length; i < n; i++) models.push({ id: `m-${i + 1}`, name: `model-${i + 1}`, provider: i % 2 ? 'Ollama' : 'llama.cpp', images: i % 3 === 0 })
+      replies.models.models = models.slice(0, n)
+      return done()
+    }
+    case '/slow':
+      slow.set(url.searchParams.get('t'), Number(url.searchParams.get('ms') ?? 0))
       return done()
     case '/down': {
       unlisten()
@@ -508,7 +637,7 @@ const control = createServer((req, res) => {
       res.writeHead(404)
       res.end()
   }
-})
+}
 
 reset()
 listen()

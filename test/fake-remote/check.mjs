@@ -19,7 +19,8 @@ assert.equal(ready.ready, true)
 const code = JSON.parse(ready.code)
 assert.deepEqual(Object.keys(code).sort(), ['code', 'host', 'name', 'port', 'v'])
 
-const control = (path) => fetch(`http://127.0.0.1:${controlPort}${path}`, { method: 'POST' }).then((r) => r.json())
+const control = (path, body) =>
+  fetch(`http://127.0.0.1:${controlPort}${path}`, { method: 'POST', body: body && JSON.stringify(body) }).then((r) => r.json())
 
 function connect(headers = {}) {
   const ws = new WebSocket(`ws://127.0.0.1:${port}`, { headers })
@@ -177,6 +178,42 @@ try {
     y.ws.close()
   }
 
+  // Approvals: exactly one of the offered options, once; then the run goes on.
+  const boss = await signIn()
+  await boss.request('watch', { session: 's-2' })
+  const asked = (await boss.next((m) => m.t === 'snapshot')).dialogs[0]
+  const say = (dialog, answer) => boss.request('answer', { session: 's-2', dialog, answer })
+  assert.equal((await say(asked.id, { value: 'Allow' })).code, 'invalid')
+  assert.equal((await say(asked.id, { confirmed: true })).code, 'invalid')
+  assert.equal((await say('d-none', { cancelled: true })).code, 'not-found')
+  assert.equal((await say(asked.id, { value: asked.options[0] })).t, 'ok')
+  assert.equal((await say(asked.id, { value: asked.options[0] })).code, 'already-answered')
+  await boss.next((m) => m.t === 'update' && m.ops.some((o) => o.op === 'state' && o.state.status === 'idle'))
+  // Asked, answered on the computer, replaced, and asked anew under the same id.
+  const q = (id, title) => ({ id, kind: 'input', title })
+  const has = (op, test) => (m) => m.t === 'update' && m.ops.some((o) => o.op === op && test(o))
+  await control('/ask?session=s-2', q('d-a', 'A'))
+  await control('/swap?session=s-2&ms=20', q('d-b', 'B'))
+  await boss.next(has('dialog', (o) => o.dialog.id === 'd-b'))
+  await control('/reask?session=s-2', { kind: 'input', title: 'C' })
+  await boss.next(has('dialog', (o) => o.dialog.id === 'd-b' && o.dialog.title === 'C'))
+  await control('/settle?session=s-2')
+  await boss.next(has('dialogGone', (o) => o.id === 'd-b'))
+  assert.equal((await say('d-b', { value: 'x' })).code, 'already-answered')
+
+  // A model for the session, and a new session with one.
+  assert.equal((await boss.request('setModel', { session: 's-2', model: 'm-2' })).t, 'ok')
+  await boss.next(has('state', (o) => o.state.model.id === 'm-2'))
+  assert.equal((await boss.request('setModel', { session: 's-2', model: 'm-9' })).code, 'not-found')
+  await control('/models?n=30')
+  assert.equal((await boss.request('models')).data.models.length, 30)
+  await control('/slow?t=start&ms=100')
+  const fresh = (await boss.request('start', { folder: 'f-2', model: 'm-2' })).data.session
+  await boss.request('watch', { session: fresh })
+  const empty = await boss.next((m) => m.t === 'snapshot' && m.session === fresh)
+  assert.deepEqual([empty.items, empty.state.folder, empty.state.model.id], [[], 'photo-sorter', 'm-2'])
+  boss.ws.close()
+
   // Started over under the same id: a new epoch.
   const same = await signIn()
   await same.request('watch', { session: 's-1' })
@@ -192,7 +229,7 @@ try {
   await renumbered.closed
   const after = await signIn()
   const list = (await after.request('sessions')).data.sessions
-  assert.ok(list.length === 5 && list.every((s) => s.id.endsWith('-r1')))
+  assert.ok(list.length === 6 && list.every((s) => s.id.endsWith('-r1')))
   assert.ok((await after.request('folders')).data.folders.every((f) => f.id.endsWith('-r1')))
   for (const t of ['watch', 'history', 'send', 'stop', 'answer', 'setModel', 'changes'])
     assert.equal((await after.request(t, { session: 's-2', dialog: 'd-1', before: 'x', text: 'x', mode: 'prompt' })).code, 'not-found')
