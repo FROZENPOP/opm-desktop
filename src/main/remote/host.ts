@@ -19,8 +19,8 @@ import { MOVES } from '../pi/moves'
 import { type RemoteFolder, type RemoteModel, type RemotePush, type RemoteRequest, type RemoteSession } from '../../shared/remote'
 import { MissingFile } from '../sessions'
 import { fileKey } from '../sessions/file-key'
-import { NoFileYet, SessionBusy, type ByPhone, type SessionManager, type Target } from '../sessions/manage'
-import { reasonOf } from './errors'
+import { SessionBusy, type ByPhone, type SessionManager, type Target } from '../sessions/manage'
+import { reasonOf, withoutPaths } from './errors'
 import { Feed } from './feed'
 import { IdMap, isPiModel, ModelRegistry, randomId, type PiModel } from './ids'
 import { DIALOG_METHODS, displayPath, Projection, scrub } from './projection'
@@ -41,6 +41,7 @@ export interface HubEvents {
   sending: [SessionKey, RpcCommandInput]
   sent: [SessionKey, RpcCommandInput, RpcResult<unknown>]
   answered: [SessionKey, string]
+  file: [SessionKey, string | undefined]
 }
 
 export interface HostDeps {
@@ -92,8 +93,9 @@ interface Live {
   cwd: string
   pi: PiLike
   remoteId: string
-  /** The key of the file Pi writes to (fileKey), once known. */
+  /** The key of the file Pi writes to (fileKey), once known, and its path. The list shows the session in this file. */
   file?: string
+  path?: string
   /** Events that came while the projection is being built. */
   buffer?: PiEvent[]
   projection?: Projection
@@ -342,6 +344,7 @@ export class RemoteHost {
     on('closed', (key, why) => this.onClosed(key, why))
     on('sent', (key, cmd, r) => this.onSent(key, cmd, r))
     on('answered', (key, id) => this.settled(key, id))
+    on('file', (key, path) => this.onFile(key, path))
     for (const key of this.deps.keys()) this.attach(key)
   }
 
@@ -459,7 +462,9 @@ export class RemoteHost {
    */
   private linkFile(l: Live, path: string | undefined): void {
     const file = path && fileKey(path)
-    if (!file || l.file === file) return
+    if (!file) return
+    l.path = path
+    if (l.file === file) return
     const known = this.sessionIds.idOf(`file:${file}`)
     if (l.file !== undefined) {
       this.sessionIds.unbind(`file:${l.file}`)
@@ -539,21 +544,17 @@ export class RemoteHost {
     // The list orders by activity, but a token streaming in is not a change of the list.
     if (e.type === 'message_end' || e.type === 'agent_start' || e.type === 'agent_settled') l.updatedAt = this.now()
     l.feed.push(p.apply(e, this.now()))
-    if (e.type === 'agent_settled') {
-      this.stale()
-      void l.pi.send<{ sessionFile?: string }>({ type: 'get_state' }).then(
-        (r) => {
-          const file = r.ok ? r.data?.sessionFile : undefined
-          if (typeof file === 'string' && this.live.get(l.key) === l) {
-            // Another file: a command of an extension moved Pi, which the window's own commands don't show.
-            if (l.file !== undefined && l.file !== fileKey(file) && !this.moving.has(l.key)) this.movedUnseen(l)
-            else this.linkFile(l, file)
-          }
-          this.sessionsChanged()
-        },
-        () => {}
-      )
-    }
+    if (e.type === 'agent_settled') this.stale()
+    this.sessionsChanged()
+  }
+
+  /** Pi said which file it is on: `manage` asks when a run begins and ends, after commands, and before it acts. */
+  private onFile(key: SessionKey, path: string | undefined): void {
+    const l = this.live.get(key)
+    if (!l || l.exit || path === undefined) return
+    if (l.file === undefined || l.file === fileKey(path)) this.linkFile(l, path)
+    // A Fork of the window's is seen to when it ends (onSent). Any other move is an extension's.
+    else if (!this.moving.has(key)) this.movedUnseen(l)
     this.sessionsChanged()
   }
 
@@ -621,9 +622,6 @@ export class RemoteHost {
       return
     }
     if (!r.ok) return
-    // Another file after a command ran: an extension moved Pi. Only then has ipc.ts just asked which file it is.
-    const file = cmd.type === 'prompt' && handled(r) ? this.deps.get(key)?.sessionFile : undefined
-    if (l?.file !== undefined && file !== undefined && l.file !== fileKey(file) && !this.moving.has(key)) return this.movedUnseen(l)
     if (cmd.type === 'set_model') {
       if (l?.projection && l.feed) l.feed.push(l.projection.modelChanged(r.data))
     }
@@ -953,7 +951,10 @@ export class RemoteHost {
   private async managed(id: string, job: Job, act: (t: Target, by: ByPhone) => Promise<void>): Promise<void> {
     if (!this.byRemote(id) && !this.diskById.has(id)) await this.diskList(true)
     const l = this.byRemote(id)
-    const file = (l && this.deps.get(l.key)?.sessionFile) ?? this.diskById.get(id)?.file
+    // Which file a session that just opened is on shows once it is read.
+    if (l && l.path === undefined) await this.built(l).catch(() => {})
+    // The file whose session the phone's row shows. `manage` does nothing when Pi turns out to be on another.
+    const file = l ? l.path : this.diskById.get(id)?.file
     if (!l && file === undefined) throw GONE()
     try {
       await act({ key: l?.key, file }, { check: () => check(job) })
@@ -961,7 +962,7 @@ export class RemoteHost {
       if (e instanceof RemoteError) throw e
       if (e instanceof SessionBusy) throw new RemoteError('busy', e.message)
       if (e instanceof MissingFile) throw GONE()
-      throw new RemoteError('failed', e instanceof NoFileYet ? e.message : scrub(e instanceof Error ? e.message : String(e), this.deps.home))
+      throw new RemoteError('failed', scrub(withoutPaths(e instanceof Error ? e.message : String(e), file), this.deps.home))
     }
   }
 

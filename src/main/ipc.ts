@@ -30,7 +30,7 @@ import type { Theme } from './theme/theme'
 export interface Open {
   pi: PiProcess
   cwd: string
-  /** The file Pi writes to, as far as known: the one it was opened on, then what get_state says. */
+  /** The file Pi writes to, as far as known: the one it was opened on, then what get_state says (manage.learn). */
   sessionFile?: string
   /** A Fork or Clone under way: when it ends, `sessionFile` is right again. */
   moving?: Promise<void>
@@ -52,6 +52,8 @@ const sessionHub = new EventEmitter<{
   sent: [SessionKey, RpcCommandInput, RpcResult<unknown>]
   /** The window answered a dialog. */
   answered: [SessionKey, string]
+  /** Pi said which file it writes to, the same as before or another. */
+  file: [SessionKey, string | undefined]
 }>()
 
 /** Dialog ids answered per session: the first answer, from the window or the phone, settles a dialog. */
@@ -226,15 +228,9 @@ export function registerIpc(
     open.set(key, s)
     sessionHub.emit('opened', key)
     // The name for notifications (later renames arrive as session_info_changed), and a new session's file.
-    // A Pi that dies before answering rejects this; its exit is reported through onExit.
-    void pi.send<{ sessionName?: string; sessionFile?: string }>({ type: 'get_state' }).then(
-      (r) => {
-        if (!r.ok) return
-        notifier.setName(key, r.data?.sessionName)
-        if (typeof r.data?.sessionFile === 'string') s.sessionFile ??= r.data.sessionFile
-      },
-      () => {}
-    )
+    void manage.learn(key).then((state) => {
+      if (typeof state?.sessionName === 'string') notifier.setName(key, state.sessionName)
+    })
     setImmediate(() => {
       const held = early ?? []
       early = undefined
@@ -288,11 +284,6 @@ export function registerIpc(
 
   /** Pi ran a prompt as a command instead of giving it to the model. */
   const ranCommand = (r: RpcResult<unknown>): boolean => r.ok && (r.data as { disposition?: unknown } | undefined)?.disposition === 'handled'
-  const learnFile = async (s: Open): Promise<void> => {
-    const r = await s.pi.send<{ sessionFile?: string }>({ type: 'get_state' }).catch(() => undefined) // Pi died: its exit is reported
-    const file = r?.ok ? r.data?.sessionFile : undefined
-    s.sessionFile = typeof file === 'string' ? file : undefined
-  }
 
   const closePath = async (key: SessionKey, why?: 'archived' | 'deleted'): Promise<void> => {
     const s = open.get(key)
@@ -310,12 +301,8 @@ export function registerIpc(
   const manage = createSessionManager({
     hub: sessionHub,
     get: (key) => open.get(key),
-    onFile: (file) => onFile(file)?.[0],
+    keys: () => [...open.keys()],
     starting: (file) => starts.get(file)?.run,
-    learnFile: async (key) => {
-      const s = open.get(key)
-      if (s) await learnFile(s)
-    },
     close: (key, why) => {
       leaving.set(key, undefined)
       return closePath(key, why)
@@ -350,7 +337,7 @@ export function registerIpc(
         r = { ok: false, error: e instanceof Error ? e.message : String(e) }
       }
       // An extension's command can fork too, and Pi says nothing of it.
-      if (MOVES.has(command.type) || ranCommand(r)) await learnFile(s)
+      if (MOVES.has(command.type) || ranCommand(r)) await manage.learn(key)
       return r
     }
     const running = manage.sending(key, command, run)

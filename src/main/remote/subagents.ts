@@ -116,19 +116,28 @@ function answerOf(h: Helper): string {
   return ''
 }
 
+/** How much of a line of Markdown is looked at. The helper wrote it, perhaps from a web page: none of the patterns below
+ * may take long, so each gets a short line with single spaces. */
+const LOOK = 2 * LINE
 /** The first line of Markdown that isn't a heading, without its marks; the first heading when there is nothing else. */
 export function plainLine(markdown: string): string {
   const bare = (l: string): string =>
     line(
       l
-        .replace(/^\s*(?:#{1,6}\s+|>\s*|[-*+]\s+(?:\[[ xX]\]\s+)?|\d+[.)]\s+)*/, '')
+        .replace(/^(?:#{1,6} |> ?|[-*+] (?:\[[ xX]\] )?|\d+[.)] )*/, '')
         .replace(/!?\[([^\]]*)\]\([^)]*\)/g, '$1')
-        .replace(/(\*\*|__|~~|`+)(.+?)\1/g, '$2')
-        .replace(/(^|[\s(])[*_](\S(?:.*?\S)?)[*_](?=$|[\s.,:;!?)])/g, '$1$2')
+        .replace(/`+/g, '')
+        .replace(/(\*\*|__|~~)(.+?)\1/g, '$2')
+        .replace(/(^|[ (])[*_](\S(?:.*?\S)?)[*_](?=$|[ .,:;!?)])/g, '$1$2')
     )
-  const rows = markdown.split('\n').filter((l) => l.trim() && !/^\s*(?:```|~~~|---+\s*$|\*\*\*+\s*$|\|?[\s:|-]+\|?\s*$)/.test(l))
-  const text = rows.find((l) => !/^\s*#{1,6}\s/.test(l) && !/^\s*\*\*[^*]+\*\*:?\s*$/.test(l))
-  return bare(text ?? rows[0] ?? '')
+  let heading: string | undefined
+  for (const raw of markdown.split('\n')) {
+    const l = raw.replace(/\s+/g, ' ').trim().slice(0, LOOK)
+    if (!l || /^(?:```|~~~|[\s:|*-]+$)/.test(l)) continue // blank, a fence, a rule, a table's
+    if (!/^#{1,6} /.test(l) && !/^\*\*[^*]+\*\*:?$/.test(l)) return bare(l)
+    heading ??= l
+  }
+  return bare(heading ?? '')
 }
 
 function whyFailed(h: Helper): string | undefined {

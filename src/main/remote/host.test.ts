@@ -191,9 +191,22 @@ function setup(opts: SetupOptions = {}): Harness {
     }
     throw new Error(`${req.t} did not fail`)
   }
-  const emit = (key: string, e: PiEvent): void => void hub.emit('event', key, e)
+  const emit = (key: string, e: PiEvent): void => {
+    hub.emit('event', key, e)
+    // As sessions/manage.ts: Pi is asked which file it is on when a run ends.
+    const s = sessions.get(key)
+    if (e.type === 'agent_settled' && s)
+      void s.pi.send<{ sessionFile?: string }>({ type: 'get_state' }).then((r) => {
+        if (!r.ok) return
+        s.sessionFile = r.data?.sessionFile
+        hub.emit('file', key, s.sessionFile)
+      })
+  }
   const sentByWindow = (key: string, cmd: RpcCommandInput, r: RpcResult<unknown> = { ok: true, data: { disposition: 'handled' } }): void => {
     hub.emit('sending', key, cmd)
+    // As ipc.ts: Pi is asked after a command ran, before the window's answer.
+    const file = sessions.get(key)?.sessionFile
+    if (cmd.message !== undefined && r.ok && file !== undefined) hub.emit('file', key, file)
     hub.emit('sent', key, cmd, r)
   }
   return { starting, host, hub, sessions, window, folders, conn, ask, fails, emit, sentByWindow, windowOpens, answered, onNextPi: (f) => void (nextPi = f) }

@@ -355,7 +355,7 @@ describe('done notifications', () => {
       pi.send.mockResolvedValue({ ok: true, data: { sessionName } })
     })
     const { key } = (await call(Channels.open, { cwd: process.cwd() })) as { key: string }
-    await vi.waitFor(() => expect(live!.send).toHaveBeenCalledWith({ type: 'get_state' }))
+    await vi.waitFor(() => expect(live!.send).toHaveBeenCalledWith({ type: 'get_state' }, expect.any(Function)))
     await new Promise((r) => setImmediate(r))
     return { key, pi: live! }
   }
@@ -446,7 +446,7 @@ describe('done notifications', () => {
         pi.send.mockRejectedValue(new Error('Pi exited (code 1).'))
       })
       await call(Channels.open, { cwd: process.cwd() })
-      await vi.waitFor(() => expect(live!.send).toHaveBeenCalledWith({ type: 'get_state' }))
+      await vi.waitFor(() => expect(live!.send).toHaveBeenCalledWith({ type: 'get_state' }, expect.any(Function)))
       await new Promise((r) => setTimeout(r, 20))
       expect(unhandled).not.toHaveBeenCalled()
     } finally {

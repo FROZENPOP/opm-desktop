@@ -110,14 +110,19 @@ export function toolTitle(name: string, args: unknown, cwd: string, home: string
 /** What opm-permissions asks before a tool runs. */
 const ALLOW = /^Allow (\S+): ([\s\S]*)$/
 /** Why it asked, which it adds at the end. */
-const BECAUSE = / \((?:protected file: |this folder is too large to check|an edit or write approved just before it|a search approved just before it)[^\n]*\)$/
+const BECAUSE = [' (protected file: ', ' (this folder is too large to check', ' (an edit or write approved just before it', ' (a search approved just before it']
+function withoutReason(what: string): string {
+  if (!what.endsWith(')')) return what
+  const at = Math.max(...BECAUSE.map((b) => what.lastIndexOf(b)))
+  return at > what.lastIndexOf('\n') ? what.slice(0, at) : what
+}
 
 /** The sessions list's line for what a session waits for: a tool call to allow, or a question. */
 export function waitingLine(d: RemoteDialog, cwd: string, home: string): { waitingFor: 'approval' | 'question'; activity: string } {
   const m = d.kind === 'select' && d.options.includes('Allow once') && d.options.includes('Deny') ? ALLOW.exec(d.title) : null
   if (!m) return { waitingFor: 'question', activity: oneLine(d.title, 100) }
   const [, tool] = m
-  const what = m[2].replace(BECAUSE, '')
+  const what = withoutReason(m[2])
   const path = (): string => displayPath(what, cwd, home)
   const wants = ((): string => {
     switch (tool) {
@@ -146,7 +151,12 @@ export function waitingLine(d: RemoteDialog, cwd: string, home: string): { waiti
 }
 
 /** Pi's own words, at the end of a tool's error, for a call the owner stopped. */
-const WAS_STOPPED = /(?:^|\n)(?:(?:Operation|Command|This operation was) aborted\.?|Cancelled: [^\n]*)\s*$/
+const STOPPED_LINE = /^(?:(?:Operation|Command|This operation was) aborted\.?$|Cancelled: )/
+/** Looks at the last line only: a tool's output can be long, and all blank. */
+function saysStopped(output: string): boolean {
+  const text = output.trimEnd()
+  return STOPPED_LINE.test(text.slice(text.lastIndexOf('\n') + 1))
+}
 
 interface ToolRec {
   key: string
@@ -380,7 +390,7 @@ export class Projection {
   private endOf(t: ToolRec, isError: boolean): ToolRec['state'] {
     if (t.helpers?.some((h) => h.status === 'aborted')) return 'stopped'
     if (!isError) return 'done'
-    return WAS_STOPPED.test(contentText(isObj(t.result) ? t.result.content : undefined)) ? 'stopped' : 'error'
+    return saysStopped(contentText(isObj(t.result) ? t.result.content : undefined)) ? 'stopped' : 'error'
   }
 
   // ---- Changing: each returns the ops the phone applies, state last.
@@ -846,7 +856,7 @@ export class Projection {
     // Its helpers' lines say it while it runs; every one of their messages would send all of it again.
     if (t.state === 'running' && this.callOf(t)) output = ''
     // A phone that doesn't know `stopped` shows an error: it says so, after the output so far.
-    if (t.state === 'stopped' && !WAS_STOPPED.test(output)) output += `${output ? '\n' : ''}${STOPPED}`
+    if (t.state === 'stopped' && !saysStopped(output)) output += `${output ? '\n' : ''}${STOPPED}`
     output = lastChars(output, REMOTE_LIMITS.outputChars)
     t.shown = output
     this.put(this.toolItem(t, output))

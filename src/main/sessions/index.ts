@@ -190,6 +190,10 @@ export async function checked(file: string, root = sessionsRoot()): Promise<stri
     throw new Error(`The session file couldn't be read (${code}).`, { cause: e })
   }
   const rel = relative(realRoot, real)
+  // A listed file that has since become a link, or whose folder has, leads to another session.
+  const fold = (p: string): string => (process.platform === 'win32' || process.platform === 'darwin' ? p.normalize('NFC').toLowerCase() : p)
+  const under = (dir: string): string => relative(fold(resolve(dir)), fold(resolve(file)))
+  if (![root, realRoot].some((dir) => under(dir) === fold(rel))) throw new Error('Not a session file.')
   if (!(await stat(real)).isFile()) throw new Error('Not a session file.')
   if (!rel || rel === '..' || rel.startsWith('..' + sep) || isAbsolute(rel) || !real.toLowerCase().endsWith('.jsonl')) {
     throw new Error('Not a session file.')

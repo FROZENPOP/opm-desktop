@@ -9,6 +9,7 @@ import opmSubagents, { MAX_PARALLEL } from '../../../resources/pi-extensions/opm
 import type { RemoteItem, RemoteOp, RemoteSubagentDetail } from '../../shared/remote'
 import { ModelRegistry } from './ids'
 import { applyOps, Projection } from './projection'
+import { withoutPaths } from './errors'
 import { plainLine } from './subagents'
 
 // Each helper does what its task's first word says; "after N" waits N ms first.
@@ -254,6 +255,58 @@ it('Pi died while they worked: they are stopped, not failed', async () => {
   p.apply({ type: 'tool_execution_update', toolCallId: 'c', toolName: 'subagent', partialResult: { content: [], details: { mode: 'single', results: [{ agent: 'scout', task: 'look', status: 'running', messages: [] }] } } }, 1)
   p.exit({ code: 1, stderrTail: '' }, 2)
   expect(itemOf(p)).toMatchObject({ state: 'error', output: 'Pi exited before this finished.', subagents: { list: [{ state: 'stopped' }] } })
+})
+
+// A helper repeats what it read, on the web too. Each of these took seconds, or minutes, with a pattern that looks back.
+describe('hostile lines take no time', () => {
+  const N = 50_000
+  const lines: [string, string][] = [
+    ['spaces, then text', `${' '.repeat(N)}x`],
+    ['text, spaces, text', `x${' '.repeat(N)}x`],
+    ['tabs and spaces', `${' \t'.repeat(N)}x`],
+    ['blank lines', `${' \n'.repeat(N)}x`],
+    ['rules that are none', `${'-'.repeat(N)}x`],
+    ['table lines that are none', `${'| :-'.repeat(N)}x`],
+    ['headings', `${'# '.repeat(N)}x`],
+    ['quotes', `${'> '.repeat(N)}x`],
+    ['list marks', `${'- [ ] 1. '.repeat(N)}x`],
+    ['open brackets', '['.repeat(N)],
+    ['open links', '[a]('.repeat(N)],
+    ['stars', `${'*'.repeat(N)}x`],
+    ['words with stars', ' *a'.repeat(N)],
+    ['backticks', `${'`'.repeat(N)}x`],
+    ['backticks with text', '`a'.repeat(N)],
+    ['cancelled, then spaces', `Cancelled: ${' '.repeat(N)}x`],
+    ['cancelled many times', 'Cancelled: '.repeat(N)],
+    ['cancelled lines', `${'\nCancelled: '.repeat(N)}\n\nx`]
+  ]
+  it.each(lines)('%s', (_what, text) => {
+    const at = performance.now()
+    plainLine(text)
+    const p = fresh()
+    const task = { agent: 'scout', task: text }
+    const helper = { ...task, status: 'completed', messages: [{ role: 'assistant', content: [{ type: 'text', text }] }], errorMessage: text, stderr: text, model: text }
+    for (const [id, name, args, result] of [
+      ['c', 'subagent', { tasks: [task, task] }, { content: [{ type: 'text', text }], details: { mode: 'parallel', results: [helper, { ...helper, status: 'failed' }] } }],
+      ['d', 'bash', { command: text }, { content: [{ type: 'text', text }] }]
+    ] as const) {
+      p.apply({ type: 'tool_execution_start', toolCallId: id, toolName: name, args }, 1)
+      p.apply({ type: 'tool_execution_update', toolCallId: id, toolName: name, args, partialResult: result }, 1)
+      p.apply({ type: 'extension_ui_request', id: `q${id}`, method: 'select', title: `Allow ${name}: ${text}`, options: ['Allow once', 'Deny'] }, 1)
+      p.summary()
+      p.dialogAnswered(`q${id}`)
+      p.summary()
+      p.apply({ type: 'tool_execution_end', toolCallId: id, toolName: name, result, isError: true }, 1)
+    }
+    p.subagent(itemOf(p).id, 0)
+    p.subagent(itemOf(p).id, 1)
+    p.apply({ type: 'extension_ui_request', id: 'r', method: 'select', title: `Allow bash: ${' (protected file: '.repeat(N)}`, options: ['Allow once', 'Deny'] }, 1)
+    p.summary()
+    withoutPaths(text)
+    p.exit({ code: 1, stderrTail: text }, 2)
+    // It takes some milliseconds; a slow machine may take ten times as long.
+    expect(performance.now() - at).toBeLessThan(1500)
+  })
 })
 
 it.each([
