@@ -486,6 +486,35 @@ test('the phone answers one approval while the owner clicks on it: the click doe
   expect(r.errors).toEqual([])
 })
 
+test('Enter or Space held from before an approval, then Tab to Allow once, approves nothing; a fresh press does', async () => {
+  const r = await launch()
+  const { win } = r
+  await openInWindow(r)
+  const card = win.getByRole('dialog', { name: 'Allow bash: rm -rf build?', exact: true })
+  const allow = card.getByRole('button', { name: 'Allow once' })
+  for (const held of ['Enter', 'Space']) {
+    await box(win).fill('select: go')
+    await box(win).focus()
+    await win.keyboard.down(held) // Enter sends it; Space only types
+    if (held === 'Space') await win.keyboard.press('Enter')
+    await expect(card).toBeFocused()
+    await win.keyboard.press('Tab')
+    await expect(allow).toBeFocused()
+    await win.keyboard.down(held) // the key repeats, in the card's first half second or right after it
+    await expect(allow).toBeEnabled()
+    await win.keyboard.down(held) // and after it
+    await win.keyboard.down(held)
+    await win.keyboard.up(held)
+    await win.waitForTimeout(300)
+    await expect(allow, `${held} approved it`).toBeFocused()
+    await expect(win.getByText('Extension UI answer: value=Allow once.')).toHaveCount(held === 'Enter' ? 0 : 1)
+    await win.keyboard.press(held)
+    await expect(win.getByText('Extension UI answer: value=Allow once.')).toHaveCount(held === 'Enter' ? 1 : 2)
+    await expect(win.getByRole('button', { name: 'Stop', exact: true })).toHaveCount(0)
+  }
+  expect(r.errors).toEqual([])
+})
+
 test("a phone's session appears without taking the window over; approvals can be answered from either side", async () => {
   const r = await launch({ level: 'auto-edit' })
   const { win } = r

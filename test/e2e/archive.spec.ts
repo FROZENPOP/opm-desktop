@@ -314,6 +314,23 @@ test('a Pi that is slow to answer: the row says what is going on and takes no se
   expect(r.errors).toEqual([])
 })
 
+test('a message sent while a slow archive waits, its run over in time: the session is in its folder, and nothing says Archived', async () => {
+  const r = await launch(temp(), true)
+  const { win } = r
+  await open(win, 'shop one')
+  slowBy(r.dir, 3000)
+  await choose(win, 'shop one', 'Archive')
+  await box(win).fill('hi')
+  await box(win).press('Enter')
+  const alert = sidebar(win).getByRole('alert')
+  await expect(alert).toHaveText(/^Couldn't archive “shop one”: It was brought back at once, by a message/, { timeout: 15_000 })
+  await expect(empty(win)).toBeVisible() // its Pi is closed all the same
+  await expect.poll(() => inside(win, 'shop')).toEqual(['shop one', 'shop two'])
+  await expect(group(win, 'Archived')).toHaveCount(0)
+  await expect(undo(win)).toHaveCount(0)
+  expect(r.errors).toEqual([])
+})
+
 test('what a phone does shows at once: renamed, archived, brought back, deleted; one in front says what happened', async () => {
   const r = await launch()
   const { win } = r
