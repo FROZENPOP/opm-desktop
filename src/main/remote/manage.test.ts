@@ -537,6 +537,7 @@ describe('Pi went to another session unseen', () => {
       await windowOpens(b)
       const r = remote()
       const id = await r.id(a)
+      await sleep(50) // what was asked while it opened is answered: from here on only a new question tells where it is
       pis[1].slow.get_state = 60_000
       return { a, b, key, r, id }
     }
@@ -659,18 +660,19 @@ describe('Pi went to another session unseen', () => {
       pis[i].file = a
       await access.manage.learn(key)
     }
-    const id = await vi.waitFor(() => r.id(a)) // the open row on it, once it is read
-    await r.ask({ t: 'sessions' }, 1)
+    // The second one's row: not the one main would find first.
+    const id = r.host.remoteIdOf(keys[1])!
+    const before = [await r.ask<{ sessions: RemoteSession[] }>({ t: 'sessions' }), await r.ask<{ sessions: RemoteSession[] }>({ t: 'sessions' }, 1)]
+    expect(before.map(({ sessions }) => sessions.find((x) => x.id === id)?.archived)).toEqual([true, true])
     if (from === 'phone') expect(await r.ask({ t: 'unarchive', session: id })).toEqual({})
     else await ipc(Channels.archiveSession, a, false)
     expect((await listed())['a.jsonl']).toBe(false)
-    expect(changes()).toEqual(from === 'phone' ? [{ file: a, key: keys[0], what: 'unarchived' }] : [])
-    await vi.waitFor(() => {
-      for (const p of r.phones) {
-        const rows = lastList(p)?.filter((x) => x.title.includes('a.jsonl')) ?? []
-        expect([rows.length > 0, rows.some((x) => x.archived)]).toEqual([true, false])
-      }
-    }, { timeout: 1000 })
+    expect(changes()).toEqual(from === 'phone' ? [{ file: a, key: keys[1], what: 'unarchived' }] : [])
+    const row = (p: Phone): unknown[] => {
+      const x = lastList(p)?.find((s) => s.id === id)
+      return [x?.open, x?.archived]
+    }
+    await vi.waitFor(() => expect(r.phones.map(row)).toEqual([[true, undefined], [true, undefined]]), { timeout: 1000 })
     expect(pis.map((p) => p.closed)).toEqual([false, false])
   })
 
