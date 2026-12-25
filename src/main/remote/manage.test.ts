@@ -638,6 +638,55 @@ describe('Pi went to another session unseen', () => {
       expect(alive).toEqual([false, false])
     })
 
+    it.each(['delete', 'move'] as const)('one that answers and goes to the file while another is waited for: %s', async (what) => {
+      const { b } = await frozen()
+      const c = session('c.jsonl')
+      pis[1].slow.get_state = 500
+      const acting = what === 'delete' ? ipc(Channels.deleteSession, c) : ipc(Channels.moveSession, c, dir)
+      acting.catch(() => {})
+      await sleep(200)
+      expect(existsSync(c)).toBe(true)
+      pis[0].file = c // it said long ago that it was elsewhere
+      const alive: boolean[] = []
+      const to = trash
+      trash = async (p) => (alive.push(!pis[0].exit), to(p))
+      if (what === 'delete') await acting
+      else await expect(acting).rejects.toThrow('This session is open. Close it first.')
+      expect([alive, existsSync(c), existsSync(b), pis.map((p) => p.closed)]).toEqual(what === 'delete' ? [[false], false, true, [true, false]] : [[], true, true, [false, false]])
+    })
+
+    it('one that goes to the file while the session is being closed: nothing is taken away', async () => {
+      const { a, r, id } = await frozen()
+      pis[1].slow = {}
+      pis[0].slow.close = 400
+      const deleting = r.ask({ t: 'delete', session: id })
+      deleting.catch(() => {})
+      await sleep(200)
+      pis[1].file = a
+      await expect(deleting).rejects.toMatchObject({ code: 'failed', message: 'This session is open. Close it first.' })
+      expect([existsSync(a), pis.map((p) => p.closed)]).toEqual([true, [true, false]])
+      // Asked again, for the one that is there now, it goes.
+      const now = (await r.ask<{ sessions: RemoteSession[] }>({ t: 'sessions' })).sessions.find((s) => s.open)!
+      expect(await r.code({ t: 'delete', session: now.id })).toBe('ok')
+      expect([existsSync(a), pis[1].closed]).toEqual([false, true])
+    })
+
+    it('two whose answers are never new at the same time: not asked for ever', async () => {
+      const { a, r, id } = await frozen()
+      pis[0].slow.get_state = 120
+      pis[1].slow.get_state = 400
+      await expect(r.ask({ t: 'delete', session: id })).rejects.toMatchObject({ code: 'failed', message: expect.stringContaining('Nothing was changed') as string })
+      expect([existsSync(a), pis.map((p) => p.closed)]).toEqual([true, [false, false]])
+    })
+
+    it('a long title is cut between characters', async () => {
+      const { b, r, id } = await frozen()
+      pis[1].slow = {}
+      pis[1].mute = true
+      appendFileSync(b, JSON.stringify({ type: 'session_info', id: 'n', name: 'x'.repeat(58) + '😀 and more' }) + '\n')
+      await expect(r.ask({ t: 'delete', session: id })).rejects.toMatchObject({ message: expect.stringContaining(`“${'x'.repeat(58)}…” doesn`) as string })
+    })
+
     it('one opened while the others are asked is asked too', async () => {
       const { a, r, id } = await frozen()
       const c = session('c.jsonl')

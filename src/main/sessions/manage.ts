@@ -167,8 +167,12 @@ const TRASH = process.platform === 'darwin' ? 'Trash' : 'Recycle Bin'
 const asNamed = (name: string): string => name.replace(/[\r\n]+/g, ' ').trim()
 const messageOf = (e: unknown): string => (e instanceof Error ? e.message : String(e))
 const ASK_MS = 5000
+/** How long a Pi's word on where it is counts when a file is taken away, and how often they are asked for a newer one. */
+const FRESH_MS = 100
+const ROUNDS = 10
 const QUEUED = 'A message is still waiting in this session. Stop it, or send another message first.'
 const MOVED = 'This session went on in another conversation, so nothing was changed. Look at it again first.'
+const OPEN = 'This session is open. Close it first.'
 const SILENT = "Pi didn't say which session it is on, so nothing was changed. Try again."
 const NAME_MOVED = 'This session went on in another conversation just then, and the new name may be on that one. Look at both.'
 const NAME_LOST = "This session doesn't have the new name: Pi was in another conversation just then, or gave it another one. Look at it again."
@@ -379,31 +383,41 @@ export function createSessionManager(deps: ManageDeps): SessionManager {
       for (const k of own()) if (!(await learned(k)) && deps.get(k)) throw new Error(SILENT)
       return key()
     }
-    const asked = async (needAll: boolean): Promise<SessionKey | undefined> => {
-      const heard = new Set<SessionKey>()
-      const unheard = (): SessionKey[] => {
-        const mine = own()
-        return deps.keys().filter((k) => !mine.includes(k) && !heard.has(k))
-      }
-      // Another Pi may have gone to this file unseen; the one on it is asked last, so its answer is the freshest. One
-      // that doesn't answer is waited for whatever it did so far: an extension can run its own command, and so move
-      // Pi, at any time and without a word to us.
-      for (;;) {
+    // Another Pi may have gone to this file unseen; the one on it is asked last, so its answer is the freshest.
+    const confirmed = async (): Promise<SessionKey | undefined> => {
+      const mine = own()
+      await Promise.all(deps.keys().map((k) => mine.includes(k) || learned(k)))
+      return ownConfirmed()
+    }
+    // An extension can run its own command, and so move Pi, at any time and without a word to us. So one that doesn't
+    // answer is in the way whatever it did so far, and an answer counts only for a moment: whoever gave theirs before a
+    // wait, for a slow one or one that is closing, is asked again, and so is one opened meanwhile.
+    const allConfirmed = async (): Promise<SessionKey | undefined> => {
+      const heard = new Map<SessionKey, number>()
+      const due = (): SessionKey[] => deps.keys().filter((k) => performance.now() - (heard.get(k) ?? -Infinity) > FRESH_MS)
+      for (let round = 0; ; round++) {
         // One that was closed for not answering may still wake up until it is gone.
-        if (needAll) for (let going = deps.closing(); going; going = deps.closing()) await going
-        const rest = unheard()
-        const said = await Promise.all(rest.map((k) => learned(k)))
+        for (let going = deps.closing(); going; going = deps.closing()) await going
+        const rest = due()
+        if (!rest.length) return key()
+        if (round === ROUNDS) throw await silent(rest)
+        const said = await Promise.all(
+          rest.map(async (k) => {
+            const state = await learned(k)
+            heard.set(k, performance.now())
+            return state !== undefined
+          })
+        )
         const quiet = rest.filter((k, i) => !said[i] && deps.get(k))
-        if (needAll && quiet.length) throw await silent(quiet)
-        for (const k of rest) heard.add(k)
-        const k = await ownConfirmed()
-        // Closed or opened while the others were asked: that one is waited for, or asked, too.
-        if (!needAll || (!deps.closing() && !unheard().length)) return k
+        const mine = own()
+        const others = quiet.filter((k) => !mine.includes(k))
+        if (others.length) throw await silent(others)
+        if (quiet.length) throw new Error(SILENT)
       }
     }
     return locked(name, async () => {
       if (file !== undefined) await deps.starting(name)?.catch(() => {}) // whoever opens it hears why it failed
-      return act(file, { holding, confirmed: () => asked(false), allConfirmed: () => asked(true), ownConfirmed })
+      return act(file, { holding, confirmed, allConfirmed, ownConfirmed })
     })
   }
 
@@ -523,6 +537,8 @@ export function createSessionManager(deps: ManageDeps): SessionManager {
         }
         let gone = false
         try {
+          // Closing it took a while, too.
+          if (k !== undefined && (await allConfirmed()) !== undefined) throw new Error(OPEN)
           by?.check()
           // Only ever to the Trash. When that fails the file stays where it is.
           if (file !== undefined)
@@ -546,9 +562,9 @@ export function createSessionManager(deps: ManageDeps): SessionManager {
 
     move: (file, cwd) =>
       on({ file }, async (_f, { allConfirmed }) => {
-        // The window closes its Pi first; a phone may have opened the session since.
-        if ((await allConfirmed()) !== undefined) throw new Error('This session is open. Close it first.')
         const marked = await deps.archive.has(file)
+        // The window closes its Pi first; a phone may have opened the session since.
+        if ((await allConfirmed()) !== undefined) throw new Error(OPEN)
         const r = await moveSession(file, cwd, root(), deps.trash)
         try {
           if (marked && fileKey(r.file) !== fileKey(file))
