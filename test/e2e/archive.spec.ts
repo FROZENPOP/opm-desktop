@@ -5,6 +5,7 @@ import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, utimesSync, wr
 import { createServer } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
+import { pathToFileURL } from 'node:url'
 import { RemoteClient } from '../../src/main/remote/client'
 import type { PairingCode, RemoteSession } from '../../src/shared/remote'
 
@@ -67,17 +68,35 @@ function seed(dir: string): void {
   }
 }
 
+const slowBy = (dir: string, ms: number): void => writeFileSync(join(dir, 'slow'), String(ms))
+
 // Own profile, own sessions folder, the fake Pi and a stand-in for the Trash: nothing of the owner's is touched.
-async function launch(dir = temp()): Promise<Rig> {
+// With `slow`, Pi says which file it is on only after the milliseconds in <dir>/slow (see `slowBy`).
+async function launch(dir = temp(), slow = false): Promise<Rig> {
   if (!existsSync(join(dir, 'sessions'))) seed(dir)
   const trash = join(dir, 'trash')
   mkdirSync(trash, { recursive: true })
   const port = await freePort()
+  let pi = resolve('test/fake-pi/fake-pi.mjs')
+  if (slow) {
+    slowBy(dir, 0)
+    const slowPi = `import { readFileSync } from 'node:fs'
+const write = process.stdout.write.bind(process.stdout)
+process.stdout.write = (line, ...rest) => {
+  const ms = line.includes('"command":"get_state"') ? Number(readFileSync(${JSON.stringify(join(dir, 'slow'))}, 'utf8')) : 0
+  if (!ms) return write(line, ...rest)
+  setTimeout(() => write(line, ...rest), ms)
+  return true
+}
+await import(${JSON.stringify(pathToFileURL(pi).href)})`
+    pi = join(dir, 'slow-pi.mjs')
+    writeFileSync(pi, slowPi)
+  }
   const app = await electron.launch({
     args: [resolve('out/main/index.js'), `--user-data-dir=${join(dir, 'profile')}`],
     env: {
       ...process.env,
-      OPM_PI_BIN: `node "${resolve('test/fake-pi/fake-pi.mjs')}"`,
+      OPM_PI_BIN: `node "${pi}"`,
       PI_CODING_AGENT_SESSION_DIR: join(dir, 'sessions'),
       OPM_REMOTE_HOST: '127.0.0.1',
       OPM_REMOTE_PORT: String(port)
@@ -254,6 +273,45 @@ test('a session that works or waits for an answer cannot be archived; a refusal 
   await expect(box(win)).toBeEnabled()
   await expect.poll(() => inside(win, 'shop')).toEqual(['shop one', 'shop two'])
   await expect(undo(win)).toHaveCount(0)
+})
+
+test('a Pi that is slow to answer: the row says what is going on and takes no second press; one that never answers is a refusal', async () => {
+  const r = await launch(temp(), true)
+  const { win } = r
+  await win.evaluate(() => {
+    const seen: string[] = ((window as unknown as { seen: string[] }).seen = [])
+    window.pi.onSessionChanged!((c) => void seen.push(c.what))
+  })
+  await open(win, 'shop one')
+  slowBy(r.dir, 1500) // main asks twice: before it saves the mark, and before it closes the Pi
+  await choose(win, 'shop one', 'Archive')
+  await expect(row(win, 'shop one')).toContainText('Archiving…')
+  await expect(row(win, 'shop one')).toBeFocused()
+  await expect(row(win, 'shop one')).toBeDisabled()
+  await win.keyboard.press('Shift+F10')
+  await expect(sidebar(win).getByRole('menu')).toHaveCount(0)
+  for (const source of ['light', 'dark'] as const) {
+    await theme(r, source)
+    await win.screenshot({ path: `test-results/screens/archive-slow-${source}.png` })
+  }
+  await expect(undo(win)).toBeFocused({ timeout: 10_000 })
+  await expect(empty(win)).toBeVisible()
+  await win.keyboard.press('Enter')
+  await expect.poll(() => inside(win, 'shop')).toEqual(['shop one', 'shop two'])
+
+  slowBy(r.dir, 0)
+  await open(win, 'shop one')
+  await box(win).fill('my draft')
+  slowBy(r.dir, 60_000)
+  await choose(win, 'shop one', 'Archive')
+  await expect(sidebar(win).getByRole('alert')).toHaveText(/^Couldn't archive “shop one”: Pi didn't say which session it is on/, { timeout: 10_000 })
+  await expect(row(win, 'shop one')).toBeEnabled()
+  await expect(row(win, 'shop one')).not.toContainText('Archiving…')
+  await expect(box(win)).toHaveValue('my draft')
+  await expect(undo(win)).toHaveCount(0)
+  await expect(group(win, 'Archived')).toHaveCount(0)
+  expect(await win.evaluate(() => (window as unknown as { seen: string[] }).seen)).toEqual(['archived']) // one press, one archive
+  expect(r.errors).toEqual([])
 })
 
 test('what a phone does shows at once: renamed, archived, brought back, deleted; one in front says what happened', async () => {

@@ -327,3 +327,23 @@
 .sidebar .foot button:hover {
   background: color-mix(in srgb, var(--text) 6%, transparent);
 }
+
+.sidebar .foot button[aria-disabled] {
+  color: var(--text-muted);
+  cursor: default;
+}
+
+.row[aria-disabled] {
+  color: var(--text-muted);
+  cursor: default;
+}
+
+.srOnly {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: 0;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}

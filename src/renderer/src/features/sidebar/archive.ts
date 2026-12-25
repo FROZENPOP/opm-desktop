@@ -15,9 +15,13 @@ interface ArchiveState {
   undo?: SessionSummary
   /** The Archived group, closed at first. */
   open: boolean
+  /** What is being done to a session right now, by samePath(file). It can take seconds: main asks Pi which file it is on. */
+  doing: Record<string, { what: Doing; title: string }>
 }
-// Outside the sidebar, which goes when it is hidden: the line lives its 6 s, and the group stays as it was.
-export const useArchive = create<ArchiveState>()(() => ({ open: false }))
+export type Doing = 'Renaming' | 'Moving' | 'Deleting' | 'Archiving' | 'Bringing back'
+// Outside the sidebar, which goes when it is hidden: the line lives its 6 s, the group stays as it was, and a session
+// something is being done to still says so.
+export const useArchive = create<ArchiveState>()(() => ({ open: false, doing: {} }))
 
 let timer: ReturnType<typeof setTimeout> | undefined
 const setUndo = (undo: SessionSummary | undefined): void => {
@@ -27,14 +31,27 @@ const setUndo = (undo: SessionSummary | undefined): void => {
 }
 export const forgetUndo = (): void => setUndo(undefined)
 
-// Files the window itself is archiving or deleting right now: their change is no news.
-const own = new Set<string>()
+/** Runs `work` on a session unless something is being done to it already: then nothing happens, and it resolves false. */
+export async function whileDoing(s: SessionSummary, what: Doing, work: () => Promise<unknown>): Promise<boolean> {
+  const file = samePath(s.file)
+  if (useArchive.getState().doing[file]) return false
+  useArchive.setState((st) => ({ doing: { ...st.doing, [file]: { what, title: rowTitle(s) } } }))
+  try {
+    await work()
+    return true
+  } finally {
+    useArchive.setState((st) => ({ doing: Object.fromEntries(Object.entries(st.doing).filter(([f]) => f !== file)) }))
+  }
+}
+
+// What the window itself is doing to a file right now: the news of that is no news. Anything else a phone did.
+const own = new Map<string, SessionChange['what']>()
 let archivings = 0
 /** Whether a session that leaves the front does so because the owner archives it here. */
 export const isArchiving = (): boolean => archivings > 0
 /** Runs `work`, which archives or deletes this file. */
-export async function asOwn<T>(file: string, work: () => Promise<T>): Promise<T> {
-  own.add(samePath(file))
+export async function asOwn<T>(file: string, what: 'archived' | 'deleted', work: () => Promise<T>): Promise<T> {
+  own.set(samePath(file), what)
   try {
     return await work()
   } finally {
@@ -54,10 +71,9 @@ const held = ({ key, file }: { key?: SessionKey; file: string }): SessionKey | u
  * saves the mark and closes the Pi in one step, so the window closes nothing before that.
  */
 export async function archiveSession(s: SessionSummary): Promise<void> {
-  if (own.has(samePath(s.file))) return
   archivings++
   try {
-    await asOwn(s.file, async () => {
+    await asOwn(s.file, 'archived', async () => {
       await window.pi.archiveSession!(s.file, true)
       archived(held(s), s.file)
     })
@@ -68,8 +84,16 @@ export async function archiveSession(s: SessionSummary): Promise<void> {
 }
 
 export async function unarchiveSession(file: string): Promise<void> {
-  forgetUndo()
-  await window.pi.archiveSession!(file, false)
+  const undone = (): boolean => {
+    const { undo } = useArchive.getState()
+    return undo !== undefined && samePath(undo.file) === samePath(file)
+  }
+  if (undone()) clearTimeout(timer) // the line stays until it is done
+  try {
+    await window.pi.archiveSession!(file, false)
+  } finally {
+    if (undone()) forgetUndo()
+  }
 }
 
 /** Takes an archived session out of the window, its draft kept for when it is opened again. True when it had one. */
@@ -92,7 +116,7 @@ function onChange(c: SessionChange): void {
 
   const s = key === undefined ? undefined : st.sessions[key]
   const front = s !== undefined && s.key === st.activeKey
-  const mine = own.has(samePath(c.file))
+  const mine = own.get(samePath(c.file)) === c.what
   if (c.what === 'archived') {
     const kept = archived(key, c.file)
     if (front && !mine) sayGone({ title: sessionTitle(s), what: 'archived', kept })

@@ -6,7 +6,8 @@ import { keyLabel, TRASH } from '../../platform'
 import { errorMessage, usePiStore, type PiStore, type SessionState } from '../../store'
 import { moveDraft, takeDraft } from '../chat/drafts'
 import { usePending } from '../permissions/pending'
-import { archiveSession, asOwn, unarchiveSession, useArchive } from './archive'
+import { archiveSession, asOwn, unarchiveSession, useArchive, whileDoing, type Doing } from './archive'
+import { Late } from './late'
 import { SessionRow } from './session-row'
 import { groupByFolder, matchSessions, folderKey, rememberCollapsed, rememberedCollapsed, rowTitle, samePath } from './sessions'
 import styles from './sidebar.module.css'
@@ -51,10 +52,11 @@ export function Sidebar(): React.JSX.Element {
   )
   const activeKey = usePiStore((s) => s.activeKey)
   const waiting = usePending(useShallow((s) => Object.keys(s.dialogs))) // for an answer
-  const { undo, open: archivedOpen } = useArchive()
+  const { undo, open: archivedOpen, doing } = useArchive()
   const [list, setList] = useState<SessionSummary[] | undefined>()
   const [unreadable, setUnreadable] = useState(0)
-  const [error, setError] = useState<string>()
+  const [error, setError] = useState<string>() // an action's
+  const [listError, setListError] = useState<string>()
   const errorRef = useRef<HTMLParagraphElement>(null)
   const listRef = useRef<HTMLDivElement>(null)
   const undoRef = useRef<HTMLButtonElement>(null)
@@ -114,10 +116,10 @@ export function Sidebar(): React.JSX.Element {
         if (!newest()) return
         setList(l.sessions)
         setUnreadable(l.unreadable)
-        setError(undefined)
+        setListError(undefined)
       },
       (e: unknown) => {
-        if (newest()) setError(errorMessage(e))
+        if (newest()) setListError(errorMessage(e))
       }
     )
   }, [])
@@ -136,7 +138,10 @@ export function Sidebar(): React.JSX.Element {
   useEffect(() => window.pi.onSessionChanged?.(() => void refresh()), [refresh])
 
   useEffect(() => {
-    const onFocus = (): void => void refresh()
+    const onFocus = (): void => {
+      setError(undefined)
+      void refresh()
+    }
     window.addEventListener('focus', onFocus)
     return () => window.removeEventListener('focus', onFocus)
   }, [refresh])
@@ -150,14 +155,25 @@ export function Sidebar(): React.JSX.Element {
     else setActive(undefined)
   }
 
-  const act = async (fn: () => Promise<unknown>): Promise<void> => {
+  // What an action has to say stays until the next one, or until the owner comes back to the window: a list read again
+  // for another reason (a run that starts right after a refusal) must not take it away.
+  const showError = useRef(false)
+  const say = (text: string): void => {
+    showError.current = true
+    setError(text)
+  }
+  /** Runs an action on a row, one at a time per session. False when it was refused, and then the alert says why. */
+  const act = async (s: SessionSummary, what: Doing, work: () => Promise<unknown>, failed?: string): Promise<boolean> => {
+    if (useArchive.getState().doing[samePath(s.file)]) return false
+    setError(undefined)
     try {
-      await fn()
+      await whileDoing(s, what, work)
     } catch (e) {
-      setError(errorMessage(e))
-      return
+      say(failed ? `${failed}: ${errorMessage(e)}` : errorMessage(e))
+      return false
     }
     await refresh()
+    return true
   }
 
   // Read the store at click time: a double-click must not start a second Pi for the same file. A click while a Pi
@@ -175,8 +191,8 @@ export function Sidebar(): React.JSX.Element {
     void st.openSession({ cwd: s.cwd, sessionFile: s.file })
   }
 
-  const rename = (s: SessionSummary, name: string): Promise<void> =>
-    act(async () => {
+  const rename = (s: SessionSummary, name: string): Promise<unknown> =>
+    act(s, 'Renaming', async () => {
       const key = openByFile.get(samePath(s.file))
       // A live Pi owns its file: the store renames through it, and writes the file only once that Pi has exited.
       if (key) {
@@ -187,10 +203,10 @@ export function Sidebar(): React.JSX.Element {
 
   // A live session moves through the store (its Pi closes, then resumes there); a closed one is just its file.
   const move = async (s: SessionSummary): Promise<void> => {
+    const cwd = await window.pi.pickFolder().catch((e: unknown) => say(errorMessage(e)))
+    if (!cwd || samePath(cwd) === samePath(s.cwd)) return
     let note: string | undefined
-    await act(async () => {
-      const cwd = await window.pi.pickFolder()
-      if (!cwd || samePath(cwd) === samePath(s.cwd)) return
+    await act(s, 'Moving', async () => {
       const key = openByFile.get(samePath(s.file))
       const live = key ? usePiStore.getState().sessions[key] : undefined
       if (key && live?.status !== 'exited') await usePiStore.getState().moveSession(key, cwd)
@@ -202,12 +218,12 @@ export function Sidebar(): React.JSX.Element {
       }
       setFolderOpen(cwd, true)
     })
-    if (note) setError(note) // after act's refresh, which clears the alert
+    if (note) say(note)
   }
 
-  const remove = (s: SessionSummary): Promise<void> =>
-    act(() =>
-      asOwn(s.file, async () => {
+  const remove = (s: SessionSummary): Promise<unknown> =>
+    act(s, 'Deleting', () =>
+      asOwn(s.file, 'deleted', async () => {
         const key = openByFile.get(samePath(s.file))
         if (key) await usePiStore.getState().closeSession(key)
         await window.pi.deleteSession(s.file)
@@ -218,7 +234,6 @@ export function Sidebar(): React.JSX.Element {
   // Where the focus goes from a row that leaves its place: to Undo, or along with the row. Not if the owner has moved it
   // somewhere else meanwhile.
   const follow = useRef<{ file: string; to: 'undo' | 'row' } | undefined>(undefined)
-  const showError = useRef(false)
   useEffect(() => {
     if (showError.current && errorRef.current) {
       showError.current = false
@@ -228,8 +243,8 @@ export function Sidebar(): React.JSX.Element {
     const { file, to } = follow.current
     const has = document.activeElement
     const row = [...(listRef.current?.querySelectorAll<HTMLElement>('[data-row]') ?? [])].find((r) => r.dataset.file === file)
-    if (has && has !== document.body && has !== row) return void (follow.current = undefined)
-    if (to === 'row' && has === row) return // still drawn where it was
+    if (has && has !== document.body && has !== row && has !== undoRef.current) return void (follow.current = undefined)
+    if (to === 'row' && isArchived(file)) return // still drawn where it was
     const el = to === 'undo' ? undoRef.current : row
     if (!el) return
     follow.current = undefined
@@ -246,29 +261,22 @@ export function Sidebar(): React.JSX.Element {
     []
   )
 
-  /** Archive or bring back; a refusal says why, where it can be seen however far the list is scrolled. */
-  const mark = async (work: () => Promise<void>, failed: string, next: { file: string; to: 'undo' | 'row' }): Promise<void> => {
+  const mark = async (s: SessionSummary, what: Doing, work: () => Promise<void>, failed: string): Promise<void> => {
+    if (useArchive.getState().doing[samePath(s.file)]) return
+    const next = { file: s.file, to: what === 'Archiving' ? ('undo' as const) : ('row' as const) }
     follow.current = next // before it is done: the list can change before we hear so
-    try {
-      await work()
-    } catch (e) {
-      follow.current = undefined
-      showError.current = true
-      setError(`${failed}: ${errorMessage(e)}`)
-      return
-    }
-    await refresh()
+    if (!(await act(s, what, work, `${failed} “${rowTitle(s)}”`)) && follow.current === next) follow.current = undefined
   }
-  const archive = (s: SessionSummary): Promise<void> =>
-    mark(() => archiveSession(s), `Couldn't archive “${rowTitle(s)}”`, { file: s.file, to: 'undo' })
+  const archive = (s: SessionSummary): Promise<void> => mark(s, 'Archiving', () => archiveSession(s), "Couldn't archive")
   const unarchive = (s: SessionSummary): Promise<void> =>
     mark(
+      s,
+      'Bringing back',
       async () => {
         await unarchiveSession(s.file)
         setFolderOpen(s.cwd, true)
       },
-      `Couldn't bring back “${rowTitle(s)}”`,
-      { file: s.file, to: 'row' }
+      "Couldn't bring back"
     )
 
   // Arrow keys move between folder headers and visible rows; Tab still reaches each one. ArrowLeft on a row goes to its
@@ -303,6 +311,8 @@ export function Sidebar(): React.JSX.Element {
     const name = key ? sessions[key]?.name : undefined
     return name ? { ...s, name } : s
   })
+  const undoing = undo !== undefined && doing[samePath(undo.file)] !== undefined
+  const archivedLine = undo && `Archived “${rowTitle(undo)}”`
   const matches = matchSessions(shown, query)
   const archivedOnes = matches.filter((s) => s.archived)
   const groups = [
@@ -364,9 +374,9 @@ export function Sidebar(): React.JSX.Element {
           </button>
         )}
       </div>
-      {error && (
+      {(error ?? listError) && (
         <p ref={errorRef} role="alert" className={styles.error}>
-          {error}
+          {error ?? listError}
         </p>
       )}
       {unreadable > 0 && (
@@ -432,6 +442,7 @@ export function Sidebar(): React.JSX.Element {
                       session={s}
                       active={key !== undefined && key === activeKey}
                       running={running}
+                      doing={doing[samePath(s.file)]?.what}
                       busy={busy}
                       onOpen={() => void open(s)}
                       onRename={(name) => void rename(s, name)}
@@ -445,15 +456,25 @@ export function Sidebar(): React.JSX.Element {
           )
         })}
       </div>
+      <p aria-live="polite" className={styles.srOnly}>
+        {Object.entries(doing).map(([file, d]) => (
+          <Late key={file}>{`${d.what} “${d.title}”… `}</Late>
+        ))}
+      </p>
       {undo && (
         <div className={styles.foot}>
           <p role="status" title={rowTitle(undo)}>
-            Archived “{rowTitle(undo)}”
+            {undoing ? (
+              <Late before={archivedLine}>Bringing back “{rowTitle(undo)}”…</Late>
+            ) : (
+              archivedLine
+            )}
           </p>
           <button
             ref={undoRef}
             type="button"
             aria-label={`Undo archiving “${rowTitle(undo)}”`}
+            aria-disabled={undoing || undefined}
             onClick={() => void unarchive(undo)}
           >
             Undo

@@ -68,7 +68,7 @@ beforeEach(() => {
   usePiStore.setState({ ...initial, sessions: {}, activeKey: undefined }, true)
   usePending.setState({ dialogs: {}, toasts: [] })
   useGone.setState({ gone: [] })
-  useArchive.setState({ open: false })
+  useArchive.setState({ open: false, doing: {} })
   forgetUndo()
   drafts.clear()
   for (const file of [A, B, C]) takeDraft(undefined, file)
@@ -176,6 +176,118 @@ describe('Archive', () => {
     delete window.pi.archiveSession
     await show()
     expect(within(await menu(/^middle/)).queryByRole('menuitem', { name: 'Archive' })).toBeNull()
+  })
+})
+
+describe('an action that takes seconds, as when Pi is slow to say which file it is on', () => {
+  /** `call` answers only when told to. */
+  const slow = (call: ReturnType<typeof vi.fn>): { done(): Promise<void>; fail(why: string): Promise<void> } => {
+    const answer = Promise.withResolvers<void>()
+    const real = call.getMockImplementation() as (...a: unknown[]) => unknown
+    call.mockImplementationOnce(async (...a: unknown[]) => {
+      await answer.promise
+      return real(...a)
+    })
+    return {
+      done: () => act(async () => answer.resolve()),
+      fail: (why) => act(async () => answer.reject(new Error(why)))
+    }
+  }
+
+  it.each([
+    ['Archive', 'Archiving…', () => archiveSession as ReturnType<typeof vi.fn>],
+    ['Delete', 'Deleting…', () => window.pi.deleteSession as ReturnType<typeof vi.fn>]
+  ])('%s: the row says so, keeps the focus, and takes no second press', async (item, says, call) => {
+    await show()
+    const main = slow(call())
+    await pick(/^middle/, item)
+    if (item === 'Delete') await user.click(within(screen.getByRole('alertdialog')).getByRole('button', { name: 'Delete' }))
+    expect(row(/^middle/)).toHaveAttribute('aria-busy', 'true')
+    expect(row(/^middle/)).toHaveFocus()
+    await waitFor(() => expect(row(/^middle/)).toHaveTextContent(says))
+    expect(screen.getByText(`${says.slice(0, -1)} “middle one”…`)).toHaveAttribute('aria-live', 'polite')
+
+    fireEvent.contextMenu(row(/^middle/))
+    await user.keyboard('{Shift>}{F10}{/Shift}')
+    await user.dblClick(row(/^middle/))
+    expect(screen.queryByRole('menu')).toBeNull()
+    expect(screen.queryByRole('textbox', { name: 'Session name' })).toBeNull()
+    expect(window.pi.open).not.toHaveBeenCalled()
+    expect(call()).toHaveBeenCalledOnce()
+    // Another row is not held up.
+    expect(within(await menu(/^Newest/)).getByRole('menuitem', { name: 'Archive' })).not.toHaveAttribute('aria-disabled')
+    await user.keyboard('{Escape}')
+
+    await main.done()
+    await waitFor(() => expect(groups()[0]).toBe('alpha: Newest'))
+    expect(useArchive.getState().doing).toEqual({})
+  })
+
+  it('Rename: the same, but the session can be opened meanwhile', async () => {
+    window.pi.renameSession = vi.fn(async (file: string, name: string) => void (list = list.map((s) => (s.file === file ? { ...s, name } : s))))
+    await show()
+    const main = slow(window.pi.renameSession as ReturnType<typeof vi.fn>)
+    await pick(/^middle/, 'Rename')
+    await user.keyboard('New name{Enter}')
+    await waitFor(() => expect(row(/^middle/)).toHaveTextContent('Renaming…'))
+    fireEvent.contextMenu(row(/^middle/))
+    expect(screen.queryByRole('menu')).toBeNull()
+    await user.click(row(/^middle/))
+    await waitFor(() => expect(window.pi.open).toHaveBeenCalledOnce())
+    await main.done()
+    expect(await screen.findByRole('button', { name: /^New name/ })).not.toHaveAttribute('aria-busy')
+  })
+
+  it('Undo: the line stays past its 6 s and says so, one press counts, and the row has the focus after it', async () => {
+    await show()
+    await pick(/^middle/, 'Archive')
+    const button = await screen.findByRole('button', { name: /^Undo/ })
+    act(() => useArchive.setState({ open: true })) // its row is drawn in the group meanwhile
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime })
+    const main = slow(archiveSession)
+    await user.click(button)
+    await user.click(button)
+    act(() => void vi.advanceTimersByTime(UNDO_MS + 1000))
+    expect(screen.getByText('Bringing back “middle one”…', { selector: '[role=status]' })).toBeInTheDocument()
+    expect(button).toHaveAttribute('aria-disabled', 'true')
+    expect(button).toHaveFocus()
+    expect(archiveSession.mock.calls).toEqual([[B, true], [B, false]])
+    await main.done()
+    await waitFor(() => expect(groups()).toEqual(['alpha: Newest, middle one', 'beta: oldest']))
+    expect(screen.queryByRole('button', { name: /^Undo/ })).toBeNull()
+    expect(row(/^middle/)).toHaveFocus()
+  })
+
+  it('refused after all, by a run that began meanwhile: the reason outlives the news that follows, and the row works again', async () => {
+    hold()
+    await show()
+    const main = slow(archiveSession)
+    await pick(/^middle/, 'Archive')
+    await main.fail('This session is working or waits for an answer. Stop it first.')
+    const n = vi.spyOn(window.pi, 'listSessions')
+    act(() => tell({ file: B, key: 'k', what: 'unarchived' }))
+    hold({ status: 'running' })
+    await waitFor(() => expect(n).toHaveBeenCalled())
+    await act(async () => {})
+    expect(screen.getByRole('alert')).toHaveTextContent("Couldn't archive “middle one”: This session is working or waits for an answer. Stop it first.")
+    expect(usePiStore.getState().activeKey).toBe('k')
+    expect(groups()).toEqual(['alpha: Newest, middle one', 'beta: oldest'])
+    expect(screen.queryByRole('button', { name: /^Undo/ })).toBeNull()
+    expect(within(await menu(/^middle/)).getByRole('menuitem', { name: /^Archive/ })).toHaveTextContent('Stop it first')
+    act(() => void window.dispatchEvent(new Event('focus')))
+    expect(screen.queryByRole('alert')).toBeNull()
+  })
+
+  it('a phone deletes the session while its archive waits: that is news, and its unsent message is given back', async () => {
+    hold()
+    act(() => void drafts.set('k', { text: 'keep me', attachments: [] }))
+    await show()
+    const main = slow(archiveSession)
+    await pick(/^middle/, 'Archive')
+    act(() => tell({ file: B, key: 'k', what: 'deleted' }))
+    await main.fail('Session file not found.')
+    expect(useGone.getState().gone).toMatchObject([{ what: 'deleted', lost: { text: 'keep me' } }])
   })
 })
 

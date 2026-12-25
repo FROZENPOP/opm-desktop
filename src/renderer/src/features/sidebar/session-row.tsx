@@ -1,6 +1,8 @@
 import { useEffect, useRef, useState } from 'react'
 import type { SessionSummary } from '../../../../shared/ipc'
 import { TRASH } from '../../platform'
+import type { Doing } from './archive'
+import { Late } from './late'
 import { relativeTime, rowTitle } from './sessions'
 import styles from './sidebar.module.css'
 
@@ -8,6 +10,8 @@ interface Props {
   session: SessionSummary
   active: boolean
   running: boolean
+  /** Being done to it right now: until that ends the row takes no other action. */
+  doing?: Doing
   /** Working, or waiting for an answer: it can't be archived now. */
   busy: boolean
   onOpen(): void
@@ -21,8 +25,10 @@ interface Props {
 
 type Mode = 'view' | 'menu' | 'rename' | 'confirm'
 
-export function SessionRow({ session, active, running, busy, onOpen, onRename, onArchive, onMove, onDelete }: Props): React.JSX.Element {
-  const [mode, setMode] = useState<Mode>('view')
+export function SessionRow({ session, active, running, doing, busy, onOpen, onRename, onArchive, onMove, onDelete }: Props): React.JSX.Element {
+  const [asked, setMode] = useState<Mode>('view')
+  const mode = doing ? 'view' : asked
+  const away = doing !== undefined && doing !== 'Renaming' // it leaves its place, or the list
   const rowRef = useRef<HTMLButtonElement>(null)
   const menuRef = useRef<HTMLDivElement>(null)
   const title = rowTitle(session)
@@ -47,7 +53,7 @@ export function SessionRow({ session, active, running, busy, onOpen, onRename, o
   const onRowKey = (e: React.KeyboardEvent): void => {
     if (e.key === 'ContextMenu' || (e.shiftKey && e.key === 'F10')) {
       e.preventDefault()
-      setMode('menu')
+      if (!doing) setMode('menu')
     }
   }
 
@@ -97,18 +103,26 @@ export function SessionRow({ session, active, running, busy, onOpen, onRename, o
         data-row
         data-file={session.file}
         aria-current={active ? 'true' : undefined}
+        aria-busy={doing !== undefined || undefined}
+        aria-disabled={away || undefined}
         title={title}
-        onClick={onOpen}
-        onDoubleClick={() => setMode('rename')}
+        onClick={() => {
+          if (!away) onOpen()
+        }}
+        onDoubleClick={() => {
+          if (!doing) setMode('rename')
+        }}
         onContextMenu={(e) => {
           e.preventDefault()
-          setMode('menu')
+          if (!doing) setMode('menu')
         }}
         onKeyDown={onRowKey}
       >
         <span className={styles.rowTitle}>{title}</span>
         {running && <span className={styles.dot} data-testid="running" aria-label="Running" />}
-        <span className={styles.time}>{relativeTime(session.updatedAt)}</span>
+        <span className={styles.time}>
+          {doing ? <Late before={relativeTime(session.updatedAt)}>{doing}…</Late> : relativeTime(session.updatedAt)}
+        </span>
       </button>
       {mode === 'menu' && (
         <div
@@ -171,7 +185,7 @@ export function SessionRow({ session, active, running, busy, onOpen, onRename, o
               type="button"
               className={styles.danger}
               onClick={() => {
-                setMode('view')
+                back()
                 onDelete()
               }}
             >
