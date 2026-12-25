@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 // The phone's side of permissions and dialogs: main hears the level first, and a dialog answered there goes here.
 import '@testing-library/jest-dom/vitest'
-import { act, cleanup, render, screen } from '@testing-library/react'
+import { act, cleanup, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import type { PiApi, PiEvent, RpcCommandInput } from '../../../../shared/ipc'
@@ -88,6 +88,7 @@ it('a late answer here says "Already answered" quietly and the card goes', async
   respond.mockRejectedValueOnce(new Error("Error invoking remote method 'pi:respond-extension-ui': Error: Already answered"))
   render(<App />)
   act(() => emit('a', ask('one')))
+  await waitFor(() => expect(screen.getByRole('button', { name: 'Deny' })).not.toHaveAttribute('aria-disabled'))
   await userEvent.click(screen.getByRole('button', { name: 'Deny' }))
   expect(screen.queryByRole('dialog')).toBeNull()
   expect(screen.queryByRole('alert')).toBeNull()

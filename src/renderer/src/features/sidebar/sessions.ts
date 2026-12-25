@@ -6,6 +6,8 @@ export interface Group {
   sessions: SessionSummary[]
 }
 
+export const rowTitle = (s: Pick<SessionSummary, 'name' | 'firstPrompt'>): string => s.name ?? s.firstPrompt ?? 'Untitled session'
+
 /** Group by folder; the list is newest first, so groups come out ordered by their newest session. */
 export function groupByFolder(list: SessionSummary[]): Group[] {
   const groups = new Map<string, Group>()

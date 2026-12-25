@@ -1,0 +1,70 @@
+.stack {
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  width: calc(100% - 2 * var(--space-4));
+  max-width: var(--column-max);
+  margin: var(--space-3) auto;
+}
+
+.line {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  padding: var(--space-3);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--bg-raised);
+  color: var(--text);
+  font-size: var(--text-ui);
+}
+
+.line p {
+  min-width: 0;
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.head {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--space-2);
+}
+
+.head p {
+  flex: 1;
+}
+
+.line .muted {
+  color: var(--text-muted);
+}
+
+/* The whole message, however long: about 8 lines, then it scrolls. */
+.text {
+  max-height: calc(8 * 1.5em);
+  margin: 0;
+  overflow: auto;
+  font-family: inherit;
+  font-size: inherit;
+  line-height: 1.5;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.copy {
+  align-self: flex-start;
+}
+
+.close {
+  display: inline-flex;
+  padding: 2px;
+  border: none;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--text-muted);
+}
+
+.close:hover {
+  color: var(--text);
+}

@@ -1,0 +1,398 @@
+// Archive in OPM Desktop's own window, and what a phone does to sessions while the window is open: the real app and the
+// real server on 127.0.0.1, the fake Pi, and a folder of the test's as the Trash or Recycle Bin.
+import { _electron as electron, expect, test, type ElectronApplication, type Locator, type Page } from '@playwright/test'
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, utimesSync, writeFileSync } from 'node:fs'
+import { createServer } from 'node:net'
+import { tmpdir } from 'node:os'
+import { join, resolve } from 'node:path'
+import { pathToFileURL } from 'node:url'
+import { RemoteClient } from '../../src/main/remote/client'
+import type { PairingCode, RemoteSession } from '../../src/shared/remote'
+
+const TRASH = process.platform === 'darwin' ? 'Trash' : 'Recycle Bin'
+const created: string[] = []
+const apps: ElectronApplication[] = []
+const clients: RemoteClient[] = []
+const temp = (): string => {
+  const dir = mkdtempSync(join(tmpdir(), 'opm-desktop-e2e-'))
+  created.push(dir)
+  return dir
+}
+
+test.afterEach(async () => {
+  for (const c of clients.splice(0)) c.close()
+  for (const app of apps.splice(0)) await app.close().catch(() => {})
+  for (const dir of created.splice(0)) rmSync(dir, { recursive: true, force: true, maxRetries: 5 })
+})
+
+const freePort = (): Promise<number> =>
+  new Promise((done, fail) => {
+    const s = createServer()
+    s.once('error', fail)
+    s.listen(0, '127.0.0.1', () => {
+      const a = s.address()
+      s.close(() => (typeof a === 'object' && a ? done(a.port) : fail(new Error('no port'))))
+    })
+  })
+
+interface Rig {
+  app: ElectronApplication
+  win: Page
+  dir: string
+  port: number
+  trash: string
+  errors: string[]
+}
+
+/** Three sessions in two folders, newest first: "shop one" and "shop two" in shop, "blog one" in blog. */
+function seed(dir: string): void {
+  const names = [
+    ['shop one', 'shop'],
+    ['shop two', 'shop'],
+    ['blog one', 'blog']
+  ]
+  mkdirSync(join(dir, 'sessions'))
+  for (const [i, [name, folder]] of names.entries()) {
+    const cwd = join(dir, 'work', folder)
+    mkdirSync(cwd, { recursive: true })
+    const time = Date.now() - (i + 1) * 3_600_000
+    const at = new Date(time).toISOString()
+    const lines = [
+      { type: 'session', version: 3, id: `s${i}`, timestamp: at, cwd },
+      { type: 'message', id: 'm1', parentId: null, timestamp: at, message: { role: 'user', content: name, timestamp: time } },
+      { type: 'message', id: 'm2', parentId: 'm1', timestamp: at, message: { role: 'assistant', content: [{ type: 'text', text: `Read ${name}.` }], stopReason: 'stop', timestamp: time } }
+    ]
+    const file = join(dir, 'sessions', `Session-${i}.jsonl`)
+    writeFileSync(file, lines.map((l) => JSON.stringify(l) + '\n').join(''))
+    utimesSync(file, time / 1000, time / 1000) // the list goes by this
+  }
+}
+
+const slowBy = (dir: string, ms: number): void => writeFileSync(join(dir, 'slow'), String(ms))
+
+// Own profile, own sessions folder, the fake Pi and a stand-in for the Trash: nothing of the owner's is touched.
+// With `slow`, Pi says which file it is on only after the milliseconds in <dir>/slow (see `slowBy`).
+async function launch(dir = temp(), slow = false): Promise<Rig> {
+  if (!existsSync(join(dir, 'sessions'))) seed(dir)
+  const trash = join(dir, 'trash')
+  mkdirSync(trash, { recursive: true })
+  const port = await freePort()
+  let pi = resolve('test/fake-pi/fake-pi.mjs')
+  if (slow) {
+    slowBy(dir, 0)
+    const slowPi = `import { readFileSync } from 'node:fs'
+const write = process.stdout.write.bind(process.stdout)
+process.stdout.write = (line, ...rest) => {
+  const ms = line.includes('"command":"get_state"') ? Number(readFileSync(${JSON.stringify(join(dir, 'slow'))}, 'utf8')) : 0
+  if (!ms) return write(line, ...rest)
+  setTimeout(() => write(line, ...rest), ms)
+  return true
+}
+await import(${JSON.stringify(pathToFileURL(pi).href)})`
+    pi = join(dir, 'slow-pi.mjs')
+    writeFileSync(pi, slowPi)
+  }
+  const app = await electron.launch({
+    args: [resolve('out/main/index.js'), `--user-data-dir=${join(dir, 'profile')}`],
+    env: {
+      ...process.env,
+      OPM_PI_BIN: `node "${pi}"`,
+      PI_CODING_AGENT_SESSION_DIR: join(dir, 'sessions'),
+      OPM_REMOTE_HOST: '127.0.0.1',
+      OPM_REMOTE_PORT: String(port)
+    }
+  })
+  apps.push(app)
+  await app.evaluate(({ shell }, to) => {
+    shell.trashItem = async (path) => {
+      const { renameSync } = process.getBuiltinModule('node:fs')
+      const { basename, join: at } = process.getBuiltinModule('node:path')
+      renameSync(path, at(to, basename(path)))
+    }
+  }, trash)
+  const win = await app.firstWindow()
+  await win.emulateMedia({ colorScheme: null }) // follow the app's own theme
+  const errors: string[] = []
+  win.on('pageerror', (e) => errors.push(e.message))
+  win.on('console', (m) => (m.type() === 'error' || m.type() === 'warning') && errors.push(m.text()))
+  await win.setViewportSize({ width: 1100, height: 800 })
+  await expect(win.getByRole('heading', { name: 'What should we work on?' })).toBeVisible()
+  return { app, win, dir, port, trash, errors }
+}
+
+const sidebar = (win: Page): Locator => win.getByRole('complementary', { name: 'Sessions' })
+const row = (win: Page, name: string): Locator => sidebar(win).locator('[data-row]', { hasText: name })
+const group = (win: Page, name: string): Locator => sidebar(win).getByRole('region', { name })
+const box = (win: Page): Locator => win.getByRole('combobox', { name: 'Message' })
+const empty = (win: Page): Locator => win.getByRole('heading', { name: 'What should we work on?' })
+const undo = (win: Page): Locator => sidebar(win).getByRole('button', { name: /^Undo/ })
+const inside = (win: Page, name: string): Promise<string[]> => group(win, name).locator('[data-row] > span:first-child').allInnerTexts()
+
+async function openArchived(win: Page): Promise<void> {
+  const header = group(win, 'Archived').locator('[data-folder]')
+  if ((await header.getAttribute('aria-expanded')) === 'false') await header.click()
+  await expect(header).toHaveAttribute('aria-expanded', 'true')
+}
+async function menu(win: Page, name: string): Promise<Locator> {
+  await row(win, name).focus()
+  await win.keyboard.press('Shift+F10')
+  return sidebar(win).getByRole('menu', { name: 'Session actions' })
+}
+async function choose(win: Page, name: string, item: string): Promise<void> {
+  await (await menu(win, name)).getByRole('menuitem', { name: item, exact: true }).click()
+}
+async function open(win: Page, name: string): Promise<void> {
+  await row(win, name).click()
+  await expect(win.getByRole('textbox', { name: 'Session name' })).toHaveValue(name)
+  await expect(box(win)).toBeEnabled()
+}
+async function theme(r: Rig, source: 'light' | 'dark'): Promise<void> {
+  await r.app.evaluate(({ nativeTheme }, s) => void (nativeTheme.themeSource = s), source)
+  await expect.poll(() => r.win.evaluate(() => matchMedia('(prefers-color-scheme: dark)').matches)).toBe(source === 'dark')
+}
+
+class Phone {
+  constructor(readonly client: RemoteClient) {}
+
+  /** Turns remote control on and pairs, past the Allow dialog, which remote-window.spec.ts tests. */
+  static async pair(r: Rig): Promise<Phone> {
+    await r.win.evaluate(() => {
+      window.pi.onRemotePairRequest!((req) => void window.pi.answerRemotePair!(req.id, true))
+      return window.pi.setRemote!(true)
+    })
+    const { qr } = await r.win.evaluate(() => window.pi.remotePairingCode!())
+    const client = await RemoteClient.connect(`ws://127.0.0.1:${r.port}`)
+    clients.push(client)
+    const phone = new Phone(client)
+    await phone.ask('pair', { protocol: 1, app: '1.0', code: (JSON.parse(qr) as PairingCode).code, phone: 'Test iPhone' })
+    await expect(r.win.getByRole('alertdialog')).toHaveCount(0)
+    await r.win.waitForTimeout(600) // the pause after the dialog, in which clicks do nothing
+    return phone
+  }
+
+  async ask<T = object>(t: string, params: object = {}): Promise<T> {
+    const reply = (await this.client.request(t as 'sessions', params)) as unknown as { t: string; data?: T }
+    expect(reply.t, JSON.stringify(reply)).toBe('ok')
+    return reply.data ?? ({} as T)
+  }
+
+  async row(title: string): Promise<RemoteSession> {
+    const { sessions } = await this.ask<{ sessions: RemoteSession[] }>('sessions')
+    const s = sessions.find((x) => x.title === title)
+    expect(s, title).toBeDefined()
+    return s!
+  }
+}
+
+test('archive by keyboard, Undo, the Archived group, search, a restart, and the message that brings it back', async () => {
+  const r = await launch()
+  const { win } = r
+  await expect(group(win, 'Archived')).toHaveCount(0)
+  await expect.poll(() => inside(win, 'shop')).toEqual(['shop one', 'shop two'])
+
+  // By keyboard alone: the menu, Archive, and Undo has the focus.
+  expect(await (await menu(win, 'shop one')).getByRole('menuitem').allInnerTexts()).toEqual(['Rename', 'Archive', 'Move to folder…', 'Delete'])
+  await win.keyboard.press('ArrowDown')
+  await win.keyboard.press('Enter')
+  await expect(undo(win)).toBeFocused()
+  await expect.poll(() => inside(win, 'shop')).toEqual(['shop two'])
+  await expect(group(win, 'Archived').getByRole('button')).toHaveText(/^Archived\s*1$/)
+  await win.keyboard.press('Enter')
+  await expect(row(win, 'shop one')).toBeFocused()
+  await expect.poll(() => inside(win, 'shop')).toEqual(['shop one', 'shop two'])
+  await expect(group(win, 'Archived')).toHaveCount(0)
+  await expect(undo(win)).toHaveCount(0)
+
+  // One in front, with a draft: the empty state. Undo goes after 6 s; the group is the last one, closed.
+  await open(win, 'shop one')
+  await box(win).fill('not sent yet')
+  await choose(win, 'shop one', 'Archive')
+  await expect(empty(win)).toBeVisible()
+  await expect(undo(win)).toBeVisible()
+  await win.waitForTimeout(5000)
+  await expect(undo(win)).toBeVisible()
+  await expect(undo(win)).toHaveCount(0, { timeout: 2500 })
+  await expect(sidebar(win).getByRole('region').last()).toHaveAccessibleName('Archived')
+  await expect(row(win, 'shop one')).toHaveCount(0)
+  await sidebar(win).getByRole('searchbox').fill('one')
+  await expect.poll(() => inside(win, 'blog')).toEqual(['blog one'])
+  await expect.poll(() => inside(win, 'Archived')).toEqual(['shop one'])
+  await sidebar(win).getByRole('searchbox').fill('')
+
+  // Opened to read, it stays there, with its draft; the message brings it back.
+  await openArchived(win)
+  await open(win, 'shop one')
+  await expect(box(win)).toHaveValue('not sent yet')
+  await expect.poll(() => inside(win, 'Archived')).toEqual(['shop one'])
+  await box(win).press('Enter')
+  await expect(group(win, 'Archived')).toHaveCount(0)
+  await expect.poll(() => inside(win, 'shop')).toEqual(['shop one', 'shop two'])
+  await expect(win.getByRole('button', { name: 'Stop', exact: true })).toHaveCount(0)
+
+  await choose(win, 'blog one', 'Archive')
+  await expect(group(win, 'Archived')).toBeVisible()
+  expect(r.errors).toEqual([])
+  await r.app.close()
+  const again = await launch(r.dir)
+  await expect(box(again.win)).toBeEnabled() // the last folder's new session, which takes the focus
+  await expect(group(again.win, 'Archived').getByRole('button')).toHaveAttribute('aria-expanded', 'false')
+  await openArchived(again.win)
+  const items = await menu(again.win, 'blog one')
+  expect(await items.getByRole('menuitem').allInnerTexts()).toEqual(['Rename', 'Unarchive', 'Delete'])
+  await items.getByRole('menuitem', { name: 'Unarchive' }).click()
+  await expect.poll(() => inside(again.win, 'blog')).toEqual(['blog one'])
+  await expect(row(again.win, 'blog one')).toBeFocused()
+})
+
+test('a session that works or waits for an answer cannot be archived; a refusal says why and changes nothing', async () => {
+  const r = await launch()
+  const { win } = r
+  await open(win, 'shop one')
+  for (const text of ['slow: go', 'select: go']) {
+    await box(win).fill(text)
+    await box(win).press('Enter')
+    if (text.startsWith('select')) await expect(win.getByRole('dialog', { name: /^Allow bash/ })).toBeVisible()
+    const item = (await menu(win, 'shop one')).getByRole('menuitem', { name: /^Archive/ })
+    await expect(item).toHaveText(/Stop it first/)
+    await expect(item).toBeDisabled()
+    if (text.startsWith('select')) await win.screenshot({ path: 'test-results/screens/archive-off.png' })
+    await item.focus()
+    await win.keyboard.press('Enter')
+    await win.keyboard.press('Escape')
+    await win.getByRole('button', { name: 'Stop', exact: true }).click()
+    await expect(win.getByRole('button', { name: 'Stop', exact: true })).toHaveCount(0)
+  }
+  await expect(group(win, 'Archived')).toHaveCount(0)
+
+  // Main can't save the list: a folder is where its file goes.
+  mkdirSync(join(r.dir, 'profile', 'opm-archive.json'))
+  await box(win).fill('my draft')
+  await choose(win, 'shop one', 'Archive')
+  await expect(sidebar(win).getByRole('alert')).toHaveText(/^Couldn't archive “shop one”: .+/)
+  await expect(box(win)).toHaveValue('my draft')
+  await expect(box(win)).toBeEnabled()
+  await expect.poll(() => inside(win, 'shop')).toEqual(['shop one', 'shop two'])
+  await expect(undo(win)).toHaveCount(0)
+})
+
+test('a Pi that is slow to answer: the row says what is going on and takes no second press; one that never answers is a refusal', async () => {
+  const r = await launch(temp(), true)
+  const { win } = r
+  await win.evaluate(() => {
+    const seen: string[] = ((window as unknown as { seen: string[] }).seen = [])
+    window.pi.onSessionChanged!((c) => void seen.push(c.what))
+  })
+  await open(win, 'shop one')
+  slowBy(r.dir, 1500) // main asks twice: before it saves the mark, and before it closes the Pi
+  await choose(win, 'shop one', 'Archive')
+  await expect(row(win, 'shop one')).toContainText('Archiving…')
+  await expect(row(win, 'shop one')).toBeFocused()
+  await expect(row(win, 'shop one')).toBeDisabled()
+  await win.keyboard.press('Shift+F10')
+  await expect(sidebar(win).getByRole('menu')).toHaveCount(0)
+  for (const source of ['light', 'dark'] as const) {
+    await theme(r, source)
+    await win.screenshot({ path: `test-results/screens/archive-slow-${source}.png` })
+  }
+  await expect(undo(win)).toBeFocused({ timeout: 10_000 })
+  await expect(empty(win)).toBeVisible()
+  await win.keyboard.press('Enter')
+  await expect.poll(() => inside(win, 'shop')).toEqual(['shop one', 'shop two'])
+
+  slowBy(r.dir, 0)
+  await open(win, 'shop one')
+  await box(win).fill('my draft')
+  slowBy(r.dir, 60_000)
+  await choose(win, 'shop one', 'Archive')
+  await expect(sidebar(win).getByRole('alert')).toHaveText(/^Couldn't archive “shop one”: Pi didn't say which session it is on/, { timeout: 10_000 })
+  await expect(row(win, 'shop one')).toBeEnabled()
+  await expect(row(win, 'shop one')).not.toContainText('Archiving…')
+  await expect(box(win)).toHaveValue('my draft')
+  await expect(undo(win)).toHaveCount(0)
+  await expect(group(win, 'Archived')).toHaveCount(0)
+  expect(await win.evaluate(() => (window as unknown as { seen: string[] }).seen)).toEqual(['archived']) // one press, one archive
+  expect(r.errors).toEqual([])
+})
+
+test('what a phone does shows at once: renamed, archived, brought back, deleted; one in front says what happened', async () => {
+  const r = await launch()
+  const { win } = r
+  const phone = await Phone.pair(r)
+  const { id: one } = await phone.row('shop one')
+  const { id: two } = await phone.row('shop two')
+  const { id: blog } = await phone.row('blog one')
+
+  // Behind the one in front: only the list changes, and the draft and the focus stay.
+  await open(win, 'shop one')
+  await box(win).fill('half a thought')
+  await phone.ask('rename', { session: two, name: 'Cart totals' })
+  await expect(row(win, 'Cart totals')).toBeVisible({ timeout: 1000 })
+  await phone.ask('archive', { session: two })
+  await expect(group(win, 'Archived')).toBeVisible({ timeout: 1000 })
+  await expect.poll(() => inside(win, 'shop')).toEqual(['shop one'])
+  await phone.ask('unarchive', { session: two })
+  await expect(group(win, 'Archived')).toHaveCount(0, { timeout: 1000 })
+  await phone.ask('delete', { session: blog })
+  await expect(group(win, 'blog')).toHaveCount(0, { timeout: 1000 })
+  expect(readdirSync(r.trash)).toEqual(['Session-2.jsonl'])
+  await expect(box(win)).toBeFocused()
+  await expect(box(win)).toHaveValue('half a thought')
+  await expect(win.getByText('from your phone')).toHaveCount(0)
+
+  // The one in front.
+  await phone.ask('rename', { session: one, name: 'Checkout' })
+  await expect(win.getByRole('textbox', { name: 'Session name' })).toHaveValue('Checkout')
+  await phone.ask('archive', { session: one })
+  await expect(empty(win)).toBeVisible()
+  await expect(win.getByText('“Checkout” was archived from your phone.')).toBeVisible()
+  await expect(undo(win)).toHaveCount(0)
+  await theme(r, 'light')
+  await win.screenshot({ path: 'test-results/screens/archive-phone-light.png' })
+  await openArchived(win)
+  await open(win, 'shop one') // the fake Pi doesn't write a new name to the file
+  await expect(box(win)).toHaveValue('half a thought')
+  await expect(win.getByText('from your phone')).toHaveCount(0)
+
+  await phone.ask('delete', { session: one })
+  await expect(empty(win)).toBeVisible()
+  await expect(win.getByText(`“shop one” was deleted from your phone. It's in the ${TRASH}.`)).toBeVisible()
+  await expect(win.locator('pre', { hasText: 'half a thought' })).toBeVisible()
+  await win.screenshot({ path: 'test-results/screens/archive-phone-deleted-light.png' })
+  await theme(r, 'dark')
+  await win.screenshot({ path: 'test-results/screens/archive-phone-deleted-dark.png' })
+  await win.setViewportSize({ width: 360, height: 640 })
+  expect(await win.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(360)
+  await win.screenshot({ path: 'test-results/screens/archive-phone-deleted-dark-narrow.png' })
+  await win.getByRole('button', { name: 'Dismiss' }).click()
+  await expect(win.getByText('from your phone')).toHaveCount(0)
+  expect(r.errors).toEqual([])
+})
+
+test('at 360 px, in both themes: the sidebar stays for Undo, and everything fits', async () => {
+  const r = await launch()
+  const { win } = r
+  for (const source of ['light', 'dark'] as const) {
+    await theme(r, source)
+    await win.setViewportSize({ width: 1100, height: 800 })
+    await open(win, 'shop one')
+    await menu(win, 'shop one')
+    await win.screenshot({ path: `test-results/screens/archive-menu-${source}.png` })
+    await win.keyboard.press('Escape')
+    await win.setViewportSize({ width: 360, height: 640 })
+    await win.getByRole('button', { name: 'Show sessions' }).click()
+    await choose(win, 'shop one', 'Archive')
+    await expect(undo(win)).toBeFocused()
+    await openArchived(win)
+    await win.screenshot({ path: `test-results/screens/archive-undo-${source}-narrow.png` })
+    const { x, width, y, height } = (await undo(win).boundingBox())!
+    expect([x >= 0, x + width <= 360, y + height <= 640]).toEqual([true, true, true])
+    await win.setViewportSize({ width: 1100, height: 800 })
+    await win.screenshot({ path: `test-results/screens/archive-undo-${source}.png` })
+    await menu(win, 'shop one')
+    await win.screenshot({ path: `test-results/screens/archive-group-${source}.png` })
+    await win.keyboard.press('Escape')
+    await undo(win).click()
+    await expect(group(win, 'Archived')).toHaveCount(0)
+  }
+  expect(r.errors).toEqual([])
+})

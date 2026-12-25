@@ -1,0 +1,145 @@
+// Putting sessions away and bringing them back, and what a phone does to sessions while the window is open.
+import { create } from 'zustand'
+import type { SessionChange, SessionKey, SessionSummary } from '../../../../shared/ipc'
+import { usePiStore } from '../../store'
+import { sessionTitle } from '../chat/builtins'
+import { keepDraft, takeDraft } from '../chat/drafts'
+import { sayGone, seenGone } from '../chat/gone'
+import { rowTitle, samePath } from './sessions'
+
+/** How long the line with Undo stays. */
+export const UNDO_MS = 6000
+
+interface ArchiveState {
+  /** The session archived last, while it can be brought back with Undo. */
+  undo?: SessionSummary
+  /** The Archived group, closed at first. */
+  open: boolean
+  /** What is being done to a session right now, by samePath(file). It can take seconds: main asks Pi which file it is on. */
+  doing: Record<string, { what: Doing; title: string }>
+}
+export type Doing = 'Renaming' | 'Moving' | 'Deleting' | 'Archiving' | 'Bringing back'
+// Outside the sidebar, which goes when it is hidden: the line lives its 6 s, the group stays as it was, and a session
+// something is being done to still says so.
+export const useArchive = create<ArchiveState>()(() => ({ open: false, doing: {} }))
+
+let timer: ReturnType<typeof setTimeout> | undefined
+const setUndo = (undo: SessionSummary | undefined): void => {
+  clearTimeout(timer)
+  useArchive.setState({ undo })
+  if (undo) timer = setTimeout(() => useArchive.setState({ undo: undefined }), UNDO_MS)
+}
+export const forgetUndo = (): void => setUndo(undefined)
+
+/** Runs `work` on a session unless something is being done to it already: then nothing happens, and it resolves false. */
+export async function whileDoing(s: SessionSummary, what: Doing, work: () => Promise<unknown>): Promise<boolean> {
+  const file = samePath(s.file)
+  if (useArchive.getState().doing[file]) return false
+  useArchive.setState((st) => ({ doing: { ...st.doing, [file]: { what, title: rowTitle(s) } } }))
+  try {
+    await work()
+    return true
+  } finally {
+    useArchive.setState((st) => ({ doing: Object.fromEntries(Object.entries(st.doing).filter(([f]) => f !== file)) }))
+  }
+}
+
+// What the window itself is doing to a file right now: the news of that is no news. Anything else a phone did.
+const own = new Map<string, SessionChange['what']>()
+let archivings = 0
+/** Whether a session that leaves the front does so because the owner archives it here. */
+export const isArchiving = (): boolean => archivings > 0
+/** Runs `work`, which archives or deletes this file. */
+export async function asOwn<T>(file: string, what: 'archived' | 'deleted', work: () => Promise<T>): Promise<T> {
+  own.set(samePath(file), what)
+  try {
+    return await work()
+  } finally {
+    own.delete(samePath(file))
+  }
+}
+
+/** The store's session a change is about; one whose Pi has ended is known by its file only. */
+const held = ({ key, file }: { key?: SessionKey; file: string }): SessionKey | undefined => {
+  const { sessions } = usePiStore.getState()
+  if (key !== undefined && sessions[key]) return key
+  return Object.values(sessions).find((s) => file && s.sessionFile && samePath(s.sessionFile) === samePath(file))?.key
+}
+
+/**
+ * Archives the session, or throws with the reason and leaves everything as it was: main refuses a working session,
+ * saves the mark and closes the Pi in one step, so the window closes nothing before that.
+ */
+export async function archiveSession(s: SessionSummary): Promise<void> {
+  archivings++
+  try {
+    await asOwn(s.file, 'archived', async () => {
+      await window.pi.archiveSession!(s.file, true)
+      archived(held(s), s.file)
+    })
+  } finally {
+    archivings--
+  }
+  setUndo(s)
+}
+
+export async function unarchiveSession(file: string): Promise<void> {
+  const undone = (): boolean => {
+    const { undo } = useArchive.getState()
+    return undo !== undefined && samePath(undo.file) === samePath(file)
+  }
+  if (undone()) clearTimeout(timer) // the line stays until it is done
+  try {
+    await window.pi.archiveSession!(file, false)
+  } finally {
+    if (undone()) forgetUndo()
+  }
+}
+
+/** Takes an archived session out of the window, its draft kept for when it is opened again. True when it had one. */
+function archived(key: SessionKey | undefined, file: string): boolean {
+  const s = key === undefined ? undefined : usePiStore.getState().sessions[key]
+  if (!s) return false
+  const kept = keepDraft(s.key, file, sessionTitle(s))
+  usePiStore.getState().dropSession(s.key)
+  return kept
+}
+
+function onChange(c: SessionChange): void {
+  const { undo } = useArchive.getState()
+  // Not for 'archived': main tells of the window's own one too when the session was open, sometimes after it has answered.
+  if (undo && (c.what === 'unarchived' || c.what === 'deleted') && samePath(undo.file) === samePath(c.file)) forgetUndo()
+  const st = usePiStore.getState()
+  const key = held(c)
+  if (c.what === 'renamed' && key !== undefined && c.name !== undefined) st.adoptName(key, c.name)
+  if (c.what === 'renamed' || c.what === 'unarchived') return // the sidebar reads the list again
+
+  const s = key === undefined ? undefined : st.sessions[key]
+  const front = s !== undefined && s.key === st.activeKey
+  const mine = own.get(samePath(c.file)) === c.what
+  if (c.what === 'archived') {
+    const kept = archived(key, c.file)
+    if (front && !mine) sayGone({ title: sessionTitle(s), what: 'archived', kept })
+    return
+  }
+  const { draft, title } = takeDraft(key, c.file)
+  if (s) st.dropSession(s.key)
+  if (mine || (!front && !draft)) return
+  sayGone({
+    title: s ? sessionTitle(s) : (title ?? rowTitle({})),
+    what: 'deleted',
+    lost: draft && { text: draft.text, files: draft.attachments.map((a) => a.name) }
+  })
+}
+
+/** Follows what a phone does to sessions. Call once; returns how to stop. */
+export function connectChanges(): () => void {
+  const offChange = window.pi.onSessionChanged?.(onChange)
+  const offStore = usePiStore.subscribe((st, prev) => {
+    if (st.activeKey && st.activeKey !== prev.activeKey) seenGone()
+  })
+  return () => {
+    offChange?.()
+    offStore()
+  }
+}

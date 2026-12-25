@@ -4,6 +4,7 @@ import type { SessionKey } from '../../../../shared/ipc'
 import { usePiStore } from '../../store'
 import { sessionTitle, type AppActions } from './builtins'
 import { Composer, type ComposerSession } from './composer'
+import { GoneLines } from './gone-lines'
 import { NoticeStack } from './notice-stack'
 import { notify } from './notices'
 import { Transcript } from './transcript'
@@ -114,8 +115,10 @@ export function Conversation({
           </span>
         </header>
       )}
+      {!empty && <GoneLines />}
       {empty ? (
         <div className={styles.empty}>
+          <GoneLines />
           {error && (
             <pre role="alert" className={styles.error}>
               {error}

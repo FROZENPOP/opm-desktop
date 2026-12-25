@@ -3,10 +3,11 @@
 // The server's own side is remote.spec.ts.
 import { _electron as electron, expect, test, type ElectronApplication, type Locator, type Page } from '@playwright/test'
 import jsQR from 'jsqr'
-import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { createServer, type Server } from 'node:net'
 import { tmpdir } from 'node:os'
 import { basename, join, resolve } from 'node:path'
+import { pathToFileURL } from 'node:url'
 import { RemoteClient } from '../../src/main/remote/client'
 import { RemoteClose, type PairingCode, type RemoteFolder, type RemoteModel, type RemotePush, type RemoteReply, type RemoteSession } from '../../src/shared/remote'
 
@@ -49,7 +50,8 @@ interface Rig {
 
 // Own profile, own sessions folder and the fake Pi: nothing of the owner's is read or written, their clipboard and
 // browser included, and nothing listens beyond this machine.
-async function launch({ level, port }: { level?: string; port?: number } = {}): Promise<Rig> {
+// `twice`: Pi asks about `ls` right before it asks about `rm -rf build`, as it does for two calls at once.
+async function launch({ level, port, twice }: { level?: string; port?: number; twice?: boolean } = {}): Promise<Rig> {
   const dir = temp()
   if (port === undefined) {
     const free = await listen(0)
@@ -57,11 +59,23 @@ async function launch({ level, port }: { level?: string; port?: number } = {}): 
     await new Promise((done) => free.server.close(done))
   }
   const log = join(dir, 'messages.jsonl')
+  let pi = resolve('test/fake-pi/fake-pi.mjs')
+  if (twice) {
+    const asksTwice = `const write = process.stdout.write.bind(process.stdout)
+process.stdout.write = (line, ...rest) => {
+  const r = line.includes('extension_ui_request') && JSON.parse(line)
+  if (r) write(JSON.stringify({ ...r, id: 'ls', title: 'Allow bash: ls' }) + '\\n')
+  return write(line, ...rest)
+}
+await import(${JSON.stringify(pathToFileURL(pi).href)})`
+    pi = join(dir, 'asks-twice.mjs')
+    writeFileSync(pi, asksTwice)
+  }
   const app = await electron.launch({
     args: [resolve('out/main/index.js'), `--user-data-dir=${join(dir, 'profile')}`],
     env: {
       ...process.env,
-      OPM_PI_BIN: `node "${resolve('test/fake-pi/fake-pi.mjs')}"`,
+      OPM_PI_BIN: `node "${pi}"`,
       PI_CODING_AGENT_SESSION_DIR: join(dir, 'sessions'),
       FAKE_PI_EAGER_SESSION: '1',
       FAKE_PI_MESSAGE_LOG: log,
@@ -416,6 +430,60 @@ test('the request ends by itself at 360x480: a click meant for it does not reach
   await win.mouse.down()
   await win.mouse.up()
   await expect(card).toHaveCount(0)
+})
+
+test('the phone answers one approval while the owner clicks on it: the click does not approve the next one', async () => {
+  const r = await launch({ twice: true })
+  const { win } = r
+  await openInWindow(r)
+  const client = await pairByHand(r, 'Test iPhone')
+  await settings(win).press('Escape')
+  await expect(settings(win)).toHaveCount(0)
+  await send(win, 'select: go')
+  const [first, next] = ['ls', 'rm -rf build?'].map((c) => win.getByRole('dialog', { name: `Allow bash: ${c}`, exact: true }))
+  await expect(first.getByRole('button', { name: 'Allow once' })).toBeEnabled()
+  const at = (await first.getByRole('button', { name: 'Allow once' }).boundingBox())!
+  await win.mouse.move(at.x + at.width / 2, at.y + at.height / 2)
+  const { sessions } = ok<{ sessions: RemoteSession[] }>(await client.request('sessions'))
+  const session = sessions.find((s) => s.open)!.id
+  const from = client.pushes.length
+  ok(await client.request('watch', { session }))
+  const ls = (p: RemotePush): string | undefined => (p.t === 'snapshot' ? p.dialogs.find((d) => d.title === 'Allow bash: ls')?.id : undefined)
+  const dialog = ls(await client.waitFor((p) => ls(p) !== undefined, 5000, from))!
+
+  // Pressed on the first, which goes; clicks just after it; and the first press lets go long after.
+  await win.mouse.down()
+  await win.evaluate(() => {
+    const g = window as unknown as { next: Promise<void> }
+    g.next = new Promise((done) => {
+      new MutationObserver((_m, o) => {
+        if (!document.querySelector('[role=dialog]')?.textContent?.includes('rm -rf')) return
+        o.disconnect()
+        done()
+      }).observe(document.body, { childList: true, subtree: true })
+    })
+  })
+  ok(await client.request('answer', { session, dialog, answer: { value: 'Allow once' } }))
+  await win.evaluate(() => (window as unknown as { next: Promise<void> }).next)
+  const came = Date.now()
+  await win.mouse.up()
+  for (const later of [100, 300]) {
+    await win.waitForTimeout(Math.max(0, came + later - Date.now()))
+    await win.mouse.down()
+    await win.mouse.up()
+  }
+  expect(Date.now() - came, 'all of it within the 500 ms').toBeLessThan(500)
+  await expect(next, 'not approved').toBeVisible()
+  const under = (await next.getByRole('button', { name: 'Allow once' }).boundingBox())!
+  expect(Math.abs(under.x - at.x) + Math.abs(under.y - at.y), 'the same button in the same place').toBeLessThan(2)
+  await win.waitForTimeout(600)
+  await expect(next).toBeVisible()
+  await expect(win.getByText('Extension UI answer')).toHaveCount(0)
+
+  await win.mouse.down() // a click of its own
+  await win.mouse.up()
+  await expect(win.getByText('Extension UI answer: value=Allow once.')).toBeVisible()
+  expect(r.errors).toEqual([])
 })
 
 test("a phone's session appears without taking the window over; approvals can be answered from either side", async () => {
