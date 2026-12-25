@@ -12,25 +12,37 @@ export function reasonOf(e: unknown, home = ''): string {
   return sys ? `${sys[2].trim()} (${sys[1]})` : scrub(message, home)
 }
 
-/** Where a full path begins: a file: address, a drive, the home folder, a share or a slash. Not inside a word (and/or,
- * 1/2), a relative path or a web address. */
-const START = String.raw`(?:(?<![\p{L}\p{M}\p{N}_])(?:file:[\\/]+(?:[A-Za-z]:[\\/]+)?|[A-Za-z]:[\\/]+|~[\\/]+)|(?<![\p{L}\p{M}\p{N}_.~\\/:])[\\/]+|(?<=:)(?:[\\]+|/(?!/)))(?=[^\s\\/])`
+const W = String.raw`[\p{L}\p{M}\p{N}_]`
+/** Where a full path begins: a file: address, a drive, someone's home folder, a variable, a share or a slash. Not inside
+ * a word (and/or, 1/2), a relative path, a price ($/day) or a web address. */
+const START = String.raw`(?:(?<!${W})(?:file:[\\/]+(?:[A-Za-z]:[\\/]+)?|[A-Za-z]:(?:[\\/]+|(?=[^\s\\/:]+\\))|~(?:[\p{L}_][\p{L}\p{M}\p{N}._-]*)?[\\/]+|\$(?:env:|\{)?[A-Za-z_]\w*\}?[\\/]+|%[A-Za-z_][\w()]*%[\\/]+)|(?<![\p{L}\p{M}\p{N}\p{Sc}_.~%\\/:])[\\/]+|(?<=:)(?:[\\]+|/(?!/)))(?=[^\s\\/])`
 const QUOTED = new RegExp(String.raw`(["'“‘])${START}[^"'”’\n]*["'”’]`, 'giu')
-const SESSION = new RegExp(String.raw`${START}[^\n]*\.jsonl`, 'giu')
-// A word with a slash in it that follows goes along: folders have spaces in their names.
-const PATH = new RegExp(String.raw`${START}\S*(?:[ \t]+[^\s\\/]*[\\/]\S*)*`, 'giu')
+// Folders and files have spaces in their names, so what follows goes along: a word with a slash in it; and words up to
+// one that ends in .jsonl, unless another path begins there, or a file's ending or a comma shows that the path was over.
+const NEXT = String.raw`(?<![,;:!?)\]}>"'”’]|\.\p{L}[\p{L}\p{N}]{0,4})[ \t]+(?!${START})`
+const PATH = new RegExp(
+  String.raw`${START}\S*(?:[ \t]+[^\s\\/]*[\\/]\S*)*(?:(?:${NEXT}\S+)*?${NEXT}[^\s\\/]*[\\/]\S*?\.jsonl|(?:${NEXT}[^\s\\/]+?){1,2}?\.jsonl)?`,
+  'giu'
+)
+
+/** The home folder as ~, however its slashes are written: its name may have a space, where a path would seem to end. */
+function homeless(text: string, home: string): string {
+  const parts = home.replace(/[\\/]+$/, '').split(/[\\/]+/)
+  if (!parts.some(Boolean)) return text
+  const known = parts.map((p) => p.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join(String.raw`[\\/]+`).replace(/^(\[\\\\\/\])\+/, '$1') // the slashes of file:// stay
+  return text.replace(new RegExp(String.raw`${known}(?!${W}|-|\.${W})`, 'giu'), '~')
+}
 
 /**
  * A sentence for the phone without the file it is about: that says where and under what name the computer keeps it, and
  * nothing the owner can use. Only the start of the text is read, so no pattern here runs over much.
  */
-export function withoutPaths(text: string, file?: string): string {
+export function withoutPaths(text: string, file?: string, home = ''): string {
   const name = file?.split(/[\\/]/).pop()
   const without = (t: string, known?: string): string => (known ? t.split(known).join('the file') : t)
-  const t = without(without(text.slice(0, 1000), file && `file://${file}`), file)
+  const t = homeless(without(without(text.slice(0, 1000), file && `file://${file}`), file), home)
     .replace(/\b(E[A-Z0-9]{2,}): ([^,\n]+), [^\n]*/g, '$2 ($1)') // Node's own: the reason, then the call and its paths
     .replace(QUOTED, 'the file')
-    .replace(SESSION, 'the file')
     .replace(PATH, (p) => `the file${/[)\]>},.;:!?]*$/.exec(p)![0]}`)
   return without(t, name).replace(/["'“‘]the file["'”’]/g, 'the file')
 }

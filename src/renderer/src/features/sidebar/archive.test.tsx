@@ -10,6 +10,7 @@ import { emptySession, usePiStore, type SessionState } from '../../store'
 import { Conversation } from '../chat'
 import { drafts, takeDraft } from '../chat/drafts'
 import { useGone } from '../chat/gone'
+import { useNotices } from '../chat/notices'
 import { usePending } from '../permissions/pending'
 import { connectChanges, forgetUndo, isArchiving, UNDO_MS, useArchive } from './archive'
 import { READ_MS, Sidebar } from '.'
@@ -68,6 +69,7 @@ beforeEach(() => {
   usePiStore.setState({ ...initial, sessions: {}, activeKey: undefined }, true)
   usePending.setState({ dialogs: {}, toasts: [] })
   useGone.setState({ gone: [] })
+  useNotices.setState({ notices: [] })
   useArchive.setState({ open: false, doing: {} })
   forgetUndo()
   drafts.clear()
@@ -521,11 +523,147 @@ describe('from the phone', () => {
     await show(true)
     list = list.map((s) => (s.file === C ? { ...s, name: 'Closed, renamed' } : s))
     act(() => {
+      usePiStore.getState().applyEvent('k', { type: 'session_info_changed', name: 'Open, renamed' }) // its Pi, before main
       tell({ file: B, key: 'k', what: 'renamed', name: 'Open, renamed' })
       tell({ file: C, what: 'renamed', name: 'Closed, renamed' })
     })
     await waitFor(() => expect(groups()).toEqual(['alpha: Newest, Open, renamed', 'beta: Closed, renamed']))
     expect(screen.getByRole('textbox', { name: 'Session name' })).toHaveValue('Open, renamed')
+  })
+
+  it("late news of the phone's rename doesn't replace a newer name; with no Pi on it, the news is the name", async () => {
+    hold()
+    await show(true)
+    const title = screen.getByRole('textbox', { name: 'Session name' })
+    act(() => {
+      for (const name of ['Phone', 'Newer']) usePiStore.getState().applyEvent('k', { type: 'session_info_changed', name })
+      tell({ file: B, key: 'k', what: 'renamed', name: 'Phone' }) // main has asked Pi again before it says so
+    })
+    expect(title).toHaveValue('Newer')
+    act(() => tell({ file: B, what: 'renamed', name: 'In its file' }))
+    expect(title).toHaveValue('In its file')
+  })
+
+  it('a rename that landed on another conversation: says why, and shows that one under its name', async () => {
+    hold()
+    const why = 'This session went on in another conversation just then, and the new name may be on that one. Look at both.'
+    send.mockImplementation(async (_k: string, c: { type: string }) => ({
+      ok: true,
+      data: c.type === 'get_messages' ? { messages: [{ role: 'user', content: 'the other one', timestamp: 1 }] } : c.type === 'get_commands' ? { commands: [] } : { sessionFile: C, sessionName: 'New name' }
+    }))
+    window.pi.renameSession = vi.fn(async () => {
+      usePiStore.getState().applyEvent('k', { type: 'session_info_changed', name: 'New name' })
+      tell({ file: C, key: 'k', what: 'renamed', name: 'New name' })
+      throw new Error(`Error invoking remote method 'sessions:rename': Error: ${why}`)
+    })
+    await show(true)
+    await pick(/^middle one/, 'Rename')
+    await user.clear(screen.getAllByRole('textbox', { name: 'Session name' })[0])
+    await user.type(screen.getAllByRole('textbox', { name: 'Session name' })[0], 'New name{Enter}')
+    expect(window.pi.renameSession).toHaveBeenCalledWith('c:/s/--a--/2.jsonl', 'New name')
+    expect(await screen.findByRole('alert')).toHaveTextContent(why)
+    expect(await screen.findByText('the other one')).toBeInTheDocument()
+    expect(groups()).toEqual(['alpha: Newest, middle one', 'beta: New name'])
+  })
+
+  // Pi went on in C by itself. Main's news of it comes with a rename.
+  const goOn = (): void => {
+    send.mockImplementation(async (_k: string, c: { type: string }) => ({
+      ok: true,
+      data: c.type === 'get_messages' ? { messages: [{ role: 'user', content: 'the other one', timestamp: 1 }] } : c.type === 'get_commands' ? { commands: [] } : { sessionFile: C, sessionName: 'Two' }
+    }))
+    act(() => tell({ file: C, key: 'k', what: 'renamed', name: 'Two' }))
+  }
+  const says = 'Pi went on in another conversation, which is shown here now.'
+
+  it("Pi goes to another conversation: a message being typed stays with its own, and Enter sends it to neither", async () => {
+    hold()
+    await show(true)
+    await user.type(box(), 'only for the first')
+    goOn()
+    expect(box()).toHaveValue('') // at once, before Pi has answered anything
+    expect(screen.getByRole('status')).toHaveTextContent(`${says} The message you hadn't sent is still with the one before.`)
+    await user.type(box(), '{Enter}')
+    expect(await screen.findByText('the other one')).toBeInTheDocument()
+    expect(send.mock.calls.flatMap(([, c]) => (c as { message?: string }).message ?? []).filter((m) => !m.startsWith('/opm-permissions '))).toEqual([])
+    // And back: the one for the second waits there, the first has its own again.
+    await user.type(box(), 'for the second')
+    act(() => tell({ file: B, key: 'k', what: 'renamed', name: 'One' }))
+    expect(box()).toHaveValue('only for the first')
+    act(() => tell({ file: C, key: 'k', what: 'renamed', name: 'Two' }))
+    expect(box()).toHaveValue('for the second')
+  })
+
+  it('and with nothing typed, it only says so', async () => {
+    hold()
+    await show(true)
+    goOn()
+    expect(screen.getByRole('status')).toHaveTextContent(new RegExp(`^${says}$`))
+  })
+
+  it('a new session that was never saved can not be opened again: its message is given back', async () => {
+    window.pi.open = vi.fn(async () => ({ key: 'k' }))
+    send.mockImplementation(async (_k: string, c: { type: string }) => ({ ok: true, data: c.type === 'get_commands' ? { commands: [] } : { sessionFile: 'C:\\s\\--a--\\new.jsonl', messageCount: 0 } }))
+    await act(async () => void (await usePiStore.getState().openSession({ cwd: 'C:\\work\\alpha' })))
+    await show(true)
+    await user.type(box(), 'my first words')
+    goOn()
+    expect(box()).toHaveValue('')
+    await screen.findByText('the other one')
+    const line = screen.getByRole('status')
+    expect(line).toHaveTextContent(`${says}You hadn't sent this:my first words`)
+    await user.click(within(line).getByRole('button', { name: 'Copy message' }))
+    expect(copied).toEqual(['my first words'])
+  })
+
+  it('a half-typed name is not given to the other conversation', async () => {
+    hold()
+    await show(true)
+    window.pi.renameSession = vi.fn(async () => {})
+    await user.type(screen.getByRole('textbox', { name: 'Session name' }), ' and more')
+    goOn()
+    await waitFor(() => expect(screen.getByRole('textbox', { name: 'Session name' })).toHaveValue('Two'))
+    expect(window.pi.renameSession).not.toHaveBeenCalled()
+  })
+
+  // What main says of a refused rename, in its order, before the call rejects.
+  it.each([
+    ['it has another one', [{ file: B, what: 'renamed', name: 'Its own' }], 'Its own'],
+    ['it has none', [{ file: B, what: 'renamed', name: '' }], 'middle one'],
+    ['it has the new one, and Pi is gone', [{ file: B, what: 'renamed', name: 'New name' }], 'New name'],
+    ['it has the new one, and Pi is silent', [{ file: B, key: 'k', what: 'renamed', name: 'New name' }], 'New name'],
+    ['both have it: Pi went on after it', [{ file: B, what: 'renamed', name: 'New name' }, { file: C, key: 'k', what: 'renamed', name: 'New name' }], 'Two']
+  ] as [string, SessionChange[], string][])('a refused rename, %s: that shows, with the reason', async (_, news, shown) => {
+    hold({ messages: [{ role: 'user', content: 'middle one', timestamp: 1 }] as SessionState['messages'] })
+    send.mockImplementation(async (_k: string, c: { type: string }) => ({
+      ok: true,
+      data: c.type === 'get_messages' ? { messages: [{ role: 'user', content: 'x', timestamp: 1 }] } : c.type === 'get_commands' ? { commands: [] } : { sessionFile: C, sessionName: 'Two' }
+    }))
+    window.pi.renameSession = vi.fn(async () => {
+      usePiStore.getState().applyEvent('k', { type: 'session_info_changed', name: 'New name' })
+      news.forEach(tell)
+      throw new Error("Error invoking remote method 'sessions:rename': Error: Why not.")
+    })
+    await show(true)
+    const title = screen.getByRole('textbox', { name: 'Session name' })
+    await user.clear(title)
+    await user.type(title, 'New name{Enter}')
+    await waitFor(() => expect(screen.getByRole('textbox', { name: 'Session name' })).toHaveValue(shown))
+    expect(await screen.findByText("Couldn't rename: Why not.")).toBeInTheDocument()
+  })
+
+  it('a refused delete says why, and the session has its unsent message when it is opened again', async () => {
+    hold()
+    await show(true)
+    await user.type(box(), 'half a thought')
+    const why = "Nothing was changed: “About beta” doesn't answer."
+    window.pi.deleteSession = vi.fn(async () => Promise.reject(new Error(`Error invoking remote method 'sessions:delete': Error: ${why}`)))
+    await pick(/^middle one/, 'Delete')
+    const dialog = screen.queryByRole('alertdialog')
+    if (dialog) await user.click(within(dialog).getByRole('button', { name: /Delete/ }))
+    expect(await screen.findByRole('alert')).toHaveTextContent(why)
+    hold()
+    expect(box()).toHaveValue('half a thought')
   })
 
   it('archived in front: the empty state says what happened, and the draft is there when it is opened again', async () => {

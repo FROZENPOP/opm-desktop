@@ -12,10 +12,10 @@ export interface Draft {
  */
 export const drafts = new Map<string, Draft>()
 
-// The drafts of sessions that were archived with one, by file, with the session's title: opened again, it has its draft.
+// The drafts of sessions that left the window with one, by file, with the session's title: opened again, it has its draft.
 const kept = new Map<string, { draft: Draft; title: string }>()
 
-/** Before an archived session leaves the window. True when it had a draft. */
+/** Before a session leaves the window: archived, deleted, or its Pi went to another one. True when it had a draft. */
 export function keepDraft(key: string, file: string, title: string): boolean {
   const draft = drafts.get(key)
   drafts.delete(key)
@@ -23,7 +23,7 @@ export function keepDraft(key: string, file: string, title: string): boolean {
   return draft !== undefined
 }
 
-/** What the composer starts with: the session's own draft, or the one it was archived with. */
+/** What the composer starts with: the session's own draft, or the one it left the window with. */
 export function draftFor(key: string, file?: string): Draft | undefined {
   const old = file === undefined ? undefined : kept.get(samePath(file))
   if (old) {

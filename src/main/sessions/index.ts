@@ -201,6 +201,12 @@ export async function checked(file: string, root = sessionsRoot()): Promise<stri
   return real
 }
 
+/** What the list says of this one file; undefined when that can't be read. */
+export const summaryOf = (file: string, root = sessionsRoot()): Promise<Summary | undefined> =>
+  checked(file, root)
+    .then(summarize)
+    .then((s) => s ?? undefined, () => undefined)
+
 /** Append a session_info entry the way Pi's SessionManager.appendSessionInfo does (child of the last entry). */
 export async function renameSession(file: string, name: string, root = sessionsRoot()): Promise<void> {
   const path = await checked(file, root)

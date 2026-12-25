@@ -187,7 +187,7 @@ beforeEach(async () => {
       end: () => ending?.(),
       close: async () => {
         pi.closed = true
-        await sleep(1)
+        await sleep(pi.slow.close ?? 1)
         if (pi.exit) return
         pi.exit = { code: 0, signal: null, stderrTail: '' }
         pi.emit('exit', pi.exit)
@@ -563,6 +563,57 @@ describe('Pi went to another session unseen', () => {
       expect([existsSync(a), pis.map((p) => p.closed)]).toEqual([true, [false, false]])
     })
 
+    it('delete and move refuse and name it, on both sides; archive goes ahead; closing it clears the way', async () => {
+      const c = session('c.jsonl')
+      const { a, b, r, id } = await frozen()
+      const idc = await r.id(c)
+      pis[1].slow = {}
+      pis[1].mute = true // as silent as a frozen one, without the wait
+      const before = [a, b, c].map((f) => readFileSync(f, 'utf8'))
+      const why = "Nothing was changed: “About b.jsonl” doesn't answer, and this session may be open there by now. Stop or close it first."
+      for (const session of [id, idc]) await expect(r.ask({ t: 'delete', session })).rejects.toMatchObject({ code: 'failed', message: why })
+      await expect(ipc(Channels.deleteSession, c)).rejects.toThrow(why)
+      await expect(ipc(Channels.moveSession, c, dir)).rejects.toThrow(why)
+      expect([[a, b, c].map((f) => readFileSync(f, 'utf8')), readdirSync(join(dir, 'trash')), pis.map((p) => p.closed), changes()]).toEqual([before, [], [false, false], []])
+      expect(await r.code({ t: 'archive', session: id })).toBe('ok')
+      expect((await listed())['a.jsonl']).toBe(true)
+      await ipc(Channels.close, access.keys()[0])
+      expect(await r.code({ t: 'delete', session: id })).toBe('ok')
+      const moved = await ipc<{ file: string }>(Channels.moveSession, c, dir)
+      expect([existsSync(a), existsSync(c), existsSync(moved.file)]).toEqual([false, false, true])
+    })
+
+    it('a Pi that never answers is waited for once, then named; one that dies meanwhile is not in the way', async () => {
+      const { a } = await frozen()
+      const c = session('c.jsonl')
+      const at = performance.now()
+      await expect(ipc(Channels.deleteSession, c)).rejects.toThrow('“About b.jsonl” doesn')
+      expect(performance.now() - at).toBeGreaterThan(4500)
+      const again = ipc(Channels.deleteSession, c)
+      await sleep(20)
+      await ipc(Channels.close, access.keys()[1])
+      await again
+      expect([existsSync(a), existsSync(c)]).toEqual([true, false])
+    }, 15_000)
+
+    it('one that was closed is waited for until it is gone: it may wake up before', async () => {
+      const { r, id } = await frozen()
+      pis[1].slow.close = 300
+      const closing = ipc(Channels.close, access.keys()[1])
+      expect(await took(() => r.ask({ t: 'delete', session: id }))).toBeGreaterThan(200)
+      await closing
+    })
+
+    it('several are all named, each in few words; one with nothing said in it as its row is', async () => {
+      const { b } = await frozen()
+      pis[1].slow = {}
+      await ipc(Channels.renameSession, b, `Long ${'x'.repeat(80)}`)
+      await windowOpens()
+      await sleep(20)
+      for (const p of pis.slice(1)) p.mute = true
+      await expect(ipc(Channels.deleteSession, session('c.jsonl'))).rejects.toThrow(`Nothing was changed: “Long ${'x'.repeat(54)}…”, “New session” don't answer, and this session may be open there by now. Stop or close them first.`)
+    }, 15_000)
+
     it('one that left its file: a rename asks everyone before it writes there itself', async () => {
       const { a, r } = await frozen()
       const other = session('c.jsonl')
@@ -607,7 +658,7 @@ describe('Pi went to another session unseen', () => {
     await vi.waitFor(async () => expect(await listed()).toEqual({ 'a.jsonl': true, 'b.jsonl': false }))
   })
 
-  it.each(['before', 'after'] as const)('while it is being renamed, just %s the name: says so, and whoever shows the other one hears its name', async (when) => {
+  it.each(['before', 'after'] as const)('while it is being renamed, just %s the name: says so, and whoever shows the one that has the name hears it', async (when) => {
     for (const from of ['phone', 'window'] as const) {
       const [a, b] = [session(`${from}-a.jsonl`), session(`${from}-b.jsonl`)]
       const key = await windowOpens(a)
@@ -620,7 +671,8 @@ describe('Pi went to another session unseen', () => {
       const asked = from === 'phone' ? r.ask({ t: 'rename', session: id, name: 'N' }) : ipc(Channels.renameSession, a, 'N')
       await expect(asked).rejects.toThrow('This session went on in another conversation just then, and the new name may be on that one. Look at both.')
       expect([names(a), names(b), access.get(key)?.sessionFile]).toEqual([when === 'after', when === 'before', b])
-      expect(changes()).toEqual(when === 'before' ? [{ file: b, key, what: 'renamed', name: 'N' }] : [])
+      // Without a key: the window still shows this file, but the session with that key is on the other one.
+      expect(changes()).toEqual([when === 'before' ? { file: b, key, what: 'renamed', name: 'N' } : { file: a, key: undefined, what: 'renamed', name: 'N' }])
       // Both phones: the open row is the other conversation now, under the name it has.
       await vi.waitFor(() => {
         for (const p of r.phones) expect(lastList(p)?.find((s) => s.open)?.title).toBe(when === 'before' ? 'N' : `About ${from}-b.jsonl`)
@@ -635,10 +687,33 @@ describe('Pi went to another session unseen', () => {
     const unsure = "The name was changed, but Pi didn't say which session it is on now. Look whether this one has it."
     pi.naming = { after: () => (pi.mute = true) }
     expect(await message({ t: 'rename', session: id, name: 'N' })).toBe(unsure)
+    expect(changes()).toEqual([{ file: a, key, what: 'renamed', name: 'N' }])
     pi.mute = false
     pi.naming = { after: () => void ipc(Channels.close, key) }
     await expect(ipc(Channels.renameSession, a, 'M')).rejects.toThrow(unsure)
     expect([nameIn(a), nameIn(b), access.get(key)]).toEqual(['M', undefined, undefined])
+    expect(changes().slice(1)).toEqual([{ file: a, key: undefined, what: 'renamed', name: 'M' }])
+  })
+
+  it.each([undefined, 'Old'])('away and back around a rename: not called done, and everyone keeps the name it has (%s)', async (old) => {
+    const { a, b, r, id, pi, message } = await setUp()
+    await r.ask({ t: 'sessions' }, 1)
+    if (old) await r.ask({ t: 'rename', session: id, name: old })
+    h.toWindow = []
+    pi.naming = { before: () => (pi.file = b), after: () => (pi.file = a) }
+    const lost = "This session doesn't have the new name: Pi was in another conversation just then, or gave it another one. Look at it again."
+    expect(await message({ t: 'rename', session: id, name: 'N' })).toBe(lost)
+    expect([nameIn(a), nameIn(b)]).toEqual([old, 'N'])
+    expect(changes()).toEqual([{ file: a, what: 'renamed', name: old ?? '' }])
+    await vi.waitFor(() => expect(r.phones.map((p) => lastList(p)?.find((s) => s.id === id)?.title)).toEqual(Array(2).fill(old ?? 'About a.jsonl')), { timeout: 1000 })
+    await expect(ipc(Channels.renameSession, a, 'M')).rejects.toThrow(lost)
+  })
+
+  it('a name with spaces around it and line breaks is compared as Pi writes it', async () => {
+    const { a, pi } = await setUp()
+    pi.naming = { after: () => appendFileSync(a, JSON.stringify({ type: 'session_info', id: 'n2', name: 'Two lines' }) + '\n') }
+    await ipc(Channels.renameSession, a, '  Two\r\nlines ')
+    expect(nameIn(a)).toBe('Two lines')
   })
 
   it('to one that is open already: neither is closed under the other', async () => {
@@ -775,6 +850,22 @@ it('what went wrong is told without the path', async () => {
     expect(await why({ t: 'rename', session: id, name: 'N' })).toBe('permission denied (EACCES)')
     chmodSync(a, 0o644)
   }
+})
+
+it('a home folder with a space in its name goes whole, in what the Trash says and in what Pi says', async () => {
+  const [a, b] = [session('a.jsonl'), session('b.jsonl')]
+  const home = process.platform === 'win32' ? 'C:\\Users\\Jo Smith' : '/Users/Jo Smith'
+  vi.stubEnv(process.platform === 'win32' ? 'USERPROFILE' : 'HOME', home)
+  trash = () => Promise.reject(new Error(`No access to ${home}`))
+  await expect(ipc(Channels.deleteSession, a)).rejects.toThrow(/: No access to ~$/)
+  await windowOpens(b)
+  const r = remote()
+  pis[0].naming = {
+    before: () => {
+      throw new Error('No access to /home') // the home folder of the host here
+    }
+  }
+  await expect(r.ask({ t: 'rename', session: await r.id(b), name: 'N' })).rejects.toMatchObject({ code: 'failed', message: 'No access to ~' })
 })
 
 describe('the Trash', () => {
