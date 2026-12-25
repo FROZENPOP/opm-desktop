@@ -105,6 +105,18 @@ final class SubagentUITests: XCTestCase {
         XCTAssertGreaterThan(FakeRemote.requests("unwatch").count, 0)
     }
 
+    /// A conversation that fits on the page opens at its start, not pushed up under the header.
+    func testAConversationThatFitsShowsAllOfItself() {
+        let app = XCUIApplication.paired()
+        for _ in 0..<2 {
+            open(app, "g-ended")
+            Thread.sleep(forTimeInterval: 1)
+            let first = app.descendants(matching: .any).matching(NSPredicate(format: "label BEGINSWITH 'You: Which parts'")).firstMatch
+            XCTAssertTrue(first.exists)
+            XCTAssertGreaterThanOrEqual(first.frame.minY, app.navigationBars.firstMatch.frame.maxY)
+        }
+    }
+
     func testFourSubagentsScrollAtTheLargestText() throws {
         let app = XCUIApplication.paired(extra: ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"])
         app.openSession("g-four")

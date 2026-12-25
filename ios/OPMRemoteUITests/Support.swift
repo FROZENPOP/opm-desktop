@@ -157,14 +157,20 @@ extension XCUIApplication {
                       "the session list")
     }
 
+    /// Down the list by less than a row at the largest text, from a place that no button or bar covers.
+    func stepDown() {
+        let from = collectionViews.firstMatch.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.48))
+        from.press(forDuration: 0.05, thenDragTo: from.withOffset(CGVector(dx: 0, dy: -130)), withVelocity: .default, thenHoldForDuration: 0.1)
+    }
+
     /// Opens a session, scrolling the list to it first (at large text sizes it may be off screen).
     func openSession(_ id: String) {
         let row = buttons["session-\(id)"]
         // The middle of the row, where the tap goes, has to be clear of the button over the list's end.
         let edge = buttons["newSession"]
-        for i in 0..<16 where !(row.exists && row.isHittable && (!edge.exists || row.frame.midY < edge.frame.minY)) {
-            // Up to the top first, then down the list, slowly: at the largest text a quick swipe goes past a row.
-            if i < 3 { collectionViews.firstMatch.swipeDown() } else { collectionViews.firstMatch.swipeUp(velocity: .slow) }
+        for i in 0..<24 where !(row.exists && row.isHittable && (!edge.exists || row.frame.midY < edge.frame.minY)) {
+            // Up to the top first, then down the list.
+            if i < 3 { collectionViews.firstMatch.swipeDown() } else { stepDown() }
         }
         // A list still coming to rest would have something else there by the time of the tap.
         for _ in 0..<10 { let y = row.frame.minY; Thread.sleep(forTimeInterval: 0.15); if row.frame.minY == y { break } }

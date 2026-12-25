@@ -3,6 +3,7 @@ import SwiftUI
 /// The paired computer's sessions, grouped by folder, newest first.
 struct SessionsView: View {
     @Environment(AppModel.self) private var model
+    @Environment(\.dynamicTypeSize) private var typeSize
     @Binding var showSettings: Bool
     @Binding var showNew: Bool
     /// Nothing is pushed over it.
@@ -187,11 +188,11 @@ struct SessionsView: View {
     private func archivedRow(_ count: Int) -> some View {
         NavigationLink(value: Screen.archived) {
             HStack(spacing: 12) {
-                Image(systemName: "archivebox")
-                    .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
-                    .foregroundStyle(Palette.muted)
-                    .accessibilityHidden(true)
-                Text("Archived").font(.body.weight(.medium)).foregroundStyle(Palette.text)
+                // At the largest text the word needs the room.
+                if !typeSize.isAccessibilitySize {
+                    Image(systemName: "archivebox").foregroundStyle(Palette.muted).accessibilityHidden(true)
+                }
+                Text("Archived").withoutHyphens().font(.body.weight(.medium)).foregroundStyle(Palette.text)
                     .frame(maxWidth: .infinity, alignment: .leading)
                 Text("\(count)").font(.subheadline).foregroundStyle(Palette.muted)
                 Image(systemName: "chevron.right")

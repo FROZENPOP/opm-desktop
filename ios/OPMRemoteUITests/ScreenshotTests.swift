@@ -70,7 +70,9 @@ final class ScreenshotTests: XCTestCase {
         func top() { for _ in 0..<(suffix.isEmpty ? 0 : 3) { app.collectionViews.firstMatch.swipeDown() } }
         func row(_ id: String) {
             let r = app.buttons["session-\(id)"], edge = app.buttons["newSession"]
-            for _ in 0..<12 where !(r.exists && r.isHittable && (!edge.exists || r.frame.maxY < edge.frame.minY)) { app.collectionViews.firstMatch.swipeUp(velocity: .slow) }
+            for _ in 0..<24 where !(r.exists && r.isHittable && (!edge.exists || r.frame.maxY < edge.frame.minY)) {
+                app.stepDown()
+            }
         }
         row("s-3")
         app.swipeRow("s-3"); shot(app, "RowActions-\(tag)")
@@ -100,7 +102,7 @@ final class ScreenshotTests: XCTestCase {
         XCTAssertTrue(app.buttons["undo"].waitForExistence(timeout: 5))
         shot(app, "Archived-\(tag)")
         let archived = app.buttons["archived"]
-        for _ in 0..<8 where !(archived.exists && archived.isHittable) { app.collectionViews.firstMatch.swipeUp() }
+        for _ in 0..<24 where !(archived.exists && archived.isHittable) { app.stepDown() }
         archived.tap()
         XCTAssertTrue(app.buttons["session-s-3"].waitForExistence(timeout: 5))
         sleep(7) // the bar with Undo is gone

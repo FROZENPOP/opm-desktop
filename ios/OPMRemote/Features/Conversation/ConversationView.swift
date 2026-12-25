@@ -223,6 +223,13 @@ struct ConversationView: View {
         } action: { _, end in
             atEnd = end
         }
+        // Opening, the header's height can arrive after the place at the end: all of it fits, and its start is under the
+        // header with nothing to scroll.
+        .onScrollGeometryChange(for: Bool.self) { g in
+            g.contentSize.height <= g.containerSize.height + 1 && g.contentOffset.y + g.contentInsets.top > 1
+        } action: { _, hidden in
+            if hidden, following { position.scrollTo(edge: .bottom) }
+        }
         .onScrollPhaseChange { _, phase in
             // Scrolled back to the end: hold on to it again.
             if phase == .idle, atEnd, !following { position.scrollTo(edge: .bottom) }

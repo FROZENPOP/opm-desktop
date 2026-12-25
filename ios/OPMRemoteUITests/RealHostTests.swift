@@ -11,7 +11,7 @@ final class RealHostTests: XCTestCase {
         continueAfterFailure = false
         let app = XCUIApplication.fresh()
         app.launch()
-        app.pair(code: try String(contentsOfFile: path, encoding: .utf8).trimmingCharacters(in: .whitespacesAndNewlines))
+        app.pair(code: try freshCode(path))
         app.waitForSessions()
         XCTAssertTrue(text(containing: "Connected to", in: app).waitForExistence(timeout: 5))
 
@@ -76,7 +76,7 @@ final class RealHostTests: XCTestCase {
         continueAfterFailure = false
         let app = XCUIApplication.fresh()
         app.launch()
-        app.pair(code: try String(contentsOfFile: path, encoding: .utf8).trimmingCharacters(in: .whitespacesAndNewlines))
+        app.pair(code: try freshCode(path))
         app.waitForSessions()
         func row(_ title: String) -> XCUIElement {
             app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'session-' AND label CONTAINS %@", title)).firstMatch
@@ -128,6 +128,19 @@ final class RealHostTests: XCTestCase {
         XCTAssertTrue(alert.waitForExistence(timeout: 5))
         alert.buttons["Delete"].tap()
         XCTAssertTrue(waitGone(row("Spare renamed"), 15))
+    }
+
+    /// A code pairs one phone. The next one comes within a minute.
+    private static var used = ""
+
+    private func freshCode(_ path: String) throws -> String {
+        for _ in 0..<90 {
+            let code = try String(contentsOfFile: path, encoding: .utf8).trimmingCharacters(in: .whitespacesAndNewlines)
+            if !code.isEmpty, code != Self.used { Self.used = code; return code }
+            Thread.sleep(forTimeInterval: 1)
+        }
+        XCTFail("no new pairing code")
+        return ""
     }
 
     private func say(_ text: String, _ app: XCUIApplication) {
