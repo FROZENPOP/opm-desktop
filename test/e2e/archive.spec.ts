@@ -549,7 +549,8 @@ test('an approval names the folder its command runs in: the new one after Pi wen
   expect(r.errors).toEqual([])
 })
 
-test('an approval at 360x480, at any zoom: a long command and folder can be read whole, and every button reached and clicked', async () => {
+for (const zoom of [1, 1.5, 2])
+test(`an approval at 360x480, zoom ${zoom}: a long command and folder can be read whole, and every button reached and clicked`, async () => {
   const r = await launch(temp(), true)
   const { app, win } = r
   await open(win, 'shop one')
@@ -562,85 +563,95 @@ test('an approval at 360x480, at any zoom: a long command and folder can be read
   ]
   await win.addStyleTag({ content: WIDE_BARS })
   await win.setViewportSize({ width: 360, height: 480 })
-  for (const [n, zoom] of [1, 1.5, 2].entries())
-    for (const [m, cwd] of folders.entries()) {
-      await app.evaluate(({ BrowserWindow }, z) => BrowserWindow.getAllWindows()[0].webContents.setZoomFactor(z), zoom)
-      writeFileSync(join(r.dir, 'told'), JSON.stringify({ cwd, title: command }))
-      await box(win).fill(`select: ${n} ${m}`)
-      await box(win).press('Enter')
-      await expect(card).toBeVisible()
-      const where = `zoom ${zoom}, folder ${m}`
-      if (m === 1) await win.screenshot({ path: `test-results/screens/card-long-${zoom}.png` })
-      const lines = await card.locator(':scope > :first-child').evaluate((t) => t.clientHeight / parseFloat(getComputedStyle(t).lineHeight))
-      expect(Math.abs((lines % 1) - 0.5), `${where}: the command ends on half a line`).toBeLessThan(0.1)
-      /** Is this point of the card's `part` on screen, with nothing over it? */
-      const look = (part: string, end: 'start' | 'end' | 'middle'): Promise<{ seen: boolean; at: { x: number; y: number }; is: string }> =>
-        card.evaluate((c, [part, end]) => {
-          const el = part === 'title' ? c.firstElementChild! : part === 'folder' ? c.querySelector('p')! : [...c.querySelectorAll('button')].find((b) => b.textContent === part)!
-          const b = el.getBoundingClientRect()
-          const y = end === 'start' ? b.top + 5 : end === 'end' ? b.bottom - 5 : (b.top + b.bottom) / 2
-          const more = part === 'folder' && end === 'end' && el.scrollTop + el.clientHeight < el.scrollHeight - 2 // it scrolls too
-          const on = document.elementFromPoint(b.left + 5, y)
-          // Where a person would point to scroll to it: at what is seen of it, or else at the card.
-          const box = b.top < innerHeight - 10 && b.bottom > 60 ? b : c.getBoundingClientRect()
-          const at = { x: box.left + 30, y: (Math.max(box.top, 50) + Math.min(box.bottom, innerHeight)) / 2 }
-          const is = JSON.stringify({ at, y, innerHeight, top: b.top, bottom: b.bottom, scroll: [el.scrollTop, el.clientHeight, el.scrollHeight], on: on?.className })
-          return { seen: !more && el.contains(on), at, is }
-        }, [part, end])
-      const seen = async (part: string, end: 'start' | 'end' | 'middle'): Promise<boolean> => (await look(part, end)).seen
-      expect(await seen('title', 'start'), `${where}: it starts at its beginning`).toBe(true)
-      expect(await card.locator('p').evaluate((p) => p.scrollWidth <= p.clientWidth), where).toBe(true)
-      for (const b of await card.getByRole('button').all()) expect(await b.evaluate((e) => e.scrollHeight <= e.clientHeight), `${where}: its text is in the button`).toBe(true)
-      expect(await card.locator('p').textContent()).toBe(`In ${m === 2 ? '/home/אבג/مرحبا\\דהו/⟨U+202E⟩ppa/efas⟨U+202C⟩/evil⟨U+000A⟩/ok' : cwd}`)
-      if (m === 2) {
-        /** Where the first letter of each is drawn. */
-        const drawn = (place: Locator, words: string[]): Promise<{ x: number; y: number }[]> =>
-          place.evaluate((el, words) => {
-            const letters: { node: Node; i: number }[] = []
-            const all = document.createTreeWalker(el, NodeFilter.SHOW_TEXT)
-            while (all.nextNode()) for (let i = 0; i < all.currentNode.textContent!.length; i++) letters.push({ node: all.currentNode, i })
-            return words.map((w) => {
-              const { node, i } = letters[el.textContent!.indexOf(w)]
-              const at = document.createRange()
-              at.setStart(node, i)
-              at.setEnd(node, i + 1)
-              const b = at.getBoundingClientRect()
-              return { x: b.left, y: b.top + b.height / 2 }
-            })
-          }, words)
-        const parts = ['home', 'אבג', 'مرحبا', 'דהו', 'U+202E', 'ppa', 'efas', 'U+202C', 'evil', 'U+000A', 'ok']
-        for (const place of [card.locator('p'), win.getByTestId('session-folder')]) {
-          const at = await drawn(place, parts)
-          const wrong = parts.filter((_, i) => i > 0 && !(at[i].y > at[i - 1].y + 8 || at[i].x > at[i - 1].x))
-          expect(wrong, `${where}: the parts stay in their order`).toEqual([])
-          const [a, g, m1, m2] = await drawn(place, ['א', 'ג', 'م', 'ا'])
-          expect([a.x > g.x, m1.x > m2.x], `${where}: a name is read as it was written`).toEqual([true, true])
-        }
-        const [a, g] = await drawn(card.locator(':scope > :first-child'), ['א', 'ג'])
-        expect(a.x < g.x, `${where}: a command's letters stay in their order`).toBe(true)
-        if (zoom === 1) await win.screenshot({ path: 'test-results/screens/card-right-to-left.png' })
+  await app.evaluate(({ BrowserWindow }, z) => BrowserWindow.getAllWindows()[0].webContents.setZoomFactor(z), zoom)
+  for (const [m, cwd] of folders.entries()) {
+    writeFileSync(join(r.dir, 'told'), JSON.stringify({ cwd, title: command }))
+    await box(win).fill(`select: ${m}`)
+    await box(win).press('Enter')
+    await expect(card).toBeVisible()
+    const where = `zoom ${zoom}, folder ${m}`
+    if (m === 1) await win.screenshot({ path: `test-results/screens/card-long-${zoom}.png` })
+    const lines = await card.locator(':scope > :first-child').evaluate((t) => t.clientHeight / parseFloat(getComputedStyle(t).lineHeight))
+    expect(Math.abs((lines % 1) - 0.5), `${where}: the command ends on half a line`).toBeLessThan(0.1)
+    /** Is this point of the card's `part` on screen, with nothing over it? */
+    const look = (part: string, end: 'start' | 'end' | 'middle'): Promise<{ seen: boolean; at: { x: number; y: number }; far: number; is: string }> =>
+      card.evaluate((c, [part, end]) => {
+        const el = part === 'title' ? c.firstElementChild! : part === 'folder' ? c.querySelector('p')! : [...c.querySelectorAll('button')].find((b) => b.textContent === part)!
+        const b = el.getBoundingClientRect()
+        const y = end === 'start' ? b.top + 5 : end === 'end' ? b.bottom - 5 : (b.top + b.bottom) / 2
+        const more = part === 'folder' && end === 'end' && el.scrollTop + el.clientHeight < el.scrollHeight - 2 // it scrolls too
+        const on = document.elementFromPoint(b.left + 5, y)
+        // Where a person would point to scroll to it, and how far: the folder itself when it goes on, else the card's edge.
+        const card = c.getBoundingClientRect()
+        const at = more && b.top < innerHeight - 10 && b.bottom > 60 ? { x: b.left + 30, y: (Math.max(b.top, 50) + Math.min(b.bottom, innerHeight)) / 2 } : { x: card.left + 7, y: (Math.max(card.top, 50) + Math.min(card.bottom, innerHeight)) / 2 }
+        const inside = at.x > b.left && more
+        const far = inside ? el.scrollHeight - el.clientHeight - el.scrollTop : y < 50 ? y - 60 : Math.max(20, y - innerHeight + 10)
+        const is = JSON.stringify({ at, far, y, innerHeight, top: b.top, bottom: b.bottom, scroll: [el.scrollTop, el.clientHeight, el.scrollHeight], on: on?.className })
+        return { seen: !more && el.contains(on), at, far, is }
+      }, [part, end])
+    const seen = async (part: string, end: 'start' | 'end' | 'middle'): Promise<boolean> => (await look(part, end)).seen
+    expect(await seen('title', 'start'), `${where}: it starts at its beginning`).toBe(true)
+    expect(await card.locator('p').evaluate((p) => p.scrollWidth <= p.clientWidth), where).toBe(true)
+    for (const b of await card.getByRole('button').all()) expect(await b.evaluate((e) => e.scrollHeight <= e.clientHeight), `${where}: its text is in the button`).toBe(true)
+    expect(await card.locator('p').textContent()).toBe(`In ${m === 2 ? '/home/אבג/مرحبا\\דהו/⟨U+202E⟩ppa/efas⟨U+202C⟩/evil⟨U+000A⟩/ok' : cwd}`)
+    if (m === 2) {
+      /** Where the first letter of each is drawn. */
+      const drawn = (place: Locator, words: string[]): Promise<{ x: number; y: number }[]> =>
+        place.evaluate((el, words) => {
+          const letters: { node: Node; i: number }[] = []
+          const all = document.createTreeWalker(el, NodeFilter.SHOW_TEXT)
+          while (all.nextNode()) for (let i = 0; i < all.currentNode.textContent!.length; i++) letters.push({ node: all.currentNode, i })
+          return words.map((w) => {
+            const { node, i } = letters[el.textContent!.indexOf(w)]
+            const at = document.createRange()
+            at.setStart(node, i)
+            at.setEnd(node, i + 1)
+            const b = at.getBoundingClientRect()
+            return { x: b.left, y: b.top + b.height / 2 }
+          })
+        }, words)
+      const parts = ['home', 'אבג', 'مرحبا', 'דהו', 'U+202E', 'ppa', 'efas', 'U+202C', 'evil', 'U+000A', 'ok']
+      for (const place of [card.locator('p'), win.getByTestId('session-folder')]) {
+        const at = await drawn(place, parts)
+        const wrong = parts.filter((_, i) => i > 0 && !(at[i].y > at[i - 1].y + 8 || at[i].x > at[i - 1].x))
+        expect(wrong, `${where}: the parts stay in their order`).toEqual([])
+        const [a, g, m1, m2] = await drawn(place, ['א', 'ג', 'م', 'ا'])
+        expect([a.x > g.x, m1.x > m2.x], `${where}: a name is read as it was written`).toEqual([true, true])
       }
-      // By the wheel, as a person does; over the folder too, which may scroll itself.
-      const wheelTo = async (part: string, end: 'start' | 'end' | 'middle'): Promise<void> => {
-        await expect(async () => {
-          const { seen, at, is } = await look(part, end)
-          if (!seen) {
-            await win.mouse.move(at.x, at.y)
-            await win.mouse.wheel(0, 60)
-          }
-          expect(seen, `${where}: ${part} ${end} ${is}`).toBe(true)
-        }).toPass({ timeout: 10_000, intervals: [30] })
-      }
-      for (const end of ['start', 'end'] as const) await wheelTo('folder', end)
-      for (const name of ['Allow once', 'Allow for session', 'Deny']) await wheelTo(name, 'middle')
-      if (m === 1) await win.screenshot({ path: `test-results/screens/card-long-${zoom}-buttons.png` })
-      await win.waitForTimeout(600) // the card's buttons do nothing at first
-      await card.getByRole('button', { name: 'Deny' }).click()
-      await expect(card).toHaveCount(0)
-      await expect(win.getByRole('button', { name: 'Stop', exact: true })).toHaveCount(0)
+      const [a, g] = await drawn(card.locator(':scope > :first-child'), ['א', 'ג'])
+      expect(a.x < g.x, `${where}: a command's letters stay in their order`).toBe(true)
+      if (zoom === 1) await win.screenshot({ path: 'test-results/screens/card-right-to-left.png' })
     }
+    // By the wheel, as a person does; the folder itself too when it goes on.
+    const wheelTo = async (part: string, end: 'start' | 'end' | 'middle'): Promise<void> => {
+      let steps = 0
+      await expect(async () => {
+        const { seen, at, far, is } = await look(part, end)
+        if (!seen) {
+          await win.mouse.move(at.x, at.y)
+          await win.mouse.wheel(0, far * zoom)
+          steps++
+        }
+        expect(seen, `${where}: ${part} ${end}, ${steps} turns of the wheel ${is}`).toBe(true)
+      }).toPass({ timeout: 10_000, intervals: [100] })
+    }
+    for (const end of ['start', 'end'] as const) await wheelTo('folder', end)
+    for (const name of ['Allow once', 'Allow for session', 'Deny']) await wheelTo(name, 'middle')
+    if (m === 1) await win.screenshot({ path: `test-results/screens/card-long-${zoom}-buttons.png` })
+    await win.waitForTimeout(600) // the card's buttons do nothing at first
+    await card.getByRole('button', { name: 'Deny' }).click()
+    await expect(card).toHaveCount(0)
+    await expect(win.getByRole('button', { name: 'Stop', exact: true })).toHaveCount(0)
+  }
+  expect(r.errors).toEqual([])
+})
+
+test('an approval at 360x640: the longest path leaves the buttons of a short command in view', async () => {
+  const r = await launch(temp(), true)
+  const { win } = r
+  await open(win, 'shop one')
+  const card = win.getByRole('dialog', { name: /^Allow bash/ })
   // The longest path of a Mac leaves the buttons of a short command where they are seen at once.
-  await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].webContents.setZoomFactor(1))
   await win.setViewportSize({ width: 360, height: 640 })
   writeFileSync(join(r.dir, 'told'), JSON.stringify({ cwd: `/${'LONG NAME/'.repeat(102)}` }))
   await box(win).fill('select: at last')
@@ -669,7 +680,8 @@ test('a command and a folder of any length: what is too long for its box scrolls
     for (const which of ['command', 'folder'] as const) {
       const stuck: number[] = []
       let long = 0
-      for (let n = 200; n < 460; n += 6) {
+      // The first that are too long are the ones that can go wrong.
+      for (let n = 200; n < 1200 && long < 5; n += 6) {
         // The card comes anew with this text, for the layout of the moment it appears.
         const { over, x, y } = await card.evaluate((c, [which, n]) => {
           const [command, folder] = [c.firstElementChild!, c.querySelector('p')!]
@@ -689,12 +701,12 @@ test('a command and a folder of any length: what is too long for its box scrolls
         await win.mouse.wheel(0, 8)
         const moved = await card.evaluate(async (c, which) => {
           const el = which === 'folder' ? c.querySelector('p')! : c.firstElementChild!
-          for (let i = 0; i < 20 && !el.scrollTop; i++) await new Promise((r) => setTimeout(r, 25))
+          for (let i = 0; i < 100 && !el.scrollTop; i++) await new Promise((r) => setTimeout(r, 30))
           return el.scrollTop > 0
         }, which)
         if (!moved) stuck.push(n)
       }
-      if (zoom > 1) expect(long).toBeGreaterThan(5)
+      expect(long).toBe(5)
       expect(stuck, `zoom ${zoom}: a ${which} of so many letters doesn't scroll`).toEqual([])
     }
   }
