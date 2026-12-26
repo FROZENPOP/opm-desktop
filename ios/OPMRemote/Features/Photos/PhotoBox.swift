@@ -119,6 +119,8 @@ struct UnsentPhotos: View {
 final class PhotoPages {
     /// From the first tap until the page has slid away.
     private(set) var isOpen = false
+    @ObservationIgnored private var closed: ContinuousClock.Instant?
+    var hasJustClosed: Bool { closed.map { .now - $0 < .seconds(1) } ?? false }
     fileprivate var picking = false { didSet { changed() } }
     fileprivate var camera = false { didSet { changed() } }
     fileprivate var refused = false { didSet { changed() } }
@@ -139,7 +141,9 @@ final class PhotoPages {
             // What waits behind it comes up once it can be seen: nobody taps on it by accident.
             closing = Task {
                 try? await Task.sleep(for: .milliseconds(600))
-                if !Task.isCancelled { isOpen = false }
+                guard !Task.isCancelled else { return }
+                closed = .now
+                isOpen = false
             }
         }
     }

@@ -10,6 +10,8 @@ struct AskCard: View {
     let dialog: RemoteDialog
     let turn: Int
     let taps: TapGuard
+    /// It waited behind a page that has just closed.
+    var afterPage = false
 
     @State private var height: CGFloat = 0
     /// The field and its buttons together.
@@ -20,6 +22,7 @@ struct AskCard: View {
     @State private var space: CGFloat = 0
     @State private var making = RoomForKeyboard()
     @FocusState private var typing: Bool
+    @AccessibilityFocusState private var heard: Bool
 
     private var approval: ToolApproval? { ToolApproval(dialog) }
     private var ask: AskState { model.asks[dialog.id] ?? AskState() }
@@ -100,6 +103,12 @@ struct AskCard: View {
             taps.shows(turn)
             AccessibilityNotification.Announcement(String(localized: "Needs approval")).post()
         }
+        // VoiceOver starts at the top of the page as another closes: here it goes on to what is asked, never to an answer.
+        .task {
+            guard afterPage else { return }
+            try? await Task.sleep(for: .milliseconds(900))
+            if !Task.isCancelled { heard = true }
+        }
         .onDisappear { taps.hides(turn) }
     }
 
@@ -114,7 +123,7 @@ struct AskCard: View {
     @ViewBuilder
     private func tool(_ approval: ToolApproval) -> some View {
         let subject = VisibleText(approval.subject, crlf: approval.tool == "powershell") // in any other tool a CR may be part of it
-        heading(Self.heading(approval.tool))
+        heading(Self.heading(approval.tool)).accessibilityFocused($heard)
         VStack(alignment: .leading, spacing: 6) {
             Text(VisibleText(approval.tool).plain)
                 .font(.system(.footnote, design: .monospaced).weight(.semibold))
@@ -133,7 +142,7 @@ struct AskCard: View {
 
     @ViewBuilder
     private var question: some View {
-        heading(kindHeading)
+        heading(kindHeading).accessibilityFocused($heard)
         let title = VisibleText(dialog.title, crlf: true)
         ExactText(text: title, code: false)
             .accessibilityIdentifier("askTitle")

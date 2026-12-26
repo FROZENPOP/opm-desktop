@@ -72,9 +72,9 @@ final class ScreenshotTests: RemoteTestCase {
     func testMediaMarksAndOldChanges() {
         let texts = ["let a = \"safe\u{202E}gnihton\"", "let b = \"safe⟨U+202E⟩ or U+202E as text\"", "tab\tand end\r", String(repeating: "x", count: 2_500), "… 500 more characters"]
         let lines = texts.enumerated().map { ["kind": $0 == 2 ? "del" : $0 == 4 ? "same" : "add", "n": $0 + 1, "text": $1] as [String: Any] }
-        for appearance in ["dark", "light"] {
+        for appearance in ["dark", "light", "largest"] {
             FakeRemote.control("/reset")
-            let app = XCUIApplication.paired(appearance: appearance)
+            let app = appearance == "largest" ? XCUIApplication.paired(extra: ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"]) : .paired(appearance: appearance)
             FakeRemote.control("/changes", body: ["files": [["path": "src/names.ts", "added": 3, "removed": 1, "cut": false, "edits": [["item": "a", "lines": lines]]]]])
             app.openSession("s-3")
             app.buttons["seeChanges"].tap()
@@ -84,6 +84,12 @@ final class ScreenshotTests: RemoteTestCase {
                                                                                   "change": ["path": "b.ts", "added": 3, "removed": 0]]]])
             XCTAssertTrue(app.staticTexts["changesStale"].waitForExistence(timeout: 5))
             shot(app, "M-marks-\(appearance)")
+            if appearance == "largest" {
+                let first = app.scrollViews["changesPage"].scrollViews.firstMatch
+                let at = app.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: 300, dy: first.frame.minY + 20))
+                at.press(forDuration: 0.05, thenDragTo: at.withOffset(CGVector(dx: -180, dy: 0)), withVelocity: .slow, thenHoldForDuration: 0.3)
+                shot(app, "M-marks-mid-largest")
+            }
             for _ in 0..<25 { app.scrollViews["changesPage"].scrollViews.firstMatch.swipeLeft(velocity: 8_000) }
             shot(app, "M-marks-end-\(appearance)")
         }

@@ -179,14 +179,19 @@ final class PhotoUITests: RemoteTestCase {
         XCTAssertTrue(photos(app).firstMatch.waitForExistence(timeout: 5))
     }
 
-    func testANewSessionStartsWithAPhoto() {
+    /// Two, taken one after the other: the page that takes the second opens again, and both go with the first message.
+    func testANewSessionStartsWithPhotos() {
         let app = paired()
         app.buttons["newSession"].tap()
         XCTAssertTrue(app.buttons["addPhoto"].waitForExistence(timeout: 10))
         app.buttons["model-m-2"].tap()
         takePhoto(app, 0)
+        takePhoto(app, 1)
+        XCTAssertTrue(app.buttons["boxPhoto-0"].exists)
         app.buttons["startSession"].tap()
         XCTAssertTrue(photos(app).firstMatch.waitForExistence(timeout: 15))
+        XCTAssertEqual(photos(app).count, 2)
+        XCTAssertEqual((FakeRemote.requests("send").first?["images"] as? [Any])?.count, 2)
     }
 
     func testTheDemoAndTheLargestText() throws {

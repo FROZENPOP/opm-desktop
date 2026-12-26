@@ -48,7 +48,7 @@ struct ConversationView: View {
                     if asked == nil, let note = model.answerNote, note.session == sessionID { AnswerNoteView(note: note) }
                     if let dialog = asked {
                         // Another turn is another card: nothing of the last one, a finger on it included, carries over.
-                        AskCard(store: store, dialog: dialog, turn: store.turn, taps: taps)
+                        AskCard(store: store, dialog: dialog, turn: store.turn, taps: taps, afterPage: photoPages.hasJustClosed)
                             .id(store.turn)
                     } else if store.ended == nil {
                         ComposerView(store: store, onSend: { position.scrollTo(edge: .bottom) })
