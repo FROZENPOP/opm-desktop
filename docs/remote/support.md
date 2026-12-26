@@ -1,0 +1,60 @@
+# Help with OPM Remote
+
+OPM Remote is the iPhone app that controls OPM Desktop on your own computer. New here? Start with [Set up OPM Remote](setup.md).
+
+## The app can't reach the computer
+
+Go through these in order. After each one, tap **Try again** in the app.
+
+1. **Is the computer on and awake?** Closing a laptop's lid puts it to sleep.
+2. **Is OPM Desktop open, with Remote control on?** Its window may be closed, but the app must be running. On the computer, open **Settings**, then **Remote control**.
+3. **Is Tailscale connected on both?** Open it on the iPhone and on the computer. Both must use the same account. Tailscale also asks you to sign in again from time to time, by default every 180 days; until you do, that device is cut off.
+4. **On Windows:** open Windows Security, then **Firewall & network protection**, and allow OPM Desktop. If Windows once asked about network access and the answer was no, that answer still blocks the phone.
+5. **On a Mac with its firewall on:** open **System Settings**, **Network**, **Firewall**, **Options**, and allow incoming connections for OPM Desktop.
+6. **On the iPhone:** open **Settings**, **Apps**, **OPM Remote**. If **Local Network** is listed there, turn it on.
+
+## Pairing doesn't work
+
+| The app says | What to do |
+|---|---|
+| **This code has expired** | A code works once, for two minutes. Scan the one that is on the computer's screen now, or click **New code** there. |
+| **Not allowed on …** | Someone chose **Deny** on the computer. Scan a new code and choose **Allow**. |
+| **Nobody answered on …** | The computer asks whether the phone may control it. Scan a new code and choose **Allow** there. |
+| **That isn't a pairing code** | Copy the whole text with **Copy code** on the computer, and paste all of it. |
+| **Can't reach …** | See [above](#the-app-cant-reach-the-computer). |
+| **Update OPM Remote** or **Update OPM Desktop** | The two versions don't fit together. Update the one it names: the app in the App Store, OPM Desktop from its [releases page](https://github.com/FROZENPOP/opm-desktop/releases). |
+| **No camera here** | Choose **Copy code** on the computer, and **Paste a code** in the app. |
+
+If the camera shows no picture, open the iPhone's **Settings**, **Apps**, **OPM Remote** and turn on **Camera**.
+
+## On the computer, there is no pairing code
+
+- **"Tailscale isn't connected on this computer":** install [Tailscale](https://tailscale.com/download), sign in, and check that it says connected. The code appears by itself within 10 seconds.
+- **"Another program is in the way":** quit a second copy of OPM Desktop if there is one, or restart the computer.
+- **"Remote control couldn't start":** disconnect and reconnect Tailscale, or restart the computer.
+- **There is no Remote control in Settings:** your version of OPM Desktop is too old. Get the latest from the [releases page](https://github.com/FROZENPOP/opm-desktop/releases).
+
+## Questions
+
+**Why did I get no notification?** The app has none. When you open it, the list shows which sessions need an approval.
+
+**Is my message lost if the connection drops?** It stays in the message box until the computer has it. If it isn't certain that it arrived, the app says so, and doesn't send it a second time by itself. Quitting the app clears what you typed but didn't send.
+
+**Why is the photo button off?** The model you use doesn't take images. Choose another one below the message box. <!-- after ios-changes-media -->
+
+**Why can't I dictate?** Check that the app may use the microphone: the iPhone's **Settings**, **Apps**, **OPM Remote**. For a language you haven't used before, the iPhone first downloads a speech model from Apple, which needs the internet. Some languages have none. <!-- after ios-changes-media -->
+
+**Why doesn't a command such as `/compact` work?** Commands that begin with `/` can only be used on the computer, and so can the permission level.
+
+**How do I start in a new folder?** Open it once in OPM Desktop. After that it is in the app's **New session**.
+
+**I lost my phone.** On the computer, open **Settings**, **Remote control**, and choose **Remove** beside the phone. It is cut off at once. Remove it from your Tailscale account too.
+
+**Does it work with an iPad or Android?** It is made for the iPhone. There is no Android app.
+
+## Contact
+
+- **A question or a problem:** [open an issue on GitHub](https://github.com/FROZENPOP/opm-desktop/issues/new). Say which iPhone and iOS version you have, the app's version (in its Settings, under **About**), and whether the computer runs Windows or macOS. Issues are public: leave out pairing codes, addresses, and anything private from your sessions.
+- **A security problem:** report it [privately on GitHub](https://github.com/FROZENPOP/opm-desktop/security/advisories/new), not as an issue. [SECURITY.md](../../SECURITY.md) says what to include.
+
+What happens to your data is in the [privacy policy](privacy.md).
