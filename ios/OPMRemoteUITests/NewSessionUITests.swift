@@ -89,7 +89,6 @@ final class NewSessionUITests: XCTestCase {
     func testASlowStartCanBeLeft() {
         let app = XCUIApplication.paired()
         FakeRemote.control("/slow?t=start&ms=5000")
-        let before = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'session-'")).count
         openNew(app)
         type("Later", app)
         app.buttons["startSession"].tap()
@@ -98,10 +97,9 @@ final class NewSessionUITests: XCTestCase {
         leave.tap()
         XCTAssertTrue(app.buttons["newSession"].waitForExistence(timeout: 5))
         // It comes to the list by itself, and opens nothing over what the person does now.
-        let more = NSPredicate { _, _ in
-            MainActor.assumeIsolated { app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'session-'")).count > before }
-        }
-        XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: more, object: nil)], timeout: 15), .completed)
+        let started = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'session-' AND label CONTAINS 'New session'")).firstMatch
+        XCTAssertFalse(started.exists)
+        XCTAssertTrue(started.waitForExistence(timeout: 15))
         XCTAssertFalse(app.scrollViews["transcript"].exists)
         XCTAssertEqual(FakeRemote.requests("send").count, 0, "the message waits in its box")
     }
