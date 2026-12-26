@@ -213,9 +213,11 @@ export interface RemoteRequests {
   unwatch: { in: object; out: object }
   /** The items just before `before`, oldest first. */
   history: { in: { session: string; before: string }; out: { items: RemoteItem[]; more: boolean } }
-  /** `prompt` when idle; `steer` or `followUp` while running. A message that is a slash command is refused. */
+  /** `prompt` when idle; `steer` or `followUp` while running. A message that is a slash command is refused. `epoch`: of
+   * the snapshot that is shown. When Pi went on in another conversation since, the message is refused (`failed`); a new
+   * epoch of the same conversation is no reason. */
   send: {
-    in: { session: string; text: string; images?: { mimeType: 'image/jpeg' | 'image/png'; data: string }[]; mode: 'prompt' | 'steer' | 'followUp' }
+    in: { session: string; epoch?: string; text: string; images?: { mimeType: 'image/jpeg' | 'image/png'; data: string }[]; mode: 'prompt' | 'steer' | 'followUp' }
     out: object
   }
   /** `queued`: the texts Pi still held and now won't get, steering first, for the phone to put back in its box. A message
