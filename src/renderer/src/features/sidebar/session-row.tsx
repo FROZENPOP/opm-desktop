@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import type { SessionSummary } from '../../../../shared/ipc'
 import { TRASH } from '../../platform'
+import { visiblePath } from '../../visible-text'
 import type { Doing } from './archive'
 import { Late } from './late'
 import { relativeTime, rowTitle } from './sessions'
@@ -158,7 +159,7 @@ export function SessionRow({ session, active, running, doing, busy, onOpen, onRe
             <button
               type="button"
               role="menuitem"
-              title={session.cwd}
+              title={visiblePath(session.cwd)}
               onClick={() => {
                 setMode('view')
                 onMove()

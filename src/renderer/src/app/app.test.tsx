@@ -494,7 +494,7 @@ describe('right pane', () => {
     act(() => recordPercent('k1', 53.4))
     expect(summary('context')).toBe('53%')
     expect(screen.getByTestId('summary-context').querySelector<HTMLElement>('[aria-hidden] > span')?.style.width).toBe('53%')
-    act(() => recordBranch('k1', 'main'))
+    act(() => recordBranch('k1', { cwd: usePiStore.getState().sessions.k1.cwd, name: 'main' }))
     expect(summary('environment')).toBe('work · main')
     s({ status: 'running' })
     expect(summary('activity')).toBe('1 running')

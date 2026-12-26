@@ -19,6 +19,9 @@ interface Pending {
   add(key: SessionKey, request: ExtensionUiRequest): void
   remove(key: SessionKey, id: string): void
   dismissToast(id: string): void
+  /** Its Pi runs in `cwd` now. What it asked in the folder it left is withdrawn by main, a moment later: until then it must
+   * neither stand under the new folder's name nor be answered. */
+  movedTo(key: SessionKey, cwd: string): void
   /** The session settled or exited (its dialogs are moot), or closed (its toasts go too). */
   dropSession(key: SessionKey, closed: boolean): void
 }
@@ -58,6 +61,9 @@ export const usePending = create<Pending>()((set, get) => ({
   dismissToast(id) {
     set((s) => ({ toasts: s.toasts.filter((t) => t.id !== id) }))
   },
+  movedTo(key, cwd) {
+    for (const d of get().dialogs[key] ?? []) if (d.cwd && bare(d.cwd) !== bare(cwd)) get().remove(key, d.id)
+  },
   dropSession(key, closed) {
     set((s) => {
       const dialogs = { ...s.dialogs }
@@ -67,6 +73,7 @@ export const usePending = create<Pending>()((set, get) => ({
   }
 }))
 
+const bare = (p: string): string => p.replace(/\//g, '\\').replace(/\\+$/, '')
 const counts = (dialogs: Record<SessionKey, DialogRequest[]>): Record<SessionKey, number> =>
   Object.fromEntries(Object.entries(dialogs).map(([k, list]) => [k, list.length]))
 

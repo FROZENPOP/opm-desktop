@@ -4,6 +4,7 @@ import { act, cleanup, render, screen, waitFor, within } from '@testing-library/
 import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { PiApi } from '../../../../shared/ipc'
+import { emptySession, usePiStore } from '../../store'
 import { localImagePath } from './image-src'
 import { Markdown } from './markdown'
 import { toolImages } from './tool-info'
@@ -125,6 +126,18 @@ describe('Markdown images', () => {
       ['k', 'C:\\work\\a.png'],
       ['k', 'file:///C:/work/b%20c.png']
     ])
+  })
+
+  it('reads it again when Pi runs in another folder, and not while that is not known', async () => {
+    usePiStore.setState({ sessions: { k: emptySession('k', undefined) } })
+    md('![chart](chart.png)')
+    await act(async () => {})
+    expect(readImage).not.toHaveBeenCalled()
+    act(() => usePiStore.getState().setFolder('k', 'C:\\a'))
+    await screen.findByRole('button', { name: 'View image chart' })
+    act(() => usePiStore.getState().setFolder('k', 'C:\\b'))
+    expect(readImage).toHaveBeenCalledTimes(2)
+    usePiStore.setState({ sessions: {} })
   })
 
   it('reads each image once per mount, not on every render', async () => {

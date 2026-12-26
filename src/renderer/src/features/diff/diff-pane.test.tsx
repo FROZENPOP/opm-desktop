@@ -58,6 +58,30 @@ beforeEach(() => {
 })
 afterEach(cleanup)
 
+it('hidden characters in a path are spelled out', () => {
+  setSession([editRun('e1', `/w/bidi${String.fromCodePoint(0x202e)}gnp.txt`)], 'e1')
+  render(<DiffPane />)
+  expect(screen.getByTestId('diff-path')).toHaveTextContent('/w/bidi⟨U+202E⟩gnp.txt')
+  expect(screen.getByTestId('diff-path')).toHaveAttribute('title', '/w/bidi⟨U+202E⟩gnp.txt')
+})
+
+it('the file is read again when Pi runs in another folder; a path is whole while the folder is not known', async () => {
+  readFile.mockResolvedValue({ text: 'in the first' })
+  setSession([editRun('e1', '/work/proj/a.txt')], 'e1')
+  render(<DiffPane />)
+  fireEvent.click(screen.getByRole('button', { name: 'File' }))
+  expect(await screen.findByText('in the first')).toBeInTheDocument()
+  readFile.mockResolvedValue({ text: 'in the second' })
+  act(() => usePiStore.getState().setFolder('k1', '/work'))
+  expect(screen.queryByText('in the first')).toBeNull()
+  expect(await screen.findByText('in the second')).toBeInTheDocument()
+  expect(screen.getByTestId('diff-path')).toHaveTextContent(/^proj\/a\.txt$/)
+  readFile.mockResolvedValue({ error: 'Not known right now.' })
+  act(() => usePiStore.getState().setFolder('k1', null))
+  expect(await screen.findByRole('alert')).toHaveTextContent('Not known right now.')
+  expect(screen.getByTestId('diff-path')).toHaveTextContent('/work/proj/a.txt')
+})
+
 describe('DiffPane', () => {
   it('renders nothing without a diffTarget', () => {
     setSession([editRun('e1')])

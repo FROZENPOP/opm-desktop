@@ -15,9 +15,10 @@
   border-left: 3px solid var(--accent);
 }
 
-/* The whole argument, never cut (a long command can't hide a payload past the fold): about 12 lines, then it scrolls. */
+/* The whole argument, never cut (a long command can't hide a payload past the fold): about 12 lines, then it scrolls. Half a
+ * line at the end shows that there is more, also where scroll bars hide. */
 .title {
-  max-height: calc(12 * 1.5em);
+  max-height: calc(11.5 * 1.5em);
   overflow: auto;
   line-height: 1.5;
   font-family: var(--font-mono);
@@ -28,7 +29,24 @@
 .message {
   margin: 0;
   color: var(--text-muted);
+  overflow-wrap: anywhere;
   white-space: pre-wrap;
+}
+
+/* Left to right whatever the letters, one by one: in a command their exact order matters. A folder keeps the order of
+   its parts, and its names are read as they were written (VisiblePath). */
+.card[data-approval] .title {
+  direction: ltr;
+  unicode-bidi: bidi-override;
+}
+
+/* Whole too, and as high as the command at most. */
+.folder {
+  flex: none;
+  direction: ltr;
+  max-height: calc(11.5 * 1.5em);
+  overflow: auto;
+  line-height: 1.5;
 }
 
 .field {
@@ -55,7 +73,7 @@
 }
 
 .button {
-  height: 28px;
+  min-height: 28px;
   padding: 0 var(--space-3);
   border: 1px solid var(--border);
   border-radius: var(--radius);

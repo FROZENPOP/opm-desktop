@@ -1,4 +1,5 @@
 import { useContext, useEffect, useState } from 'react'
+import { usePiStore } from '../../store'
 import { imageBlob } from './attachments'
 import { BlobImage } from './blob-image'
 import { ImageOverlay } from './image-overlay'
@@ -15,9 +16,12 @@ export function ReplyImage({ src, alt }: { src?: string; alt?: string }): React.
   const path = localImagePath(src)
   const [read, setRead] = useState<{ path: string; result: Read }>()
   const [open, setOpen] = useState<HTMLElement>()
+  // Main reads in the folder Pi is in: again when that changes, and not while it isn't known.
+  const cwd = usePiStore((s) => (sessionKey ? s.sessions[sessionKey]?.cwd : undefined))
+  const nowhere = usePiStore((s) => sessionKey !== undefined && s.sessions[sessionKey] !== undefined) && cwd === undefined
 
   useEffect(() => {
-    if (streaming || !sessionKey || !path) return
+    if (streaming || !sessionKey || !path || nowhere) return
     let live = true
     window.pi
       .readImage(sessionKey, path)
@@ -27,7 +31,7 @@ export function ReplyImage({ src, alt }: { src?: string; alt?: string }): React.
     return () => {
       live = false
     }
-  }, [streaming, sessionKey, path])
+  }, [streaming, sessionKey, path, cwd, nowhere])
 
   const result = read && read.path === path ? read.result : undefined
   const label = alt || (src ? fileName(path ?? src) : '')

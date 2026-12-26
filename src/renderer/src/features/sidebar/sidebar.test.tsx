@@ -84,6 +84,16 @@ describe('Sidebar', () => {
     expect(screen.getAllByTestId('running')).toHaveLength(1)
   })
 
+  it('hidden characters in the name of a folder are spelled out', async () => {
+    const rlo = String.fromCodePoint(0x202e)
+    pi.listSessions.mockResolvedValue({ sessions: [{ ...list[0], cwd: `/w/bidi${rlo}gnp.exe` }], unreadable: 0 })
+    render(<Sidebar />)
+    const heading = await screen.findByRole('heading', { name: 'bidi⟨U+202E⟩gnp.exe' })
+    expect(heading).toHaveAttribute('title', '/w/bidi⟨U+202E⟩gnp.exe')
+    await userEvent.pointer({ keys: '[MouseRight]', target: screen.getByText('Newest alpha') })
+    expect(screen.getByRole('menuitem', { name: 'Move to folder…' })).toHaveAttribute('title', '/w/bidi⟨U+202E⟩gnp.exe')
+  })
+
   it('shows an error from listSessions', async () => {
     pi.listSessions.mockRejectedValueOnce(new Error("Error invoking remote method 'sessions:list': Error: EACCES"))
     render(<Sidebar />)
@@ -202,8 +212,9 @@ describe('Sidebar', () => {
     expect(await screen.findByRole('alert')).toHaveTextContent('disk full')
   })
 
-  it('delete asks first, does nothing when cancelled, closes an open session before deleting', async () => {
+  it('delete asks first, does nothing when cancelled; an open session is closed by main, not before', async () => {
     openOne('idle')
+    pi.send.mockResolvedValue({ ok: false, error: 'Pi is not running.' })
     const user = userEvent.setup()
     render(<Sidebar />)
     await user.pointer({ keys: '[MouseRight]', target: (await rows())[2] })
@@ -218,7 +229,8 @@ describe('Sidebar', () => {
     await user.click(screen.getByRole('menuitem', { name: 'Delete' }))
     await user.click(within(screen.getByRole('alertdialog')).getByRole('button', { name: 'Delete' }))
     await waitFor(() => expect(pi.deleteSession).toHaveBeenCalledWith('C:\\s\\--b--\\2.jsonl'))
-    expect(usePiStore.getState().closeSession).toHaveBeenCalledWith('k1')
+    await waitFor(() => expect(usePiStore.getState().sessions.k1).toBeUndefined())
+    expect(usePiStore.getState().closeSession).not.toHaveBeenCalled()
   })
 
   it('Move to folder moves a closed session by its file, and a live one through the store', async () => {

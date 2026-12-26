@@ -4,8 +4,10 @@ import { ChevronDown, ChevronRight, Search, SquarePen, X } from 'lucide-react'
 import { leftoverNote, type SessionKey, type SessionSummary } from '../../../../shared/ipc'
 import { keyLabel, TRASH } from '../../platform'
 import { errorMessage, usePiStore, type PiStore, type SessionState } from '../../store'
-import { keepDraft, moveDraft } from '../chat/drafts'
+import { moveDraft } from '../chat/drafts'
 import { usePending } from '../permissions/pending'
+import { VisiblePath } from '../../visible-path'
+import { visiblePath } from '../../visible-text'
 import { archiveSession, asOwn, deleteSession, unarchiveSession, useArchive, whileDoing, type Doing } from './archive'
 import { Late } from './late'
 import { SessionRow } from './session-row'
@@ -44,10 +46,10 @@ export function Sidebar(): React.JSX.Element {
   const sessions = useMemo(
     () =>
       Object.fromEntries(
-        (JSON.parse(signature) as [SessionKey, SessionState['status'], string | null, string | null, string][]).map(
+        (JSON.parse(signature) as [SessionKey, SessionState['status'], string | null, string | null, string | null][]).map(
           ([key, status, file, name, cwd]): [SessionKey, OpenSession] => [
             key,
-            { key, status, sessionFile: file ?? undefined, name: name ?? undefined, cwd }
+            { key, status, sessionFile: file ?? undefined, name: name ?? undefined, cwd: cwd ?? undefined }
           ]
         )
       ),
@@ -244,14 +246,7 @@ export function Sidebar(): React.JSX.Element {
 
   const remove = (s: SessionSummary): Promise<unknown> =>
     act(s, 'Deleting', () =>
-      asOwn(s.file, 'deleted', async () => {
-        const key = openByFile.get(samePath(s.file))
-        if (key) {
-          keepDraft(key, s.file, rowTitle(s)) // main can still refuse; once deleted it goes too
-          await usePiStore.getState().closeSession(key)
-        }
-        await deleteSession(s.file)
-      })
+      asOwn(s.file, 'deleted', () => deleteSession(s.file))
     )
 
   // Where the focus goes from a row that leaves its place: to Undo, or along with the row. Not if the owner has moved it
@@ -436,7 +431,7 @@ export function Sidebar(): React.JSX.Element {
           })
           return (
             <section key={k} aria-label={g.label} className={styles.group}>
-              <h2 className={styles.groupLabel} title={g.cwd}>
+              <h2 className={styles.groupLabel} title={g.cwd && visiblePath(g.cwd)}>
                 <button
                   type="button"
                   className={styles.groupHeader}
@@ -445,7 +440,9 @@ export function Sidebar(): React.JSX.Element {
                   aria-controls={id}
                   onClick={toggle}
                 >
-                  <span className={styles.groupName}>{g.label}</span>
+                  <span className={styles.groupName}>
+                    <VisiblePath path={g.label} />
+                  </span>
                   {isOpen ? <ChevronDown size={12} aria-hidden /> : <ChevronRight size={12} aria-hidden />}
                   {(!isOpen || g.cwd === undefined) &&
                     (!isOpen && rows.some((r) => r.running) ? (
