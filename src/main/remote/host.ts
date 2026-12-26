@@ -16,13 +16,15 @@ import {
   type SessionSummary
 } from '../../shared/ipc'
 import { MOVES } from '../pi/moves'
-import { type RemoteFolder, type RemoteModel, type RemotePush, type RemoteRequest, type RemoteSession } from '../../shared/remote'
+import { type RemoteFate, type RemoteFolder, type RemoteModel, type RemotePush, type RemoteRequest, type RemoteSession } from '../../shared/remote'
 import { MissingFile } from '../sessions'
 import { fileKey } from '../sessions/file-key'
 import { NotAnswering, SessionBusy, type ByPhone, type SessionManager, type Target } from '../sessions/manage'
 import { reasonOf, titleWithoutPaths, withoutPaths } from './errors'
 import { Feed } from './feed'
 import { IdMap, isPiModel, ModelRegistry, randomId, type PiModel } from './ids'
+import { MessageKeys, type Sent } from './message-keys'
+import { PiQueue } from './pi-queue'
 import { DIALOG_METHODS, displayPath, Projection, scrub, UNKNOWN_FOLDER } from './projection'
 import { RemoteError, ThenReply, type Connection } from './server'
 import { isSlashCommand, SLASH_REFUSED } from './slash'
@@ -40,6 +42,8 @@ export interface HubEvents {
   closed: [SessionKey, ('archived' | 'deleted')?]
   sending: [SessionKey, RpcCommandInput]
   sent: [SessionKey, RpcCommandInput, RpcResult<unknown>]
+  wrote: [SessionKey, RpcCommandInput]
+  replied: [SessionKey, RpcCommandInput, RpcResult<unknown>, ahead: boolean]
   answered: [SessionKey, string]
   file: [SessionKey, file: string | undefined, name?: string]
   folder: [SessionKey, string | undefined]
@@ -73,6 +77,8 @@ export interface HostDeps {
   now?: () => number
   /** How long a request waits for a session to take the permission level. */
   levelMs?: number
+  /** How long after a clear_queue the window may still send messages again (pi-queue.ts). */
+  resendMs?: number
 }
 
 /** A request being worked on. Turning remote control off, or removing the phone, stops it. */
@@ -224,6 +230,14 @@ export class RemoteHost {
   private stops = new Map<SessionKey, Promise<unknown>>()
   /** Sessions a phone's message went to since the queue was last cleared. */
   private queued = new Set<SessionKey>()
+  /** What each open session's Pi has done with the messages sent to it, followed from the app's start. */
+  private queues = new Map<SessionKey, PiQueue<Sent>>()
+  private keys = new MessageKeys((phone, key, fate) => this.tellFate(phone, key, fate))
+  /** Whose message a command is. */
+  private messages = new WeakMap<RpcCommandInput, Sent>()
+  /** Last words not sent yet, by phone, and those a connection couldn't be sent because it was behind. */
+  private fates = new Map<string, Record<string, RemoteFate>>()
+  private missedFates = new WeakMap<Connection, Set<string>>()
   /** The file of the conversation each epoch showed, also of sessions closed since. */
   private epochs = new Map<string, string | undefined>()
   private on = false
@@ -253,6 +267,7 @@ export class RemoteHost {
         if (this.queued.delete(key)) void this.live.get(key)?.pi.send({ type: 'clear_queue' }).catch(() => {}) // Pi died: its exit is reported
       } else if (cmd.type === 'compact') this.unsend(UNSENT.compact, (w) => w.key === key)
       else if (MOVES.has(cmd.type)) this.unsend(UNSENT.move, (w) => w.key === key)
+      this.queueOf(key).fromWindow(cmd)
       if (!MOVES.has(cmd.type)) return
       this.moving.add(key)
       if (this.levelled.delete(key)) this.lostLevel.add(key)
@@ -263,7 +278,12 @@ export class RemoteHost {
       if (MOVES.has(cmd.type)) this.moving.delete(key)
       if (levelIn(cmd) && handled(r) && !this.moving.has(key)) this.tookLevel(key)
     })
-    deps.hub.on('event', (key, e) => this.followDialogs(key, e))
+    deps.hub.on('wrote', (key, cmd) => this.queueOf(key).wrote(cmd, this.messages.get(cmd)))
+    deps.hub.on('replied', (key, cmd, r, ahead) => this.queueOf(key).answered(cmd, r, ahead))
+    deps.hub.on('event', (key, e) => {
+      this.followDialogs(key, e)
+      this.queueOf(key).event(e)
+    })
     deps.hub.on('answered', (key, id) => this.dialogDone(key, id))
     const gone = (key: SessionKey): void => {
       this.unsend(UNSENT.ended, (w) => w.key === key)
@@ -273,13 +293,48 @@ export class RemoteHost {
       this.lostLevel.delete(key)
       this.moving.delete(key)
     }
-    deps.hub.on('exit', gone)
-    deps.hub.on('closed', gone)
+    deps.hub.on('exit', (key) => {
+      gone(key)
+      this.queues.get(key)?.end()
+      this.queues.delete(key)
+    })
+    deps.hub.on('closed', (key) => {
+      gone(key)
+      // A Pi that is closing may still take a message up; it says no more once it has ended.
+      if (this.queues.get(key)?.empty) this.queues.delete(key)
+    })
     deps.manage.alsoBusy((key) => [...this.waiting].some((w) => w.key === key))
     deps.manage.onChanged(() => {
       this.stale()
       if (this.on) this.sessionsChanged()
     })
+  }
+
+  private queueOf(key: SessionKey): PiQueue<Sent> {
+    let q = this.queues.get(key)
+    if (!q) this.queues.set(key, (q = new PiQueue({ ended: (sent, word) => this.keys.ended(sent, word), again: (sent) => this.keys.again(sent), resendMs: this.deps.resendMs })))
+    return q
+  }
+
+  /** Several that fall together go in one push. */
+  private tellFate(phone: string, key: string, fate: RemoteFate): void {
+    const going = this.fates.get(phone)
+    if (going) return void (going[key] = fate)
+    this.fates.set(phone, { [key]: fate })
+    queueMicrotask(() => {
+      const fates = this.fates.get(phone) ?? {}
+      this.fates.delete(phone)
+      for (const c of this.deps.connections()) if (c.phone.id === phone) this.pushFates(c, fates)
+    })
+  }
+
+  private pushFates(c: Connection, fates: Record<string, RemoteFate>): void {
+    const missed = this.missedFates.get(c) ?? new Set()
+    const ok = c.push(JSON.stringify({ t: 'fates', fates } satisfies RemotePush))
+    for (const k of Object.keys(fates)) if (ok) missed.delete(k)
+      else missed.add(k)
+    if (missed.size) this.missedFates.set(c, missed)
+    else this.missedFates.delete(c)
   }
 
   private followDialogs(key: SessionKey, e: PiEvent): void {
@@ -372,6 +427,7 @@ export class RemoteHost {
   removed(phoneId: string): void {
     this.unsend(UNSENT.off, (w) => w.phone === phoneId)
     for (const j of this.jobs) if (j.phone === phoneId) j.stopped = true
+    this.keys.forget(phoneId)
   }
 
   // ---- Sessions as they open, change and close
@@ -530,6 +586,12 @@ export class RemoteHost {
       // The owner chose again, or Pi moved: from the start.
       if (this.choices !== choice || l.gate !== gate) continue
       if (!handled(r)) throw this.unusable(l)
+      const removing = this.queues.get(l.key)?.removing
+      if (removing) {
+        await removing
+        check(job)
+        continue
+      }
       return act(l)
     }
   }
@@ -748,6 +810,8 @@ export class RemoteHost {
   caughtUp(c: Connection): void {
     const end = this.missedEnd.get(c)
     if (end !== undefined && c.push(end)) this.missedEnd.delete(c)
+    const missed = this.missedFates.get(c)
+    if (missed) this.pushFates(c, this.keys.fates(c.phone.id, [...missed]))
     this.lastSessions.delete(c)
     if (c.wantsSessions) this.sessionsChanged()
     const l = this.byRemote(c.watching)
@@ -922,7 +986,9 @@ export class RemoteHost {
         return h
       }
       case 'send':
-        return this.send(req, job)
+        return req.key === undefined ? this.send(req, job) : this.keys.once(job.phone, req.key, req.session, (sent) => this.send(req, job, sent))
+      case 'fates':
+        return { fates: this.keys.fates(job.phone, req.keys) }
       case 'stop':
         return this.stopRun(req.session, job)
       case 'setModel': {
@@ -1104,13 +1170,14 @@ export class RemoteHost {
     throw STOPPED()
   }
 
-  private async send(req: Extract<RemoteRequest, { t: 'send' }>, job: Job): Promise<object> {
+  private async send(req: Extract<RemoteRequest, { t: 'send' }>, job: Job, sent?: Sent): Promise<object> {
     if (isSlashCommand(req.text)) throw new RemoteError('invalid', SLASH_REFUSED)
     const images = req.images ?? []
     if (!req.text.trim() && !images.length) throw new RemoteError('invalid', 'The message is empty.')
     const type = req.mode === 'prompt' ? 'prompt' : req.mode === 'steer' ? 'steer' : 'follow_up'
     const cmd: RpcCommandInput = { type, message: req.text }
     if (images.length) cmd.images = images.map((i) => ({ type: 'image', data: i.data, mimeType: i.mimeType }))
+    if (sent) this.messages.set(cmd, sent)
     const r = await this.inTurn(req.session, job, req.epoch, async (l) => {
       if (images.length && l.projection?.state().model?.images === false) throw new RemoteError('invalid', "This model doesn't take images.")
       this.queued.add(l.key)
@@ -1161,8 +1228,22 @@ export class RemoteHost {
   }
 
   /** Stop: no message that came before it goes to Pi any more, from any phone, and one that comes after goes after it. */
-  private async stopRun(id: string, job: Job): Promise<{ queued?: string[] }> {
+  private async stopRun(id: string, job: Job): Promise<{ queued?: string[]; keys?: (string | null)[] }> {
     const { key } = this.openOnly(id)
+    const answered = this.keys.stopping(job.phone, id)
+    try {
+      const back = await this.clearAndAbort(id, key, job)
+      if (!back.length) return {}
+      // Another copy of it can be in the conversation: the window had sent it again.
+      const keys = back.map(({ tag }) => (tag?.phone === job.phone && tag.fate === 'returned' ? tag.key : null))
+      return { queued: back.map((m) => m.text), keys }
+    } finally {
+      setImmediate(answered) // once the answer has gone out
+    }
+  }
+
+  /** The messages that Pi still held and now won't get, steering first; `tag` only when that is sure. */
+  private async clearAndAbort(id: string, key: SessionKey, job: Job): Promise<{ text: string; tag?: Sent }[]> {
     this.unsend(UNSENT.stop, (w) => w.key === key)
     let sent: () => void = () => {}
     const all = Promise.all([this.stops.get(key), new Promise<void>((r) => (sent = r))])
@@ -1172,9 +1253,11 @@ export class RemoteHost {
     })
     let abort: Promise<RpcResult<unknown>>
     let queued: string[] = []
+    const clear: RpcCommandInput = { type: 'clear_queue' }
+    const queue = this.queueOf(key)
     try {
       const l = await this.ready(id, job)
-      const cleared = await l.pi.send<{ steering?: unknown; followUp?: unknown }>({ type: 'clear_queue' })
+      const cleared = await l.pi.send<{ steering?: unknown; followUp?: unknown }>(clear)
       // One entry for each message: '' is one of photos only, and the phone that sent it puts those back.
       if (cleared.ok) queued = [cleared.data?.steering, cleared.data?.followUp].flatMap((q) => (Array.isArray(q) ? q.filter((t): t is string => typeof t === 'string') : []))
       check(job)
@@ -1184,10 +1267,11 @@ export class RemoteHost {
     } finally {
       sent()
     }
+    // Pi has settled by its answer, so what it was just taking up has shown.
     const r = await abort.catch((e: unknown) => ({ ok: false as const, error: e instanceof Error ? e.message : String(e) }))
     // Only this answer still tells of those messages: they go back also when Pi died before it stopped.
     if (!r.ok && !queued.length) throw new RemoteError('failed', scrub(r.error, this.deps.home))
-    return queued.length ? { queued } : {}
+    return queue.handedBack(clear, queued) ?? queued.map((text) => ({ text }))
   }
 
   private async answer(req: Extract<RemoteRequest, { t: 'answer' }>, job: Job): Promise<object> {

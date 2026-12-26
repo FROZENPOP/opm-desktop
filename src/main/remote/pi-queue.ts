@@ -1,0 +1,487 @@
+// What became of each message sent to one Pi (ARCHITECTURE.md v15), worked out from the commands written to it, its
+// answers and its events, in the order they went over the line. Checked against Pi 1.8.0:
+//
+// - Pi keeps two queues, and takes from the front: steering between turns, a follow-up only when no steering waits. It
+//   takes a message out before it shows it (message_start), and a clear_queue in between hands the text back although the
+//   message still comes. So a cleared message has its last word only once Pi can't be taking it up any more.
+// - `queue_update` tells the texts. A message that starts takes the first equal text off that list, steering first, also
+//   when it is another message with the same text. So the list says what came in, and never which message went.
+// - A photo over the model's size is made smaller as it is taken up, and a line about it is added to the text.
+//
+// Where more than one waiting message fits what Pi shows, each possibility is kept as a `World` until later events leave
+// one; what they still disagree about once a message is in no queue any more is `unknown`.
+import { createHash } from 'node:crypto'
+import type { PiEvent, RpcCommandInput, RpcResult } from '../../shared/ipc'
+import type { RemoteFate } from '../../shared/remote'
+import { MOVES } from '../pi/moves'
+import { contentText } from './projection'
+
+export type LastWord = Exclude<RemoteFate, 'waiting'>
+type Kind = 'steering' | 'followUp'
+const KINDS: readonly Kind[] = ['steering', 'followUp']
+
+interface Message<T> {
+  text: string
+  /** One hash for each photo; undefined when it isn't known what was sent. */
+  photos?: string[]
+  /** Whose it is. Only those are told of. */
+  tag?: T
+  kind: Kind
+  /** Its place among all that came into the queues, and the count of turns then. */
+  seq: number
+  turn: number
+  /** Taken out of the queue, and by which clear: Pi may still show it, or the window may send it again. */
+  clear?: number
+  showable?: boolean
+  resendable?: boolean
+  last?: LastWord
+}
+
+/** One way it can have gone. A message is in one of these places in every world, until it has its last word. */
+interface World<T> {
+  queue: Record<Kind, Message<T>[]>
+  cleared: Message<T>[]
+  ended: Map<Message<T>, LastWord>
+}
+
+interface Underway<T> {
+  cmd: RpcCommandInput
+  message?: Message<T>
+  /** Pi's queue has it. */
+  queued?: boolean
+  /** Of a clear_queue: the last message that had come in when the list was last empty. */
+  upTo?: number
+}
+
+/** The window's clear_queue: a Stop, when an abort follows, or the removal of one message, when it sends the rest again. */
+interface Removal<T> {
+  cmd: RpcCommandInput
+  rest: Message<T>[]
+  timer?: NodeJS.Timeout
+  over: Promise<void>
+  end(): void
+}
+
+export interface PiQueueDeps<T> {
+  /** The last word on a copy of this message. */
+  ended(tag: T, word: LastWord): void
+  /** The window sent this message again: one more copy, which gets a last word of its own. */
+  again(tag: T): void
+  /** How long the window may take between a clear_queue, or an answer, and what it sends next. */
+  resendMs?: number
+}
+
+const RESEND_MS = 1000
+const MAX_WORLDS = 64
+const isObj = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v)
+const strings = (v: unknown): string[] => (Array.isArray(v) ? v.filter((s): s is string => typeof s === 'string') : [])
+const photosIn = (v: unknown): string[] =>
+  Array.isArray(v) ? v.flatMap((b) => (isObj(b) && b.type === 'image' && typeof b.data === 'string' ? [createHash('sha256').update(b.data).digest('base64')] : [])) : []
+const same = (a: string[], b: string[]): boolean => a.length === b.length && a.every((x, i) => x === b[i])
+/** The queue a message goes to while Pi works; undefined for one that only starts a run. */
+const kindOf = (cmd: RpcCommandInput): Kind | undefined => {
+  if (cmd.type === 'steer' || (cmd.type === 'prompt' && cmd.streamingBehavior === 'steer')) return 'steering'
+  return cmd.type === 'follow_up' || (cmd.type === 'prompt' && cmd.streamingBehavior === 'followUp') ? 'followUp' : undefined
+}
+const isMessage = (cmd: RpcCommandInput): boolean => cmd.type === 'prompt' || kindOf(cmd) !== undefined
+
+/** What Pi shows as it takes a message up. */
+interface Shown {
+  text: string
+  photos: string[]
+}
+const OMITTED = '[Image omitted'
+
+/** Whether `m` can be the message Pi shows. */
+function fits(m: Message<unknown>, shown: Shown): boolean {
+  const notes = shown.text === m.text ? '' : shown.text.startsWith(`${m.text}\n\n`) ? shown.text.slice(m.text.length + 2) : undefined
+  if (notes === undefined) return false
+  if (!m.photos) return notes === '' || shown.photos.length > 0
+  if (!m.photos.length) return notes === '' && !shown.photos.length
+  return shown.photos.length + notes.split(OMITTED).length - 1 === m.photos.length
+}
+
+export class PiQueue<T extends object> {
+  private worlds: World<T>[] = [{ queue: { steering: [], followUp: [] }, cleared: [], ended: new Map() }]
+  private underway: Underway<T>[] = []
+  /** Pi answered `started`; its message is the next one Pi shows. */
+  private starting?: Message<T>
+  /** As Pi last told it. */
+  private list: Record<Kind, string[]> = { steering: [], followUp: [] }
+  /** Came into the queue with no command seen that fits: an extension's, or one that an extension changed. */
+  private strangers: Message<T>[] = []
+  private seq = 0
+  private turn = 0
+  private clears = 0
+  /** Between turns, when Pi may have taken a message out of its queue that it hasn't shown. */
+  private between = false
+  /** Pi began the turn it is in. */
+  private began = true
+  private file?: string
+  private removal?: Removal<T>
+  private handedOut = new WeakMap<RpcCommandInput, Message<T>[]>()
+  /** Messages the window sent again, by the command. */
+  private copies = new WeakMap<RpcCommandInput, T>()
+
+  constructor(private deps: PiQueueDeps<T>) {}
+
+  /** While the window may be sending messages again that it took out of the queue: one that comes between would lose its
+   * place, or be cleared by the Stop this may still turn out to be. */
+  get removing(): Promise<void> | undefined {
+    return this.removal?.over
+  }
+
+  /** Nothing waits, and nothing is on its way. */
+  get empty(): boolean {
+    return !this.underway.length && !this.starting && this.worlds.every((w) => !w.cleared.length && KINDS.every((k) => !w.queue[k].length))
+  }
+
+  /** The window is about to send this. */
+  fromWindow(cmd: RpcCommandInput): void {
+    if (cmd.type === 'clear_queue') {
+      this.removal?.end()
+      let over: () => void = () => {}
+      const removal: Removal<T> = {
+        cmd,
+        rest: [],
+        over: new Promise((r) => (over = r)),
+        end: () => {
+          clearTimeout(removal.timer)
+          if (this.removal === removal) this.removal = undefined
+          for (const m of removal.rest) m.resendable = false
+          over()
+          this.settle()
+        }
+      }
+      this.removal = removal
+      return this.waitForWindow(removal)
+    }
+    const r = this.removal
+    if (!r) return
+    const kind = kindOf(cmd)
+    if (kind === undefined) {
+      if (cmd.type === 'abort' || cmd.type === 'compact' || isMessage(cmd) || MOVES.has(cmd.type)) r.end()
+      return
+    }
+    // It sends texts only; one with photos is new.
+    const at = Array.isArray(cmd.images) && cmd.images.length ? -1 : r.rest.findIndex((m) => m.kind === kind && m.text === cmd.message)
+    if (at < 0) return r.end()
+    const m = r.rest[at]
+    // Without its photos it isn't the message that was sent.
+    if (m.tag && !m.last && !m.photos?.length) {
+      this.copies.set(cmd, m.tag)
+      this.deps.again(m.tag)
+    }
+    for (const x of r.rest.splice(0, at + 1)) x.resendable = false
+    if (!r.rest.length) return r.end()
+    this.settle()
+    this.waitForWindow(r)
+  }
+
+  /** A command went to Pi. `tag`: whose message it is. */
+  wrote(cmd: RpcCommandInput, tag?: T): void {
+    const u: Underway<T> = { cmd }
+    if (isMessage(cmd)) {
+      const kind = kindOf(cmd)
+      // Which photos matters only in the queue.
+      const photos = kind && Array.isArray(cmd.images) ? photosIn(cmd.images) : []
+      u.message = { text: typeof cmd.message === 'string' ? cmd.message : '', photos, tag: tag ?? this.copies.get(cmd), kind: kind ?? 'steering', seq: 0, turn: 0 }
+    }
+    this.underway.push(u)
+    if (this.removal) this.waitForWindow(this.removal)
+  }
+
+  /** Pi's answer. `ahead`: read before events that came earlier. */
+  answered(cmd: RpcCommandInput, r: RpcResult<unknown>, ahead = false): void {
+    const i = this.underway.findIndex((u) => u.cmd === cmd)
+    const u = i < 0 ? undefined : this.underway.splice(i, 1)[0]
+    const data = r.ok && isObj(r.data) ? r.data : {}
+    if (u?.message) this.messageAnswered(u, u.message, r.ok, data.disposition)
+    else if (cmd.type === 'clear_queue') this.cleared(cmd, r.ok, u?.upTo ?? this.seq)
+    // Pi answers an abort once it is idle.
+    else if (cmd.type === 'abort' && r.ok) this.nothingShows()
+    else if (MOVES.has(cmd.type) && r.ok && data.cancelled !== true) {
+      this.file = undefined
+      this.between = false
+      this.left(0)
+    } else if (cmd.type === 'get_state' && !ahead && typeof data.sessionFile === 'string') {
+      // An extension can move Pi without a word; the conversation it left takes its queue along.
+      if (this.file !== undefined && this.file !== data.sessionFile) this.left(typeof data.pendingMessageCount === 'number' ? data.pendingMessageCount : 0)
+      this.file = data.sessionFile
+    }
+    if (!this.underway.some((x) => x.message)) this.strangers = []
+    if (this.removal) this.waitForWindow(this.removal)
+  }
+
+  private messageAnswered(u: Underway<T>, m: Message<T>, ok: boolean, disposition: unknown): void {
+    if (u.queued) return
+    if (!ok) return this.last(m, 'returned')
+    // An extension dealt with it, and Pi won't see it.
+    if (disposition === 'handled') return this.last(m, 'taken')
+    if (disposition === 'started' || (disposition === undefined && !kindOf(u.cmd))) {
+      if (this.starting) this.last(this.starting, 'unknown')
+      this.starting = m
+      return
+    }
+    // In the queue with another text: an extension changed it.
+    const kind = kindOf(u.cmd)
+    const its = this.strangers.filter((s) => s.kind === kind)
+    if (its.length !== 1 || its[0].last || its[0].tag) return this.last(m, 'unknown')
+    this.strangers = this.strangers.filter((s) => s !== its[0])
+    its[0].tag = m.tag
+  }
+
+  event(e: PiEvent): void {
+    switch (e.type) {
+      case 'queue_update':
+        return this.updated({ steering: strings(e.steering), followUp: strings(e.followUp) })
+      case 'agent_start':
+        this.between = !this.starting // its message comes first, and only then the queue
+        this.began = true
+        return
+      case 'turn_start':
+        this.began = true
+        return
+      case 'turn_end':
+      case 'agent_end':
+        this.between = true
+        this.began = false
+        this.turn++
+        return
+      case 'agent_settled':
+        this.between = false
+        if (this.starting) this.last(this.starting, 'returned')
+        this.starting = undefined
+        return this.nothingShows()
+      case 'message_start': {
+        const message = isObj(e.message) ? e.message : {}
+        if (message.role === 'assistant') {
+          if (this.between && !this.began) this.failed()
+          this.between = false
+          return this.nothingShows()
+        }
+        if (message.role === 'user') this.shown(message.content)
+      }
+    }
+  }
+
+  /** Pi ended: nothing it held gets into the conversation. */
+  end(): void {
+    this.removal?.end()
+    for (const u of this.underway.splice(0)) if (u.message && !u.queued) this.last(u.message, 'returned')
+    this.left(0)
+  }
+
+  /**
+   * The messages that this clear_queue, answered with `texts`, kept out of the conversation, steering first; with the tag
+   * of those that are `returned` for sure. One that may have been taken is among them: a text twice is better than none.
+   * Undefined when the account doesn't fit what Pi answered.
+   */
+  handedBack(cmd: RpcCommandInput, texts: string[]): { text: string; tag?: T }[] | undefined {
+    const all = [...(this.handedOut.get(cmd) ?? [])]
+    const left = all.map((m) => m.text)
+    for (const t of texts) {
+      const i = left.indexOf(t)
+      if (i < 0) return undefined
+      left.splice(i, 1)
+    }
+    return all
+      .filter((m) => m.last !== 'taken')
+      .map((m) => (m.last === 'returned' ? { text: m.text, tag: m.tag } : { text: m.text }))
+  }
+
+  // ---- What Pi tells
+
+  private updated(next: Record<Kind, string[]>): void {
+    const was = this.list
+    this.list = next
+    if (!next.steering.length && !next.followUp.length) for (const u of this.underway) if (u.cmd.type === 'clear_queue') u.upTo = this.seq
+    const added: [Kind, string][] = []
+    // Pi tells the list only when it changed.
+    let other = KINDS.every((k) => same(was[k], next[k])) && KINDS.some((k) => next[k].length > 0)
+    for (const k of KINDS) {
+      const [a, b] = [was[k], next[k]]
+      if (!b.length || same(a, b)) continue
+      if (b.length === a.length + 1 && same(a, b.slice(0, -1))) added.push([k, b[b.length - 1]])
+      else if (b.length !== a.length - 1 || !a.some((_, i) => same(b, a.toSpliced(i, 1)))) other = true
+    }
+    if (other) {
+      // Not the list it was: an extension moved Pi, and this is the new conversation's.
+      this.left(0)
+      this.list = next
+      for (const k of KINDS) for (const text of next[k]) this.came(k, text)
+      return
+    }
+    for (const [k, text] of added) this.came(k, text)
+  }
+
+  private came(kind: Kind, text: string): void {
+    const its = this.underway.filter((u) => u.message && !u.queued && kindOf(u.cmd) === kind)
+    // Pi puts the content of a skill or a template in place of its name.
+    const u = its.find((x) => x.message?.text === text) ?? its.find((x) => x.message?.text.startsWith('/'))
+    const m: Message<T> = u?.message ?? { text, kind, seq: 0, turn: 0 }
+    if (u) u.queued = true
+    else this.strangers.push(m)
+    Object.assign(m, { text, kind, seq: ++this.seq, turn: this.turn })
+    for (const w of this.worlds) w.queue[kind].push(m)
+  }
+
+  private cleared(cmd: RpcCommandInput, ok: boolean, upTo: number): void {
+    const removal = this.removal?.cmd === cmd ? this.removal : undefined
+    if (!ok) return removal?.end()
+    const out = new Set<Message<T>>()
+    for (const w of this.worlds)
+      for (const k of KINDS) {
+        const gone = w.queue[k].filter((m) => m.seq <= upTo)
+        w.queue[k] = w.queue[k].filter((m) => m.seq > upTo)
+        w.cleared.push(...gone)
+        for (const m of gone) out.add(m)
+      }
+    this.clears++
+    const list = KINDS.flatMap((k) => [...out].filter((m) => m.kind === k).sort((a, b) => a.seq - b.seq))
+    for (const m of list) {
+      m.clear = this.clears
+      m.showable = this.between
+      m.resendable = removal !== undefined
+    }
+    this.handedOut.set(cmd, list)
+    if (removal) removal.rest = [...list]
+    this.settle()
+  }
+
+  /** Counts only while the window has nothing to wait for itself. */
+  private waitForWindow(r: Removal<T>): void {
+    clearTimeout(r.timer)
+    if (this.underway.some((u) => u.message || u.cmd === r.cmd)) return
+    r.timer = setTimeout(() => r.end(), this.deps.resendMs ?? RESEND_MS)
+    r.timer.unref()
+  }
+
+  /** What a clear took out can't be on its way into the conversation any more. */
+  private nothingShows(): void {
+    for (const w of this.worlds) for (const m of w.cleared) m.showable = false
+    this.settle()
+  }
+
+  /** Pi went on in another conversation, or ended; the last `keep` that came are of the new one. */
+  private left(keep: number): void {
+    if (this.starting && !keep) {
+      this.last(this.starting, 'returned')
+      this.starting = undefined
+    }
+    const kept = keep > 0 ? new Set(this.worlds.flatMap((w) => KINDS.flatMap((k) => w.queue[k])).sort((a, b) => a.seq - b.seq).slice(-keep)) : new Set<Message<T>>()
+    for (const w of this.worlds) {
+      for (const m of [...w.cleared, ...w.queue.steering, ...w.queue.followUp]) if (!kept.has(m)) w.ended.set(m, 'returned')
+      w.cleared = []
+      for (const k of KINDS) w.queue[k] = w.queue[k].filter((m) => kept.has(m))
+    }
+    this.list = { steering: this.worlds[0].queue.steering.map((m) => m.text), followUp: this.worlds[0].queue.followUp.map((m) => m.text) }
+    this.settle()
+  }
+
+  // ---- Which message it is
+
+  private shown(content: unknown): void {
+    if (this.starting) {
+      this.last(this.starting, 'taken')
+      this.starting = undefined
+      this.turn++ // steering that waits already comes before any follow-up
+      this.between = true
+      return
+    }
+    const shown: Shown = { text: contentText(content), photos: photosIn(content) }
+    let found = this.worlds.flatMap((w) => this.next(w, shown).map((m) => ({ w, m, passed: [] as Message<T>[] })))
+    if (!found.length) found = this.worlds.flatMap((w) => this.anywhere(w, shown).map((x) => ({ w, ...x })))
+    if (!found.length) return // an extension's own message
+    const exact = found.filter(({ m }) => shown.photos.length && m.photos && same(m.photos, shown.photos))
+    this.worlds = (exact.length ? exact : found).map(({ w, m, passed }) => {
+      const without = (list: Message<T>[]): Message<T>[] => list.filter((x) => x !== m && !passed.includes(x))
+      const ended = new Map(w.ended).set(m, 'taken')
+      for (const p of passed) ended.set(p, 'unknown')
+      return { queue: { steering: without(w.queue.steering), followUp: without(w.queue.followUp) }, cleared: without(w.cleared), ended }
+    })
+    this.settle()
+  }
+
+  /** The messages Pi's own order lets come next. */
+  private next(w: World<T>, shown: Shown): Message<T>[] {
+    const showable = w.cleared.filter((m) => m.showable)
+    const queues = [...new Set(showable.map((m) => m.clear))].map((n): World<T>['queue'] => {
+      const its = showable.filter((m) => m.clear === n)
+      return { steering: its.filter((m) => m.kind === 'steering'), followUp: its.filter((m) => m.kind === 'followUp') }
+    })
+    return [...queues, w.queue].flatMap(({ steering, followUp }) => {
+      const first: Message<T>[] = steering.slice(0, 1)
+      // Steering that was there when the turn ended would have gone first.
+      if (followUp.length && !steering.some((m) => m.turn < this.turn)) first.push(followUp[0])
+      return first.filter((m) => fits(m, shown))
+    })
+  }
+
+  /** The run failed between two turns, and with it went what Pi had taken out of its queue by then, if it had: one, or
+   * all that waited, as the owner set it. Pi still lists their texts. */
+  private failed(): void {
+    this.worlds = this.worlds.flatMap((w) => {
+      // Those that came since the turn ended may have come too late for it.
+      const waited = (k: Kind): number => w.queue[k].filter((m) => m.turn < this.turn).length
+      return KINDS.filter((k) => k === 'steering' || !waited('steering')).flatMap((k) => {
+        const list = w.queue[k]
+        const counts = list.map((_, i) => i + 1).filter((n) => n === 1 || n >= waited(k))
+        return (k === 'steering' ? [0, ...counts] : counts).map((n) => {
+          const ended = new Map(w.ended)
+          for (const m of list.slice(0, n)) ended.set(m, 'returned')
+          return { queue: { steering: [...w.queue.steering], followUp: [...w.queue.followUp], [k]: list.slice(n) }, cleared: [...w.cleared], ended }
+        })
+      })
+    })
+  }
+
+  /** For when no order explains it: the first with that text, and what became of those before it isn't known. */
+  private anywhere(w: World<T>, shown: Shown): { m: Message<T>; passed: Message<T>[] }[] {
+    return [w.cleared.filter((m) => m.showable), w.queue.steering, w.queue.followUp].flatMap((list) => {
+      const i = list.findIndex((m) => fits(m, shown))
+      return i < 0 ? [] : [{ m: list[i], passed: list.slice(0, i) }]
+    })
+  }
+
+  /** Gives their last word to those that have one in every world, and leaves out worlds that are the same. */
+  private settle(): void {
+    for (const w of this.worlds) {
+      for (const m of w.cleared) if (!m.showable && !m.resendable) w.ended.set(m, 'returned')
+      w.cleared = w.cleared.filter((m) => !w.ended.has(m))
+    }
+    if (this.worlds.length > MAX_WORLDS) this.giveUp()
+    // One copy or the other went, of a message the window sent again: that message is in the conversation either way.
+    const taken = (w: World<T>): T[] => [...w.ended].flatMap(([m, word]) => (m.tag && word === 'taken' ? [m.tag] : []))
+    const others = this.worlds.slice(1).map((w) => new Set(taken(w)))
+    if (others.length) for (const tag of taken(this.worlds[0])) if (others.every((o) => o.has(tag))) this.deps.ended(tag, 'taken')
+    for (const m of [...this.worlds[0].ended.keys()]) {
+      const words = new Set(this.worlds.map((w) => w.ended.get(m)))
+      if (words.has(undefined)) continue
+      for (const w of this.worlds) w.ended.delete(m)
+      const [word] = words
+      this.last(m, words.size === 1 && word ? word : 'unknown')
+    }
+    if (this.worlds.length === 1) return
+    const seen = new Set<string>()
+    this.worlds = this.worlds.filter((w) => {
+      const ids = (l: Message<T>[]): string => l.map((m) => m.seq).join()
+      const as = [ids(w.queue.steering), ids(w.queue.followUp), ids(w.cleared), [...w.ended].map(([m, x]) => `${m.seq}${x}`).sort().join()].join('|')
+      return !seen.has(as) && !!seen.add(as)
+    })
+  }
+
+  /** Too many ways it can have gone: what they disagree about is unknown, and one of them goes on. */
+  private giveUp(): void {
+    const place = (w: World<T>, m: Message<T>): string => w.ended.get(m) ?? (w.cleared.includes(m) ? 'cleared' : 'queue')
+    const [w, ...others] = this.worlds
+    for (const m of [...w.ended.keys(), ...w.cleared, ...w.queue.steering, ...w.queue.followUp]) if (others.some((o) => place(o, m) !== place(w, m))) this.last(m, 'unknown')
+    this.worlds = [w]
+  }
+
+  private last(m: Message<T>, word: LastWord): void {
+    if (m.last) return
+    m.last = word
+    if (m.tag) this.deps.ended(m.tag, word)
+  }
+}

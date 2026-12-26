@@ -45,7 +45,7 @@ export function startRemoteControl(getWindow: () => BrowserWindow | null, sessio
     name: computerName(),
     platform: process.platform === 'darwin' ? 'mac' : 'windows',
     app: app.getVersion(),
-    features: ['manage', 'subagents']
+    features: ['manage', 'subagents', 'messageKeys']
   })
   // The host lists the connections the control's server holds; the control is made right after the host.
   const ref: { control?: RemoteControl } = {}

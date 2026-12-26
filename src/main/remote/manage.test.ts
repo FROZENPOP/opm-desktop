@@ -41,6 +41,7 @@ vi.mock('../voice', () => ({ voiceStatus: vi.fn(), transcribe: vi.fn() }))
 vi.mock('../env', () => ({ getEnvironment: vi.fn() }))
 vi.mock('../pi/pi-process', () => ({ startPi: h.startPi }))
 
+type Command = { type: string; message?: string; name?: string; images?: unknown[] }
 interface FakePi extends EventEmitter {
   file: string
   sent: { type: string; message?: string; name?: string }[]
@@ -57,6 +58,7 @@ interface FakePi extends EventEmitter {
   /** Runs just before and just after it takes a new name. */
   naming?: { before?(): void; after?(): void }
   exit?: object
+  take(cmd: Command, mark?: () => void): Promise<unknown>
   emitPi(e: { type: string; [k: string]: unknown }): void
   end(): void
 }
@@ -192,8 +194,14 @@ beforeEach(async () => {
         pi.exit = { code: 0, signal: null, stderrTail: '' }
         pi.emit('exit', pi.exit)
       },
-      send: async (cmd: { type: string; message?: string; name?: string }, mark?: () => void) => {
+      send: async (cmd: Command, mark?: () => void) => {
         if (pi.closed) return { ok: false, error: 'Pi has exited.' }
+        pi.emit('sent', cmd)
+        const r = await pi.take(cmd, mark)
+        pi.emit('answer', cmd, r, false)
+        return r
+      },
+      take: async (cmd: Command, mark?: () => void) => {
         const level = cmd.message?.startsWith('/opm-permissions ')
         if (!level && !cmd.type.startsWith('get_')) pi.sent.push(cmd)
         await sleep(pi.slow[level ? 'level' : cmd.type] ?? 0)
@@ -916,7 +924,7 @@ describe("a message in Pi's queue with no run to take it", () => {
     expect(await r.code({ t: 'send', session: id, text: 'too late', mode })).toBe('ok')
     for (const t of ['archive', 'delete'] as const) await expect(r.ask({ t, session: id })).rejects.toMatchObject({ code: 'busy', message: expect.stringContaining('still waiting') })
     expect([existsSync(a), pis[0].closed, await listed()]).toEqual([true, false, { 'a.jsonl': false }])
-    expect(await r.ask({ t: 'stop', session: id })).toEqual({ queued: ['too late'] })
+    expect(await r.ask({ t: 'stop', session: id })).toEqual({ queued: ['too late'], keys: [null] })
     expect(await r.code({ t: 'delete', session: id })).toBe('ok')
   })
 
@@ -1169,7 +1177,7 @@ describe('Stop', () => {
   it('gives back what Pi still held, steering first', async () => {
     const { r, id, pi } = await opened()
     pi.queue = { steering: ['one', 'two'], followUp: ['three', '  ', 7] }
-    expect(await r.ask({ t: 'stop', session: id })).toEqual({ queued: ['one', 'two', 'three', '  '] })
+    expect(await r.ask({ t: 'stop', session: id })).toEqual({ queued: ['one', 'two', 'three', '  '], keys: [null, null, null, null] })
     pi.queue = { steering: [], followUp: [] }
     expect(await r.ask({ t: 'stop', session: id })).toEqual({})
     pi.queue = undefined
@@ -1192,7 +1200,7 @@ describe('Stop', () => {
     for (const text of followUp) await send('followUp', text)
     for (const text of steering) await send('steer', text)
     expect(shown()).toEqual({ steering, followUp })
-    expect(await r.ask({ t: 'stop', session: id })).toEqual({ queued: [...steering, ...followUp] })
+    expect(await r.ask({ t: 'stop', session: id })).toEqual({ queued: [...steering, ...followUp], keys: [...steering, ...followUp].map(() => null) })
     expect(shown()).toEqual({ steering: [], followUp: [] })
     expect(await r.ask({ t: 'stop', session: id })).toEqual({})
   })
@@ -1201,9 +1209,9 @@ describe('Stop', () => {
     const { r, id, pi } = await opened()
     pi.dies = true
     pi.queue = { steering: ['one'], followUp: [] }
-    expect(await r.ask({ t: 'stop', session: id })).toEqual({ queued: ['one'] })
+    expect(await r.ask({ t: 'stop', session: id })).toEqual({ queued: ['one'], keys: [null] })
     pi.queue = { steering: [''], followUp: [] } // photos only
-    expect(await r.ask({ t: 'stop', session: id })).toEqual({ queued: [''] })
+    expect(await r.ask({ t: 'stop', session: id })).toEqual({ queued: [''], keys: [null] })
     pi.queue = { steering: [], followUp: [] }
     expect(await r.code({ t: 'stop', session: id })).toBe('failed')
   })
@@ -1216,7 +1224,7 @@ describe('Stop', () => {
     pi.queue = { steering: ['one'], followUp: [] }
     const stop = r.ask({ t: 'stop', session: id })
     expect(await waiting).toBe('failed')
-    expect(await stop).toEqual({ queued: ['one'] })
+    expect(await stop).toEqual({ queued: ['one'], keys: [null] })
     expect(pi.sent.map((c) => c.message ?? c.type)).toEqual(['clear_queue', 'abort'])
     expect(JSON.stringify(r.phones.map((p) => p.pushes))).not.toContain('"queued"')
   })
@@ -1229,6 +1237,197 @@ describe('Stop', () => {
     await sleep(20)
     expect(JSON.stringify(r.phones.map((p) => p.pushes))).not.toContain('one')
   })
+})
+
+describe('a key for each message', () => {
+  const K = (n: number): string => `message-key-${String(n).padStart(8, '0')}`
+  const photo = { mimeType: 'image/png' as const, data: Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0]).toString('base64') }
+  const setUp = async (): Promise<{
+    r: Remote
+    id: string
+    pi: FakePi
+    key: SessionKey
+    send(n: number, text: string, more?: { mode?: 'prompt' | 'steer' | 'followUp'; images?: object[]; session?: string }, phone?: number): Promise<string>
+    fates(ns: number[], phone?: number): Promise<string[]>
+    /** What this phone was told, in order. */
+    told(phone?: number): string[]
+    /** Pi takes the first waiting message with this text into the conversation. */
+    takes(text: string, images?: object[]): void
+  }> => {
+    const a = session('a.jsonl')
+    const key = await windowOpens(a)
+    const r = remote()
+    const id = await r.id(a)
+    const pi = pis[0]
+    return {
+      r,
+      id,
+      pi,
+      key,
+      send: (n, text, { mode = 'steer', session: to = id, ...more } = {}, phone) => r.code({ t: 'send', session: to, key: K(n), text, mode, ...more } as Ask, phone),
+      fates: async (ns, phone) => {
+        const { fates } = await r.ask<{ fates: Record<string, string> }>({ t: 'fates', keys: ns.map(K) }, phone)
+        return ns.map((n) => fates[K(n)])
+      },
+      told: (phone = 0) => r.phones[phone].pushes.flatMap((p) => (p.t === 'fates' ? Object.entries(p.fates).map(([k, f]) => `${Number(k.slice(-8))} ${f}`) : [])),
+      takes: (text, images = []) => {
+        const q = pi.queue as Record<string, string[]>
+        const list = [q.steering, q.followUp].find((l) => l.includes(text))
+        list?.splice(list.indexOf(text), 1)
+        pi.emitPi({ type: 'queue_update', ...q })
+        pi.emitPi({ type: 'message_start', message: { role: 'user', content: [{ type: 'text', text }, ...images] } })
+      }
+    }
+  }
+  const messagesOf = (pi: FakePi): (string | undefined)[] => pi.sent.filter((c) => c.message !== undefined).map((c) => c.message)
+
+  it('what became of it: waiting, then taken, pushed to its phone alone and answered to its phone alone', async () => {
+    const { send, fates, told, takes, r } = await setUp()
+    expect(await fates([1])).toEqual(['unknown'])
+    expect(await send(1, 'one')).toBe('ok')
+    expect(await send(2, 'one', {}, 1)).toBe('ok')
+    expect([await fates([1, 2]), await fates([1, 2], 1)]).toEqual([['waiting', 'unknown'], ['unknown', 'waiting']])
+    takes('one')
+    await sleep(1)
+    expect([await fates([1, 2]), await fates([1, 2], 1)]).toEqual([['taken', 'unknown'], ['unknown', 'waiting']])
+    expect([told(0), told(1)]).toEqual([['1 taken'], []])
+    // Nothing of a key reaches the other phone in any way.
+    expect(JSON.stringify(r.phones[1].pushes)).not.toContain(K(1))
+  })
+
+  it('the same key again is answered as the first was and sent once: both at the same moment, later, after the last word, and when the session is closed', async () => {
+    const { send, pi, key, takes, fates } = await setUp()
+    pi.slow.steer = 20
+    expect(await Promise.all([send(1, 'one'), send(1, 'one'), sleep(5).then(() => send(1, 'changed'))])).toEqual(['ok', 'ok', 'ok'])
+    expect(await send(1, 'one')).toBe('ok')
+    takes('one')
+    expect(await send(1, 'one')).toBe('ok')
+    await ipc(Channels.close, key)
+    expect(await send(1, 'one')).toBe('ok')
+    expect(messagesOf(pi)).toEqual(['one'])
+    expect(await fates([1])).toEqual(['taken'])
+    // Another phone's message with the same key is its own.
+    expect(await send(1, 'mine', {}, 1)).toBe('not-found')
+  })
+
+  it('a refused message leaves its key free, and whoever asked with it meanwhile hears the same', async () => {
+    const { send, pi, fates, told } = await setUp()
+    const take = pi.take
+    pi.take = async (cmd, mark) => (cmd.type === 'steer' ? (pi.sent.push(cmd), await sleep(10), { ok: false, error: 'no' }) : take(cmd, mark))
+    expect(await Promise.all([send(1, 'one'), send(1, 'one')])).toEqual(['failed', 'failed'])
+    expect([await fates([1]), told()]).toEqual([['unknown'], []])
+    pi.take = take
+    expect(await send(1, 'one')).toBe('ok')
+    expect(messagesOf(pi)).toEqual(['one', 'one'])
+    expect(await send(2, '/compact')).toBe('invalid')
+    expect(await send(2, 'two')).toBe('ok')
+  })
+
+  it("a key belongs to one session, and is checked: its length, its characters, and how many are asked for", async () => {
+    const { send, r, id } = await setUp()
+    expect(await send(1, 'one')).toBe('ok')
+    expect(await send(1, 'one', { session: 's-other' })).toBe('invalid')
+    for (const key of ['short', 'x'.repeat(65), 'message key 0000001', '../../../../etc/passwd', 7, null, ''])
+      expect(await r.code({ t: 'send', session: id, key, text: 'x', mode: 'steer' } as Ask), String(key)).toBe('invalid')
+    for (const keys of [undefined, K(1), [7], [K(1), 'short'], Array.from({ length: 101 }, (_, n) => K(n))]) expect(await r.code({ t: 'fates', keys } as Ask)).toBe('invalid')
+    expect(await r.ask({ t: 'fates', keys: [] })).toEqual({ fates: {} })
+  })
+
+  it("a phone's own stop names its keys beside the texts, before they are pushed; the other phone is told of its own", async () => {
+    const { r, id, key, send, fates, told } = await setUp()
+    await send(1, '', { images: [photo] })
+    await windowSends(key, 'of the window', 'steer')
+    await send(2, '', { images: [photo], mode: 'followUp' }, 1)
+    await send(3, '', { images: [photo], mode: 'followUp' })
+    expect(await r.ask({ t: 'stop', session: id })).toEqual({ queued: ['', 'of the window', '', ''], keys: [K(1), null, null, K(3)] })
+    expect(told(0)).toEqual([])
+    // Also pushed, for a phone that the answer didn't reach.
+    await sleep(5)
+    expect([told(0), told(1)]).toEqual([['1 returned', '3 returned'], ['2 returned']])
+    expect(await fates([1, 3])).toEqual(['returned', 'returned'])
+  })
+
+  it('a message Pi was just taking up when the stop came: taken, and its text is not handed back', async () => {
+    const { r, id, pi, send, told, fates } = await setUp()
+    await send(1, 'one')
+    await send(2, 'two')
+    pi.emitPi({ type: 'agent_start' })
+    const take = pi.take
+    // It was out of the queue already, and shows before Pi has settled.
+    pi.take = async (cmd, mark) => {
+      if (cmd.type === 'abort') {
+        expect(await fates([1, 2])).toEqual(['waiting', 'waiting'])
+        pi.emitPi({ type: 'message_start', message: { role: 'user', content: [{ type: 'text', text: 'one' }] } })
+        pi.emitPi({ type: 'agent_settled' })
+      }
+      return take(cmd, mark)
+    }
+    expect(await r.ask({ t: 'stop', session: id })).toEqual({ queued: ['two'], keys: [K(2)] })
+    await sleep(5)
+    expect(told()).toEqual(['1 taken', '2 returned'])
+  })
+
+  it("the window's Stop returns them; its removal of one message sends the others on, and only what doesn't come again is returned", async () => {
+    const { pi, key, send, told, fates, takes } = await setUp()
+    await send(1, 'one')
+    await send(2, 'two')
+    await send(3, 'three', { images: [photo] })
+    // As the window's store does it, taking out 'one'.
+    await ipc(Channels.send, key, { type: 'clear_queue' })
+    await windowSends(key, 'two', 'steer')
+    // A phone's message that comes now waits its turn.
+    const late = send(4, 'late')
+    await sleep(5)
+    expect(messagesOf(pi)).toEqual(['one', 'two', 'three', 'two'])
+    await windowSends(key, 'three', 'steer')
+    expect(await late).toBe('ok')
+    expect([told(), await fates([1, 2, 3, 4])]).toEqual([['1 returned', '3 returned'], ['returned', 'waiting', 'returned', 'waiting']])
+    takes('two')
+    await sleep(1)
+    expect(await fates([2])).toEqual(['taken'])
+    await ipc(Channels.send, key, { type: 'clear_queue' })
+    await ipc(Channels.send, key, { type: 'abort' })
+    await sleep(1)
+    expect(told()).toEqual(['1 returned', '3 returned', '2 taken', '4 returned'])
+  })
+
+  it('Pi dies, the session goes on in another conversation, or it is closed: what waits is returned, and stays known when the session is closed', async () => {
+    const { pi, key, send, told, fates, r } = await setUp()
+    await send(1, 'one')
+    pi.file = join(root, 'proj', 'fork.jsonl')
+    await ipc(Channels.send, key, { type: 'fork', entryId: 'x' })
+    await sleep(1)
+    expect(told()).toEqual(['1 returned'])
+    await vi.waitFor(async () => expect(await send(2, 'two')).toBe('ok'))
+    await ipc(Channels.close, key)
+    await sleep(5)
+    expect([told(), await fates([1, 2])]).toEqual([['1 returned', '2 returned'], ['returned', 'returned']])
+    // Removed, the phone is nobody any more.
+    r.host.removed('p1')
+    expect(await fates([1, 2])).toEqual(['unknown', 'unknown'])
+  })
+
+  it('a phone that was behind is told once it has caught up; the last 1000 last words are kept, and every message without one', async () => {
+    const { r, send, told, takes, fates } = await setUp()
+    await send(0, 'waits', { mode: 'followUp' })
+    await send(1, 'one')
+    const phone = r.phones[0]
+    const push = phone.push
+    phone.push = () => false
+    takes('one')
+    await sleep(1)
+    phone.push = push
+    expect(told()).toEqual([])
+    r.host.caughtUp(phone)
+    expect(told()).toEqual(['1 taken'])
+    r.host.caughtUp(phone)
+    expect(told()).toEqual(['1 taken'])
+    for (let n = 2; n <= 1001; n++) {
+      await send(n, 'x')
+      takes('x')
+    }
+    expect(await fates([0, 1, 2, 1001])).toEqual(['waiting', 'unknown', 'taken', 'taken'])
+  }, 20_000)
 })
 
 describe('the list', () => {

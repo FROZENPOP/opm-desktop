@@ -74,6 +74,8 @@ function isRecord(v: unknown): v is Record<string, unknown> {
 export type PiChild = Pick<ChildProcess, 'stdin' | 'stdout' | 'stderr' | 'pid' | 'on' | 'kill'>
 
 interface Pending {
+  command: RpcCommandInput
+  ahead: boolean
   resolve: (r: RpcResult<unknown>) => void
   reject: (e: Error) => void
   /** Runs as the response line is read, before any line after it. */
@@ -82,6 +84,10 @@ interface Pending {
 
 export interface PiProcessEvents {
   event: [PiEvent]
+  /** A command is on its way to Pi. */
+  sent: [RpcCommandInput]
+  /** Pi's answer to it, in order with the events; `ahead`: before some that came earlier (see `asking`). */
+  answer: [RpcCommandInput, RpcResult<unknown>, ahead: boolean]
   exit: [ExitInfo]
 }
 
@@ -186,8 +192,9 @@ export class PiProcess extends EventEmitter<PiProcessEvents> {
     const id = String(this.nextId++)
     if (ahead) this.ahead.add(id)
     return new Promise<RpcResult<T>>((resolve, reject) => {
-      this.pending.set(id, { resolve: resolve as (r: RpcResult<unknown>) => void, reject, mark })
+      this.pending.set(id, { resolve: resolve as (r: RpcResult<unknown>) => void, reject, mark, command, ahead })
       this.write({ ...command, id })
+      this.emit('sent', command)
     })
   }
 
@@ -254,11 +261,10 @@ export class PiProcess extends EventEmitter<PiProcessEvents> {
       const p = this.pending.get(record.id)!
       this.pending.delete(record.id)
       p.mark?.()
-      p.resolve(
-        record.success === true
-          ? { ok: true, data: record.data }
-          : { ok: false, error: typeof record.error === 'string' ? record.error : 'Command failed.' }
-      )
+      const r: RpcResult<unknown> =
+        record.success === true ? { ok: true, data: record.data } : { ok: false, error: typeof record.error === 'string' ? record.error : 'Command failed.' }
+      this.emit('answer', p.command, r, p.ahead)
+      p.resolve(r)
       return
     }
     // extension_ui_request included: the renderer answers dialogs through respondExtensionUi.

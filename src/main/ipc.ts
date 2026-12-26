@@ -58,6 +58,9 @@ const sessionHub = new EventEmitter<{
   sending: [SessionKey, RpcCommandInput]
   /** A command the window sent and Pi's answer. */
   sent: [SessionKey, RpcCommandInput, RpcResult<unknown>]
+  /** A command went to Pi, whoever sent it, and Pi's answer, in order with the events; `ahead`: before some that came earlier. */
+  wrote: [SessionKey, RpcCommandInput]
+  replied: [SessionKey, RpcCommandInput, RpcResult<unknown>, ahead: boolean]
   /** The window answered a dialog. */
   answered: [SessionKey, string]
   /** Pi said which file it writes to, the same as before or another, and that session's name. */
@@ -229,6 +232,8 @@ export function registerIpc(
         onSpawn: (p) => {
           starting.add((child = p))
           p.on('event', onEvent)
+          p.on('sent', (cmd) => sessionHub.emit('wrote', key, cmd))
+          p.on('answer', (cmd, r, ahead) => sessionHub.emit('replied', key, cmd, r, ahead))
           p.asking = async (ask, now) => {
             if (open.has(key)) return manage.place(key, ask, now)
             // Still opening. What Pi itself says holds, and is where it is until it says more.

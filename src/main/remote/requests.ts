@@ -1,5 +1,5 @@
 // Every field from the phone is checked here, at the boundary, before anything acts on it.
-import { REMOTE_LIMITS, type RemoteAnswer, type RemoteRequest, type RemoteRequestType } from '../../shared/remote'
+import { REMOTE_KEY, REMOTE_LIMITS, type RemoteAnswer, type RemoteRequest, type RemoteRequestType } from '../../shared/remote'
 
 const ID_MAX = 128
 const SHORT_MAX = 256
@@ -61,6 +61,8 @@ function sessionName(v: unknown): string {
   return [...name].length <= NAME_MAX ? name : bad(`A name can be at most ${NAME_MAX} characters.`)
 }
 
+const messageKey = (v: unknown): string => (typeof v === 'string' && REMOTE_KEY.test(v) ? v : bad("A message's key must be 16 to 64 letters, digits, - or _."))
+
 function answer(v: unknown): RemoteAnswer {
   if (!isObj(v)) return bad('The answer is malformed.')
   const keys = Object.keys(v)
@@ -73,7 +75,7 @@ function answer(v: unknown): RemoteAnswer {
 
 const TYPES: readonly RemoteRequestType[] = [
   'hello', 'pair', 'sessions', 'folders', 'models', 'start', 'watch', 'unwatch', 'history', 'send', 'stop', 'setModel',
-  'answer', 'changes', 'image', 'rename', 'archive', 'unarchive', 'delete', 'subagent'
+  'answer', 'changes', 'image', 'rename', 'archive', 'unarchive', 'delete', 'subagent', 'fates'
 ]
 const isType = (v: unknown): v is RemoteRequestType => typeof v === 'string' && (TYPES as readonly string[]).includes(v)
 
@@ -121,7 +123,11 @@ export function parseRequest(text: string): Parsed {
           if (typeof m.text !== 'string') bad('The message has no text.')
           if ((m.text as string).length > REMOTE_LIMITS.text) bad(`A message can be at most ${REMOTE_LIMITS.text.toLocaleString('en-US')} characters.`)
           const mode = m.mode === 'prompt' || m.mode === 'steer' || m.mode === 'followUp' ? m.mode : bad('The send mode must be prompt, steer or followUp.')
-          return { t: 'send', id: rid, session: id(m.session, 'The session'), epoch: optId(m.epoch, 'The epoch'), text: m.text as string, images: images(m.images), mode }
+          return { t: 'send', id: rid, session: id(m.session, 'The session'), key: m.key === undefined ? undefined : messageKey(m.key), epoch: optId(m.epoch, 'The epoch'), text: m.text as string, images: images(m.images), mode }
+        }
+        case 'fates': {
+          const keys = Array.isArray(m.keys) && m.keys.length <= REMOTE_LIMITS.keys ? (m.keys as unknown[]) : bad(`Up to ${REMOTE_LIMITS.keys} keys can be asked for at once.`)
+          return { t: 'fates', id: rid, keys: keys.map(messageKey) }
         }
         case 'stop':
         case 'changes':

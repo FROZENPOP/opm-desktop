@@ -55,7 +55,7 @@ const windowSends = (key: SessionKey, cmd: { type: string; [k: string]: unknown 
 const letPiStart = (): void => h.release.splice(0).forEach((f) => f())
 
 /** Remote control on, with one phone and FILE in the sessions folder. */
-function remote(file = FILE, levelMs?: number): { host: RemoteHost; c: Connection; opened: string[] } {
+function remote(file = FILE, levelMs?: number, resendMs?: number): { host: RemoteHost; c: Connection; opened: string[] } {
   const summary: SessionSummary = { file, id: 'a', cwd, name: 'a', updatedAt: 1 }
   const c: Connection = { id: 1, phone: { id: 'p', name: 'p', tokenHash: '', pairedAt: 0 }, wantsSessions: false, lagging: false, push: () => true }
   const opened: string[] = []
@@ -66,6 +66,7 @@ function remote(file = FILE, levelMs?: number): { host: RemoteHost; c: Connectio
     fallbackModels: async () => [],
     home: '/home',
     levelMs,
+    resendMs,
     connections: () => [c],
     window: { opened: (i) => opened.push(i.key), dialogSettled: () => {}, model: () => {} }
   })
@@ -474,8 +475,26 @@ describe('what ends the run or the session: a waiting message goes to Pi before 
       expect(cancelled).toBeGreaterThan(0)
     })
 
-  it("the window's Stop is two commands: a message that went to Pi between them is cleared from its queue too", async () => {
+  it("the window's Stop is two commands: a message that comes between them waits, and isn't sent", async () => {
     const { host, c } = remote()
+    const run = windowOpens(FILE)
+    letPiStart()
+    const { key } = await run
+    const steer = (text: string): Promise<unknown> => host.handle(c, { t: 'send', id: text, session: host.remoteIdOf(key)!, text, mode: 'steer' })
+    await windowSends(key, { type: 'prompt', message: '/opm-permissions ask' })
+    await windowSends(key, { type: 'clear_queue' })
+    const between = steer('between').catch((e: unknown) => e)
+    await new Promise((r) => setTimeout(r, 20))
+    await windowSends(key, { type: 'abort' })
+    expect(await between).toMatchObject({ code: 'failed', message: expect.stringMatching(/stopped.*wasn't sent/) })
+    expect(h.pis[0].log).toEqual(['clear_queue', 'abort'])
+    await steer('after')
+    expect(h.pis[0].log).toEqual(['clear_queue', 'abort', 'after'])
+    host.stop()
+  })
+
+  it("a message goes on after a clear_queue of the window's that no Stop follows; when one does after all, it is cleared from Pi's queue too", async () => {
+    const { host, c } = remote(FILE, undefined, 10)
     const run = windowOpens(FILE)
     letPiStart()
     const { key } = await run

@@ -134,7 +134,7 @@ test('a phone renames, archives, brings back and deletes a session it has open; 
   const file = seed(r, 'one')
   const { win } = await launch(r)
   const phone = await Phone.pair(r, win)
-  expect(phone.features).toEqual(expect.arrayContaining(['manage', 'subagents']))
+  expect(phone.features).toEqual(expect.arrayContaining(['manage', 'subagents', 'messageKeys']))
   const changes = win.evaluateHandle(() => {
     const seen: string[] = []
     window.pi.onSessionChanged!((c) => void seen.push(c.what))
@@ -173,15 +173,19 @@ test('a session that works is busy; Stop gives back what was queued; a failed Tr
   const { id } = await phone.row('Work on one')
   await phone.watch(id)
   const from = phone.client.pushes.length
-  expect(await phone.ask('send', { session: id, text: 'slow: go', mode: 'prompt' })).toEqual({})
+  expect(await phone.ask('send', { session: id, key: 'go-0123456789abcdef', text: 'slow: go', mode: 'prompt' })).toEqual({})
   await phone.client.waitFor(status('running'), 10_000, from)
   expect([await phone.ask('archive', { session: id }), await phone.ask('delete', { session: id })]).toEqual(['busy', 'busy'])
   expect(await phone.ask('send', { session: id, text: 'later', mode: 'followUp' })).toEqual({})
-  expect(await phone.ask('send', { session: id, text: 'sooner', mode: 'steer' })).toEqual({})
+  const [go, sooner, photos] = ['go', 'sooner', 'photos'].map((k) => `${k}-0123456789abcdef`)
+  for (let i = 0; i < 2; i++) expect(await phone.ask('send', { session: id, key: sooner, text: 'sooner', mode: 'steer' })).toEqual({})
   // A message of photos only has no text, but it waited too.
   const photo = { mimeType: 'image/png', data: Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0]).toString('base64') }
-  expect(await phone.ask('send', { session: id, text: '', images: [photo], mode: 'steer' })).toEqual({})
-  expect(await phone.ask('stop', { session: id })).toEqual({ queued: ['sooner', '', 'later'] })
+  expect(await phone.ask('send', { session: id, key: photos, text: '', images: [photo], mode: 'steer' })).toEqual({})
+  expect(await phone.ask('stop', { session: id })).toEqual({ queued: ['sooner', '', 'later'], keys: [sooner, photos, null] })
+  // Pushed after that answer, for a phone it didn't reach; and it can be asked for.
+  await phone.client.waitFor((p) => p.t === 'fates' && p.fates[sooner] === 'returned' && p.fates[photos] === 'returned', 10_000, from)
+  expect(await phone.ask('fates', { keys: [go, sooner, 'never-0123456789abcdef'] })).toEqual({ fates: { [go]: 'taken', [sooner]: 'returned', ['never-0123456789abcdef']: 'unknown' } })
   await expect.poll(async () => (await phone.rows())[0]).toMatchObject({ status: 'idle', ended: 'stopped', open: true })
 
   await app.evaluate(({ shell }) => {
