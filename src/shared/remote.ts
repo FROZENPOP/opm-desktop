@@ -17,7 +17,9 @@ export const REMOTE_LIMITS = {
   outputChars: 8_000,
   snapshotItems: 200,
   replay: 2_000,
-  diffLines: 5_000
+  diffLines: 5_000,
+  /** Keys in one `fates` request. */
+  keys: 100
 } as const
 
 /** What the QR code holds, as JSON text. `code` is base64url of 32 random bytes: one use, 2 minutes. */
@@ -41,8 +43,24 @@ export interface RemoteComputer {
   features?: RemoteFeature[]
 }
 
-/** `manage`: rename, archive, unarchive and delete. `subagents`: the `subagent` request. */
-export type RemoteFeature = 'manage' | 'subagents'
+/** `manage`: rename, archive, unarchive and delete. `subagents`: the `subagent` request. `messageKeys`: `key` in `send`,
+ * `keys` in the answer of `stop`, and `fates`, asked and pushed. */
+export type RemoteFeature = 'manage' | 'subagents' | 'messageKeys'
+
+/** A message's key: 16 to 64 of A-Z a-z 0-9 _ -, made at random by the phone, one for each message and never used again. */
+export const REMOTE_KEY = /^[A-Za-z0-9_-]{16,64}$/
+
+/**
+ * What became of a message sent with a key. `waiting`: no last word yet, it is on its way to Pi, in its queue or just out
+ * of it. The other three are last words and never change:
+ * `taken`: it is in the conversation, or an extension of Pi dealt with it.
+ * `returned`: it is not, and never will be. A stop, or whoever took it out of the queue, has its text; or Pi ended first,
+ * or went on in another conversation. Also a message with photos that the computer's window sent on without them, as it
+ * does when it takes another message out of the queue.
+ * `unknown`: this computer never had the key (its `send` was refused, or never arrived), had it too long ago, or can't
+ * tell, as when Pi ended by itself in the middle of a run.
+ */
+export type RemoteFate = 'waiting' | 'taken' | 'returned' | 'unknown'
 
 export type RemoteStatus = 'idle' | 'running' | 'compacting' | 'retrying' | 'exited'
 
@@ -215,15 +233,20 @@ export interface RemoteRequests {
   history: { in: { session: string; before: string }; out: { items: RemoteItem[]; more: boolean } }
   /** `prompt` when idle; `steer` or `followUp` while running. A message that is a slash command is refused. `epoch`: of
    * the snapshot that is shown. When Pi went on in another conversation since, the message is refused (`failed`); a new
-   * epoch of the same conversation is no reason. */
+   * epoch of the same conversation is no reason. `key`: the same one again is answered as the first was, once that is
+   * known, and nothing is sent twice, whatever else the request holds. A refused send frees its key. */
   send: {
-    in: { session: string; epoch?: string; text: string; images?: { mimeType: 'image/jpeg' | 'image/png'; data: string }[]; mode: 'prompt' | 'steer' | 'followUp' }
+    in: { session: string; key?: string; epoch?: string; text: string; images?: { mimeType: 'image/jpeg' | 'image/png'; data: string }[]; mode: 'prompt' | 'steer' | 'followUp' }
     out: object
   }
   /** `queued`: the texts of the messages Pi still held and now won't get, steering first, for the phone to put back in its
    * box. One for each message, as in the state's `queue`: '' for one of photos only. Left out when none waited. A message
-   * that was answered `failed` because of this stop isn't in it. */
-  stop: { in: { session: string }; out: { queued?: string[] } }
+   * that was answered `failed` because of this stop isn't in it. `keys`: as long as `queued`, for each text this phone's
+   * key of that message, which is `returned`; null for a message of the window, of another phone or without a key. */
+  stop: { in: { session: string }; out: { queued?: string[]; keys?: (string | null)[] } }
+  /** What became of messages this phone sent, in any session, open or not: one entry for each key asked for. Another
+   * phone's key is `unknown`. At most `keys` of them. */
+  fates: { in: { keys: string[] }; out: { fates: Record<string, RemoteFate> } }
   /** The four below work on open and closed sessions, and asking twice does no harm. All but `rename` refuse a session
    * that works or waits for an answer (`busy`). */
   rename: { in: { session: string; name: string }; out: object }
@@ -275,6 +298,9 @@ export type RemotePush =
    * numbering starts again. `more`: older items exist (`history`). `now`: the computer's clock when it was sent. */
   | { t: 'snapshot'; session: string; epoch: string; seq: number; now?: number; state: RemoteState; items: RemoteItem[]; more: boolean; dialogs: RemoteDialog[] }
   | { t: 'update'; session: string; epoch: string; seq: number; ops: RemoteOp[] }
+  /** The last word on messages this phone sent, as each is known, whichever session it watches. Not those that the answer
+   * of its own `stop` names. In no fixed order with `update`s. After a lost link the phone asks (`fates`). */
+  | { t: 'fates'; fates: Record<string, RemoteFate> }
   /** The watched session was closed on the computer, or its Pi died (`message` says why). */
   | { t: 'ended'; session: string; message?: string }
 

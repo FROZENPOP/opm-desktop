@@ -129,6 +129,7 @@ function setup(opts: SetupOptions = {}): Harness {
     hub,
     get: (key) => sessions.get(key),
     // What it does is in sessions/manage.test.ts, and through the real registerIpc in remote/manage.test.ts.
+    beforeEnd: () => {},
     manage: { rename: note, archive: note, unarchive: note, remove: note, sending: (_key, _cmd, send) => send(), alsoBusy: () => {}, onChanged: () => {} },
     keys: () => [...sessions.keys()],
     async open(o: OpenOptions, onOpened) {

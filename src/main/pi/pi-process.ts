@@ -9,6 +9,8 @@ import { lastChars } from '../text'
 
 const STDERR_TAIL = 4096
 const CLOSE_TIMEOUT_MS = 5000
+/** How long what close() does first may take: a Pi that answers needs a few milliseconds. */
+const BEFORE_END_MS = 500
 /** How long close() waits for a killed Pi to be gone, so a kill that fails can't hold up quitting for ever. */
 const KILL_WAIT_MS = 5000
 
@@ -74,14 +76,27 @@ function isRecord(v: unknown): v is Record<string, unknown> {
 export type PiChild = Pick<ChildProcess, 'stdin' | 'stdout' | 'stderr' | 'pid' | 'on' | 'kill'>
 
 interface Pending {
+  command: RpcCommandInput
+  ahead: boolean
   resolve: (r: RpcResult<unknown>) => void
   reject: (e: Error) => void
   /** Runs as the response line is read, before any line after it. */
   mark?: () => void
 }
 
+/** What a Pi still does before its input ends. */
+export interface BeforeEndRun {
+  done: Promise<unknown>
+  /** Its time is up; what is written now is the last. */
+  late(): void
+}
+
 export interface PiProcessEvents {
   event: [PiEvent]
+  /** A command is on its way to Pi. */
+  sent: [RpcCommandInput]
+  /** Pi's answer to it, in order with the events; `ahead`: before some that came earlier (see `asking`). */
+  answer: [RpcCommandInput, RpcResult<unknown>, ahead: boolean]
   exit: [ExitInfo]
 }
 
@@ -127,6 +142,7 @@ export class PiProcess extends EventEmitter<PiProcessEvents> {
   private exitInfo: ExitInfo | undefined
   private exited: Promise<void>
   private fatal = ''
+  private ended = false
 
   constructor(
     private child: PiChild,
@@ -182,24 +198,40 @@ export class PiProcess extends EventEmitter<PiProcessEvents> {
   }
 
   private request<T>(command: RpcCommandInput, mark: (() => void) | undefined, ahead: boolean): Promise<RpcResult<T>> {
-    if (this.exitInfo) return Promise.resolve({ ok: false, error: 'Pi is not running.' })
+    if (this.exitInfo || this.ended) return Promise.resolve({ ok: false, error: 'Pi is not running.' })
     const id = String(this.nextId++)
     if (ahead) this.ahead.add(id)
     return new Promise<RpcResult<T>>((resolve, reject) => {
-      this.pending.set(id, { resolve: resolve as (r: RpcResult<unknown>) => void, reject, mark })
+      this.pending.set(id, { resolve: resolve as (r: RpcResult<unknown>) => void, reject, mark, command, ahead })
       this.write({ ...command, id })
+      this.emit('sent', command)
     })
   }
 
   /** Answer an extension dialog: one extension_ui_response line. The caller validated the shape. */
   respondExtensionUi(response: ExtensionUiResponse): void {
-    if (!this.exitInfo) this.write({ ...response, type: 'extension_ui_response' })
+    if (!this.exitInfo && !this.ended) this.write({ ...response, type: 'extension_ui_response' })
   }
 
-  /** End stdin, wait up to 5 s, then kill the process tree. Always resolves, at most 5 s after the kill. */
-  async close(timeoutMs = CLOSE_TIMEOUT_MS): Promise<void> {
+  /**
+   * End stdin, wait up to 5 s, then kill the process tree. Always resolves, at most 5 s after the kill. `first` runs
+   * before stdin ends, for half a second at most; the 5 s count from its start.
+   */
+  async close(timeoutMs = CLOSE_TIMEOUT_MS, first?: BeforeEndRun): Promise<void> {
     if (this.exitInfo) return
-    this.child.stdin?.end()
+    const end = (): void => {
+      clearTimeout(limit)
+      this.ended = true
+      this.child.stdin?.end()
+    }
+    const limit =
+      first &&
+      setTimeout(() => {
+        first.late()
+        end()
+      }, BEFORE_END_MS)
+    if (first) void first.done.then(end, end)
+    else end()
     let timer: NodeJS.Timeout | undefined
     const gaveUp = new Promise<void>((resolve) => {
       timer = setTimeout(() => {
@@ -254,11 +286,10 @@ export class PiProcess extends EventEmitter<PiProcessEvents> {
       const p = this.pending.get(record.id)!
       this.pending.delete(record.id)
       p.mark?.()
-      p.resolve(
-        record.success === true
-          ? { ok: true, data: record.data }
-          : { ok: false, error: typeof record.error === 'string' ? record.error : 'Command failed.' }
-      )
+      const r: RpcResult<unknown> =
+        record.success === true ? { ok: true, data: record.data } : { ok: false, error: typeof record.error === 'string' ? record.error : 'Command failed.' }
+      this.emit('answer', p.command, r, p.ahead)
+      p.resolve(r)
       return
     }
     // extension_ui_request included: the renderer answers dialogs through respondExtensionUi.
