@@ -34,11 +34,24 @@ Closing the window keeps the app in the system tray so Pi can keep working; righ
 
 Closing the window keeps the app in the menu bar so Pi can keep working; click its Dock icon to bring the window back, and press Cmd+Q, or choose **Quit OPM Desktop** from the menu bar icon, to end it. To uninstall, quit it and drag it from Applications to the Trash; your sessions and settings are kept.
 
-## iPhone app (in development)
+## iPhone app (coming to the App Store)
 
-**[OPM Remote](ios/)** is an iPhone app that controls OPM Desktop from anywhere: follow a session live, send and steer, answer approvals, and start new sessions, while the model keeps running on your computer. The phone connects straight to your computer over [Tailscale](https://tailscale.com), so there is no server of ours in between and no account to make with us.
+<img src="docs/remote/images/phone-sessions.png" width="220" align="right" alt="OPM Remote's list of sessions, in its demo">
 
-It isn't on the App Store yet, and the current release of OPM Desktop doesn't have the remote control it needs; both are being built here in the open. The app's code is in [`ios/`](ios/), and its [README](ios/README.md) shows how to build it and try its demo in the iOS simulator. The App Store link will be here once it's out.
+**OPM Remote** puts your OPM Desktop sessions on your iPhone, at home or away. Your computer and your models do the work; the phone shows it as it happens. You can:
+
+- follow a session live, send messages, steer or stop a run
+- see a command or file change in full, and allow or deny it
+- start a session in a folder you have used, with the model you choose
+- read the code changes, add photos, and dictate a message <!-- after ios-changes-media -->
+- follow subagents, and rename, archive or delete sessions
+
+The phone connects straight to your computer over your own [Tailscale](https://tailscale.com) network. We run no server, there is no account to make with us, and the app collects nothing about you for us: see its [privacy policy](docs/remote/privacy.md).
+
+<!-- App Store link: replace the next paragraph when the app is out. -->
+**It isn't out yet.** The App Store link will be here once it is. It also needs the next release of OPM Desktop: the version you can download today can't be controlled from a phone. The [setup guide](docs/remote/setup.md) shows how it will work. To try the app's demo now, [build it](ios/README.md) and run it in the iOS simulator.
+
+<br clear="right">
 
 ## What it does
 
@@ -57,7 +70,7 @@ It isn't on the App Store yet, and the current release of OPM Desktop doesn't ha
 |---|---|
 | [Setup and guide](docs/setup.md) | Installing Pi, choosing a model, a tour of the app, troubleshooting |
 | [Make it yours](docs/customizing.md) | Instructions, prompt templates, skills, extensions, models, themes, and changing the app itself |
-| [iPhone app](ios/README.md) | Building, testing and running OPM Remote |
+| [iPhone app](docs/remote/setup.md) | Setting up OPM Remote, [help](docs/remote/support.md), its [privacy policy](docs/remote/privacy.md), and [building it](ios/README.md) |
 | [Contributing](CONTRIBUTING.md) | Building from source, the rules, and how to send a change |
 | [ARCHITECTURE.md](ARCHITECTURE.md) | The design contract: how the app is put together and why |
 
