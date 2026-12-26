@@ -2,12 +2,7 @@ import XCTest
 
 /// Dictation on screen, with a stand-in that speaks: the simulator recognises nothing.
 @MainActor
-final class DictationUITests: XCTestCase {
-    override func setUp() {
-        continueAfterFailure = false
-        FakeRemote.control("/reset")
-    }
-
+final class DictationUITests: RemoteTestCase {
     private func start(_ speech: String?, extra: [String] = []) -> XCUIApplication {
         let app = XCUIApplication.fresh(extra: extra)
         if let speech { app.launchEnvironment["OPM_SPEECH"] = speech }

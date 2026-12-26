@@ -2,13 +2,7 @@ import XCTest
 
 /// Scanning the pairing code with a stand-in for the camera, and what the sheet says without one.
 @MainActor
-final class ScanUITests: XCTestCase {
-    override func setUp() async throws {
-        continueAfterFailure = false
-        XCUIDevice.shared.orientation = .portrait
-        FakeRemote.control("/reset")
-    }
-
+final class ScanUITests: RemoteTestCase {
     private func scan(_ kind: String?, extra: [String] = [], appearance: String? = nil) -> XCUIApplication {
         let app = XCUIApplication.fresh(appearance: appearance, extra: extra)
         app.launchEnvironment["OPM_SCANNER"] = kind

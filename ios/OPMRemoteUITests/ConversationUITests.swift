@@ -3,12 +3,7 @@ import XCTest
 /// Criteria 5, 7 and 8: following the end, older history, the demo, accessibility. Against test/fake-remote, whose
 /// session s-big has 400 items and streams without end.
 @MainActor
-final class ConversationUITests: XCTestCase {
-    override func setUp() {
-        continueAfterFailure = false
-        FakeRemote.control("/reset")
-    }
-
+final class ConversationUITests: RemoteTestCase {
     private func pairedApp(_ extra: [String] = []) -> XCUIApplication {
         let app = XCUIApplication.fresh(extra: extra)
         app.launch()

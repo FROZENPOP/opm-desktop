@@ -3,12 +3,7 @@ import XCTest
 /// Criteria 3, 4 and 9: losing and regaining the connection, the Offline screen, pairing's failures, against
 /// test/fake-remote.
 @MainActor
-final class ConnectionUITests: XCTestCase {
-    override func setUp() {
-        continueAfterFailure = false
-        FakeRemote.control("/reset")
-    }
-
+final class ConnectionUITests: RemoteTestCase {
     override func tearDown() {
         FakeRemote.control("/up")
     }

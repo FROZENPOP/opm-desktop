@@ -3,7 +3,7 @@ import XCTest
 /// Criterion 5: a long session with fast streaming scrolls smoothly. s-big shows 200 items and streams a word every
 /// 16 ms while the test flings through it; the app's own frame meter (debug builds, `OPM_FRAME_LOG`) times every frame.
 @MainActor
-final class ScrollingTests: XCTestCase {
+final class ScrollingTests: RemoteTestCase {
     func testLongSessionScrollsSmoothlyWhileStreaming() throws {
         FakeRemote.control("/reset")
         let log = NSTemporaryDirectory() + "frames.txt"

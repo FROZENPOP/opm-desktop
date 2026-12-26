@@ -2,13 +2,7 @@ import XCTest
 
 /// Settings, Theme: System, Light and Dark against both settings of the phone, at once and after a relaunch.
 @MainActor
-final class ThemeUITests: XCTestCase {
-    override func setUp() async throws {
-        continueAfterFailure = false
-        XCUIDevice.shared.orientation = .portrait
-        FakeRemote.control("/reset")
-    }
-
+final class ThemeUITests: RemoteTestCase {
     override func tearDown() async throws { XCUIDevice.shared.appearance = .light }
 
     /// How light one point of the screen is, from 0 to 1. The place is a part of the window.

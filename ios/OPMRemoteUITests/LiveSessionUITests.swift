@@ -2,12 +2,7 @@ import XCTest
 
 /// Against test/fake-remote: pair by pasted code, list, open, stream, send, stop, lose and regain the connection.
 @MainActor
-final class LiveSessionUITests: XCTestCase {
-    override func setUp() {
-        continueAfterFailure = false
-        FakeRemote.control("/reset")
-    }
-
+final class LiveSessionUITests: RemoteTestCase {
     func testPairListOpenStreamSendStop() {
         let app = XCUIApplication.fresh()
         app.launch()

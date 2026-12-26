@@ -2,11 +2,9 @@ import XCTest
 
 /// Section E of the second design, and the repairs that show in a conversation. Against test/fake-remote's scenes.
 @MainActor
-final class SubagentUITests: XCTestCase {
+final class SubagentUITests: RemoteTestCase {
     override func setUp() async throws {
-        continueAfterFailure = false
-        XCUIDevice.shared.orientation = .portrait
-        FakeRemote.control("/reset")
+        try await super.setUp()
         FakeRemote.control("/scene?v=subagents")
     }
 

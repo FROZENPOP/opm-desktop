@@ -2,12 +2,7 @@ import XCTest
 
 /// Photos: from the camera's stand-in and the phone's own library, in the box, in the conversation and at full size.
 @MainActor
-final class PhotoUITests: XCTestCase {
-    override func setUp() {
-        continueAfterFailure = false
-        FakeRemote.control("/reset")
-    }
-
+final class PhotoUITests: RemoteTestCase {
     private func paired(camera: String? = "works", extra: [String] = []) -> XCUIApplication {
         let app = XCUIApplication.fresh(extra: extra)
         app.launchEnvironment["OPM_CAMERA"] = camera

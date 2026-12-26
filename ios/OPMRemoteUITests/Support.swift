@@ -52,6 +52,17 @@ enum FakeRemote {
     }
 }
 
+/// Every UI test starts with the phone upright and the fake server as new, whatever the last one left: a test that fails
+/// stops where it is, without its own way back.
+@MainActor
+class RemoteTestCase: XCTestCase {
+    override func setUp() async throws {
+        continueAfterFailure = false
+        XCUIDevice.shared.orientation = .portrait
+        FakeRemote.control("/reset")
+    }
+}
+
 extension XCUIApplication {
     static func fresh(offlineAfter: Double = 30, appearance: String? = nil, extra: [String] = []) -> XCUIApplication {
         let app = XCUIApplication()
@@ -99,6 +110,15 @@ extension XCUIApplication {
         XCTAssertTrue(button.isHittable, id, file: file, line: line)
         Thread.sleep(forTimeInterval: 1.2)
         return button
+    }
+
+    /// Types, and waits until the keyboard is back: a test's typing counts as a hardware keyboard's, for which iOS slides
+    /// its own away for a second. Tapping its keys, as people do, leaves it where it is.
+    func type(_ text: String, into field: XCUIElement) {
+        field.typeText(text)
+        let keyboard = keyboards.firstMatch
+        for _ in 0..<40 where !(keyboard.exists && keyboard.frame.maxY <= frame.maxY + 1) { Thread.sleep(forTimeInterval: 0.1) }
+        Thread.sleep(forTimeInterval: 0.5)
     }
 
     var transcript: XCUIElement { scrollViews["transcript"] }

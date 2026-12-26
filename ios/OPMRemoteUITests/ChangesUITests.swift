@@ -2,12 +2,7 @@ import XCTest
 
 /// The code changes: from an edit's row and the header, long files, the reader's place while a run goes on.
 @MainActor
-final class ChangesUITests: XCTestCase {
-    override func setUp() {
-        continueAfterFailure = false
-        FakeRemote.control("/reset")
-    }
-
+final class ChangesUITests: RemoteTestCase {
     private func line(_ app: XCUIApplication, _ start: String) -> XCUIElement {
         app.descendants(matching: .any).matching(NSPredicate(format: "label BEGINSWITH %@", start)).firstMatch
     }

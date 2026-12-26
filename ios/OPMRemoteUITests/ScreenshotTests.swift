@@ -3,17 +3,17 @@ import XCTest
 /// Every screen in dark and light, and at the largest accessibility text size, for the PR. Runs only when SHOTS_DIR is
 /// set (`TEST_RUNNER_SHOTS_DIR=… xcodebuild test …`); the files go there.
 @MainActor
-final class ScreenshotTests: XCTestCase {
+final class ScreenshotTests: RemoteTestCase {
     private var dir: URL?
 
     override func setUp() async throws {
+        try await super.setUp()
         continueAfterFailure = true
         guard let path = ProcessInfo.processInfo.environment["SHOTS_DIR"], !path.isEmpty else {
             throw XCTSkip("SHOTS_DIR isn't set")
         }
         dir = URL(fileURLWithPath: path)
         try FileManager.default.createDirectory(at: dir!, withIntermediateDirectories: true)
-        FakeRemote.control("/reset")
     }
 
     private func shot(_ app: XCUIApplication, _ name: String) {

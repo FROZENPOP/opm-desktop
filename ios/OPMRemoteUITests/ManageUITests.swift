@@ -3,13 +3,7 @@ import XCTest
 /// Sections A to D of the second design: swiping out and back in, and what a row, its menu and the title offer. Against
 /// test/fake-remote's scenes.
 @MainActor
-final class ManageUITests: XCTestCase {
-    override func setUp() async throws {
-        continueAfterFailure = false
-        XCUIDevice.shared.orientation = .portrait
-        FakeRemote.control("/reset")
-    }
-
+final class ManageUITests: RemoteTestCase {
     override func tearDown() async throws { FakeRemote.control("/up") }
 
     private func managed(extra: [String] = [], offlineAfter: Double = 30) -> XCUIApplication {

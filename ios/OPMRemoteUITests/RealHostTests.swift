@@ -3,7 +3,7 @@ import XCTest
 /// The app against OPM Desktop's own server instead of the fake one. Skipped unless `TEST_RUNNER_REMOTE_CODE_FILE` names
 /// the file it writes its pairing code to; ios/README.md says how to start it and what session it needs.
 @MainActor
-final class RealHostTests: XCTestCase {
+final class RealHostTests: RemoteTestCase {
     func testPairListOpenStreamSendSteerStopAndApprove() throws {
         guard let path = ProcessInfo.processInfo.environment["REMOTE_CODE_FILE"] else {
             throw XCTSkip("Set TEST_RUNNER_REMOTE_CODE_FILE to run against OPM Desktop")

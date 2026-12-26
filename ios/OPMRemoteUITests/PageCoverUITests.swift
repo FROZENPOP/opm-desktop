@@ -2,14 +2,8 @@ import XCTest
 
 /// What iOS keeps a picture of when the app goes away, and that everything is as it was on the way back.
 @MainActor
-final class PageCoverUITests: XCTestCase {
+final class PageCoverUITests: RemoteTestCase {
     private let springboard = XCUIApplication(bundleIdentifier: "com.apple.springboard")
-
-    override func setUp() async throws {
-        continueAfterFailure = false
-        XCUIDevice.shared.orientation = .portrait
-        FakeRemote.control("/reset")
-    }
 
     override func tearDown() async throws { XCUIDevice.shared.press(.home) }
 
