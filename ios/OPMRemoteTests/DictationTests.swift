@@ -164,3 +164,25 @@ final class ScriptedSpeech: SpeechSource {
         #expect(!UIApplication.shared.isIdleTimerDisabled)
     }
 }
+
+extension AppModelTests {
+    /// While someone speaks nothing goes out, and no word lands in the box of another computer's session.
+    @Test func speakingSendsNothingAndStaysWithItsComputer() async throws {
+        let speech = ScriptedSpeech()
+        let m = try await Self.paired(speech: { speech }).model
+        m.open("s-3")
+        try await Self.eventually(5, "open") { m.conversation?.live == true }
+        m.dictate(into: "s-3", Binding { m.drafts["s-3"] ?? "" } set: { m.drafts["s-3"] = $0 })
+        try await Task.sleep(for: .milliseconds(60))
+        speech.say(.listening)
+        speech.guess("Only a guess")
+        try await Self.eventually(3, "words") { m.drafts["s-3"] == "Only a guess" }
+        await m.send()
+        #expect(try await Self.sent("send").isEmpty && m.drafts["s-3"] == "Only a guess")
+        m.startDemo()
+        #expect(speech.cancelled && m.dictation?.ended != false)
+        speech.guess("Only a guess and more")
+        try await Task.sleep(for: .milliseconds(60))
+        #expect(m.drafts["s-3"] ?? "Only a guess" == "Only a guess")
+    }
+}

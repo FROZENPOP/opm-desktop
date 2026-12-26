@@ -43,7 +43,7 @@ From the repository, with a build (`npx electron-vite build`) and a folder `$DIR
 OPM_HEADLESS=1 OPM_REMOTE=1 OPM_REMOTE_ALLOW=1 OPM_REMOTE_HOST=127.0.0.1 OPM_REMOTE_CODE_FILE=$DIR/code.json OPM_PI_BIN="node $PWD/test/fake-pi/fake-pi.mjs" PI_CODING_AGENT_SESSION_DIR=$DIR/sessions npx electron out/main/index.js --user-data-dir=$DIR/profile
 ```
 
-`code.json` then holds a pairing code, renewed every minute. `RealHostTests` also answers an approval and starts a session. It expects a saved session of 240 messages, in turn "Real question 1" to "Real question 120" and an answer to each, and a second one of four messages that starts with "Spare question 1". It adds to the first, and renames, archives and deletes the second, so restart OPM Desktop with fresh ones before each run. What it deletes goes to the Trash of the disk that `sessions/` is on: put the folder on a disk image to keep it out of your own.
+`code.json` then holds a pairing code, renewed every minute. `RealHostTests` also answers an approval and starts a session. It expects a saved session of 240 messages, in turn "Real question 1" to "Real question 120" and an answer to each, and a second one of four messages that starts with "Spare question 1". The first one's folder holds a `README.md` with the line "Hello". It adds to the first, and renames, archives and deletes the second, so restart OPM Desktop with fresh ones before each run. What it deletes goes to the Trash of the disk that `sessions/` is on: put the folder on a disk image to keep it out of your own.
 
 One of them loses the answer to a stop. It skips unless a small proxy runs between the two, which cuts the phone off at its first stop (47615 is OPM Desktop's port):
 

@@ -94,13 +94,15 @@ final class DictationUITests: XCTestCase {
         XCTAssertTrue(said(app, "The inline").waitForExistence(timeout: 8))
     }
 
-    /// What the simulator itself says, with the app's own recogniser: it asks for no microphone, as it can't work.
+    /// What the simulator itself says, with the app's own recogniser. Where the language is set up it knows at once that
+    /// it can't work, else after iOS's question; it touches no microphone either way.
     func testTheRealOneWhereNothingIsRecognised() {
         let app = start(nil)
         app.buttons["dictate"].tap()
-        XCTAssertTrue(app.staticTexts["dictationProblem"].waitForExistence(timeout: 15))
+        let allow = XCUIApplication(bundleIdentifier: "com.apple.springboard").alerts.buttons["Allow"].firstMatch
+        if !app.staticTexts["dictationProblem"].waitForExistence(timeout: 3), allow.exists { allow.tap() }
+        XCTAssertTrue(app.staticTexts["dictationProblem"].waitForExistence(timeout: 30))
         XCTAssertTrue(app.staticTexts["dictationProblem"].label.contains("into text by itself"), app.staticTexts["dictationProblem"].label)
-        XCTAssertFalse(XCUIApplication(bundleIdentifier: "com.apple.springboard").alerts.firstMatch.exists)
     }
 
     func testANewSessionsFirstMessageAndTheLargestText() {

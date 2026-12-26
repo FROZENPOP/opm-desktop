@@ -28,13 +28,15 @@ import Testing
         let defaults: UserDefaults
     }
 
-    static func harness(offlineAfter: Double = 30, tokens: TokenStore = MemoryTokens(), defaults: UserDefaults? = nil) async throws -> Harness {
+    static func harness(offlineAfter: Double = 30, tokens: TokenStore = MemoryTokens(), defaults: UserDefaults? = nil,
+                        speech: (@MainActor @Sendable () -> any SpeechSource)? = nil) async throws -> Harness {
         try await control("/reset")
         var settings = AppModel.Settings()
         settings.backoff = Backoff(base: 0.1, max: 0.4, jitter: 0)
         settings.offlineAfter = offlineAfter
         settings.pairTimeout = .seconds(10)
         settings.phoneName = "Test iPhone"
+        if let speech { settings.speech = speech }
         let defaults = defaults ?? UserDefaults(suiteName: "opm-test-\(UUID().uuidString)")!
         return Harness(model: AppModel(tokens: tokens, defaults: defaults, settings: settings), tokens: tokens, defaults: defaults)
     }
@@ -51,8 +53,8 @@ import Testing
         }
     }
 
-    static func paired(_ offlineAfter: Double = 30) async throws -> Harness {
-        let h = try await harness(offlineAfter: offlineAfter)
+    static func paired(_ offlineAfter: Double = 30, speech: (@MainActor @Sendable () -> any SpeechSource)? = nil) async throws -> Harness {
+        let h = try await harness(offlineAfter: offlineAfter, speech: speech)
         await h.model.pair(with: code())
         try await eventually(5, "sessions") { h.model.sessions != nil }
         return h

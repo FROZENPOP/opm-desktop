@@ -523,6 +523,7 @@ final class AppModel {
     }
 
     private func addClosed(_ session: String, title: String?) {
+        if dictation?.box == session { dictation?.stop() }
         let typed = drafts.removeValue(forKey: session) ?? ""
         // Nothing can say any more where these went.
         let waited = held.removeValue(forKey: session)?.texts ?? []
@@ -593,7 +594,7 @@ final class AppModel {
         let text = draft.trimmingCharacters(in: .whitespacesAndNewlines)
         let photos = photos(in: session)
         guard !text.isEmpty || !photos.isEmpty, !isPreparing(session), photosBlocked(session, model: store.state?.model) == nil,
-              !sending, !confirming, !returning.contains(session) else { return }
+              !sending, !confirming, !returning.contains(session), dictation?.box != session else { return }
         guard text.count <= Remote.Limits.text else {
             composerError = String(localized: "That message is too long to send.")
             return
@@ -958,6 +959,8 @@ final class AppModel {
 
     /// Drops the connection and what came from it. Out of the demo, that is all of it, whatever was typed included.
     private func leaveComputer() {
+        dictation?.stop() // a late word must not land in another computer's box
+        dictationProblem = nil
         if isDemo {
             isDemo = false
             savedBeforeDemo = nil

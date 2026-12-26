@@ -5,8 +5,8 @@ import SwiftUI
 @MainActor
 enum Camera {
     #if DEBUG
-    /// `works` or `refused`, for the UI tests.
-    private static let standIn = ProcessInfo.processInfo.environment["OPM_CAMERA"]
+    /// `works`, `refused` or `large` (a photo of tens of megabytes), for the UI tests.
+    fileprivate static let standIn = ProcessInfo.processInfo.environment["OPM_CAMERA"]
     #endif
 
     static var isThere: Bool {
@@ -90,10 +90,28 @@ private struct StandInCamera: View {
                 let photo = UIImage(cgImage: lying.cgImage!, scale: 1, orientation: .right)
                 done { photo.jpegData(compressionQuality: 0.95) ?? Data() }
             }
+            if Camera.standIn == "large" {
+                Button("Use large photo") { done { Self.large() } }
+            }
             Button("Cancel") { done(nil) }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(Palette.bg)
+    }
+
+    /// 48 megapixels of noise, the most a JPEG can weigh.
+    nonisolated private static func large() -> Data {
+        let w = 8064, h = 6048
+        var state: UInt64 = 1
+        let bytes = Data((0..<(w * h / 8)).flatMap { _ in
+            state = state &* 6364136223846793005 &+ 1442695040888963407
+            return withUnsafeBytes(of: state ^ (state >> 29)) { Array($0) }
+        })
+        let image = CGDataProvider(data: bytes as CFData).flatMap {
+            CGImage(width: w, height: h, bitsPerComponent: 8, bitsPerPixel: 8, bytesPerRow: w, space: CGColorSpaceCreateDeviceGray(),
+                    bitmapInfo: [], provider: $0, decode: nil, shouldInterpolate: false, intent: .defaultIntent)
+        }
+        return image.flatMap { UIImage(cgImage: $0).jpegData(compressionQuality: 1) } ?? Data()
     }
 }
 #endif

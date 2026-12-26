@@ -56,6 +56,33 @@ final class ChangesUITests: XCTestCase {
         XCTAssertTrue(file.waitForExistence(timeout: 5))
     }
 
+    /// With the keyboard up: back from a page, the box is in sight and whole, with what was typed.
+    func testTheBoxIsThereAfterAPageOpenedWhileTyping() {
+        let app = XCUIApplication.fresh()
+        app.launchEnvironment["OPM_SPEECH"] = "works"
+        app.launch()
+        app.pair()
+        app.waitForSessions()
+        open(app)
+        app.navigationBars.buttons.firstMatch.tap()
+        XCTAssertTrue(app.messageField.waitForExistence(timeout: 5))
+        app.messageField.tap()
+        app.messageField.typeText("Half a mess")
+        app.buttons["seeChanges"].tap()
+        XCTAssertTrue(app.descendants(matching: .any)["changesTitle"].waitForExistence(timeout: 5))
+        XCTAssertTrue(waitGone(app.keyboards.firstMatch, 5))
+        app.navigationBars.buttons.firstMatch.tap()
+        XCTAssertTrue(app.buttons["dictate"].waitForExistence(timeout: 5))
+        Thread.sleep(forTimeInterval: 1.5)
+        let keyboard = app.keyboards.firstMatch
+        XCTAssertLessThanOrEqual(app.buttons["dictate"].frame.maxY, keyboard.exists ? keyboard.frame.minY : app.frame.maxY)
+        app.buttons["dictate"].tap()
+        XCTAssertTrue(app.buttons["dictationCancel"].waitForExistence(timeout: 5))
+        app.buttons["dictationCancel"].tap()
+        XCTAssertTrue(app.buttons["send"].waitForExistence(timeout: 5))
+        XCTAssertTrue((app.messageField.value as? String ?? "").hasPrefix("Half a mess"))
+    }
+
     func testNothingChangedAndAProblem() {
         let app = XCUIApplication.paired()
         FakeRemote.control("/changes", body: ["files": []])

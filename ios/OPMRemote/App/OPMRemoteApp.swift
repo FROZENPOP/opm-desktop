@@ -90,7 +90,7 @@ struct MainView: View {
         VStack(spacing: 0) {
             if model.isDemo { DemoBanner() }
             ZStack {
-                NavigationStack(path: $path) {
+                NavigationStack(path: opening) {
                     SessionsView(showSettings: $showSettings, showNew: $showNew, isFront: path.isEmpty && !covered,
                                  covered: covered, open: { if path.isEmpty { path = [$0] } })
                         .background(PageStackProbe(stack: pages))
@@ -157,6 +157,17 @@ struct MainView: View {
             } else if new == .connected, old != .connected, old != .idle {
                 AccessibilityNotification.Announcement(String(localized: "Connected to \(name)")).post()
             }
+        }
+    }
+
+    /// The path, with the keyboard put away before a page opens over the one being typed in. Coming back, iOS shows the
+    /// keyboard again but not the room for it: it would cover the box.
+    private var opening: Binding<[Screen]> {
+        Binding { path } set: { new in
+            if new.count > path.count {
+                UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
+            }
+            path = new
         }
     }
 
