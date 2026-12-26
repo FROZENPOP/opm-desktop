@@ -338,6 +338,7 @@ function play(seed: number, fails = 0): Result {
       const d = (r.ok ? r.data : {}) as { steering: string[]; followUp: string[] }
       const from = Date.now()
       let answered = from
+      let late = false
       const plain = (pi.out4.get(clear) ?? []).filter((m) => !m.photos.length)
       if (stop) {
         return next(() => {
@@ -363,10 +364,12 @@ function play(seed: number, fails = 0): Result {
         // choose, but it can't call all of them returned. Pi also lists the text of one that a run took and may lose.
         const its = plain.filter((m) => m.kind === x.type && m.text === x.text && m.tag)
         const lost = sent.filter((m) => (m.lost || m.where === 'flight') && m.text === x.text && m.tag && !m.photos.length)
-        const m = [...its, ...lost].find((o) => o.tag === copied) ?? its.find((o) => o.tag?.word !== 'returned') ?? its[0]
+        const m = [...its, ...lost].find((o) => o.tag === copied) ?? its.find((o) => o.tag?.word === 'unknown') ?? its.at(-1)
         if (m && its.includes(m)) plain.splice(plain.indexOf(m), 1)
-        if (Date.now() - answered >= 1000 || Date.now() - from >= 3000) rough = true
-        write(cmd, { text: x.text, photos: [], tag: m?.tag, where: 'sent' }, () => {
+        // After the end of the wait, and all after it, are new messages, which can have the text of one in a removal since.
+        late ||= Date.now() - answered >= 1000 || Date.now() - from >= 3000
+        if (late) rough = true
+        write(cmd, { text: x.text, photos: [], tag: m?.tag ?? (late ? copied : undefined), where: 'sent' }, () => {
           answered = Date.now()
           next(again)
         })
