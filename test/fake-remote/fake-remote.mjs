@@ -25,6 +25,7 @@
 //   /end?session=ID       the session ends (an `ended` push)
 //   /restart              the computer's app restarted: cuts every connection; session, folder and dialog ids are new
 //                         (s-1 becomes s-1-r1, then s-1-r2) and an old one answers not-found
+//   /newphone             whoever pairs or connects from now on is another phone to it: it knows none of the keys from before
 //   /renumber?session=ID  the session keeps its id but starts over: a new epoch, new item ids; cuts every connection
 //   /goon?session=ID      the session goes on in another conversation, as after `/new` or Clone; ms=N: the phones get
 //                         its snapshot N ms after that
@@ -937,6 +938,10 @@ function command(url, res, text) {
       restarts++
       renameIds()
       for (const c of conns) c.ws.terminate()
+      return done()
+    case '/newphone':
+      fates = new Map()
+      for (const s of sims.values()) for (const m of [...s.line.steering, ...s.line.followUp]) delete m.key
       return done()
     case '/goon': {
       const id = url.searchParams.get('session')

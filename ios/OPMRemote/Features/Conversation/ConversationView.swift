@@ -631,21 +631,15 @@ struct ToolIcon: View {
 struct EndedPanel: View {
     @Environment(AppModel.self) private var model
     let store: ConversationStore
+    /// Of the words.
+    @State private var height: CGFloat = 20
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            Text(store.ended ?? String(localized: "This session ended."))
-                .font(.subheadline)
-                .foregroundStyle(Palette.muted)
-                .fixedSize(horizontal: false, vertical: true)
-                .accessibilityIdentifier("sessionEnded")
-            if let problem = store.problem {
-                Label(problem, systemImage: "exclamationmark.circle")
-                    .font(.subheadline)
-                    .foregroundStyle(Palette.danger)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .accessibilityIdentifier("problem")
-            }
+            // In very large text on a small phone it scrolls, and the button keeps its room.
+            ScrollView { words.onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height = $0 } }
+                .scrollBounceBehavior(.basedOnSize)
+                .frame(maxHeight: height)
             Button { model.openAgain() } label: {
                 HStack(spacing: 10) {
                     if store.reopening { ProgressView().controlSize(.small) }
@@ -653,6 +647,7 @@ struct EndedPanel: View {
                 }
             }
             .buttonStyle(WideButtonStyle(primary: false))
+            .fixedSize(horizontal: false, vertical: true)
             .disabled(store.reopening || !model.isConnected)
             .opacity(model.isConnected ? 1 : 0.45)
             .accessibilityIdentifier("openAgain")
@@ -662,6 +657,26 @@ struct EndedPanel: View {
         .padding(.vertical, 12)
         .background(Palette.bg)
         .overlay(alignment: .top) { Rectangle().fill(Palette.border).frame(height: 1) }
+        .layoutPriority(1) // over the transcript
+    }
+
+    private var words: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text(store.ended ?? String(localized: "This session ended."))
+                .font(.subheadline)
+                .foregroundStyle(Palette.muted)
+                .fixedSize(horizontal: false, vertical: true)
+                .accessibilityIdentifier("sessionEnded")
+            PageSentence()
+            if let problem = store.problem {
+                Label(problem, systemImage: "exclamationmark.circle")
+                    .font(.subheadline)
+                    .foregroundStyle(Palette.danger)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier("problem")
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 }
 

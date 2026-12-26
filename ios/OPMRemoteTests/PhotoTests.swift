@@ -262,7 +262,10 @@ extension AppModelTests {
         if how == "arrived" {
             try await Self.eventually(8, "found") { m.drafts["s-3"] == "" }
             #expect(m.photos(in: "s-3").isEmpty && m.composerError == nil)
+            // The conversation's own news of it can come a little later.
+            try await Self.eventually(5, "in the conversation") { !Self.sentImages(m).isEmpty }
             #expect(Self.sentImages(m).count == 1)
+            #expect(try await Self.sent("send").count == 1)
         } else {
             if how == "never arrived" {
                 try await Self.eventually(8, "looked for") { m.composerError == "Your message may not have been sent. Check before you send it again." }

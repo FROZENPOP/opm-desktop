@@ -89,18 +89,25 @@ final class AppModel {
     var dictation: Dictation?
     var dictationProblem: BoxProblem?
     /// What this phone sent, until the computer says that Pi took it.
-    var posted: [Posted] = []
+    var posted: [Posted] = [] { didSet { keepSent() } }
+    /// The rest of the list of messages on their way: sent before the app was closed, or with a last word that nobody has
+    /// read yet.
+    @ObservationIgnored var remembered: [Remembered] = [] { didSet { keepSent() } }
+    @ObservationIgnored var keptSent: [Sent] = []
     /// The keys of everything sent since the app started.
     @ObservationIgnored var mine: Set<String> = []
-    /// Sessions whose box holds a message that may have been sent after all.
-    @ObservationIgnored var doubts: Set<String> = []
+    /// What may have been sent after all, by the session whose box had it last.
+    @ObservationIgnored var doubts: [String: [Doubt]] = [:]
     /// What to say in a session's page when it is opened next.
     @ObservationIgnored var notes: [String: String] = [:]
     @ObservationIgnored var lookingElsewhere = false
     /// Sessions whose last stop from this phone had no answer.
     @ObservationIgnored var lostStops: Set<String> = []
     @ObservationIgnored let images = ImageStore()
-    var composerError: String?
+    /// What the open session's page says about its message box.
+    var composerError: String? { didSet { if composerError != oldValue { sentenceSeen = false } } }
+    /// Whether the page has shown that.
+    @ObservationIgnored var sentenceSeen = false
     /// Sessions with a stop on its way, or whose box a stop has just put messages back into. Nothing is sent from them:
     /// a tap meant for Stop, or for what was typed, must not send what came back.
     var returning: Set<String> = []
@@ -170,6 +177,9 @@ final class AppModel {
         computers = paired.load()
         current = computers.first { $0.id == paired.currentID } ?? computers.first
         lastConnected = current?.lastConnected
+        keptSent = SentMessages(defaults: defaults).load()
+        remembered = keptSent.filter { !$0.isOld }.map { Remembered(sent: $0) }
+        keepSent()
     }
 
     var isConnected: Bool { link == .connected }
@@ -271,13 +281,8 @@ final class AppModel {
             try Self.checkAge(of: hello.computer, sentence: String(localized: "OPM Desktop on \(hello.computer.name) is older than this app. Update OPM Desktop there."))
             connected(hello.computer)
             conn.startHeartbeat(every: settings.heartbeat)
-            let before = sessions
-            await loadSessions()
+            await catchUp(gen: gen)
             guard gen == generation else { return }
-            await look()
-            guard gen == generation else { return }
-            closeGone((before ?? []).map(\.id) + posted.filter { $0.computer == current?.id }.map(\.session),
-                      titles: Dictionary((before ?? []).map { ($0.id, $0.title) }, uniquingKeysWith: { a, _ in a }))
             // One that ended is opened again only when asked.
             if let store = conversation, store.ended == nil { await watch(store) }
         } catch let error as RemoteError {
@@ -288,6 +293,17 @@ final class AppModel {
         } catch {
             lost(.closed(code: nil), gen: gen)
         }
+    }
+
+    /// Connected: the list, and what became of everything sent before.
+    private func catchUp(gen: Int) async {
+        let before = sessions ?? []
+        if remembered.contains(where: \.sent.isOld) { remembered.removeAll(where: \.sent.isOld) }
+        await loadSessions()
+        guard gen == generation else { return }
+        await look()
+        guard gen == generation else { return }
+        closeGone(before.map(\.id) + sentSessions, titles: Dictionary(before.map { ($0.id, $0.title) }, uniquingKeysWith: { a, _ in a }))
     }
 
     private func connected(_ computer: RemoteComputer) {
@@ -429,11 +445,13 @@ final class AppModel {
     func open(_ session: String) {
         if let conversation {
             if conversation.session == session { return }
+            keepUnseen()
             lastLeft = conversation.session
         }
         let store = ConversationStore(session: session)
         conversation = store
         composerError = notes.removeValue(forKey: session) ?? (isDoubtful(session) ? Self.doubt : nil)
+        sentenceSeen = false
         answerNote = nil
         if firstMessage != session { firstMessage = nil }
         rewatching = false
@@ -443,9 +461,14 @@ final class AppModel {
     func close(_ session: String) {
         guard let conversation, conversation.session == session else { return }
         lastLeft = session
+        keepUnseen()
         self.conversation = nil
-        let conn = connection
+        let conn = connection, title = conversation.state?.title
         Task { _ = try? await conn?.request(Requests.Unwatch()) }
+        // Closed just before the computer could say that it has it no more: the list does.
+        if let sessions, !sessions.contains(where: { $0.id == session }) {
+            Task { if await loadSessions() { closeGone([session], titles: title.map { [session: $0] } ?? [:]) } }
+        }
     }
 
     private func watch(_ store: ConversationStore) async {
@@ -519,13 +542,18 @@ final class AppModel {
         closed.insert(ClosedSession(session: "start-\(UUID().uuidString)", said: said, unsent: blank ? nil : message, photos: photos), at: 0)
     }
 
+    func addCard(_ card: ClosedSession) { closed.insert(card, at: 0) }
+
     func addClosed(_ session: String, title: String?) {
+        listLost(session)
         if dictation?.box == session { dictation?.stop() }
         let doubtful = isDoubtful(session)
         let typed = drafts.removeValue(forKey: session) ?? ""
         // Nothing can say any more where these went.
         let sent = posted(in: session), waited = sent.filter { $0.stage == .there }.sorted(by: Posted.order)
         let maybeSent = doubtful || sent.contains { $0.stage != .unsure }
+        let onCards = closed.flatMap(\.keys)
+        for p in sent { toBeRead(p, .unknown) }
         forgetPosted(session)
         let draft = Self.box(waited.map(\.text), typed)
         putBack(waited.flatMap(\.photos), in: session)
@@ -535,6 +563,7 @@ final class AppModel {
         closed.removeAll { $0.session == session }
         var card = ClosedSession(session: session, title: title, unsent: blank ? nil : draft, photos: photos, unready: unready)
         card.maybeSent = card.hasMessage && maybeSent
+        card.keys = remembered.filter { $0.sent.session == session && $0.last != nil && !onCards.contains($0.sent.key) }.map(\.sent.key)
         closed.insert(card, at: 0)
     }
 
@@ -586,7 +615,8 @@ final class AppModel {
         var message = Posted(key: UUID().uuidString.lowercased(), computer: current?.id, session: session, title: store.state?.title,
                              epoch: store.epoch, draft: draft, text: text, photos: photos, mode: mode)
         // All of the box goes, so the doubt goes with it, and comes back if it is refused.
-        message.wasDoubtful = doubts.remove(session) != nil
+        message.doubts = doubts(in: session)
+        doubts[session] = nil
         mine.insert(message.key)
         posted.append(message)
         photoProblem[session] = nil
@@ -609,10 +639,11 @@ final class AppModel {
         } catch let error as RemoteError {
             guard let i = posted.firstIndex(where: { $0.key == p.key && $0.stage == .sending }) else { return }
             if case .server(_, let message) = error {
+                toBeRead(p, .returned)
                 posted.remove(at: i)
                 // OPM Desktop started again since the first time, and knows nothing of that.
-                if p.wasDoubtful { doubts.insert(session) }
-                if !p.repeats, case .server(.notFound, _) = error { doubts.insert(session) }
+                doubt(p.doubts, in: session)
+                if !p.repeats, case .server(.notFound, _) = error { doubt([Doubt(p)], in: session) }
                 guard era == sentIn else { return }
                 if let store = conversation, store.session == session, await closedIfGone(store, error) { return }
                 if era == sentIn { tell(session, message) }
@@ -621,9 +652,7 @@ final class AppModel {
             // No answer: it may have arrived.
             posted[i].stage = .looking
             guard era == sentIn else { return }
-            if conversation?.session == session {
-                composerError = Self.checking
-            }
+            if conversation?.session == session, sentenceSeen || composerError == nil { composerError = Self.checking }
             // On whatever connection there is: a new one may have asked before this one was given up.
             if isConnected { await look(in: session) }
         } catch {
@@ -650,7 +679,7 @@ final class AppModel {
         } catch {
             guard era == sentIn else { return }
             // What came back unsure says more than that the link is down.
-            if await !closedIfGone(store, error), conversation === store, !isDoubtful(store.session) { composerError = Self.sentence(error) }
+            if await !closedIfGone(store, error), conversation === store, !isDoubtful(store.session) { tell(store.session, Self.sentence(error)) }
         }
     }
 
@@ -812,6 +841,9 @@ final class AppModel {
     private func adopt(_ conn: RemoteConnection, computer: PairedComputer, remote: RemoteComputer) {
         leaveComputer()
         update(computer)
+        // The computer knows this phone by a new id now, and nothing of what the old one sent: the same key would not keep
+        // a message from being sent twice.
+        for i in posted.indices where posted[i].computer == computer.id { posted[i].repeats = false }
         current = computer
         paired.currentID = computer.id
         notice = nil
@@ -823,7 +855,7 @@ final class AppModel {
         connection = conn
         connected(remote)
         conn.startHeartbeat(every: settings.heartbeat)
-        Task { await loadSessions() }
+        Task { await catchUp(gen: gen) }
     }
 
     func cancelPairing() {
@@ -842,6 +874,7 @@ final class AppModel {
         if let i = computers.firstIndex(where: { $0.id == computer.id }) { computers[i] = computer } else { computers.append(computer) }
         if current?.id == computer.id { current = computer }
         paired.save(computers)
+        keepSent()
     }
 
     func switchTo(_ id: String) {
@@ -859,6 +892,8 @@ final class AppModel {
         tokens.remove(for: id)
         computers.removeAll { $0.id == id }
         paired.save(computers)
+        remembered.removeAll { $0.sent.computer == id }
+        keepSent()
         guard current?.id == id else { return }
         leaveComputer()
         current = computers.first
@@ -876,6 +911,7 @@ final class AppModel {
     private func leaveComputer() {
         dictation?.stop() // a late word must not land in another computer's box
         dictationProblem = nil
+        keepUnseen()
         if isDemo {
             isDemo = false
             savedBeforeDemo = nil
@@ -883,7 +919,8 @@ final class AppModel {
             boxPhotos = [:]
             photoProblem = [:]
             posted.removeAll { $0.computer == current?.id }
-            doubts = []
+            askAgain { _ in true }
+            doubts = [:]
             notes = [:]
             lostStops = []
             lastConnected = nil
@@ -895,6 +932,8 @@ final class AppModel {
         for i in posted.indices { posted[i].isBack = false }
         returning = []
         stopping = []
+        let cards = Set(closed.flatMap(\.keys))
+        askAgain { cards.contains($0.sent.key) }
         closed = []
         asks = [:]
         answerNote = nil
@@ -949,8 +988,10 @@ final class AppModel {
         leaveComputer()
         tokens.removeAll()
         paired.clear()
+        remembered = []
         theme = .system
         computers = []
         current = nil
+        keepSent()
     }
 }

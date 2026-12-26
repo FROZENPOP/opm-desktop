@@ -328,6 +328,12 @@ try {
     assert.deepEqual((await m.request('stop', { session: 's-3' })).data, { queued: ['', '', ''], keys: [key(4), key(2), null] })
     assert.deepEqual(await fatesOf(2, 3, 4), { [key(2)]: 'returned', [key(3)]: 'taken', [key(4)]: 'returned' })
     assert.ok(m.inbox.findIndex((x) => x.data?.keys) < m.inbox.findIndex((x) => x.t === 'fates' && key(4) in x.fates))
+    // Paired again, the phone is another one.
+    assert.equal((await say(8, 'prompt', 'a long one')).t, 'ok')
+    assert.equal((await say(9, 'followUp', 'still there')).t, 'ok')
+    await control('/newphone')
+    assert.deepEqual(await fatesOf(1, 9), { [key(1)]: 'unknown', [key(9)]: 'unknown' })
+    assert.deepEqual((await m.request('stop', { session: 's-3' })).data, { queued: ['still there'], keys: [null] })
     // Stopped in the window: told by a push.
     assert.equal((await say(6, 'prompt', 'a long one')).t, 'ok')
     assert.equal((await say(7, 'followUp')).t, 'ok')

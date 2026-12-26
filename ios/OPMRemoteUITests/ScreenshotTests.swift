@@ -368,6 +368,40 @@ final class ScreenshotTests: RemoteTestCase {
         XCTAssertTrue(app.staticTexts["closedSession"].waitForExistence(timeout: 15))
         shot(app, "10-session-closed-\(tag)")
         app.terminate()
+
+        // What waited when Pi ended, and what was lost with the app.
+        FakeRemote.control("/reset")
+        FakeRemote.control("/scene?v=subagents")
+        app.launch()
+        app.pair()
+        app.waitForSessions()
+        for end in [true, false] {
+            FakeRemote.control("/hold?session=g-chain")
+            app.openSession("g-chain")
+            XCTAssertTrue(field.waitForExistence(timeout: 10))
+            field.tap()
+            field.typeText("Use metres")
+            app.buttons["send"].tap()
+            XCTAssertTrue(text(containing: "Use metres", in: app).waitForExistence(timeout: 10))
+            app.launchEnvironment["OPM_RESET"] = nil
+            if end {
+                FakeRemote.control("/end?session=g-chain")
+                XCTAssertTrue(app.descendants(matching: .any)["composerError"].firstMatch.waitForExistence(timeout: 5))
+                shot(app, "11-ended-with-a-message-\(tag)")
+                app.terminate()
+                FakeRemote.control("/reset")
+                FakeRemote.control("/scene?v=subagents")
+                app.launch()
+                app.waitForSessions()
+            } else {
+                app.terminate()
+                FakeRemote.control("/restart")
+                app.launch()
+                XCTAssertTrue(app.staticTexts["closedSession"].waitForExistence(timeout: 15))
+                shot(app, "12-lost-with-the-app-\(tag)")
+                app.terminate()
+            }
+        }
     }
 
     private func walk(_ appearance: String, extra: [String], suffix: String = "") {

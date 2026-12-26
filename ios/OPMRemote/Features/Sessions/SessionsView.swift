@@ -74,6 +74,7 @@ struct SessionsView: View {
             }
             content
         }
+        .onChange(of: isFront ? model.closed.map(\.id) : [], initial: true) { if isFront { model.sawCards() } }
         // The card is at the top: a list left scrolled down starts there again.
         .id(model.closed.first?.id)
         .listStyle(.plain)
@@ -317,6 +318,8 @@ struct ClosedSessionCard: View {
                     .font(.subheadline)
                     .foregroundStyle(Palette.muted)
                     .padding(.bottom, 12)
+            } else {
+                Color.clear.frame(height: 4)
             }
         }
         .buttonStyle(.borderless) // in a list row, each button takes only its own taps

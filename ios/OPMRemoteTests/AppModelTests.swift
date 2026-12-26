@@ -449,7 +449,8 @@ import Testing
         #expect(m.confirming || m.drafts["s-3"] == "")
         // Pressing Send while it isn't known does nothing.
         await m.send()
-        try await Self.eventually(10, "found in the conversation") { m.drafts["s-3"] == "" }
+        // The computer's word on it and the page's news of it come in no fixed order.
+        try await Self.eventually(10, "found in the conversation") { m.drafts["s-3"] == "" && Self.said("Add an install section", m) == 1 }
         #expect(m.composerError == nil && !m.confirming)
         #expect(Self.said("Add an install section", m) == 1)
         #expect(try await Self.sends().count == 1)

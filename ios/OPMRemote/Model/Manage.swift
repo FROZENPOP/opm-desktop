@@ -133,6 +133,7 @@ extension AppModel {
             if self.drafts[session.id] == draft { self.drafts[session.id] = nil }
             if self.boxPhotos[session.id] == photos { self.boxPhotos[session.id] = nil }
             self.forgetPosted(session.id)
+            self.remembered.removeAll { $0.sent.session == session.id }
         }
         guard let problem else { return }
         deleting.remove(session.id)

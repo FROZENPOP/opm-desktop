@@ -31,26 +31,7 @@ struct ComposerView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             queued
-            if let error = model.composerError {
-                HStack(alignment: .top, spacing: 8) {
-                    Image(systemName: "exclamationmark.circle").accessibilityHidden(true)
-                    Text(error)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        // The whole sentence: the transcript gives way, not this.
-                        .fixedSize(horizontal: false, vertical: true)
-                    Button { model.composerError = nil } label: {
-                        Image(systemName: "xmark")
-                            .frame(width: Metrics.target, height: Metrics.target)
-                            .contentShape(Rectangle())
-                    }
-                        .accessibilityLabel("Dismiss")
-                }
-                .font(.subheadline)
-                .dynamicTypeSize(...DynamicTypeSize.accessibility2) // leaves room for the box and the keyboard
-                .foregroundStyle(Palette.danger)
-                .accessibilityElement(children: .combine)
-                .accessibilityIdentifier("composerError")
-            }
+            PageSentence()
             VStack(alignment: .leading, spacing: 4) {
                 // At the largest sizes the words need the room; the photos are back when it ends.
                 if !(dictating && typeSize.isAccessibilitySize) { PhotoStrip(box: store.session, to: store.state?.model) }
@@ -84,6 +65,9 @@ struct ComposerView: View {
         .padding(.bottom, 8)
         .padding(.top, 4)
         .background(Palette.bg)
+        .onAppear { model.sawBox() }
+        .onChange(of: draft.wrappedValue) { model.sawBox() }
+        .onChange(of: model.boxPhotos[store.session]?.count) { model.sawBox() }
         .sheet(isPresented: $choosingModel) { ModelSheet(store: store) }
     }
 
@@ -238,5 +222,35 @@ struct SendArrow: View {
             .font(.body.weight(.semibold))
             .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
             .foregroundStyle(Palette.onAccent)
+    }
+}
+
+/// What became of what was sent from this page, when that has to be said. It counts as seen once it is on screen.
+struct PageSentence: View {
+    @Environment(AppModel.self) private var model
+
+    var body: some View {
+        if let error = model.composerError {
+            HStack(alignment: .top, spacing: 8) {
+                Image(systemName: "exclamationmark.circle").accessibilityHidden(true)
+                Text(error)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    // The whole sentence: the transcript gives way, not this.
+                    .fixedSize(horizontal: false, vertical: true)
+                Button { model.composerError = nil } label: {
+                    Image(systemName: "xmark")
+                        .frame(width: Metrics.target, height: Metrics.target)
+                        .contentShape(Rectangle())
+                }
+                    .accessibilityLabel("Dismiss")
+            }
+            .font(.subheadline)
+            .dynamicTypeSize(...DynamicTypeSize.accessibility2) // leaves room for the box and the keyboard
+            .foregroundStyle(Palette.danger)
+            .accessibilityElement(children: .combine)
+            .accessibilityIdentifier("composerError")
+            .onAppear { model.sawBox() }
+            .onChange(of: error) { model.sawBox() }
+        }
     }
 }

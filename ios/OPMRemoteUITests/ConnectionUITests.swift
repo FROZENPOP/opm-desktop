@@ -327,6 +327,55 @@ final class ConnectionUITests: RemoteTestCase {
         XCTAssertEqual(field(app).value as? String, "Add an install section")
     }
 
+    /// What waited when Pi ended is said where the box was, and still after the page was left before anyone could read it.
+    func testAnEndedSessionSaysWhatPiDidNotGet() {
+        FakeRemote.control("/scene?v=subagents")
+        let app = XCUIApplication.paired()
+        FakeRemote.control("/hold?session=g-chain")
+        app.openSession("g-chain")
+        XCTAssertTrue(field(app).waitForExistence(timeout: 10))
+        field(app).tap()
+        field(app).typeText("Use metres")
+        app.buttons["send"].tap()
+        XCTAssertTrue(app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS 'Use metres'")).firstMatch.waitForExistence(timeout: 5))
+        FakeRemote.control("/end?session=g-chain")
+        XCTAssertTrue(app.buttons["openAgain"].waitForExistence(timeout: 5))
+        let sentence = app.descendants(matching: .any)["composerError"].firstMatch
+        XCTAssertTrue(sentence.waitForExistence(timeout: 3))
+        XCTAssertTrue(sentence.label.contains("Pi didn’t get your message"), sentence.label)
+        app.buttons["openAgain"].tap()
+        XCTAssertTrue(field(app).waitForExistence(timeout: 10))
+        XCTAssertEqual(field(app).value as? String, "Use metres")
+    }
+
+    /// iOS ends the app while a message waits, and it is stopped in the window: the app keeps no text, so it says so.
+    func testAMessageLostWithTheAppIsSaid() {
+        FakeRemote.control("/scene?v=subagents")
+        let app = XCUIApplication.paired()
+        FakeRemote.control("/hold?session=g-chain")
+        app.openSession("g-chain")
+        XCTAssertTrue(field(app).waitForExistence(timeout: 10))
+        field(app).tap()
+        field(app).typeText("Use metres")
+        app.buttons["send"].tap()
+        XCTAssertTrue(app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS 'Use metres'")).firstMatch.waitForExistence(timeout: 5))
+        app.terminate()
+        FakeRemote.control("/halt?session=g-chain")
+        app.launchEnvironment["OPM_RESET"] = nil
+        app.launch()
+        app.openSession("g-chain")
+        let sentence = app.descendants(matching: .any)["composerError"].firstMatch
+        XCTAssertTrue(sentence.waitForExistence(timeout: 10))
+        XCTAssertTrue(sentence.label.contains("A message you sent before the app was closed didn’t reach Pi. It is no longer in this app."), sentence.label)
+        // Seen, it isn't said again.
+        app.terminate()
+        app.launch()
+        app.openSession("g-chain")
+        XCTAssertTrue(field(app).waitForExistence(timeout: 10))
+        Thread.sleep(forTimeInterval: 1.5)
+        XCTAssertFalse(sentence.exists)
+    }
+
     func testWrongVersionSaysWhichAppToUpdate() {
         let (app, title) = failure(FakeRemote.code("fixture-code", v: 2))
         XCTAssertEqual(title, "Update OPM Remote")
