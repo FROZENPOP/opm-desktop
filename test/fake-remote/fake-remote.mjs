@@ -54,6 +54,7 @@
 //   /folder?id=ID         the folder's name and path from now on: the body, { name, path }
 //   /title?session=ID     the session's title from now on, as it is: the body, { title }
 //   /hold?session=ID      its queued messages wait until it is stopped
+//   /take?session=ID      the first of its queued messages is taken up now, without an answer
 //   /pulse?session=ID&ms=N  its state changes every N ms until /reset: the model's speed, as in a real run
 //   /clock?ms=N           the computer's clock is N ms ahead
 //   /models?n=N           the computer has N models
@@ -796,6 +797,16 @@ function command(url, res, text) {
       return done()
     case '/hold':
       at(() => (target().hold = true))
+      return done()
+    case '/take':
+      at(() => {
+        const s = target()
+        const { steering, followUp } = s.state.queue
+        const text = steering[0] ?? followUp[0]
+        if (text === undefined) return
+        emit(s, [{ op: 'state', state: { ...s.state, queue: steering.length ? { steering: steering.slice(1), followUp } : { steering, followUp: followUp.slice(1) } } }])
+        emit(s, [{ op: 'put', item: { id: `u-${s.seq + 1}`, kind: 'user', text, images: takePhotos(s, text) } }])
+      })
       return done()
     case '/pulse': {
       const s = target()

@@ -60,24 +60,26 @@ struct Baseline {
 /// A message whose reply never came: the computer may or may not have it.
 @MainActor
 struct Unconfirmed {
-    let id = UUID()
     /// The box's text as it was sent, before trimming.
     let draft: String
     let text: String
     /// The box's photos that went with it.
     let photos: [Photo]
     let mode: Requests.Send.Mode
-    private(set) var before: Baseline
+    /// Its place in the session's line, or a later one.
+    let place: Int
+    private var before: Baseline
     /// How many of the queued messages already had this text.
     private let queued: Int
     /// Caught up without finding it; the person has been told.
     var settled = false
 
-    init(draft: String, text: String, photos: [Photo] = [], mode: Requests.Send.Mode = .prompt, store: ConversationStore) {
+    init(draft: String, text: String, photos: [Photo] = [], mode: Requests.Send.Mode = .prompt, place: Int = 0, store: ConversationStore) {
         self.draft = draft
         self.text = text
         self.photos = photos
         self.mode = mode
+        self.place = place
         before = Baseline(store)
         queued = Baseline.queued(text, store)
     }

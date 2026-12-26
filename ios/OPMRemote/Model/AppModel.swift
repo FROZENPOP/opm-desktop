@@ -90,8 +90,8 @@ final class AppModel {
     /// Someone is speaking into a box.
     var dictation: Dictation?
     var dictationProblem: BoxProblem?
-    /// Messages that may still wait in a session's queue, in the order they were sent.
-    @ObservationIgnored var sent: [String: [SentMessage]] = [:]
+    /// What waits in each session.
+    @ObservationIgnored var lines: [String: QueueLine] = [:]
     @ObservationIgnored let images = ImageStore()
     var composerError: String?
     private(set) var sending = false
@@ -372,8 +372,8 @@ final class AppModel {
             store.apply(snap)
             rewatching = false
             noteHeld(store)
+            followLine(store)
             checkUnconfirmed(store)
-            settleSent(store)
             // After a new epoch the same questions have new ids: nothing says they were answered.
             if before.0 == store.epoch { settled(store, before: before.1) }
             if firstMessage == store.session {
@@ -387,8 +387,8 @@ final class AppModel {
             case .applied:
                 rewatching = false
                 noteHeld(store)
+                followLine(store)
                 checkUnconfirmed(store)
-                settleSent(store)
                 settled(store, before: before)
             case .ignored:
                 break
@@ -529,8 +529,8 @@ final class AppModel {
         // Nothing can say any more where these went.
         let waited = held.removeValue(forKey: session)?.texts ?? []
         let draft = Self.box(waited, typed)
-        putBack(takeSent(with: waited, from: session), in: session)
-        sent[session] = nil
+        putBack(lines[session]?.takeBack(waited, all: true) ?? [], in: session)
+        lines[session] = nil
         let photos = photos(in: session), unready = (boxPhotos[session] ?? []).count - photos.count
         boxPhotos[session] = nil
         let maybeSent = unconfirmed.removeValue(forKey: session)?.draft == typed || !waited.isEmpty
@@ -577,7 +577,7 @@ final class AppModel {
             let reply = try await conn.request(Requests.History(session: store.session, before: first))
             unconfirmed[store.session]?.ignore(reply.items)
             held[store.session]?.ignore(reply.items)
-            for i in (sent[store.session] ?? []).indices { sent[store.session]?[i].ignore(reply.items) }
+            lines[store.session]?.ignore(reply.items)
             store.prepend(reply.items, more: reply.more)
         } catch {
             // Whatever the reason, `not-found` included: only the older messages are missing, the session stays open.
@@ -609,10 +609,10 @@ final class AppModel {
         let mode: Requests.Send.Mode = (store.state?.status.isBusy ?? false) ? (busyMode == .steer ? .steer : .followUp) : .prompt
         let sentIn = era
         let epoch = store.epoch // now, not after the photos are ready: the page can show another conversation by then
-        let outgoing = Unconfirmed(draft: draft, text: text, photos: photos, mode: mode, store: store)
+        followLine(store)
+        let outgoing = Unconfirmed(draft: draft, text: text, photos: photos, mode: mode, place: lines[session]?.next ?? 0, store: store)
         unconfirmed[session] = nil
         photoProblem[session] = nil
-        waits(outgoing, in: session)
         sending = true
         defer { sending = false }
         do {
@@ -620,13 +620,12 @@ final class AppModel {
             _ = try await conn.request(Requests.Send(session: session, epoch: epoch, text: text, images: images, mode: mode), timeout: Self.patience(photos))
             guard era == sentIn else { return }
             composerError = nil
+            lines[session]?.isMine(outgoing, answered: true)
             // Keep anything typed while it was sending.
             took(outgoing, from: session)
         } catch let error as RemoteError {
             guard era == sentIn else { return }
             if case .server(_, let message) = error {
-                // Refused: it waits nowhere but in the box.
-                forget(outgoing, in: session)
                 if await !closedIfGone(store, error), era == sentIn, conversation?.session == session { composerError = message }
                 return
             }
@@ -637,19 +636,8 @@ final class AppModel {
             checkUnconfirmed(shown)
             if connection === conn { await confirm(store) }
         } catch {
-            forget(outgoing, in: session)
             composerError = RemoteError.disconnected.message
         }
-    }
-
-    /// It may wait in the queue from now on.
-    private func waits(_ message: Unconfirmed, in session: String) {
-        if message.mode != .prompt { sent[session, default: []].append(SentMessage(message, steers: message.mode == .steer)) }
-    }
-
-    /// It isn't on the computer: its photos are in the box and nowhere else.
-    private func forget(_ message: Unconfirmed, in session: String) {
-        sent[session]?.removeAll { $0.id == message.id }
     }
 
     @concurrent
@@ -662,11 +650,11 @@ final class AppModel {
         .seconds(30 + photos.reduce(0) { $0 + $1.jpeg.count } / 40_000)
     }
 
-    /// Photos of messages that waited and were taken up are the computer's now.
-    private func settleSent(_ store: ConversationStore) {
+    /// Who is still in line. A stop on its way doesn't change that: what is taken up meanwhile isn't handed back.
+    private func followLine(_ store: ConversationStore) {
         let session = store.session
-        guard let all = sent[session], !sending, !stopping.contains(session), held[session] == nil else { return }
-        sent[session] = SentMessage.waiting(all, in: store)
+        lines[session, default: QueueLine()].follow(store, sending: sending || unconfirmed[session] != nil,
+                                                    stopping: stopping.contains(session) || held[session] != nil)
     }
 
     /// Whether this session's last message is still being looked for; sending waits for that.
@@ -679,8 +667,7 @@ final class AppModel {
     private func checkUnconfirmed(_ store: ConversationStore) {
         guard let u = unconfirmed[store.session], u.arrived(in: store) else { return }
         unconfirmed[store.session] = nil
-        // Late, after it was given up.
-        if u.settled { waits(u, in: store.session) }
+        lines[store.session]?.isMine(u, answered: false)
         took(u, from: store.session)
         composerError = nil
     }
@@ -697,9 +684,8 @@ final class AppModel {
         try? await Task.sleep(for: settings.confirmGrace)
         guard connection === conn, conversation === store, store.isLoaded else { return }
         checkUnconfirmed(store)
-        guard let u = unconfirmed[store.session] else { return }
+        guard unconfirmed[store.session] != nil else { return }
         unconfirmed[store.session]?.settled = true
-        forget(u, in: store.session)
         composerError = String(localized: "Your message may not have been sent. Check before you send it again.")
     }
 
@@ -729,6 +715,7 @@ final class AppModel {
         let earlier = held[session]
         held[session] = earlier ?? HeldQueue(computer: current?.id, title: title)
         held[session]?.lost = false
+        if earlier == nil { lines[session]?.stopGoesOut() }
         // Stopped from the list: what was waiting when this phone last had it open.
         if let store = conversation, store.session == session, store.isLoaded { noteHeld(store) } else if let store = left[session] { held[session]?.note(store) }
         left[session] = nil
@@ -737,7 +724,7 @@ final class AppModel {
             guard era == sentIn else { return }
             held[session]?.remove(queued)
             if earlier == nil { held[session] = nil } else { lose(session) }
-            giveBack(queued, to: session)
+            giveBack(queued, to: session, all: earlier == nil)
         } catch {
             if era == sentIn { lose(session) }
             throw error
@@ -747,6 +734,7 @@ final class AppModel {
     func forgetHeld(_ session: String) {
         held[session] = nil
         left[session] = nil
+        lines[session] = nil
     }
 
     private func noteHeld(_ store: ConversationStore) {
@@ -776,7 +764,7 @@ final class AppModel {
                 let sure = h.isSure(in: store) && unconfirmed[session] == nil
                 held[session]?.remove(missing)
                 returning.insert(session)
-                giveBack(missing, to: session)
+                giveBack(missing, to: session, all: false)
                 release(session)
                 composerError = sure
                     ? String(localized: "Your computer didn’t confirm the stop. What was still waiting is back in the message box.")
@@ -799,9 +787,10 @@ final class AppModel {
     }
 
     /// Messages a stop took out of the queue go back into the session's box, before what is typed there.
-    func giveBack(_ queued: [String], to session: String) {
+    /// `all`: the computer said that these were all.
+    func giveBack(_ queued: [String], to session: String, all: Bool) {
+        let photos = lines[session]?.takeBack(queued, all: all) ?? []
         guard !queued.isEmpty else { return }
-        let photos = takeSent(with: queued, from: session)
         drafts[session] = Self.box(queued, drafts[session] ?? "")
         putBack(photos, in: session)
         // Photos alone that came from elsewhere: nothing of them is here.
@@ -985,7 +974,7 @@ final class AppModel {
             drafts = [:]
             boxPhotos = [:]
             photoProblem = [:]
-            sent = [:]
+            lines = [:]
             held = held.filter { $0.value.computer != current?.id }
             lastConnected = nil
         }
