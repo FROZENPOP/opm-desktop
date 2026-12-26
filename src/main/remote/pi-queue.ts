@@ -25,7 +25,7 @@ interface Message<T> {
   text: string
   /** One hash for each photo; undefined when it isn't known what was sent. */
   photos?: string[]
-  /** As they were sent. */
+  /** As they were sent; only for one that is nobody's, to put it back. */
   images?: unknown
   /** Whose it is. Only those are told of. */
   tag?: T
@@ -98,6 +98,8 @@ const kindOf = (cmd: RpcCommandInput): Kind | undefined => {
   if (cmd.type === 'steer' || (cmd.type === 'prompt' && cmd.streamingBehavior === 'steer')) return 'steering'
   return cmd.type === 'follow_up' || (cmd.type === 'prompt' && cmd.streamingBehavior === 'followUp') ? 'followUp' : undefined
 }
+/** The window sends texts only: one with photos isn't the message that was sent any more. */
+const isPlain = <T>(m: Message<T>): m is Message<T> & { tag: T } => m.tag !== undefined && !m.last && !m.photos?.length
 const isMessage = (cmd: RpcCommandInput): boolean => cmd.type === 'prompt' || kindOf(cmd) !== undefined
 
 /** What Pi shows as it takes a message up. */
@@ -165,10 +167,12 @@ export class PiQueue<T extends object> {
   /** The window is about to send this. */
   fromWindow(cmd: RpcCommandInput): void {
     if (cmd.type === 'clear_queue') {
-      const overtook = this.removal !== undefined || this.unfinished
-      if (this.removal) {
-        this.overtaken.add(this.removal.cmd)
-        this.removal.end('unknown')
+      const old = this.removal
+      // Done with the one before, but for a Stop's abort that may still come: then it has sent none again.
+      const overtook = old ? !old.again || this.missing(old) === 'unknown' : this.unfinished
+      if (old) {
+        this.overtaken.add(old.cmd)
+        old.end(this.missing(old))
       }
       let over: () => void = () => {}
       const removal: Removal<T> = {
@@ -207,10 +211,14 @@ export class PiQueue<T extends object> {
     const at = r.rest.findIndex((m) => m.kind === kind && m.text === cmd.message)
     // It leaves out one, so a message that would pass more is a new one as well, with the text of one that waits.
     if (at < 0 || (!r.overtook && at > (r.passed ? 0 : 1))) return
-    if (at) r.passed = true
-    const m = r.rest[at]
-    // Without its photos it isn't the message that was sent.
-    if (m.tag && !m.last && !m.photos?.length) {
+    if (at && !r.overtook) r.passed = true
+    // Of several with this text, the last that can go on: Pi may be taking up those before it. The others move down.
+    const its = r.rest.flatMap((m, i) => (m.kind === kind && m.text === cmd.message ? [i] : []))
+    const one = Math.max(its.findLastIndex((i) => isPlain(r.rest[i])), 0)
+    const m = r.rest[its[one]]
+    for (let i = one; i > 0; i--) r.rest[its[i]] = r.rest[its[i - 1]]
+    r.rest[at] = m
+    if (isPlain(m)) {
       this.copies.set(cmd, m.tag)
       this.deps.again(m.tag)
     }
@@ -229,7 +237,7 @@ export class PiQueue<T extends object> {
       const kind = kindOf(cmd)
       // Which photos matters only in the queue.
       const photos = kind && Array.isArray(cmd.images) ? photosIn(cmd.images) : []
-      u.message = { text: typeof cmd.message === 'string' ? cmd.message : '', photos, images: cmd.images, tag: tag ?? this.copies.get(cmd), kind: kind ?? 'steering', seq: 0, turn: 0 }
+      u.message = { text: typeof cmd.message === 'string' ? cmd.message : '', photos, images: tag ? undefined : cmd.images, tag: tag ?? this.copies.get(cmd), kind: kind ?? 'steering', seq: 0, turn: 0 }
     }
     this.underway.push(u)
     if (this.removal?.own === cmd) this.waitForWindow(this.removal, false)
@@ -328,12 +336,20 @@ export class PiQueue<T extends object> {
     return this.underway.some((u) => u.message?.tag) || this.worlds.some((w) => KINDS.some((k) => w.queue[k].some((m) => m.tag)))
   }
 
-  /** What puts back those this clear_queue took out that are not a phone's. One that Pi may have is among them: a text
+  /** What puts back those this clear_queue takes out that are not a phone's, also before Pi's answer to it. One that Pi may have is among them: a text
    * twice is better than none. */
   others(cmd: RpcCommandInput): RpcCommandInput[] {
-    return (this.handedOut.get(cmd) ?? [])
+    return (this.handedOut.get(cmd) ?? this.before(cmd))
       .filter((m) => !m.tag && m.last !== 'taken')
       .map((m) => ({ type: m.kind === 'steering' ? 'steer' : 'follow_up', message: m.text, ...(m.images ? { images: m.images } : {}) }))
+  }
+
+  /** What this clear_queue, which Pi has not answered yet, will take out as far as is known. */
+  private before(cmd: RpcCommandInput): Message<T>[] {
+    const at = this.underway.findIndex((u) => u.cmd === cmd)
+    const waits = new Set(this.worlds.flatMap((w) => KINDS.flatMap((k) => w.queue[k])))
+    const onTheWay = this.underway.slice(0, Math.max(at, 0)).flatMap((u) => (u.message && !u.queued && kindOf(u.cmd) ? [u.message] : []))
+    return [...[...waits].sort((a, b) => a.seq - b.seq), ...onTheWay]
   }
 
   /**
@@ -406,10 +422,11 @@ export class PiQueue<T extends object> {
     for (const m of list) {
       m.clear = this.clears
       m.showable = this.between
-      if (this.overtaken.has(cmd)) this.last(m, 'unknown')
+      // What the window sends now can be of either clear.
+      if (this.overtaken.has(cmd) || removal?.overtook) this.last(m, 'unknown')
     }
     this.handedOut.set(cmd, list)
-    if (removal) removal.rest = KINDS.flatMap((k) => this.listed(k, texts[k], list.filter((m) => m.kind === k)))
+    if (removal) removal.rest = KINDS.flatMap((k) => this.listed(k, texts[k], this.plainLast(list.filter((m) => m.kind === k))))
     for (const m of list) m.resendable = removal?.rest.includes(m)
     this.settle()
   }
@@ -428,6 +445,14 @@ export class PiQueue<T extends object> {
     return all
   }
 
+  /** Of those with the same text, the ones that can go on as the same message take the last places: the window takes out the
+   * first with a text, and sends the others without a word of which they are. */
+  private plainLast(list: Message<T>[]): Message<T>[] {
+    const its = new Map<string, Message<T>[]>()
+    for (const plain of [false, true]) for (const m of list) if (isPlain(m) === plain) its.set(m.text, [...(its.get(m.text) ?? []), m])
+    return list.flatMap((m) => its.get(m.text)?.shift() ?? [])
+  }
+
   /** The window is next, unless it still waits for an answer itself. Nobody else's commands count. */
   private waitForWindow(r: Removal<T>, isNext = true): void {
     clearTimeout(r.timer)
@@ -436,8 +461,14 @@ export class PiQueue<T extends object> {
   }
 
   private timeUp(r: Removal<T>): void {
-    this.unfinished = r.rest.length > 0
-    r.end('returned')
+    const word = this.missing(r)
+    this.unfinished = word === 'unknown'
+    r.end(word)
+  }
+
+  /** The word on those the window has not sent again, if it may still go on: it takes out one, and any more can come yet. */
+  private missing(r: Removal<T>): LastWord {
+    return r.rest.length <= (r.passed ? 0 : 1) ? 'returned' : 'unknown'
   }
 
   /** What a clear took out can't be on its way into the conversation any more. */

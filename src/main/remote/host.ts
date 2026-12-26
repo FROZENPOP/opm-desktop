@@ -313,7 +313,16 @@ export class RemoteHost {
       // Pi ends as after an abort, which can take up what waits, and it says nothing of it. A phone hears that its
       // message is returned, so that comes out of the queue first; the window's own go the way they always do.
       const clear = { type: 'clear_queue' }
-      return send(clear).then((r) => Promise.all(r.ok ? q.others(clear).map((cmd) => send(cmd)) : []))
+      let answered = false
+      const back = (): Promise<unknown> => Promise.all(q.others(clear).map((cmd) => send(cmd)))
+      return {
+        done: send(clear).then((r) => {
+          answered = true
+          return r.ok ? back() : undefined
+        }),
+        // Pi reads in order, so what goes behind the clear now is back in the queue before Pi sees that its input ended.
+        late: () => void (answered || back())
+      }
     })
     deps.manage.alsoBusy((key) => [...this.waiting].some((w) => w.key === key))
     deps.manage.onChanged(() => {

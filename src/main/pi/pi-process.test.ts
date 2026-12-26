@@ -405,22 +405,22 @@ describe('close()', () => {
   it.each([
     ['answers', 5],
     ['does not answer', 500]
-  ])("a Pi that %s what goes first: its input ends within %i ms, and nothing goes to it after that", async (what, ms) => {
+  ])("a Pi that %s what goes first: its input ends within %i ms, and only what is left for then goes to it, and nothing after that", async (what, ms) => {
     vi.useFakeTimers()
     try {
       const f = fakeChild()
       const pi = new PiProcess(f.child)
       const ended = vi.fn()
       f.child.stdin?.on('finish', ended)
-      const first = pi.send({ type: 'clear_queue' })
-      void pi.close(undefined, first)
+      const late = vi.fn(() => void pi.send({ type: 'steer', message: 'last' }))
+      void pi.close(undefined, { done: pi.send({ type: 'clear_queue' }), late })
       await vi.advanceTimersByTimeAsync(4)
       expect([f.written.length, ended.mock.calls.length]).toEqual([1, 0])
       if (what === 'answers') f.reply({ type: 'response', id: '1', success: true })
       await vi.advanceTimersByTimeAsync(ms - 4)
       expect(ended).toHaveBeenCalledOnce()
       expect(await pi.send({ type: 'steer', message: 'late' })).toEqual({ ok: false, error: 'Pi is not running.' })
-      expect(f.written.length).toBe(1)
+      expect(f.written.length).toBe(what === 'answers' ? 1 : 2)
     } finally {
       vi.useRealTimers()
     }

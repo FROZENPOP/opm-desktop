@@ -84,6 +84,13 @@ interface Pending {
   mark?: () => void
 }
 
+/** What a Pi still does before its input ends. */
+export interface BeforeEndRun {
+  done: Promise<unknown>
+  /** Its time is up; what is written now is the last. */
+  late(): void
+}
+
 export interface PiProcessEvents {
   event: [PiEvent]
   /** A command is on its way to Pi. */
@@ -210,15 +217,20 @@ export class PiProcess extends EventEmitter<PiProcessEvents> {
    * End stdin, wait up to 5 s, then kill the process tree. Always resolves, at most 5 s after the kill. `first` runs
    * before stdin ends, for half a second at most; the 5 s count from its start.
    */
-  async close(timeoutMs = CLOSE_TIMEOUT_MS, first?: Promise<unknown>): Promise<void> {
+  async close(timeoutMs = CLOSE_TIMEOUT_MS, first?: BeforeEndRun): Promise<void> {
     if (this.exitInfo) return
     const end = (): void => {
       clearTimeout(limit)
       this.ended = true
       this.child.stdin?.end()
     }
-    const limit = first && setTimeout(end, BEFORE_END_MS)
-    if (first) void first.then(end, end)
+    const limit =
+      first &&
+      setTimeout(() => {
+        first.late()
+        end()
+      }, BEFORE_END_MS)
+    if (first) void first.done.then(end, end)
     else end()
     let timer: NodeJS.Timeout | undefined
     const gaveUp = new Promise<void>((resolve) => {

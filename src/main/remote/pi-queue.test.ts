@@ -24,11 +24,10 @@ interface Tag {
 }
 interface Msg {
   text: string
+  kind?: string
   photos: string[]
   tag?: Tag
   where: 'sent' | 'queue' | 'flight' | 'taken' | 'gone'
-  /** The window sent it again. */
-  again?: boolean
   /** Taken out of Pi's queue and lost when the run failed; Pi still lists its text. */
   lost?: boolean
 }
@@ -194,6 +193,7 @@ class ModelPi {
       return
     }
     const k = cmd.type === 'steer' ? 'steering' : 'followUp'
+    m.kind = cmd.type
     this.list[k].push(m.text)
     this.told()
     this[k].push(m)
@@ -338,9 +338,10 @@ function play(seed: number, fails = 0): Result {
       const d = (r.ok ? r.data : {}) as { steering: string[]; followUp: string[] }
       const from = Date.now()
       let answered = from
-      let late = false
+      const plain = (pi.out4.get(clear) ?? []).filter((m) => !m.photos.length)
       if (stop) {
         return next(() => {
+          if (Date.now() - from >= 1000) rough = true
           // After the end of the wait, and after a removal that began since, it can't be told from that one's own.
           if (Date.now() - from >= 1000 && clearing > 1) return void (busy--, clearing--)
           const abort: Cmd = { type: 'abort' }
@@ -358,13 +359,14 @@ function play(seed: number, fails = 0): Result {
         const cmd: Cmd = { type: x.type, message: x.text }
         copied = undefined
         queue.fromWindow(cmd)
-        // Whose copy it is, by the account's own word where another has that text; what became of the copy is the model's.
-        // One that comes after the end of the wait is a new message.
-        const its = sent.filter((m) => m.text === x.text)
-        late ||= Date.now() - answered >= 1000 || Date.now() - from >= 3000
-        const one = its.filter((m) => !m.again).length === 1 && !late
-        const tag = one && !its[0].photos.length ? its.at(-1)?.tag : copied
-        write(cmd, { text: x.text, photos: [], tag, where: 'sent', again: true }, () => {
+        // Whose copy it is: of a phone's that Pi let go of, with this text and no photos. Of several the account may
+        // choose, but it can't call all of them returned. Pi also lists the text of one that a run took and may lose.
+        const its = plain.filter((m) => m.kind === x.type && m.text === x.text && m.tag)
+        const lost = sent.filter((m) => (m.lost || m.where === 'flight') && m.text === x.text && m.tag && !m.photos.length)
+        const m = [...its, ...lost].find((o) => o.tag === copied) ?? its.find((o) => o.tag?.word !== 'returned') ?? its[0]
+        if (m && its.includes(m)) plain.splice(plain.indexOf(m), 1)
+        if (Date.now() - answered >= 1000 || Date.now() - from >= 3000) rough = true
+        write(cmd, { text: x.text, photos: [], tag: m?.tag, where: 'sent' }, () => {
           answered = Date.now()
           next(again)
         })
@@ -407,9 +409,15 @@ function play(seed: number, fails = 0): Result {
   if (ends === 'closed') {
     // As the host does it; Pi may take longer than it is given.
     if (queue.holdsTagged) {
+      let late = false
       const clear: Cmd = { type: 'clear_queue' }
+      let answered = false
+      const back = (): void => {
+        for (const cmd of queue.others(clear) as Cmd[]) write(cmd, { text: String(cmd.message), photos: (cmd.images ?? []).map((x) => x.data), where: 'sent' })
+      }
       write(clear, undefined, (r) => {
-        if (r.ok) for (const cmd of queue.others(clear) as Cmd[]) write(cmd, { text: String(cmd.message), photos: (cmd.images ?? []).map((x) => x.data), where: 'sent' })
+        answered = true
+        if (r.ok && !late) back()
       })
       const steps = rnd() < 0.8 ? 40 : rnd() * 5
       for (let i = 0; i < steps; i++) {
@@ -417,6 +425,8 @@ function play(seed: number, fails = 0): Result {
         if (rnd() < 0.3) pi.step()
         deliver(rnd() * 6)
       }
+      late = true
+      if (!answered) back()
     }
   } else if (ends === 'at rest' || ends === 'never') settleAll()
   if (ends !== 'never') {
@@ -433,6 +443,7 @@ function play(seed: number, fails = 0): Result {
     if (pi.out.length || pi.dialogs.length || line.some(({ cmd }) => cmd.type === 'prompt')) rough = true
     queue.end()
   }
+  if (soon.length) rough = true // the window never got to it
   const lost = sent.some((m) => m.lost)
   if (rough) result.roughKeys = tags.length
   else result.keys = tags.length
@@ -528,7 +539,7 @@ describe("the window's removal of one message", () => {
     }
     expect([words, q.removing !== undefined]).toEqual([{}, true])
     vi.advanceTimersByTime(100)
-    expect([words, q.removing]).toEqual([{ one: 'returned', two: 'returned', three: 'returned' }, undefined])
+    expect([words, q.removing]).toEqual([{ one: 'unknown', two: 'unknown', three: 'unknown' }, undefined])
   })
 
   it("goes on while Pi takes the window's messages again, for three seconds at most; one sent again later is a new message of the window's", () => {
@@ -541,13 +552,13 @@ describe("the window's removal of one message", () => {
     // The word on the first copy of 'two'; the other has none yet.
     expect([copies, words, q.removing !== undefined]).toEqual([['two'], { one: 'returned', two: 'returned' }, true])
     vi.advanceTimersByTime(200)
-    expect([words, q.removing]).toEqual([{ one: 'returned', two: 'returned', three: 'returned' }, undefined])
+    expect([words, q.removing]).toEqual([{ one: 'returned', two: 'returned', three: 'unknown' }, undefined])
     const three = resend('three')
     list(['two', 'three'])
     q.answered(three, ok({ disposition: 'queued' }))
     q.event({ type: 'message_start', message: { role: 'user', content: 'two' } })
     q.event({ type: 'message_start', message: { role: 'user', content: 'three' } })
-    expect([copies, words]).toEqual([['two'], { one: 'returned', two: 'taken', three: 'returned' }])
+    expect([copies, words]).toEqual([['two'], { one: 'returned', two: 'taken', three: 'unknown' }])
     expect(q.empty).toBe(true)
   })
 })
@@ -584,71 +595,87 @@ describe('the window does something else before it has sent the others again', (
     }
   }
 
-  it('removes another: unknown for those of the first that had not come again, and right for all others', () => {
+  it('removes another before it is done: unknown for all that did not come again by then', () => {
     const { q, words, steer, clear } = start()
     for (const t of ['a', 'b', 'c', 'd']) steer(t, t)
     clear()
     steer('b')
-    clear() // 'a' is gone, 'c' and 'd' still come
-    // Of 'b' it is the word on the first copy.
-    expect(words).toEqual({ a: 'returned', b: 'returned', c: 'unknown', d: 'unknown' })
-    steer('c')
+    clear() // 'a' is gone, 'c' and 'd' still come, and of 'b' one more word is due
+    expect(words).toEqual({ a: 'returned', b: 'unknown', c: 'unknown', d: 'unknown' })
+    for (const t of ['c', 'b', 'd']) steer(t)
+    for (const content of ['c', 'b', 'd']) q.event({ type: 'message_start', message: { role: 'user', content } })
+    expect(words).toEqual({ a: 'returned', b: 'unknown', c: 'unknown', d: 'unknown' })
+  })
+
+  it('removes one after the other: when it is done with the first, all words are right', () => {
+    const { q, words, steer, clear } = start()
+    for (const t of ['a', 'b', 'c']) steer(t, t)
+    clear()
+    steer('a')
     steer('b')
-    steer('d')
-    q.event({ type: 'message_start', message: { role: 'user', content: 'c' } })
+    clear() // at once, with nothing that told of the end of the first
+    steer('b')
+    vi.advanceTimersByTime(1000)
     q.event({ type: 'message_start', message: { role: 'user', content: 'b' } })
-    expect(words).toEqual({ a: 'returned', b: 'taken', c: 'unknown', d: 'unknown' })
+    expect([words, q.empty]).toEqual([{ a: 'returned', b: 'taken', c: 'returned' }, true])
   })
 
   it("removes one right after a Stop: the Stop's abort, which comes only now, is not the end of the removal", () => {
-    const { q, words, steer, clear, list } = start()
-    const stop = { type: 'clear_queue' }
-    q.fromWindow(stop)
-    q.wrote(stop)
-    q.answered(stop, { ok: true, data: { steering: [], followUp: [] } })
+    const { q, words, steer, clear } = start()
+    clear()
     for (const t of ['a', 'b']) steer(t, t)
     clear()
     q.fromWindow({ type: 'abort' })
-    expect([words, list]).toEqual([{}, []])
+    expect([words, q.removing !== undefined]).toEqual([{ a: 'unknown', b: 'unknown' }, true])
     steer('b')
-    expect(words).toEqual({ b: 'returned' }) // the first copy of 'b'
-    delete words.b
-    steer('c', 'c')
-    clear() // The Stop may still go on: only a pause ends that.
-    q.fromWindow({ type: 'abort' })
-    expect(words).toEqual({ a: 'unknown' })
     vi.advanceTimersByTime(1000)
-    expect([words, q.removing]).toEqual([{ a: 'unknown', b: 'returned', c: 'returned' }, undefined])
+    expect(q.removing).toBeUndefined()
   })
 
-  it('is slow, so that the wait is over: what it sends again then says nothing of those of the next removal', () => {
-    const { q, words, steer, clear, list } = start()
-    for (const t of ['a', 'b']) steer(t)
+  it('is slow, so that the wait is over: nobody knows which removal what it sends then is of', () => {
+    const { q, words, steer, clear } = start()
+    for (const t of ['a', 'b', 'x']) steer(t)
     clear()
     vi.advanceTimersByTime(1000)
     expect(q.removing).toBeUndefined()
-    for (const t of ['c', 'a', 'd']) steer(t, t)
+    for (const t of ['c', 'd']) steer(t, t)
     clear()
-    const slow = { type: 'steer', message: 'a' } // the first removal's
+    expect(words).toEqual({ c: 'unknown', d: 'unknown' })
+    const slow = { type: 'steer', message: 'd' } // the wait goes on while Pi takes one
     q.fromWindow(slow)
     q.wrote(slow)
-    list.push('a')
-    q.event({ type: 'queue_update', steering: ['a'], followUp: [] })
-    expect(words).toEqual({ a: 'returned' })
-    steer('c') // the second's, before Pi's answer to the first's
+    vi.advanceTimersByTime(1500)
+    expect(q.removing).toBeDefined()
+    q.event({ type: 'queue_update', steering: ['d'], followUp: [] })
     q.answered(slow, { ok: true, data: { disposition: 'queued' } })
-    expect(words).toEqual({ a: 'returned', c: 'returned' })
     vi.advanceTimersByTime(1000)
-    expect(words).toEqual({ a: 'returned', c: 'returned', d: 'returned' })
-    // Until one runs out of time with nothing left to send again.
-    for (let i = 0; i < 2; i++) {
-      clear()
-      vi.advanceTimersByTime(1000)
-    }
-    steer('e', 'e')
+    expect(q.removing).toBeUndefined()
+    // That one came to its end, so the next is followed again.
+    q.event({ type: 'message_start', message: { role: 'user', content: 'd' } })
+    q.event({ type: 'queue_update', steering: [], followUp: [] })
+    for (const t of ['e', 'f']) steer(t, t)
     clear()
     q.fromWindow({ type: 'abort' })
-    expect(words.e).toBe('returned')
+    expect(words).toEqual({ c: 'unknown', d: 'unknown', e: 'returned', f: 'returned' })
+  })
+
+  it('takes one of several with the same text: one with a photo is returned, and the other is in the conversation, however they lay', () => {
+    for (const order of [['photo', 'plain'], ['plain', 'photo'], ['photo', 'x', 'plain'], ['plain', 'x', 'photo'], ['mine', 'plain'], ['plain', 'mine']]) {
+      const { q, words, steer, clear, list } = start()
+      for (const n of order) {
+        const cmd = { type: 'steer', message: n === 'x' ? 'x' : 'look', ...(n === 'photo' ? { images: [{ type: 'image', data: 'p' }] } : {}) }
+        q.wrote(cmd, n === 'mine' ? undefined : { n })
+        list.push(cmd.message)
+        q.event({ type: 'queue_update', steering: [...list], followUp: [] })
+        q.answered(cmd, { ok: true, data: { disposition: 'queued' } })
+      }
+      clear() // it takes out the first 'look'
+      if (order.includes('x')) steer('x')
+      steer('look')
+      vi.advanceTimersByTime(1000)
+      for (const content of list) q.event({ type: 'message_start', message: { role: 'user', content } })
+      expect(words, order.join()).toEqual({ plain: 'taken', ...(order.includes('photo') ? { photo: 'returned' } : {}), ...(order.includes('x') ? { x: 'taken' } : {}) })
+    }
   })
 
   it('sends a new message with the text of one that waits: those before that are not gone', () => {
@@ -688,9 +715,8 @@ describe('the window does something else before it has sent the others again', (
     list.splice(1, 1)
     expect(words).toEqual({ x0: 'unknown', a: 'taken' })
     clear()
-    steer('x') // the lost one
+    steer('x') // the lost one, or the other: the text is the same
     vi.advanceTimersByTime(900)
-    expect(words).toEqual({ x0: 'unknown', a: 'taken' })
     steer('x')
     expect(words).toEqual({ x0: 'unknown', a: 'taken', x2: 'returned' }) // its first copy
     vi.advanceTimersByTime(900)
@@ -751,6 +777,13 @@ describe('what the model leaves out', () => {
       show('a')
       expect(words, how).toEqual({ old: 'returned', new: 'taken' })
     }
+  })
+
+  it("keeps the photos of the window's own only: a phone's are never put back", () => {
+    const { q, put } = start()
+    put('a', 'steer', 'a', { images: [photo('PHONE')] })
+    q.wrote({ type: 'steer', message: 'own', images: [photo('OWN')] })
+    expect([JSON.stringify(q).includes('PHONE'), JSON.stringify(q).includes('OWN')]).toEqual([false, true])
   })
 
   it('an answer read ahead of earlier events is no move', () => {

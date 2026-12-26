@@ -16,7 +16,7 @@ import {
   type SessionKey
 } from '../shared/ipc'
 import { MOVES } from './pi/moves'
-import { startPi, type PiProcess, type Told } from './pi/pi-process'
+import { startPi, type BeforeEndRun, type PiProcess, type Told } from './pi/pi-process'
 import { createNotifier, type Notifier, type ShowNotification } from './pi/notifications'
 import { isHeadless } from './web-preferences'
 import { folderIn, sameFolder } from './sessions'
@@ -99,7 +99,7 @@ export interface SessionAccess {
   beforeEnd(run: BeforeEnd): void
   manage: SessionManager
 }
-export type BeforeEnd = (key: SessionKey, send: PiProcess['send']) => Promise<unknown> | undefined
+export type BeforeEnd = (key: SessionKey, send: PiProcess['send']) => BeforeEndRun | undefined
 let beforeEnd: BeforeEnd | undefined
 // Set by registerIpc; closeAll clears it.
 let activeNotifier: Notifier | undefined

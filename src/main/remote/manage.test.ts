@@ -6,6 +6,7 @@ import { tmpdir } from 'node:os'
 import { basename, dirname, join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { Channels, type SessionChange, type SessionKey, type SessionList, type PiEvent } from '../../shared/ipc'
+import type { BeforeEndRun } from '../pi/pi-process'
 import type { RemotePush, RemoteRequest, RemoteSession } from '../../shared/remote'
 import { RemoteHost } from './host'
 import { parseRequest } from './requests'
@@ -187,8 +188,8 @@ beforeEach(async () => {
       respondExtensionUi: vi.fn(),
       emitPi: (e: object) => pi.emit('event', e),
       end: () => ending?.(),
-      close: async (_ms?: number, first?: Promise<unknown>) => {
-        if (first) await first.catch(() => {})
+      close: async (_ms?: number, first?: BeforeEndRun) => {
+        if (first) await Promise.race([first.done.catch(() => {}), sleep(50).then(() => first.late())])
         pi.closed = true
         await sleep(pi.slow.close ?? 1)
         if (pi.exit) return
@@ -1421,6 +1422,21 @@ describe('a key for each message', () => {
     expect(pi.sent.slice(before)).toEqual([{ type: 'clear_queue' }, { type: 'steer', message: 'mine', images: [photo] }, { type: 'follow_up', message: 'mine too' }])
     await sleep(5)
     expect([told(0), told(1), await fates([1])]).toEqual([['1 returned'], ['2 returned'], ['returned']])
+  })
+
+  it("a Pi that doesn't answer in time: the window's own go behind the clear all the same, one that is still on its way too", async () => {
+    const { pi, key, send, told } = await setUp()
+    pi.emitPi({ type: 'agent_start' })
+    await ipc(Channels.send, key, { type: 'steer', message: 'mine', images: [photo] })
+    await send(1, 'one', { images: [photo] })
+    pi.take = (cmd) => (pi.sent.push(cmd), new Promise(() => {}))
+    void ipc(Channels.send, key, { type: 'follow_up', message: 'mine too' })
+    await sleep(1)
+    const before = pi.sent.length
+    await ipc(Channels.close, key)
+    expect(pi.sent.slice(before)).toEqual([{ type: 'clear_queue' }, { type: 'steer', message: 'mine', images: [photo] }, { type: 'follow_up', message: 'mine too' }])
+    await sleep(5)
+    expect(told()).toEqual(['1 unknown'])
   })
 
   it('a session with no message of a phone waiting is closed as ever', async () => {
