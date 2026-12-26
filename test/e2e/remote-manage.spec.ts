@@ -178,7 +178,10 @@ test('a session that works is busy; Stop gives back what was queued; a failed Tr
   expect([await phone.ask('archive', { session: id }), await phone.ask('delete', { session: id })]).toEqual(['busy', 'busy'])
   expect(await phone.ask('send', { session: id, text: 'later', mode: 'followUp' })).toEqual({})
   expect(await phone.ask('send', { session: id, text: 'sooner', mode: 'steer' })).toEqual({})
-  expect(await phone.ask('stop', { session: id })).toEqual({ queued: ['sooner', 'later'] })
+  // A message of photos only has no text, but it waited too.
+  const photo = { mimeType: 'image/png', data: Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0]).toString('base64') }
+  expect(await phone.ask('send', { session: id, text: '', images: [photo], mode: 'steer' })).toEqual({})
+  expect(await phone.ask('stop', { session: id })).toEqual({ queued: ['sooner', '', 'later'] })
   await expect.poll(async () => (await phone.rows())[0]).toMatchObject({ status: 'idle', ended: 'stopped', open: true })
 
   await app.evaluate(({ shell }) => {
