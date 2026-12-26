@@ -154,7 +154,10 @@ final class PhotoUITests: RemoteTestCase {
         app.buttons["tryDemo"].tap()
         XCTAssertTrue(app.descendants(matching: .any)["demoBanner"].waitForExistence(timeout: 5))
         app.openSession("demo-5")
-        XCTAssertTrue(photos(app).firstMatch.waitForExistence(timeout: 10))
+        XCTAssertTrue(app.buttons["addPhoto"].waitForExistence(timeout: 10))
+        // It opens at its end; on the smallest phone the photo is further up at this size.
+        for _ in 0..<8 where !photos(app).firstMatch.waitForExistence(timeout: 1) { app.transcript.swipeDown() }
+        XCTAssertTrue(photos(app).firstMatch.exists)
         takePhoto(app, 0)
         XCTAssertTrue(app.buttons["send"].isHittable)
         XCTAssertTrue(app.buttons["removePhoto-0"].isHittable)
