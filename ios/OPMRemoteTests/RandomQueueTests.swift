@@ -641,16 +641,19 @@ private final class Play {
         let before = pi.calls.count
         Task { await m.send(mode) }
         await until(40) { self.pi.calls.count > before || (!self.m.sending && self.m.composerError != nil) }
+        let lost = dice.chance(8) && pi.wire != nil
         if dice.chance(35) { types() }
+        if lost { pi.lags = true }
         if dice.chance(60) { note("done"); pi.works() }
-        guard dice.chance(6), pi.wire != nil else { return }
+        guard lost else { return }
         // Its answer is lost, and the computer takes a while to say what became of it.
         note("cut")
+        pi.lags = false
         pi.thinks = true
         pi.cut()
         await settle()
-        if dice.chance(50) { types() }
-        if dice.chance(40) { await pairsAgain() }
+        if dice.chance(30) { types() }
+        if dice.chance(60) { await pairsAgain() }
     }
 
     /// The person goes on typing, whatever is on its way.
@@ -721,7 +724,7 @@ private final class Play {
         asked = false
         Task { await m.pair(with: #"{"v":1,"host":"h","port":1,"name":"Mac","code":"x"}"#) }
         await until(200) { self.m.isConnected && self.m.sessions != nil }
-        if dice.chance(60) { await open() }
+        if pi.thinks || dice.chance(60) { await open() }
     }
 
     /// From the window or another phone.
