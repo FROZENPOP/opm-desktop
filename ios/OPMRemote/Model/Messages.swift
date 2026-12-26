@@ -214,6 +214,12 @@ struct ImageReply: Decodable, Equatable, Sendable {
 protocol RemoteRequest: Encodable, Sendable {
     associatedtype Reply: Decodable & Sendable
     static var type: String { get }
+    /// So much to send that it takes a while.
+    var isLarge: Bool { get }
+}
+
+extension RemoteRequest {
+    var isLarge: Bool { false }
 }
 
 enum Requests {
@@ -290,6 +296,7 @@ enum Requests {
         var text: String
         var images: [Image]?
         var mode: Mode
+        var isLarge: Bool { images != nil }
     }
 
     struct Stop: RemoteRequest {

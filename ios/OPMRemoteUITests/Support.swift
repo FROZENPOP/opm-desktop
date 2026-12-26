@@ -240,8 +240,9 @@ func auditAccessibility(_ app: XCUIApplication, _ screen: String) throws {
         // measured in the conversation's own audit.
         if issue.auditType == .dynamicType, let e, app.askCard.exists,
            e.frame.maxY < app.descendants(matching: .any)["askHeading"].frame.minY { return true }
-        // Likewise above a run of tools, which take two lines and more each then. RowTests measures the row by itself.
-        if issue.auditType == .dynamicType, screen == "conversation", let e, e.label.hasPrefix("Thought for") { return true }
+        // Likewise everything above the answer, which fills the page then. RowTests measures the row by itself.
+        if issue.auditType == .dynamicType, screen == "conversation", let e,
+           e.frame.maxY < text(containing: "The formula only holds", in: app).frame.minY { return true }
         // The banner over other screens stops growing two sizes early, to leave them room.
         // There can be one behind a sheet too.
         if issue.auditType == .dynamicType, let e,

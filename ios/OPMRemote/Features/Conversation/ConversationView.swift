@@ -302,7 +302,7 @@ struct RowView: View {
     var body: some View {
         switch row.item {
         case let .user(_, text, images):
-            UserBubble(text: text, images: images.count)
+            UserMessage(text: text, images: images, session: store.session)
         case .text(_, let markdown):
             MarkdownView(markdown: markdown, cursor: streaming, copies: true)
                 .equatable()
@@ -361,23 +361,31 @@ struct ProblemView: View {
     }
 }
 
+/// What you sent: the photos, and the words below them.
+struct UserMessage: View {
+    var text: String
+    var images: [RemoteImageRef]
+    var session: String
+
+    var body: some View {
+        VStack(alignment: .trailing, spacing: 8) {
+            if !images.isEmpty { MessagePhotos(images: images, session: session) }
+            if !text.isEmpty { UserBubble(text: text) }
+        }
+        .frame(maxWidth: .infinity, alignment: .trailing)
+    }
+}
+
 struct UserBubble: View {
     var text: String
-    var images: Int
 
     var body: some View {
         HStack {
             Spacer(minLength: 48)
-            VStack(alignment: .leading, spacing: 4) {
-                if images > 0 {
-                    Label(images == 1 ? String(localized: "1 photo") : String(localized: "\(images) photos"), systemImage: "photo")
-                        .font(.footnote)
-                        .foregroundStyle(Palette.muted)
-                }
-                Text(text).withoutHyphens()
-                    .font(.body)
-                    .foregroundStyle(Palette.text)
-            }
+            Text(text).withoutHyphens()
+                .font(.body)
+                .foregroundStyle(Palette.text)
+                .prose(2.5)
             .padding(.horizontal, 15)
             .padding(.vertical, 10)
             .background(Palette.raised, in: RoundedRectangle(cornerRadius: Metrics.bubbleRadius))

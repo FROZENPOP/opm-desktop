@@ -399,6 +399,27 @@ final class ManageUITests: XCTestCase {
 
     // MARK: D. Archived
 
+    /// Deleted on the computer while a finger is swiping its page away: one page goes, whichever of the two took it.
+    func testDeletedInTheMiddleOfASwipeOutLandsOnArchived() {
+        let app = managed()
+        app.collectionViews.firstMatch.swipeUp()
+        app.openArchived()
+        for (id, across) in [("a-1", 260.0), ("a-2", 60.0)] {
+            app.buttons["session-\(id)"].tap()
+            XCTAssertTrue(app.messageField.waitForExistence(timeout: 10))
+            // The phone hears of it as it comes back from a dropped link.
+            FakeRemote.control("/remove?session=\(id)")
+            FakeRemote.control("/drop?ms=1000")
+            let edge = app.windows.firstMatch.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: 1, dy: 400))
+            edge.press(forDuration: 0.05, thenDragTo: edge.withOffset(CGVector(dx: across, dy: 0)), withVelocity: 300, thenHoldForDuration: 5)
+            XCTAssertTrue(app.buttons["session-\(id)"].waitForNonExistence(timeout: 5), "gone from the list")
+            Thread.sleep(forTimeInterval: 1)
+            XCTAssertTrue(app.buttons["session-a-3"].isHittable, "on Archived, \(across) points across")
+            XCTAssertFalse(app.buttons["newSession"].exists)
+            XCTAssertFalse(app.messageField.exists)
+        }
+    }
+
     func testArchivedSessions() {
         let app = managed()
         app.textFields["searchSessions"].tap()

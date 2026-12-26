@@ -40,6 +40,10 @@
 //                         same ids; cuts every connection. Until /reset
 //   /scene?v=NAME         another computer until /reset: `managed` (archived sessions), `shop` (Windows), `subagents`
 //                         (scenes.mjs); cuts every connection
+//   /long?n=N             a finished subagent's result has N paragraphs
+//   /image?id=ID          an image's file from now on: the body, { mimeType, data }, data as base64. Those of sent messages
+//                         are there by themselves
+//   /model?session=S&id=M the session's model is changed on the computer
 //   /old                  an OPM Desktop from before sessions could be managed: no `features`, and nothing that came with
 //                         them; cuts every connection
 //   /put?session=ID       the body, a list of ops, happens in the session. A tool's `startedAgo` (seconds) becomes its
@@ -93,6 +97,8 @@ let epochCounter = 0
 let restarts = 0
 let runs // how often each session started over
 let failNext
+let images // by id: { mimeType, data }
+let long = 0 // paragraphs in a finished subagent's result
 let loseNext
 let slow
 let started // sessions started from the phone
@@ -112,6 +118,8 @@ function reset() {
   failNext = new Map()
   loseNext = new Map()
   slow = new Map()
+  long = 0
+  images = new Map()
   started = []
   scene = {}
   clock = 0
@@ -355,14 +363,33 @@ function bigStream(s, n) {
   schedule(s, 16, () => bigStream(s, n + 1))
 }
 
+/** The computer's own rules for photos (src/main/remote/requests.ts and host.ts), in its words. */
+function photosProblem(s, list) {
+  if (list === undefined) return null
+  if (list.length > 6) return 'At most 6 photos can be sent at once.'
+  for (const { mimeType, data } of list) {
+    if (mimeType !== 'image/jpeg' && mimeType !== 'image/png') return 'Photos must be JPEG or PNG.'
+    const file = Buffer.from(data, 'base64')
+    if (file.length > 5 * 1024 * 1024) return 'A photo is over 5 MB.'
+    if (!file.subarray(0, 3).equals(mimeType === 'image/jpeg' ? Buffer.from([0xff, 0xd8, 0xff]) : Buffer.from([0x89, 0x50, 0x4e]))) return `A photo isn't the ${mimeType === 'image/png' ? 'PNG' : 'JPEG'} it says it is.`
+  }
+  return list.length && s.state.model?.images === false ? "This model doesn't take images." : null
+}
+
+/** The photos that came with a queued message. */
+function takePhotos(s, text) {
+  const i = (s.photos ?? []).findIndex((p) => p.text === text)
+  return i < 0 ? [] : s.photos.splice(i, 1)[0].refs
+}
+
 /** A canned answer for a prompt, streamed in small pieces like a model. */
-function answer(s, text) {
+function answer(s, text, photos = []) {
   let reply = `You said “${text.slice(0, 60)}”. Here is what I would do:\n\n1. Read \`src/chill.ts\`\n2. Change the check\n3. Run the tests`
   // A message that asks for a long answer gets one, so there is time to stop it.
   if (/\blong\b/i.test(text)) reply += '\n\n' + Array.from({ length: 150 }, (_, i) => `word${i}`).join(' ')
   const id = `a-${s.seq + 1}`
   emit(s, [
-    { op: 'put', item: { id: `u-${s.seq + 1}`, kind: 'user', text, images: [] } },
+    { op: 'put', item: { id: `u-${s.seq + 1}`, kind: 'user', text, images: photos } },
     { op: 'state', state: { ...s.state, status: 'running' } },
     { op: 'put', item: { id, kind: 'text', markdown: '' } }
   ])
@@ -381,7 +408,7 @@ function answer(s, text) {
     if (queued !== undefined) {
       const queue = steering.length ? { steering: steering.slice(1), followUp } : { steering, followUp: followUp.slice(1) }
       emit(s, [{ op: 'state', state: { ...s.state, queue } }])
-      answer(s, queued)
+      answer(s, queued, takePhotos(s, queued))
       return
     }
     emit(s, [{ op: 'state', state: { ...s.state, status: 'idle' } }])
@@ -520,6 +547,8 @@ function handle(c, req, ok, fail) {
       if (!one) return fail('not-found', 'That subagent is gone.')
       const kept = scene.details?.[req.item]?.[req.index]
       const { line, ...facts } = one
+      if (long && one.state === 'done')
+        return ok({ ...facts, steps: [], result: Array.from({ length: long }, (_, i) => `Paragraph ${i + 1} says what \`step${i}()\` does with **every** photo it is given, and why.`).join('\n\n') })
       const more = one.state === 'done' ? { result: line } : one.state === 'failed' ? { reason: line } : {}
       return ok(kept?.state === one.state ? kept : { ...facts, steps: kept?.steps ?? [], ...more, model: kept?.model })
     }
@@ -561,10 +590,18 @@ function handle(c, req, ok, fail) {
       const running = s.state.status === 'running'
       if (req.mode === 'prompt' && running) return fail('invalid', 'It’s working on something: steer or queue instead.')
       if (req.mode !== 'prompt' && !running) return fail('invalid', 'It has already finished: send it as a new message.')
+      const wrong = photosProblem(s, req.images)
+      if (wrong) return fail('invalid', wrong)
+      const refs = (req.images ?? []).map((i) => {
+        const id = `img-${images.size + 1}`
+        images.set(id, i)
+        return { id, mimeType: i.mimeType }
+      })
       ok()
       delete row.archived
-      if (req.mode === 'prompt') answer(s, req.text)
+      if (req.mode === 'prompt') answer(s, req.text, refs)
       else {
+        if (refs.length) (s.photos ??= []).push({ text: req.text, refs })
         const queue = { ...s.state.queue }
         queue[req.mode === 'steer' ? 'steering' : 'followUp'] = [...queue[req.mode === 'steer' ? 'steering' : 'followUp'], req.text]
         emit(s, [{ op: 'state', state: { ...s.state, queue } }])
@@ -574,7 +611,7 @@ function handle(c, req, ok, fail) {
             if (s.streaming || s.state.status !== 'running') return
             emit(s, [{ op: 'state', state: { ...s.state, status: 'idle', queue: { steering: [], followUp: [] } } }])
             const text = queue.steering[0] ?? queue.followUp[0]
-            if (text) answer(s, text)
+            if (text !== undefined) answer(s, text, takePhotos(s, text))
           })
         }
       }
@@ -586,6 +623,7 @@ function handle(c, req, ok, fail) {
       ok(queued.length ? { queued } : {})
       if (s.state.status !== 'running') return
       stopTimers(s)
+      s.photos = []
       row.ended = 'stopped'
       const cut = { waiting: 'notRun', running: 'stopped' }
       emit(s, [
@@ -635,7 +673,7 @@ function handle(c, req, ok, fail) {
     case 'changes':
       return ok(replies.changes)
     case 'image':
-      return fail('not-found', 'That image is gone.')
+      return images.has(req.image) ? ok(images.get(req.image)) : fail('not-found', 'That image is not in this session.')
     default:
       // A request this computer doesn't know: still one reply.
       return fail('invalid', 'This computer doesn’t know that request.')
@@ -758,6 +796,18 @@ function command(url, res, text) {
       replies.models.models = models.slice(0, n)
       return done()
     }
+    case '/model': {
+      const s = target()
+      const model = replies.models.models.find((m) => m.id === url.searchParams.get('id'))
+      emit(s, [{ op: 'state', state: { ...s.state, model } }])
+      return done()
+    }
+    case '/long':
+      long = Number(url.searchParams.get('n') ?? 0)
+      return done()
+    case '/image':
+      images.set(url.searchParams.get('id'), JSON.parse(text))
+      return done()
     case '/slow':
       slow.set(url.searchParams.get('t'), Number(url.searchParams.get('ms') ?? 0))
       return done()

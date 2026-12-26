@@ -165,6 +165,21 @@ extension View {
     }
 }
 
+/// Body text to read, with the room between its lines that the design gives it. Very large text keeps less, so that a
+/// phone still holds some of it.
+struct Prose: ViewModifier {
+    @Environment(\.dynamicTypeSize) private var typeSize
+    @ScaledMetric private var room: CGFloat
+
+    init(_ room: CGFloat) { _room = ScaledMetric(wrappedValue: room, relativeTo: .body) }
+
+    func body(content: Content) -> some View { content.lineSpacing(typeSize.isAccessibilitySize ? 3 : room) }
+}
+
+extension View {
+    func prose(_ room: CGFloat = 5) -> some View { modifier(Prose(room)) }
+}
+
 extension Font {
     static let code = Font.system(.footnote, design: .monospaced)
 }

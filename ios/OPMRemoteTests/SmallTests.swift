@@ -232,4 +232,17 @@ import Testing
         #expect(OfflineView.detail(blocked: nil, note: "Locked", lastConnected: Date()) == "Locked")
         #expect(OfflineView.detail(blocked: nil, note: nil, lastConnected: Date()).contains("Last connected"))
     }
+
+    @MainActor @Test func theThemeIsKeptAndSystemIsTheDefault() throws {
+        let name = "theme-\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: name))
+        defer { defaults.removePersistentDomain(forName: name) }
+        #expect(Theme(in: defaults) == .system)
+        for theme in Theme.allCases {
+            theme.keep(in: defaults)
+            #expect(Theme(in: defaults) == theme)
+        }
+        defaults.set("purple", forKey: "theme")
+        #expect(Theme(in: defaults) == .system)
+    }
 }

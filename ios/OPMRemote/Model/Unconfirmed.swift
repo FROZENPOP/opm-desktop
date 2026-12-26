@@ -63,15 +63,18 @@ struct Unconfirmed {
     /// The box's text as it was sent, before trimming.
     let draft: String
     let text: String
+    /// The box's photos that went with it.
+    let photos: [UUID]
     private var before: Baseline
     /// How many of the queued messages already had this text.
     private let queued: Int
     /// Caught up without finding it; the person has been told.
     var settled = false
 
-    init(draft: String, text: String, store: ConversationStore) {
+    init(draft: String, text: String, photos: [UUID] = [], store: ConversationStore) {
         self.draft = draft
         self.text = text
+        self.photos = photos
         before = Baseline(store)
         queued = Baseline.queued(text, store)
     }
@@ -148,6 +151,7 @@ struct ClosedSession: Equatable, Identifiable {
     /// What to say instead of that it was closed.
     var said: String?
     var unsent: String?
+    var photos: [Photo] = []
     /// The message went out and no answer came, so it may have arrived after all.
     var maybeSent = false
 }

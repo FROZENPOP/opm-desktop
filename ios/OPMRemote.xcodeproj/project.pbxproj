@@ -331,7 +331,7 @@
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_KEY_CFBundleDisplayName = "OPM Remote";
 				INFOPLIST_KEY_LSApplicationCategoryType = "public.app-category.developer-tools";
-				INFOPLIST_KEY_NSCameraUsageDescription = "The camera reads the pairing code that OPM Desktop shows on your computer.";
+				INFOPLIST_KEY_NSCameraUsageDescription = "The camera reads the pairing code that OPM Desktop shows, and takes photos you add to a message.";
 				INFOPLIST_KEY_NSLocalNetworkUsageDescription = "OPM Remote connects to OPM Desktop on your own computer.";
 				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
 				INFOPLIST_KEY_UILaunchScreen_Generation = YES;
@@ -361,7 +361,7 @@
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_KEY_CFBundleDisplayName = "OPM Remote";
 				INFOPLIST_KEY_LSApplicationCategoryType = "public.app-category.developer-tools";
-				INFOPLIST_KEY_NSCameraUsageDescription = "The camera reads the pairing code that OPM Desktop shows on your computer.";
+				INFOPLIST_KEY_NSCameraUsageDescription = "The camera reads the pairing code that OPM Desktop shows, and takes photos you add to a message.";
 				INFOPLIST_KEY_NSLocalNetworkUsageDescription = "OPM Remote connects to OPM Desktop on your own computer.";
 				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
 				INFOPLIST_KEY_UILaunchScreen_Generation = YES;

@@ -29,6 +29,8 @@ final class RemoteConnection {
     private var reader: Task<Void, Never>?
     private var heartbeat: Task<Void, Never>?
     private(set) var isClosed = false
+    /// Requests with photos on their way. A ping waits behind them, so on a slow line it says nothing about the network.
+    private var uploads = 0
     /// When anything last came from the computer.
     private(set) var lastHeard: Date?
 
@@ -53,6 +55,7 @@ final class RemoteConnection {
             while !Task.isCancelled {
                 try? await Task.sleep(for: interval)
                 if Task.isCancelled { return }
+                guard self?.uploads == 0 else { continue }
                 do {
                     try await transport.ping(timeout: timeout)
                     self?.lastHeard = Date()
@@ -68,7 +71,11 @@ final class RemoteConnection {
         guard !isClosed else { throw RemoteError.disconnected }
         counter += 1
         let id = "p\(counter)"
-        let text = try Envelope(id: id, body: body).json()
+        let envelope = Envelope(id: id, body: body)
+        if body.isLarge { uploads += 1 }
+        defer { if body.isLarge { uploads -= 1 } }
+        let text = body.isLarge ? try await Self.json(envelope) : try envelope.json()
+        guard !isClosed else { throw RemoteError.disconnected }
         let frame: Data = try await withCheckedThrowingContinuation { cont in
             pending[id] = cont
             Task { [weak self, transport] in
@@ -89,6 +96,9 @@ final class RemoteConnection {
             throw RemoteError.badReply
         }
     }
+
+    @concurrent
+    private static func json<R: RemoteRequest>(_ envelope: Envelope<R>) async throws -> String { try envelope.json() }
 
     /// Ends the connection on purpose; `onEnd` isn't called.
     func close(code: Int = 1000) {

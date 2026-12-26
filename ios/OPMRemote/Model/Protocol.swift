@@ -19,6 +19,9 @@ enum Remote {
         static let text = 100_000
         static let outputChars = 8_000
         static let snapshotItems = 200
+        static let messageBytes = 20 * 1024 * 1024
+        static let images = 6
+        static let imageBytes = 5 * 1024 * 1024
     }
 }
 

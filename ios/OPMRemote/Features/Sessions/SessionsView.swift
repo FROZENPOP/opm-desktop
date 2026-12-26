@@ -286,10 +286,13 @@ struct ClosedSessionCard: View {
                 .accessibilityLabel("Dismiss")
                 .accessibilityIdentifier("dismissClosed")
             }
-            if let unsent = closed.unsent {
+            if closed.unsent != nil || !closed.photos.isEmpty {
                 Text(closed.maybeSent ? "This message may not have been sent:" : "This message wasn’t sent:")
                     .font(.subheadline)
                     .foregroundStyle(Palette.muted)
+            }
+            if !closed.photos.isEmpty { UnsentPhotos(photos: closed.photos) }
+            if let unsent = closed.unsent {
                 Text(unsent)
                     .font(.body)
                     .foregroundStyle(Palette.text)
@@ -299,6 +302,8 @@ struct ClosedSessionCard: View {
                     Label(copied ? String(localized: "Copied") : String(localized: "Copy message"), systemImage: copied ? "checkmark" : "doc.on.doc").textTarget()
                 }
                     .accessibilityIdentifier("copyUnsent")
+            } else if !closed.photos.isEmpty {
+                Color.clear.frame(height: 4)
             } else if closed.said == nil {
                 Text("If it’s still in the list, open it again to go on.")
                     .font(.subheadline)
@@ -384,8 +389,8 @@ struct SessionRow: View {
                 time
             }
         }
-        .padding(.vertical, 11)
         .frame(minHeight: Metrics.target)
+        .padding(.vertical, 11)
         .accessibilityElement(children: .combine)
     }
 

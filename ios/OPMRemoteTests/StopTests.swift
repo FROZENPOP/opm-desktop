@@ -129,6 +129,43 @@ extension AppModelTests {
         m.suspend()
     }
 
+    /// Failed, it can be tapped again at once, though Send still waits a moment.
+    @Test func aFailedStopCanBeTriedAgainAtOnce() async throws {
+        let m = try await Self.waiting()
+        try await Self.control("/fail?t=stop")
+        await m.stop()
+        #expect(m.composerError == "Pi stopped responding. Try again in a moment.")
+        #expect(m.stopping.isEmpty && m.returning == ["g-chain"])
+        try await Self.control("/slow?t=stop&ms=1500")
+        let again = Task { await m.stop() }
+        try await Self.eventually(1, "on its way") { m.stopping == ["g-chain"] }
+        // Longer than the first one's wait: that one doesn't let go of Send under the second.
+        try await Task.sleep(for: .milliseconds(1200))
+        #expect(m.stopping == ["g-chain"] && m.returning == ["g-chain"])
+        await again.value
+        #expect(m.stopping.isEmpty && m.drafts["g-chain"] == Self.both)
+        #expect(try await Self.sent("stop").count == 2)
+        try await Self.eventually(3, "Send works") { m.returning.isEmpty }
+        m.suspend()
+    }
+
+    /// From the list, with the answer lost: said there, and what the phone saw waiting comes back when it is opened.
+    @Test func aStopFromTheListWhoseAnswerIsLostUsesTheQueueThePhoneKnows() async throws {
+        let m = try await Self.waiting()
+        m.close("g-chain")
+        let session = try #require(m.sessions?.first { $0.id == "g-chain" })
+        try await Self.control("/lose?t=stop&done=1")
+        await m.stop(session)
+        #expect(m.listNote?.text == "Not sure that worked. The list will show it when you’re connected again. Messages that were waiting may be lost.")
+        #expect(m.drafts["g-chain"] == "typed")
+        try await Self.eventually(5, "back") { m.isConnected }
+        try await Self.open(m)
+        try await Self.eventually(8, "given back") { m.drafts["g-chain"] == Self.both }
+        #expect(try await Self.sent("send").count == 2)
+        #expect(try await Self.sent("stop").count == 1)
+        m.suspend()
+    }
+
     @Test func aStopThatNeverReachedTheComputerLeavesTheQueueThere() async throws {
         let m = try await Self.waiting()
         try await Self.control("/lose?t=stop&done=0")

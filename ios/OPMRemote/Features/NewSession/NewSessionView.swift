@@ -59,7 +59,11 @@ struct NewSessionView: View {
             AccessibilityNotification.Announcement(said).post()
             if now?.stale == true { Task { await load() } }
         }
-        .onDisappear { model.leaveStart() }
+        .onDisappear {
+            model.leaveStart()
+            model.boxPhotos[AppModel.newBox] = nil
+            model.photoProblem[AppModel.newBox] = nil
+        }
     }
 
     // MARK: Choosing
@@ -188,10 +192,14 @@ struct NewSessionView: View {
 
     // MARK: Starting
 
-    private var canStart: Bool { folder != nil && model.isConnected && !model.isStarting }
+    private var canStart: Bool {
+        folder != nil && model.isConnected && !model.isStarting && !model.isPreparing(AppModel.newBox)
+            && model.photosBlocked(AppModel.newBox, model: chosen) == nil
+    }
 
     private var composer: some View {
         VStack(alignment: .trailing, spacing: 4) {
+            PhotoStrip(box: AppModel.newBox, to: chosen).frame(maxWidth: .infinity, alignment: .leading)
             TextField("What should we work on?", text: $message, prompt: Text("What should we work on?").foregroundStyle(Palette.muted), axis: .vertical)
                 .font(.body)
                 .foregroundStyle(Palette.text)
@@ -200,20 +208,24 @@ struct NewSessionView: View {
                 .padding(.top, 2)
                 .accessibilityLabel("First message, optional")
                 .accessibilityIdentifier("firstMessage")
-            Button {
-                guard canStart, let folder else { return }
-                typing = false
-                Task { await model.start(folder: folder, model: chosen, message: message) }
-            } label: {
-                SendArrow()
-                    .frame(width: Metrics.target, height: Metrics.target)
-                    .background(Palette.accent, in: Circle())
+            HStack(spacing: 2) {
+                PhotoButton(box: AppModel.newBox, to: chosen).padding(.leading, -12)
+                Spacer(minLength: 4)
+                Button {
+                    guard canStart, let folder else { return }
+                    typing = false
+                    Task { await model.start(folder: folder, model: chosen, message: message, photos: model.photos(in: AppModel.newBox)) }
+                } label: {
+                    SendArrow()
+                        .frame(width: Metrics.target, height: Metrics.target)
+                        .background(Palette.accent, in: Circle())
+                }
+                .disabled(!canStart)
+                .opacity(canStart ? 1 : 0.45)
+                .accessibilityLabel("Start")
+                .accessibilityHint(folder == nil ? String(localized: "Choose a folder first") : "")
+                .accessibilityIdentifier("startSession")
             }
-            .disabled(!canStart)
-            .opacity(canStart ? 1 : 0.45)
-            .accessibilityLabel("Start")
-            .accessibilityHint(folder == nil ? String(localized: "Choose a folder first") : "")
-            .accessibilityIdentifier("startSession")
         }
         .padding(.leading, 16)
         .padding(.trailing, 8)

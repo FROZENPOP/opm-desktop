@@ -17,7 +17,14 @@ struct ComposerView: View {
         Binding(get: { model.drafts[store.session] ?? "" }, set: { model.drafts[store.session] = $0 })
     }
 
-    private var hasText: Bool { !draft.wrappedValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+    private var hasContent: Bool {
+        !draft.wrappedValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !(model.boxPhotos[store.session] ?? []).isEmpty
+    }
+
+    private var canSend: Bool {
+        hasContent && !model.confirming && !returning && model.isConnected && !model.isPreparing(store.session)
+            && model.photosBlocked(store.session, model: store.state?.model) == nil
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
@@ -43,6 +50,7 @@ struct ComposerView: View {
                 .accessibilityIdentifier("composerError")
             }
             VStack(alignment: .leading, spacing: 4) {
+                PhotoStrip(box: store.session, to: store.state?.model)
                 TextField(placeholder, text: draft, prompt: Text(placeholder).foregroundStyle(Palette.muted), axis: .vertical)
                     .font(.body)
                     .foregroundStyle(Palette.text)
@@ -78,65 +86,99 @@ struct ComposerView: View {
 
     @ViewBuilder
     private var controls: some View {
-        let layout = typeSize.isAccessibilitySize
-            ? AnyLayout(VStackLayout(alignment: .trailing, spacing: 4))
-            : AnyLayout(HStackLayout(spacing: 4))
-        layout {
-            if busy {
-                Picker("When to send", selection: $mode) {
-                    Text("Steer").tag(AppModel.BusyMode.steer)
-                    Text("Queue").tag(AppModel.BusyMode.queue)
+        // The words get rows of their own at the largest sizes; the buttons share the last one.
+        if typeSize.isAccessibilitySize {
+            VStack(alignment: .trailing, spacing: 4) {
+                sendMode
+                modelButton
+                HStack(spacing: 4) {
+                    adding
+                    Spacer(minLength: 4)
+                    going
                 }
-                .pickerStyle(.menu)
-                .tint(Palette.muted)
-                .fixedSize()
-                .frame(minHeight: Metrics.target)
-                .accessibilityIdentifier("sendMode")
             }
-            if !typeSize.isAccessibilitySize { Spacer(minLength: 4) }
-            Button { choosingModel = true } label: {
-                Text(meta(store.state?.model?.name ?? String(localized: "Choose a model")))
-                    .font(.footnote)
-                    .foregroundStyle(Palette.muted)
-                    .lineLimit(1)
-                    .frame(minWidth: Metrics.target, minHeight: Metrics.target, alignment: .trailing)
-                    .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .disabled(!model.isConnected)
-            .accessibilityLabel(String(localized: "Model: \(store.state?.model?.name ?? String(localized: "none"))"))
-            .accessibilityHint("Changes the model")
-            .accessibilityIdentifier("changeModel")
-            HStack(spacing: 8) {
-                if busy {
-                    Button { Task { await model.stop() } } label: {
-                        RoundedRectangle(cornerRadius: 3)
-                            .fill(Palette.stopGlyph)
-                            .frame(width: 14, height: 14)
-                            .frame(width: Metrics.target, height: Metrics.target)
-                            .background(Palette.stopFill, in: Circle())
-                    }
-                    .accessibilityLabel("Stop")
-                    .accessibilityIdentifier("stop")
-                }
-                if hasText || !busy {
-                    Button {
-                        onSend()
-                        Task { await model.send(mode) }
-                    } label: {
-                        SendArrow()
-                            .frame(width: Metrics.target, height: Metrics.target)
-                            .background(Palette.accent, in: Circle())
-                    }
-                    .disabled(!hasText || model.sending || model.confirming || returning || !model.isConnected)
-                    .opacity(!hasText || model.confirming || returning || !model.isConnected ? 0.45 : 1)
-                    .accessibilityLabel(sendLabel)
-                    .accessibilityHint(model.isConnected ? "" : String(localized: "Not connected"))
-                    .accessibilityIdentifier("send")
-                }
+            .frame(maxWidth: .infinity, alignment: .trailing)
+        } else {
+            HStack(spacing: 4) {
+                adding
+                sendMode
+                Spacer(minLength: 4)
+                modelButton
+                going
             }
         }
-        .frame(maxWidth: .infinity, alignment: .trailing)
+    }
+
+    private var adding: some View {
+        HStack(spacing: 2) {
+            PhotoButton(box: store.session, to: store.state?.model)
+        }
+        .padding(.leading, -12) // the icon stands under the text, its target around it
+    }
+
+    @ViewBuilder
+    private var sendMode: some View {
+        // The box's own words say what it does; the choice comes with something to send.
+        if busy, hasContent || focused {
+            Picker("When to send", selection: $mode) {
+                Text("Steer").tag(AppModel.BusyMode.steer)
+                Text("Queue").tag(AppModel.BusyMode.queue)
+            }
+            .pickerStyle(.menu)
+            .tint(Palette.muted)
+            .fixedSize()
+            .frame(minHeight: Metrics.target)
+            .accessibilityIdentifier("sendMode")
+        }
+    }
+
+    private var modelButton: some View {
+        Button { choosingModel = true } label: {
+            Text(meta(store.state?.model?.name ?? String(localized: "Choose a model")))
+                .font(.footnote)
+                .foregroundStyle(Palette.muted)
+                .lineLimit(1)
+                .frame(minWidth: Metrics.target, minHeight: Metrics.target, alignment: .trailing)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .disabled(!model.isConnected)
+        .accessibilityLabel(String(localized: "Model: \(store.state?.model?.name ?? String(localized: "none"))"))
+        .accessibilityHint("Changes the model")
+        .accessibilityIdentifier("changeModel")
+    }
+
+    private var going: some View {
+        HStack(spacing: 8) {
+            if busy {
+                Button { Task { await model.stop() } } label: {
+                    RoundedRectangle(cornerRadius: 3)
+                        .fill(Palette.stopGlyph)
+                        .frame(width: 14, height: 14)
+                        .frame(width: Metrics.target, height: Metrics.target)
+                        .background(Palette.stopFill, in: Circle())
+                }
+                .disabled(model.stopping.contains(store.session))
+                .opacity(model.stopping.contains(store.session) ? 0.45 : 1)
+                .accessibilityLabel("Stop")
+                .accessibilityIdentifier("stop")
+            }
+            if hasContent || !busy {
+                Button {
+                    onSend()
+                    Task { await model.send(mode) }
+                } label: {
+                    SendArrow()
+                        .frame(width: Metrics.target, height: Metrics.target)
+                        .background(Palette.accent, in: Circle())
+                }
+                .disabled(!canSend || model.sending)
+                .opacity(canSend ? 1 : 0.45)
+                .accessibilityLabel(sendLabel)
+                .accessibilityHint(model.isConnected ? "" : String(localized: "Not connected"))
+                .accessibilityIdentifier("send")
+            }
+        }
     }
 
     private var returning: Bool { model.returning.contains(store.session) }
@@ -167,7 +209,8 @@ struct ComposerView: View {
     private func chip(_ kind: String, _ text: String) -> some View {
         HStack(spacing: 6) {
             Text(kind).fontWeight(.semibold).foregroundStyle(Palette.accent)
-            Text(text).foregroundStyle(Palette.text).lineLimit(2)
+            // With photos alone there are no words, and the computer says no more of it.
+            Text(text.isEmpty ? String(localized: "Photo") : text).foregroundStyle(Palette.text).lineLimit(2)
         }
         .font(.footnote)
         .padding(.horizontal, 12)

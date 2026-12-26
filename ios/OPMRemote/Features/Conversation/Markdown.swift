@@ -263,22 +263,31 @@ struct MarkdownView: View, Equatable {
     var cursor = false
     /// A long press on anything but code copies all of it, as it was written.
     var copies = false
+    /// A long one is drawn only where the reader is. For a page of its own: in the conversation the message is the row.
+    var lazy = false
 
     var body: some View {
         let blocks = MarkdownBlock.parse(markdown)
-        VStack(alignment: .leading, spacing: 10) {
-            ForEach(Array(blocks.enumerated()), id: \.offset) { i, block in
-                if copies, !block.isCode {
-                    view(block, last: i == blocks.count - 1).modifier(Copyable(text: markdown, spoken: false))
-                } else {
-                    view(block, last: i == blocks.count - 1)
-                }
-            }
-            if blocks.isEmpty && cursor {
-                Text(Self.cursorText).accessibilityHidden(true)
+        if lazy, blocks.count > 40 {
+            LazyVStack(alignment: .leading, spacing: 10) { content(blocks) }
+        } else {
+            VStack(alignment: .leading, spacing: 10) { content(blocks) }
+                .frame(maxWidth: .infinity, alignment: .leading)
+        }
+    }
+
+    @ViewBuilder
+    private func content(_ blocks: [MarkdownBlock]) -> some View {
+        ForEach(Array(blocks.enumerated()), id: \.offset) { i, block in
+            if copies, !block.isCode {
+                view(block, last: i == blocks.count - 1).modifier(Copyable(text: markdown, spoken: false))
+            } else {
+                view(block, last: i == blocks.count - 1)
             }
         }
-        .frame(maxWidth: .infinity, alignment: .leading)
+        if blocks.isEmpty && cursor {
+            Text(Self.cursorText).accessibilityHidden(true)
+        }
     }
 
     private static var cursorText: AttributedString {
@@ -310,7 +319,7 @@ struct MarkdownView: View, Equatable {
             written(Inline.render(text), last)
                 .font(.body)
                 .foregroundStyle(Palette.text)
-                .lineSpacing(3)
+                .prose()
         case let .list(_, items):
             VStack(alignment: .leading, spacing: 6) {
                 ForEach(Array(items.enumerated()), id: \.offset) { j, item in
@@ -327,11 +336,13 @@ struct MarkdownView: View, Equatable {
                 }
             }
             .font(.body)
+            .prose()
         case let .code(language, text):
             CodeBlock(language: language, text: text)
         case .quote(let text):
             written(Inline.render(text), last)
                 .font(.body)
+                .prose()
                 .foregroundStyle(Palette.muted)
                 .padding(.leading, 12)
                 .overlay(alignment: .leading) { Rectangle().fill(Palette.border).frame(width: 3) }

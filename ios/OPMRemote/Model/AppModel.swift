@@ -81,11 +81,19 @@ final class AppModel {
     var notice: String?
     /// What's typed in each session's box, kept until the computer accepts it.
     var drafts: [String: String] = [:]
+    /// The photos in each box, kept and sent with what is typed there.
+    var boxPhotos: [String: [BoxPhoto]] = [:]
+    /// What went wrong with a box's photos.
+    var photoProblem: [String: String] = [:]
+    @ObservationIgnored var sentPhotos: [String: [SentPhotos]] = [:]
+    @ObservationIgnored let images = ImageStore()
     var composerError: String?
     private(set) var sending = false
     /// Sessions with a stop on its way, or whose box a stop has just put messages back into. Nothing is sent from them:
     /// a tap meant for Stop, or for what was typed, must not send what came back.
     private(set) var returning: Set<String> = []
+    /// Sessions whose stop the computer hasn't answered yet: another tap on Stop would do nothing.
+    private(set) var stopping: Set<String> = []
     /// What the computer in use can do beyond the first version, from its last hello.
     private(set) var features: Set<String> = []
     /// Try again was tapped and hasn't come to anything yet.
@@ -114,6 +122,9 @@ final class AppModel {
     /// A session just started here: what was typed for it goes out as soon as it is open.
     var firstMessage: String?
 
+    /// Light, dark or the phone's own, kept on this phone.
+    var theme: Theme { didSet { theme.keep(in: defaults) } }
+
     // MARK: Parts
 
     let settings: Settings
@@ -127,6 +138,9 @@ final class AppModel {
     /// Goes up when the phone turns to another computer: what was asked of, or shown for, the last one no longer counts.
     private(set) var era = 0
     private var unconfirmed: [String: Unconfirmed] = [:]
+    @ObservationIgnored private var releases: [String: Task<Void, Never>] = [:]
+    /// Sessions left while messages waited in them, as they were then.
+    @ObservationIgnored private var left: [String: ConversationStore] = [:]
     /// By session: what waited when a stop went out, until its answer is in or the conversation shows where it went.
     private var held: [String: HeldQueue] = [:]
     private var attempt = 0
@@ -143,6 +157,7 @@ final class AppModel {
         self.realFactory = factory
         self.tokens = tokens
         self.defaults = defaults
+        theme = Theme(in: defaults)
         self.paired = PairedComputers(defaults: defaults)
         self.settings = settings
         computers = paired.load()
@@ -351,6 +366,7 @@ final class AppModel {
             rewatching = false
             noteHeld(store)
             checkUnconfirmed(store)
+            settleSent(store)
             // After a new epoch the same questions have new ids: nothing says they were answered.
             if before.0 == store.epoch { settled(store, before: before.1) }
             if firstMessage == store.session {
@@ -365,6 +381,7 @@ final class AppModel {
                 rewatching = false
                 noteHeld(store)
                 checkUnconfirmed(store)
+                settleSent(store)
                 settled(store, before: before)
             case .ignored:
                 break
@@ -404,9 +421,9 @@ final class AppModel {
     }
 
     func open(_ session: String) {
-        if let shown = conversation?.session {
-            if shown == session { return }
-            lastLeft = shown
+        if let conversation {
+            if conversation.session == session { return }
+            leave(conversation)
         }
         let store = ConversationStore(session: session)
         conversation = store
@@ -418,11 +435,16 @@ final class AppModel {
     }
 
     func close(_ session: String) {
-        guard conversation?.session == session else { return }
-        lastLeft = session
-        conversation = nil
+        guard let conversation, conversation.session == session else { return }
+        leave(conversation)
+        self.conversation = nil
         let conn = connection
         Task { _ = try? await conn?.request(Requests.Unwatch()) }
+    }
+
+    private func leave(_ store: ConversationStore) {
+        lastLeft = store.session
+        if store.isLoaded { left[store.session] = store.ended == nil && !Baseline.queue(store).isEmpty ? store : nil }
     }
 
     private func watch(_ store: ConversationStore) async {
@@ -489,9 +511,9 @@ final class AppModel {
     }
 
     /// A session that couldn't be started, after the person went on to something else: said on the list, with its message.
-    func addNotStarted(_ said: String, message: String) {
+    func addNotStarted(_ said: String, message: String, photos: [Photo]) {
         let blank = message.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-        closed.insert(ClosedSession(session: "start-\(UUID().uuidString)", said: said, unsent: blank ? nil : message), at: 0)
+        closed.insert(ClosedSession(session: "start-\(UUID().uuidString)", said: said, unsent: blank ? nil : message, photos: photos), at: 0)
     }
 
     private func addClosed(_ session: String, title: String?) {
@@ -499,10 +521,14 @@ final class AppModel {
         // Nothing can say any more where these went.
         let waited = held.removeValue(forKey: session)?.texts ?? []
         let draft = Self.box(waited, typed)
+        putBack(takeSent(with: waited, from: session), in: session)
+        sentPhotos[session] = nil
+        let photos = photos(in: session)
+        boxPhotos[session] = nil
         let maybeSent = unconfirmed.removeValue(forKey: session)?.draft == typed || !waited.isEmpty
         let blank = draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         closed.removeAll { $0.session == session }
-        closed.insert(ClosedSession(session: session, title: title, unsent: blank ? nil : draft, maybeSent: !blank && maybeSent), at: 0)
+        closed.insert(ClosedSession(session: session, title: title, unsent: blank ? nil : draft, photos: photos, maybeSent: (!blank || !photos.isEmpty) && maybeSent), at: 0)
     }
 
     /// Messages typed in sessions that `before` listed and the computer no longer has.
@@ -510,7 +536,7 @@ final class AppModel {
         guard let before, let sessions else { return }
         let there = Set(sessions.map(\.id))
         for s in before where !there.contains(s.id) && s.id != conversation?.session {
-            guard !(drafts[s.id] ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { continue }
+            guard !(drafts[s.id] ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !photos(in: s.id).isEmpty else { continue }
             addClosed(s.id, title: s.title)
         }
     }
@@ -541,6 +567,7 @@ final class AppModel {
             let reply = try await conn.request(Requests.History(session: store.session, before: first))
             unconfirmed[store.session]?.ignore(reply.items)
             held[store.session]?.ignore(reply.items)
+            for i in (sentPhotos[store.session] ?? []).indices { sentPhotos[store.session]?[i].ignore(reply.items) }
             store.prepend(reply.items, more: reply.more)
         } catch {
             // Whatever the reason, `not-found` included: only the older messages are missing, the session stays open.
@@ -558,7 +585,9 @@ final class AppModel {
         let session = store.session
         let draft = drafts[session] ?? ""
         let text = draft.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !text.isEmpty, !sending, !confirming, !returning.contains(session) else { return }
+        let photos = photos(in: session)
+        guard !text.isEmpty || !photos.isEmpty, !isPreparing(session), photosBlocked(session, model: store.state?.model) == nil,
+              !sending, !confirming, !returning.contains(session) else { return }
         guard text.count <= Remote.Limits.text else {
             composerError = String(localized: "That message is too long to send.")
             return
@@ -569,19 +598,24 @@ final class AppModel {
         }
         let mode: Requests.Send.Mode = (store.state?.status.isBusy ?? false) ? (busyMode == .steer ? .steer : .followUp) : .prompt
         let sentIn = era
-        let outgoing = Unconfirmed(draft: draft, text: text, store: store)
+        let outgoing = Unconfirmed(draft: draft, text: text, photos: photos.map(\.id), store: store)
         unconfirmed[session] = nil
+        photoProblem[session] = nil
+        if mode != .prompt, !photos.isEmpty { sentPhotos[session, default: []].append(SentPhotos(text: text, photos: photos, store: store)) }
         sending = true
         defer { sending = false }
         do {
-            _ = try await conn.request(Requests.Send(session: session, text: text, mode: mode))
+            let images = await Self.images(photos)
+            _ = try await conn.request(Requests.Send(session: session, text: text, images: images, mode: mode), timeout: Self.patience(photos))
             guard era == sentIn else { return }
             composerError = nil
             // Keep anything typed while it was sending.
-            took(draft, from: session)
+            took(outgoing, from: session)
         } catch let error as RemoteError {
             guard era == sentIn else { return }
             if case .server(_, let message) = error {
+                // Refused: it waits nowhere but in the box.
+                sentPhotos[session]?.removeAll { $0.photos == photos }
                 if await !closedIfGone(store, error), era == sentIn, conversation?.session == session { composerError = message }
                 return
             }
@@ -596,6 +630,25 @@ final class AppModel {
         }
     }
 
+    @concurrent
+    private static func images(_ photos: [Photo]) async -> [Requests.Send.Image]? {
+        photos.isEmpty ? nil : photos.map { .init(mimeType: "image/jpeg", data: $0.jpeg.base64EncodedString()) }
+    }
+
+    /// Longer than for a text alone, by what the photos take on a slow line.
+    private static func patience(_ photos: [Photo]) -> Duration {
+        .seconds(30 + photos.reduce(0) { $0 + $1.jpeg.count } / 40_000)
+    }
+
+    /// Photos of messages that waited and were taken up are the computer's now.
+    private func settleSent(_ store: ConversationStore) {
+        let session = store.session
+        guard sentPhotos[session] != nil, !stopping.contains(session), held[session] == nil else { return }
+        for i in (sentPhotos[session] ?? []).indices.reversed() where sentPhotos[session]?[i].isTaken(in: store) == true {
+            sentPhotos[session]?.remove(at: i)
+        }
+    }
+
     /// Whether this session's last message is still being looked for; sending waits for that.
     var confirming: Bool {
         guard let session = conversation?.session, let u = unconfirmed[session] else { return false }
@@ -606,7 +659,7 @@ final class AppModel {
     private func checkUnconfirmed(_ store: ConversationStore) {
         guard let u = unconfirmed[store.session], u.arrived(in: store) else { return }
         unconfirmed[store.session] = nil
-        took(u.draft, from: store.session)
+        took(u, from: store.session)
         composerError = nil
     }
 
@@ -640,14 +693,22 @@ final class AppModel {
 
     /// Stops a session, open or not, and puts what the computer still had waiting back into its box.
     func halt(_ session: String, title: String?, on conn: RemoteConnection) async throws {
-        guard returning.insert(session).inserted else { return }
+        guard stopping.insert(session).inserted else { return }
+        returning.insert(session)
         let sentIn = era
-        defer { if era == sentIn { release(session) } }
+        defer {
+            if era == sentIn {
+                stopping.remove(session)
+                release(session)
+            }
+        }
         // An earlier stop may have been lost, and what it took not found yet.
         let earlier = held[session]
         held[session] = earlier ?? HeldQueue(computer: current?.id, title: title)
         held[session]?.lost = false
-        if let store = conversation, store.session == session { noteHeld(store) }
+        // Stopped from the list: what was waiting when this phone last had it open.
+        if let store = conversation, store.session == session, store.isLoaded { noteHeld(store) } else if let store = left[session] { held[session]?.note(store) }
+        left[session] = nil
         do {
             let queued = try await conn.request(Requests.Stop(session: session)).queued
             guard era == sentIn else { return }
@@ -660,7 +721,10 @@ final class AppModel {
         }
     }
 
-    func forgetHeld(_ session: String) { held[session] = nil }
+    func forgetHeld(_ session: String) {
+        held[session] = nil
+        left[session] = nil
+    }
 
     private func noteHeld(_ store: ConversationStore) {
         if held[store.session]?.lost == false { held[store.session]?.note(store) }
@@ -704,6 +768,8 @@ final class AppModel {
 
     /// The box with these before what is typed in it, a blank line between.
     private static func box(_ queued: [String], _ draft: String) -> String {
+        // One with photos alone has no words.
+        let queued = queued.filter { !Baseline.key($0).isEmpty }
         guard !queued.isEmpty else { return draft }
         let blank = draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         return (queued + (blank ? [] : [draft])).joined(separator: "\n\n")
@@ -713,6 +779,7 @@ final class AppModel {
     func giveBack(_ queued: [String], to session: String) {
         guard !queued.isEmpty else { return }
         drafts[session] = Self.box(queued, drafts[session] ?? "")
+        putBack(takeSent(with: queued, from: session), in: session)
         if conversation?.session == session {
             AccessibilityNotification.Announcement(queued.count == 1 ? String(localized: "A message that was waiting is back in the message box")
                 : String(localized: "\(queued.count) messages that were waiting are back in the message box")).post()
@@ -721,15 +788,19 @@ final class AppModel {
 
     /// Send comes where Stop was, so a second tap on Stop lands on it: it takes no taps for a moment after.
     private func release(_ session: String) {
-        guard !(drafts[session] ?? "").isEmpty else { returning.remove(session); return }
-        Task { [era] in
+        releases[session]?.cancel()
+        guard !(drafts[session] ?? "").isEmpty || !(boxPhotos[session] ?? []).isEmpty else { returning.remove(session); return }
+        releases[session] = Task { [era] in
             try? await Task.sleep(for: settings.returnGrace)
-            if self.era == era { returning.remove(session) }
+            // Another stop may be on its way by now: that one lets go.
+            if !Task.isCancelled, self.era == era, !stopping.contains(session) { returning.remove(session) }
         }
     }
 
     /// The message was sent: it leaves the box, and what a stop put before it meanwhile stays.
-    private func took(_ draft: String, from session: String) {
+    private func took(_ sent: Unconfirmed, from session: String) {
+        let draft = sent.draft
+        boxPhotos[session]?.removeAll { sent.photos.contains($0.id) }
         guard let now = drafts[session] else { return }
         if now == draft { drafts[session] = "" } else if now.hasSuffix("\n\n" + draft) { drafts[session] = String(now.dropLast(draft.count + 2)) }
     }
@@ -884,12 +955,18 @@ final class AppModel {
             isDemo = false
             savedBeforeDemo = nil
             drafts = [:]
+            boxPhotos = [:]
+            photoProblem = [:]
+            sentPhotos = [:]
             held = held.filter { $0.value.computer != current?.id }
             lastConnected = nil
         }
         era += 1
+        images.forget()
         // No answer comes from there any more. What waited is kept like what was typed, for when it is in use again.
         returning = []
+        stopping = []
+        left = [:]
         for session in held.keys { held[session]?.lost = true }
         held = held.filter { !$0.value.texts.isEmpty }
         unconfirmed = [:]
@@ -947,6 +1024,7 @@ final class AppModel {
         leaveComputer()
         tokens.removeAll()
         paired.clear()
+        theme = .system
         computers = []
         current = nil
     }

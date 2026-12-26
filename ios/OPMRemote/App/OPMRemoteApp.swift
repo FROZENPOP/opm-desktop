@@ -4,7 +4,6 @@ import SwiftUI
 struct OPMRemoteApp: App {
     @State private var model: AppModel
     @Environment(\.scenePhase) private var phase
-    private let scheme: ColorScheme?
 
     init() {
         let env = ProcessInfo.processInfo.environment
@@ -18,19 +17,15 @@ struct OPMRemoteApp: App {
         #if DEBUG
         if let path = env["OPM_FRAME_LOG"] { FrameMeter.shared.start(path) }
         #endif
+        if let theme = env["OPM_APPEARANCE"].flatMap(Theme.init) { model.theme = theme }
         _model = State(initialValue: model)
-        scheme = switch env["OPM_APPEARANCE"] {
-        case "dark": .dark
-        case "light": .light
-        default: nil
-        }
     }
 
     var body: some Scene {
         WindowGroup {
             RootView()
                 .environment(model)
-                .preferredColorScheme(scheme)
+                .background(Themed(theme: model.theme))
                 .onChange(of: phase, initial: true) { _, phase in
                     switch phase {
                     case .active: model.reconnectNow()
@@ -84,6 +79,7 @@ struct MainView: View {
     @State private var showSettings = false
     @State private var showPairing = false
     @State private var showNew = false
+    @State private var pages = PageStack()
 
     var body: some View {
         VStack(spacing: 0) {
@@ -92,6 +88,7 @@ struct MainView: View {
                 NavigationStack(path: $path) {
                     SessionsView(showSettings: $showSettings, showNew: $showNew, isFront: path.isEmpty && !covered,
                                  covered: covered, open: { if path.isEmpty { path = [$0] } })
+                        .background(PageStackProbe(stack: pages))
                         .navigationDestination(for: Screen.self) { screen in
                             switch screen {
                             // Going from one session straight to another is a new screen.
@@ -143,7 +140,8 @@ struct MainView: View {
         }
         .onChange(of: model.closed) { old, new in
             guard let latest = new.first, !old.contains(latest) else { return }
-            path.removeAll { $0.session == latest.session }
+            // One page for one action: when the reader is swiping it away just now, that is the action.
+            pages.whenStill { path.removeAll { $0.session == latest.session } }
             AccessibilityNotification.Announcement(ClosedSessionCard.title(latest)).post()
         }
         .onChange(of: model.link) { old, new in
