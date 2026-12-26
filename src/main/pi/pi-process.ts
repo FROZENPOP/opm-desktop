@@ -9,6 +9,8 @@ import { lastChars } from '../text'
 
 const STDERR_TAIL = 4096
 const CLOSE_TIMEOUT_MS = 5000
+/** How long what close() does first may take: a Pi that answers needs a few milliseconds. */
+const BEFORE_END_MS = 500
 /** How long close() waits for a killed Pi to be gone, so a kill that fails can't hold up quitting for ever. */
 const KILL_WAIT_MS = 5000
 
@@ -133,6 +135,7 @@ export class PiProcess extends EventEmitter<PiProcessEvents> {
   private exitInfo: ExitInfo | undefined
   private exited: Promise<void>
   private fatal = ''
+  private ended = false
 
   constructor(
     private child: PiChild,
@@ -188,7 +191,7 @@ export class PiProcess extends EventEmitter<PiProcessEvents> {
   }
 
   private request<T>(command: RpcCommandInput, mark: (() => void) | undefined, ahead: boolean): Promise<RpcResult<T>> {
-    if (this.exitInfo) return Promise.resolve({ ok: false, error: 'Pi is not running.' })
+    if (this.exitInfo || this.ended) return Promise.resolve({ ok: false, error: 'Pi is not running.' })
     const id = String(this.nextId++)
     if (ahead) this.ahead.add(id)
     return new Promise<RpcResult<T>>((resolve, reject) => {
@@ -200,13 +203,23 @@ export class PiProcess extends EventEmitter<PiProcessEvents> {
 
   /** Answer an extension dialog: one extension_ui_response line. The caller validated the shape. */
   respondExtensionUi(response: ExtensionUiResponse): void {
-    if (!this.exitInfo) this.write({ ...response, type: 'extension_ui_response' })
+    if (!this.exitInfo && !this.ended) this.write({ ...response, type: 'extension_ui_response' })
   }
 
-  /** End stdin, wait up to 5 s, then kill the process tree. Always resolves, at most 5 s after the kill. */
-  async close(timeoutMs = CLOSE_TIMEOUT_MS): Promise<void> {
+  /**
+   * End stdin, wait up to 5 s, then kill the process tree. Always resolves, at most 5 s after the kill. `first` runs
+   * before stdin ends, for half a second at most; the 5 s count from its start.
+   */
+  async close(timeoutMs = CLOSE_TIMEOUT_MS, first?: Promise<unknown>): Promise<void> {
     if (this.exitInfo) return
-    this.child.stdin?.end()
+    const end = (): void => {
+      clearTimeout(limit)
+      this.ended = true
+      this.child.stdin?.end()
+    }
+    const limit = first && setTimeout(end, BEFORE_END_MS)
+    if (first) void first.then(end, end)
+    else end()
     let timer: NodeJS.Timeout | undefined
     const gaveUp = new Promise<void>((resolve) => {
       timer = setTimeout(() => {

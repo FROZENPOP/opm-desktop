@@ -57,6 +57,7 @@ export function startRemoteControl(getWindow: () => BrowserWindow | null, sessio
     abandon: sessions.abandon,
     claimAnswer: sessions.claimAnswer,
     listSessions: sessions.manage.list,
+    beforeEnd: sessions.beforeEnd,
     manage: sessions.manage,
     isFolder,
     fallbackModels,

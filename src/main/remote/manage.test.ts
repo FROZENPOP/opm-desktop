@@ -187,7 +187,8 @@ beforeEach(async () => {
       respondExtensionUi: vi.fn(),
       emitPi: (e: object) => pi.emit('event', e),
       end: () => ending?.(),
-      close: async () => {
+      close: async (_ms?: number, first?: Promise<unknown>) => {
+        if (first) await first.catch(() => {})
         pi.closed = true
         await sleep(pi.slow.close ?? 1)
         if (pi.exit) return
@@ -1405,6 +1406,43 @@ describe('a key for each message', () => {
     clearInterval(other)
     expect(performance.now() - from).toBeLessThan(2000)
     expect([told(), messagesOf(pi).at(-1), asked > 3]).toEqual([['1 returned'], 'two', other !== undefined])
+  })
+
+  it.each(['closes the session', 'crashes'])("the window %s in the middle of a run: a phone's message comes out of Pi's queue first, the window's own stay in it, in order and with their photos", async (what) => {
+    const { pi, key, send, told, fates } = await setUp()
+    pi.emitPi({ type: 'agent_start' })
+    pi.emitPi({ type: 'message_start', message: { role: 'assistant', content: [] } })
+    await send(1, 'one')
+    await ipc(Channels.send, key, { type: 'steer', message: 'mine', images: [photo] })
+    await send(2, 'two', { mode: 'followUp' }, 1)
+    await windowSends(key, 'mine too', 'follow_up')
+    const before = pi.sent.length
+    await (what === 'crashes' ? closeAll() : ipc(Channels.close, key))
+    expect(pi.sent.slice(before)).toEqual([{ type: 'clear_queue' }, { type: 'steer', message: 'mine', images: [photo] }, { type: 'follow_up', message: 'mine too' }])
+    await sleep(5)
+    expect([told(0), told(1), await fates([1])]).toEqual([['1 returned'], ['2 returned'], ['returned']])
+  })
+
+  it('a session with no message of a phone waiting is closed as ever', async () => {
+    const { pi, key, send, takes } = await setUp()
+    pi.emitPi({ type: 'agent_start' })
+    await send(1, 'one')
+    takes('one')
+    await windowSends(key, 'mine', 'steer')
+    const before = pi.sent.length
+    await ipc(Channels.close, key)
+    expect(pi.sent.length).toBe(before)
+  })
+
+  it('Pi dies in the middle of a run, or does not clear its queue: nobody can tell what it took up last', async () => {
+    const { pi, key, send, told } = await setUp()
+    pi.emitPi({ type: 'agent_start' })
+    await send(1, 'one')
+    const take = pi.take
+    pi.take = async (cmd, mark) => (cmd.type === 'clear_queue' ? { ok: false, error: 'no' } : take(cmd, mark))
+    await ipc(Channels.close, key)
+    await sleep(5)
+    expect(told()).toEqual(['1 unknown'])
   })
 
   it('Pi dies, the session goes on in another conversation, or it is closed: what waits is returned, and stays known when the session is closed', async () => {

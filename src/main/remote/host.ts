@@ -15,6 +15,7 @@ import {
   type SessionList,
   type SessionSummary
 } from '../../shared/ipc'
+import type { BeforeEnd } from '../ipc'
 import { MOVES } from '../pi/moves'
 import { type RemoteFate, type RemoteFolder, type RemoteModel, type RemotePush, type RemoteRequest, type RemoteSession } from '../../shared/remote'
 import { MissingFile } from '../sessions'
@@ -59,6 +60,7 @@ export interface HostDeps {
   /** Closes a session the phone was opening, unless the window uses it too. Only `manage` closes any other. */
   abandon(key: SessionKey): Promise<void>
   claimAnswer(key: SessionKey, id: string): boolean
+  beforeEnd(run: BeforeEnd): void
   listSessions(): Promise<SessionList>
   /** Renames, archives and deletes, for the window too, and hears of every command that goes to Pi. */
   manage: Pick<SessionManager, 'rename' | 'archive' | 'unarchive' | 'remove' | 'sending' | 'alsoBusy' | 'onChanged'>
@@ -304,6 +306,14 @@ export class RemoteHost {
       gone(key)
       // A Pi that is closing may still take a message up; it says no more once it has ended.
       if (this.queues.get(key)?.empty) this.queues.delete(key)
+    })
+    deps.beforeEnd((key, send) => {
+      const q = this.queues.get(key)
+      if (!q?.holdsTagged) return undefined
+      // Pi ends as after an abort, which can take up what waits, and it says nothing of it. A phone hears that its
+      // message is returned, so that comes out of the queue first; the window's own go the way they always do.
+      const clear = { type: 'clear_queue' }
+      return send(clear).then((r) => Promise.all(r.ok ? q.others(clear).map((cmd) => send(cmd)) : []))
     })
     deps.manage.alsoBusy((key) => [...this.waiting].some((w) => w.key === key))
     deps.manage.onChanged(() => {

@@ -1,6 +1,6 @@
 // The account of Pi's queue against a model of Pi: random runs, with every step where something else can come between.
 // The model follows Pi 1.8.0 (agent-loop.js runLoop, agent.js continue, agent-session.js _handleAgentEvent, _queueSteer,
-// clearQueue and _startRun) and knows of each message where it is. The account gets only what Pi writes, later.
+// clearQueue and _startRun, rpc-mode.js shutdown) and knows of each message where it is. The account gets only what Pi writes, later.
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { PiEvent, RpcCommandInput, RpcResult } from '../../shared/ipc'
 import { PiQueue, type LastWord } from './pi-queue'
@@ -27,6 +27,8 @@ interface Msg {
   photos: string[]
   tag?: Tag
   where: 'sent' | 'queue' | 'flight' | 'taken' | 'gone'
+  /** The window sent it again. */
+  again?: boolean
   /** Taken out of Pi's queue and lost when the run failed; Pi still lists its text. */
   lost?: boolean
 }
@@ -45,7 +47,10 @@ class ModelPi {
   idle: (() => void)[] = []
   /** What each clear_queue took out of the real queue, or found lost. */
   out4 = new Map<Cmd, Msg[]>()
-  dead = false
+  /** It says nothing any more: it is on its way out. */
+  silent = false
+  /** A run failed, with or without something that it had taken up. */
+  failed = false
   file = 0
   constructor(
     private rnd: () => number,
@@ -54,7 +59,7 @@ class ModelPi {
     private to: { event(e: PiEvent): void; answer(cmd: Cmd, r: RpcResult<unknown>): void }
   ) {}
   emit(e: PiEvent): void {
-    this.out.push(() => this.to.event(e))
+    if (!this.silent) this.out.push(() => this.to.event(e))
   }
   answer(cmd: Cmd, r: RpcResult<unknown>): void {
     this.out.push(() => this.to.answer(cmd, r))
@@ -95,6 +100,7 @@ class ModelPi {
           yield
           yield
           if (this.rnd() < this.fails) {
+            this.failed = true
             for (const m of pending) Object.assign(m, { where: 'gone', lost: true })
             this.emit({ type: 'message_start', message: { role: 'assistant', content: [] } })
             this.emit({ type: 'turn_end' })
@@ -108,13 +114,15 @@ class ModelPi {
         for (const m of pending) yield* this.show(m)
         yield
         this.emit({ type: 'message_start', message: { role: 'assistant', content: [] } })
-        for (let i = this.rnd() * 6; i > 0; i--) yield
-        more = !this.aborted && this.rnd() < 0.4
+        for (let i = this.aborted ? 0 : this.rnd() * 6; i > 0; i--) yield
+        // An abort ends the answer that is coming in, and the run with it; one that comes later, only the next answer.
+        const cut = this.aborted
+        more = !cut && this.rnd() < 0.4
         for (let i = more ? this.rnd() * 4 : 0; i > 0; i--) yield
         this.emit({ type: 'turn_end' })
         yield
         turned = true
-        if (this.aborted) return this.emit({ type: 'agent_end' })
+        if (cut) return this.emit({ type: 'agent_end' })
         pending = this.drain('steering')
       }
       pending = this.drain('followUp')
@@ -195,6 +203,13 @@ class ModelPi {
   messages = new Set<Msg>()
   /** Commands of an extension that wait for the owner's answer to a dialog. */
   dialogs: Cmd[] = []
+  /** Its input ended, or it got a signal. */
+  shutDown(): void {
+    this.silent = true
+    this.aborted = true
+    while (this.run) this.step()
+    this.leave()
+  }
   leave(): void {
     for (const m of this.messages) if (m.where === 'queue' || m.where === 'flight') m.where = 'gone'
     this.steering = []
@@ -206,8 +221,12 @@ class ModelPi {
 interface Result {
   keys: number
   unknown: number
-  /** Of those, with no message of the same text about and none that Pi lost. */
+  /** Of those, with no message of the same text about and no run that failed. */
   needless: number
+  /** Unknown because Pi ended in the middle of a run, or the window's removals ran into one another: how many, and of
+   * how many. */
+  rough: number
+  roughKeys: number
   /** Texts a stop gave back although Pi took their message. */
   twice: number
   wrong: string[]
@@ -217,7 +236,7 @@ interface Result {
 function play(seed: number, fails = 0): Result {
   const rnd = random(seed)
   const pick = <X>(xs: readonly X[]): X => xs[Math.floor(rnd() * xs.length)]
-  const result: Result = { keys: 0, unknown: 0, needless: 0, twice: 0, wrong: [] }
+  const result: Result = { keys: 0, unknown: 0, needless: 0, rough: 0, roughKeys: 0, twice: 0, wrong: [] }
   const tags: Tag[] = []
   const sent: Msg[] = []
   const answers = new Map<Cmd, (r: RpcResult<unknown>) => void>()
@@ -245,7 +264,7 @@ function play(seed: number, fails = 0): Result {
     }
   })
   pi.messages = new Set()
-  const texts = rnd() < 0.5 ? ['', 'a'] : ['', 'a', 'b', 'c', 'd', 'e', 'f', 'g']
+  const texts = pick([['', 'a'], ['', 'a', 'b', 'c', 'd', 'e', 'f', 'g'], undefined])
   const write = (cmd: Cmd, m?: Msg, then?: (r: RpcResult<unknown>) => void): void => {
     if (m) {
       sent.push(m)
@@ -256,8 +275,10 @@ function play(seed: number, fails = 0): Result {
     line.push({ cmd, m })
   }
   const message = (type: string, m: Msg): Cmd => ({ type, message: m.text, ...(m.photos.length ? { images: m.photos.map((data) => ({ type: 'image', data })) } : {}) })
+  let news = 0
   const say = (phone?: string): void => {
-    const text = pick(texts)
+    // One of the window's own with the text that it is about to send again can't be told from it, and needn't be.
+    const text = phone === undefined && busy ? `new ${++news}` : texts ? pick(texts) : `${++news}`
     const photos = text === '' || rnd() < 0.3 ? [pick(['p1', 'p2', 'big1', 'big2'])] : []
     if (photos.length && rnd() < 0.2) photos.push(pick(['p1', 'big1']))
     const tag = phone === undefined ? undefined : { name: `${phone}${tags.length}`, copies: 1 }
@@ -272,15 +293,18 @@ function play(seed: number, fails = 0): Result {
     }
     write(cmd, m)
   }
-  let busy = false
-  /** Not while Pi has died or a stop runs: one actor at a time may clear. */
+  /** Stops and removals that go on. The window's can run into one another, a phone's comes alone. */
+  let busy = 0
+  let clearing = 0
+  const hasty = rnd() < 0.4
+  let rough = false
   const phoneStops = (): void => {
-    busy = true
+    busy++
     const clear: Cmd = { type: 'clear_queue' }
     write(clear, undefined, (r) => {
       const d = (r.ok ? r.data : {}) as { steering?: string[]; followUp?: string[] }
       write({ type: 'abort' }, undefined, () => {
-        busy = false
+        busy--
         const back = queue.handedBack(clear, [...(d.steering ?? []), ...(d.followUp ?? [])])
         if (!back) {
           if (!sent.some((m) => m.lost)) result.wrong.push('the texts do not fit the account')
@@ -295,7 +319,8 @@ function play(seed: number, fails = 0): Result {
           if (at < 0) result.wrong.push(`${JSON.stringify(got)} came back, and Pi let go of ${JSON.stringify(real)}`)
           else more.splice(at, 1)
         }
-        for (const t of more) if (sent.filter((m) => m.text === t).length < 2) result.wrong.push(`${JSON.stringify(t)} came back, and Pi has it`)
+        // Pi answered as it went, with no word of the run's end.
+        for (const t of more) if (!pi.silent && sent.filter((m) => m.text === t).length < 2) result.wrong.push(`${JSON.stringify(t)} came back, and Pi has it`)
         result.twice += more.length
         for (const b of back) if (b.tag && !b.tag.word) result.wrong.push(`${b.tag.name} came back without a last word`)
       })
@@ -305,16 +330,22 @@ function play(seed: number, fails = 0): Result {
   const soon: (() => void)[] = []
   const next = (f: () => void): void => (rnd() < 0.5 ? f() : void soon.push(f))
   const windowClears = (stop: boolean): void => {
-    busy = true
+    busy++
+    if (clearing++ || queue.removing) rough = true
     const clear: Cmd = { type: 'clear_queue' }
     queue.fromWindow(clear)
     write(clear, undefined, (r) => {
       const d = (r.ok ? r.data : {}) as { steering: string[]; followUp: string[] }
+      const from = Date.now()
+      let answered = from
+      let late = false
       if (stop) {
         return next(() => {
+          // After the end of the wait, and after a removal that began since, it can't be told from that one's own.
+          if (Date.now() - from >= 1000 && clearing > 1) return void (busy--, clearing--)
           const abort: Cmd = { type: 'abort' }
           queue.fromWindow(abort)
-          write(abort, undefined, () => (busy = false))
+          write(abort, undefined, () => (busy--, clearing--))
         })
       }
       // As the window's store does it: the first with that text goes, the others are sent again, one after the other.
@@ -323,12 +354,20 @@ function play(seed: number, fails = 0): Result {
       if (gone) rest.splice(rest.findIndex((x) => x.type === gone.type && x.text === gone.text), 1)
       const again = (): void => {
         const x = rest.shift()
-        if (!x) return void (busy = false)
+        if (!x) return void (busy--, clearing--)
         const cmd: Cmd = { type: x.type, message: x.text }
         copied = undefined
         queue.fromWindow(cmd)
-        // Whose copy it is, by the account's own word; what became of the copy is the model's.
-        write(cmd, { text: x.text, photos: [], tag: copied, where: 'sent' }, () => next(again))
+        // Whose copy it is, by the account's own word where another has that text; what became of the copy is the model's.
+        // One that comes after the end of the wait is a new message.
+        const its = sent.filter((m) => m.text === x.text)
+        late ||= Date.now() - answered >= 1000 || Date.now() - from >= 3000
+        const one = its.filter((m) => !m.again).length === 1 && !late
+        const tag = one && !its[0].photos.length ? its.at(-1)?.tag : copied
+        write(cmd, { text: x.text, photos: [], tag, where: 'sent', again: true }, () => {
+          answered = Date.now()
+          next(again)
+        })
       }
       next(again)
     })
@@ -353,9 +392,9 @@ function play(seed: number, fails = 0): Result {
     else if (x < 0.75) pi.take(line.splice(0, rnd() < 0.8 ? 1 : line.length))
     else if (x < 0.9) {
       const by = pick(['A', 'A', 'B', undefined])
-      if (by === undefined ? !busy : !queue.removing) say(by)
+      if (by === undefined || !queue.removing) say(by)
     } else if (x < 0.93 && !busy && !queue.removing) phoneStops()
-    else if (x < 0.95 && !busy && !queue.removing) windowClears(rnd() < 0.5)
+    else if (x < 0.95 && (hasty || (!busy && !queue.removing))) windowClears(rnd() < 0.5)
     else if (x < 0.952 && !busy && !queue.removing) write({ type: 'fork' })
     else if (x < 0.955) write({ type: 'get_state' })
     else if (x < 0.965) write({ type: 'prompt', message: '/ask' })
@@ -364,21 +403,47 @@ function play(seed: number, fails = 0): Result {
     else vi.advanceTimersByTime(pick([10, 400, 900, 1100]))
   }
   // A dialog may stay open for ever; every last word comes all the same.
-  settleAll()
-  const exits = rnd() < 0.3
-  if (exits) {
-    pi.leave()
+  const ends = pick(['at rest', 'at rest', 'closed', 'closed', 'by itself', 'killed', 'never', 'never', 'never', 'never'])
+  if (ends === 'closed') {
+    // As the host does it; Pi may take longer than it is given.
+    if (queue.holdsTagged) {
+      const clear: Cmd = { type: 'clear_queue' }
+      write(clear, undefined, (r) => {
+        if (r.ok) for (const cmd of queue.others(clear) as Cmd[]) write(cmd, { text: String(cmd.message), photos: (cmd.images ?? []).map((x) => x.data), where: 'sent' })
+      })
+      const steps = rnd() < 0.8 ? 40 : rnd() * 5
+      for (let i = 0; i < steps; i++) {
+        pi.take(line.splice(0))
+        if (rnd() < 0.3) pi.step()
+        deliver(rnd() * 6)
+      }
+    }
+  } else if (ends === 'at rest' || ends === 'never') settleAll()
+  if (ends !== 'never') {
+    if (pi.run) rough = true
+    const wrote = pi.out.length
+    if (ends === 'killed') pi.leave()
+    else {
+      pi.take(line.splice(0))
+      if (pi.run) rough = true
+      pi.shutDown()
+    }
+    deliver(rnd() < 0.8 ? Infinity : rnd() * wrote)
+    // What it had said last never came, or an answer to a prompt.
+    if (pi.out.length || pi.dialogs.length || line.some(({ cmd }) => cmd.type === 'prompt')) rough = true
     queue.end()
   }
   const lost = sent.some((m) => m.lost)
+  if (rough) result.roughKeys = tags.length
+  else result.keys = tags.length
   for (const t of tags) {
-    result.keys++
     const its = sent.filter((m) => m.tag === t)
     const truth = its.some((m) => m.where === 'taken') ? 'taken' : its.some((m) => m.where === 'queue') ? undefined : 'returned'
     const twin = sent.some((m) => m.tag !== t && its.some((x) => x.text === m.text))
     if (t.word === 'unknown' || (t.word === undefined && truth !== undefined && twin)) {
-      result.unknown++
-      if (!lost && !twin) result.needless++
+      if (rough) result.rough++
+      else result.unknown++
+      if (!pi.failed && !twin && !rough) result.needless++
     } else if (t.word !== truth && !(lost && t.word === undefined)) result.wrong.push(`${t.name} ${JSON.stringify(its.map((m) => [m.text, m.photos, m.where]))}: said ${t.word ?? 'waiting'}, and it is ${truth ?? 'waiting'}`)
   }
   return result
@@ -394,17 +459,21 @@ describe('against a model of Pi', () => {
     ['as Pi works', 0],
     ['when runs also fail just as Pi takes a message up', 0.05]
   ])('%s: every last word is true, and hardly any is unknown', (_what, fails) => {
-    let [keys, unknown, needless, twice] = [0, 0, 0, 0]
+    const bad: number[] = []
+    let [keys, unknown, needless, twice, rough, roughKeys] = [0, 0, 0, 0, 0, 0]
     for (let seed = from; seed < from + runs; seed++) {
       const r = play(seed, fails)
       expect(r.wrong, `seed ${seed}`).toEqual([])
       keys += r.keys
       unknown += r.unknown
       needless += r.needless
+      if (r.needless) bad.push(seed)
       twice += r.twice
+      rough += r.rough
+      roughKeys += r.roughKeys
     }
-    if (process.env.OPM_QUEUE_RUNS) process.stdout.write(`${runs} runs, ${keys} messages with a key, ${unknown} unknown, ${needless} of them with no other of its text; ${twice} texts back twice\n`)
-    expect(needless).toBe(0)
+    if (process.env.OPM_QUEUE_RUNS) process.stdout.write(`${runs} runs, ${keys} messages with a key, ${unknown} unknown, ${needless} of them with no other of its text; ${twice} texts back twice; ${rough} more unknown of ${roughKeys} where Pi ended in a run or removals met\n`)
+    expect(needless, `${bad}`).toBe(0)
     expect(twice / keys).toBeLessThan(0.003)
     expect(unknown / keys).toBeLessThan(fails ? 0.02 : 0.006)
   }, 60_000)
@@ -480,6 +549,100 @@ describe("the window's removal of one message", () => {
     q.event({ type: 'message_start', message: { role: 'user', content: 'three' } })
     expect([copies, words]).toEqual([['two'], { one: 'returned', two: 'taken', three: 'returned' }])
     expect(q.empty).toBe(true)
+  })
+})
+
+describe('the window does something else before it has sent the others again', () => {
+  beforeEach(() => void vi.useFakeTimers())
+  afterEach(() => void vi.useRealTimers())
+  const start = (): { q: PiQueue<{ n: string }>; words: Record<string, LastWord>; list: string[]; steer(message: string, n?: string): RpcCommandInput; clear(): void } => {
+    const words: Record<string, LastWord> = {}
+    const q = new PiQueue<{ n: string }>({ ended: ({ n }, w) => (words[n] = w), again: () => {} })
+    const list: string[] = []
+    const tell = (): void => q.event({ type: 'queue_update', steering: [...list], followUp: [] })
+    return {
+      q,
+      words,
+      list,
+      steer(message, n) {
+        const cmd = { type: 'steer', message }
+        if (n === undefined) q.fromWindow(cmd)
+        q.wrote(cmd, n === undefined ? undefined : { n })
+        list.push(message)
+        tell()
+        q.answered(cmd, { ok: true, data: { disposition: 'queued' } })
+        return cmd
+      },
+      clear() {
+        const cmd = { type: 'clear_queue' }
+        q.fromWindow(cmd)
+        q.wrote(cmd)
+        const steering = list.splice(0)
+        tell()
+        q.answered(cmd, { ok: true, data: { steering, followUp: [] } })
+      }
+    }
+  }
+
+  it('removes another: unknown for those of the first that had not come again, and right for all others', () => {
+    const { q, words, steer, clear } = start()
+    for (const t of ['a', 'b', 'c', 'd']) steer(t, t)
+    clear()
+    steer('b')
+    clear() // 'a' is gone, 'c' and 'd' still come
+    // Of 'b' it is the word on the first copy.
+    expect(words).toEqual({ a: 'returned', b: 'returned', c: 'unknown', d: 'unknown' })
+    steer('c')
+    steer('b')
+    steer('d')
+    q.event({ type: 'message_start', message: { role: 'user', content: 'c' } })
+    q.event({ type: 'message_start', message: { role: 'user', content: 'b' } })
+    expect(words).toEqual({ a: 'returned', b: 'taken', c: 'unknown', d: 'unknown' })
+  })
+
+  it("removes one right after a Stop: the Stop's abort, which comes only now, is not the end of the removal", () => {
+    const { q, words, steer, clear, list } = start()
+    const stop = { type: 'clear_queue' }
+    q.fromWindow(stop)
+    q.wrote(stop)
+    q.answered(stop, { ok: true, data: { steering: [], followUp: [] } })
+    for (const t of ['a', 'b']) steer(t, t)
+    clear()
+    q.fromWindow({ type: 'abort' })
+    expect([words, list]).toEqual([{}, []])
+    steer('b')
+    expect(words).toEqual({ a: 'returned', b: 'returned' }) // the first copy of 'b'
+    delete words.b
+    steer('c', 'c')
+    clear() // The Stop may still go on: only a pause ends that.
+    q.fromWindow({ type: 'abort' })
+    expect(words).toEqual({ a: 'returned' })
+    vi.advanceTimersByTime(1000)
+    expect([words, q.removing]).toEqual([{ a: 'returned', b: 'returned', c: 'returned' }, undefined])
+    steer('d', 'd')
+    clear()
+    q.fromWindow({ type: 'abort' })
+    expect(words.d).toBe('returned')
+  })
+
+  it('sends a new message, or stops', () => {
+    const { q, words, steer, clear } = start()
+    for (const t of ['a', 'b', 'c']) steer(t, t)
+    clear()
+    steer('new')
+    expect(words).toEqual({})
+    const sending = { type: 'steer', message: 'b' }
+    q.fromWindow(sending)
+    q.wrote(sending)
+    // Before Pi's answer it sends nothing again, so this is a new one; nor does it stop here without another clear.
+    q.fromWindow({ type: 'steer', message: 'c' })
+    q.fromWindow({ type: 'abort' })
+    expect(words).toEqual({ a: 'returned', b: 'returned' })
+    q.event({ type: 'queue_update', steering: ['new', 'b'], followUp: [] })
+    q.answered(sending, { ok: true, data: { disposition: 'queued' } })
+    expect(words).toEqual({ a: 'returned', b: 'returned' })
+    q.fromWindow({ type: 'abort' })
+    expect(words).toEqual({ a: 'returned', b: 'returned', c: 'unknown' })
   })
 })
 
@@ -586,15 +749,57 @@ describe('what the model leaves out', () => {
     expect(new Set(Object.values(words))).toEqual(new Set(['unknown']))
   })
 
-  it('Pi ends: what waits, what is on its way and a prompt it has not shown are returned', () => {
+  it.each([
+    ['at rest', 'returned', []],
+    ['after a run', 'returned', [{ type: 'agent_start' }, { type: 'agent_settled' }]],
+    ['in a run, when it can take them up without a word', 'unknown', [{ type: 'agent_start' }]]
+  ])('Pi ends %s: what waits and what is on its way are %s', (_when, word, events) => {
+    const { q, words, put } = start()
+    for (const e of events) q.event(e)
+    put('waits', 'steer', 'a')
+    put('later', 'follow_up', 'a')
+    q.wrote({ type: 'steer', message: 'l' }, { n: 'late' })
+    q.end()
+    expect(words).toEqual({ waits: word, later: word, late: word })
+    expect(q.empty).toBe(true)
+  })
+
+  it.each([true, false])('Pi ends with a prompt that it has not shown (answered: %s): nobody knows', (answered) => {
     const { q, words, put } = start()
     put('waits', 'follow_up', 'a')
-    const [prompt, late] = [{ type: 'prompt', message: 'p' }, { type: 'steer', message: 'l' }]
+    const prompt = { type: 'prompt', message: 'p' }
     q.wrote(prompt, { n: 'prompt' })
-    q.answered(prompt, { ok: true, data: { disposition: 'started' } })
-    q.wrote(late, { n: 'late' })
+    if (answered) q.answered(prompt, { ok: true, data: { disposition: 'started' } })
     q.end()
-    expect(words).toEqual({ waits: 'returned', prompt: 'returned', late: 'returned' })
-    expect(q.empty).toBe(true)
+    expect(words).toEqual({ waits: 'unknown', prompt: 'unknown' })
+  })
+
+  it("Pi's queue is cleared before it ends in a run: returned, but not what it may have been taking up; what isn't a phone's can go back", () => {
+    const { q, words, put } = start()
+    const clear = (steering: string[]): RpcCommandInput => {
+      const cmd = { type: 'clear_queue' }
+      q.wrote(cmd)
+      q.event({ type: 'queue_update', steering: [], followUp: [] })
+      q.answered(cmd, { ok: true, data: { steering, followUp: [] } })
+      return cmd
+    }
+    q.event({ type: 'agent_start' })
+    q.event({ type: 'message_start', message: { role: 'assistant', content: [] } })
+    expect(q.holdsTagged).toBe(false)
+    q.wrote({ type: 'steer', message: 'own', images: [photo('x')] })
+    q.event({ type: 'queue_update', steering: ['own'], followUp: [] })
+    expect(q.holdsTagged).toBe(false)
+    put('a', 'steer', 'a', { list: ['own', 'a'] })
+    expect(q.holdsTagged).toBe(true)
+    expect(q.others(clear(['own', 'a']))).toEqual([{ type: 'steer', message: 'own', images: [photo('x')] }])
+    expect(words).toEqual({ a: 'returned' })
+    put('b', 'steer', 'b', { list: ['b'] })
+    q.event({ type: 'turn_end' })
+    clear(['b'])
+    // Answered without a word of the run's end: it is on its way out.
+    q.answered({ type: 'abort' }, { ok: true, data: undefined })
+    expect(words).toEqual({ a: 'returned' })
+    q.end()
+    expect(words).toEqual({ a: 'returned', b: 'unknown' })
   })
 })

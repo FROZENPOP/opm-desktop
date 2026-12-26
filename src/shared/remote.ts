@@ -53,10 +53,12 @@ export const REMOTE_KEY = /^[A-Za-z0-9_-]{16,64}$/
 /**
  * What became of a message sent with a key. `waiting`: no last word yet, it is on its way to Pi, in its queue or just out
  * of it. The other three are last words and never change:
- * `taken`: it is in the conversation.
+ * `taken`: it is in the conversation, or an extension of Pi dealt with it.
  * `returned`: it is not, and never will be. A stop, or whoever took it out of the queue, has its text; or Pi ended first,
- * or went on in another conversation.
- * `unknown`: this computer never had the key (its `send` was refused, or never arrived), had it too long ago, or can't tell.
+ * or went on in another conversation. Also a message with photos that the computer's window sent on without them, as it
+ * does when it takes another message out of the queue.
+ * `unknown`: this computer never had the key (its `send` was refused, or never arrived), had it too long ago, or can't
+ * tell, as when Pi ended by itself in the middle of a run.
  */
 export type RemoteFate = 'waiting' | 'taken' | 'returned' | 'unknown'
 

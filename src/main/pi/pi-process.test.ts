@@ -402,6 +402,30 @@ describe('close()', () => {
     expect(pi.exit).toEqual({ code: null, stderrTail: '' })
   })
 
+  it.each([
+    ['answers', 5],
+    ['does not answer', 500]
+  ])("a Pi that %s what goes first: its input ends within %i ms, and nothing goes to it after that", async (what, ms) => {
+    vi.useFakeTimers()
+    try {
+      const f = fakeChild()
+      const pi = new PiProcess(f.child)
+      const ended = vi.fn()
+      f.child.stdin?.on('finish', ended)
+      const first = pi.send({ type: 'clear_queue' })
+      void pi.close(undefined, first)
+      await vi.advanceTimersByTimeAsync(4)
+      expect([f.written.length, ended.mock.calls.length]).toEqual([1, 0])
+      if (what === 'answers') f.reply({ type: 'response', id: '1', success: true })
+      await vi.advanceTimersByTimeAsync(ms - 4)
+      expect(ended).toHaveBeenCalledOnce()
+      expect(await pi.send({ type: 'steer', message: 'late' })).toEqual({ ok: false, error: 'Pi is not running.' })
+      expect(f.written.length).toBe(1)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
   it('gives up 5 s after a kill that did not work, so quitting always ends', async () => {
     vi.useFakeTimers()
     try {
