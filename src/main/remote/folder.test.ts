@@ -5,13 +5,13 @@ import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSyn
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { PassThrough } from 'node:stream'
-import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { Channels, type SessionKey } from '../../shared/ipc'
 import type { RemotePush, RemoteRequest, RemoteSession } from '../../shared/remote'
 import { sessionDirFor } from '../sessions'
 import { RemoteHost } from './host'
 import { parseRequest } from './requests'
-import type { Connection } from './server'
+import { ThenReply, type Connection } from './server'
 
 const h = vi.hoisted(() => ({
   handlers: new Map<string, (...args: unknown[]) => unknown>(),
@@ -140,7 +140,10 @@ function phone(): { pushes: RemotePush[]; ask<T>(r: Ask): Promise<T>; row(): Pro
   const ask = async <T>(req: Ask): Promise<T> => {
     const parsed = parseRequest(JSON.stringify({ ...req, id: `r${n++}` }))
     if (!parsed.ok) throw new Error(parsed.message)
-    return (await host!.handle(c, parsed.req)) as T
+    const r = await host!.handle(c, parsed.req)
+    if (!(r instanceof ThenReply)) return r as T
+    r.after() // as the server, once the reply is out
+    return r.data as T
   }
   const row = async (): Promise<RemoteSession> => (await ask<{ sessions: RemoteSession[] }>({ t: 'sessions' })).sessions.find((s) => s.open)!
   const watch = async (): Promise<string> => {
@@ -505,4 +508,109 @@ it('the phone hears of a switch within the folder, and shows the new conversatio
   // Now that it shows the new one, a message goes there.
   await p.ask({ t: 'send', session: id, text: 'for b', mode: 'prompt' })
   expect(texts(pi)).toEqual(['prompt: for b'])
+})
+
+describe("a phone's message names the epoch it shows", () => {
+  const OLD = { code: 'failed', message: "The session went on in another conversation before this message reached Pi, so it wasn't sent." }
+  const said = (pi: Script): unknown[] => pi.got.filter((c) => 'message' in c)
+  type Phone = ReturnType<typeof phone>
+  const epochs = (p: Phone): string[] => p.pushes.flatMap((x) => (x.t === 'snapshot' ? [x.epoch] : []))
+  const send = (p: Phone, session: string, text: string, epoch?: string, mode: 'prompt' | 'steer' | 'followUp' = 'prompt'): Promise<unknown> =>
+    p.ask({ t: 'send', session, epoch, text, mode })
+  /** Open in the window, watched by the phone. */
+  async function shown(file?: string): Promise<{ key: SessionKey; pi: Script; p: Phone; id: string; epoch: string }> {
+    const { key, pi } = await opens(file)
+    const p = phone()
+    await ipc(Channels.send, key, { type: 'prompt', message: '/opm-permissions ask' })
+    const id = await p.watch()
+    return { key, pi, p, id, epoch: epochs(p).at(-1)! }
+  }
+
+  it.each(['prompt', 'steer', 'followUp'] as const)('a %s for the conversation before is refused before anything reaches Pi; the next one, and one without an epoch, go', async (mode) => {
+    const { pi, p, id, epoch } = await shown(saved('a.jsonl', A))
+    pi.file = saved('b.jsonl', A)
+    pi.says(starts(A, pi.file))
+    await sleep(60)
+    const before = said(pi).length
+    await expect(send(p, id, 'for a', epoch, mode)).rejects.toMatchObject(OLD)
+    expect(said(pi)).toHaveLength(before)
+    await send(p, id, 'for b', epochs(p).at(-1), mode)
+    await send(p, id, 'from an older app', undefined, mode)
+    const type = mode === 'followUp' ? 'follow_up' : mode
+    expect(texts(pi)).toEqual([`${type}: for b`, `${type}: from an older app`])
+    // Back in the first one: what was written for it goes there.
+    pi.file = join(sessions, 'a.jsonl')
+    pi.says(starts(A, pi.file))
+    await sleep(60)
+    await send(p, id, 'for a', epoch, mode)
+    expect(texts(pi).at(-1)).toBe(`${type}: for a`)
+  })
+
+  it('a new epoch of the same conversation refuses nothing: remote control off and on, closed and opened again', async () => {
+    const { key, p, id, pi, epoch } = await shown(saved('a.jsonl', A))
+    host!.stop()
+    host!.start()
+    await sleep(20)
+    await p.watch()
+    expect(epochs(p).at(-1)).not.toBe(epoch)
+    await send(p, id, 'after off and on', epoch)
+    expect(texts(pi)).toEqual(['prompt: after off and on'])
+    await ipc(Channels.close, key)
+    await p.ask({ t: 'watch', session: id })
+    expect(pis).toHaveLength(2)
+    await send(p, id, 'after opening it again', epoch)
+    expect(texts(pis[1])).toEqual(['prompt: after opening it again'])
+  })
+
+  it('the first message of a new session goes, before and after its file is there', async () => {
+    saved('a.jsonl', A)
+    const p = phone()
+    const { folders: known } = await p.ask<{ folders: { id: string; name: string }[] }>({ t: 'folders' })
+    const { session } = await p.ask<{ session: string }>({ t: 'start', folder: known[0].id })
+    await p.ask({ t: 'watch', session })
+    const [epoch] = epochs(p)
+    const pi = pis.at(-1)!
+    pi.says(starts(A, pi.file))
+    await send(p, session, 'first', epoch)
+    saved('new-0.jsonl', A)
+    pi.says({ type: 'agent_start' }, { type: 'agent_settled' })
+    await sleep(40)
+    await send(p, session, 'second', epoch)
+    expect(texts(pi)).toEqual(['prompt: first', 'prompt: second'])
+    expect(epochs(p)).toEqual([epoch])
+  })
+
+  it("around the window's Clone: one from the page before waits and is refused, one from the new page goes; a cancelled Clone changes nothing", async () => {
+    const { key, pi, p, id, epoch } = await shown(saved('a.jsonl', A))
+    pi.file = saved('b.jsonl', A)
+    const clone = ipc(Channels.send, key, { type: 'clone' })
+    const old = expect(send(p, id, 'for a', epoch)).rejects.toMatchObject(OLD)
+    await clone
+    await old
+    await vi.waitFor(() => expect(epochs(p)).toHaveLength(2))
+    await send(p, id, 'for the copy', epochs(p)[1]) // at once
+    expect(texts(pi)).toEqual(['prompt: for the copy'])
+    // Pi stays where it is.
+    const cancelled = ipc(Channels.send, key, { type: 'clone' })
+    const next = send(p, id, 'still for the copy', epochs(p)[1])
+    await Promise.all([cancelled, next])
+    expect(texts(pi).at(-1)).toBe('prompt: still for the copy')
+  })
+
+  it('a Pi that names no file is not taken for another conversation', async () => {
+    const { pi, p, id, epoch } = await shown()
+    pi.file = undefined
+    host!.stop()
+    host!.start()
+    await sleep(20)
+    await send(p, id, 'go', epoch)
+    expect(texts(pi)).toEqual(['prompt: go'])
+  })
+
+  it('an epoch this computer never gave, or one that is no text, is refused', async () => {
+    const { pi, p, id } = await shown(saved('a.jsonl', A))
+    await expect(send(p, id, 'x', 'e-other')).rejects.toMatchObject({ code: 'invalid' })
+    await expect(send(p, id, 'x', 7 as never)).rejects.toThrow('The epoch')
+    expect(texts(pi)).toEqual([])
+  })
 })

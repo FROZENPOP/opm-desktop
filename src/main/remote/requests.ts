@@ -121,7 +121,7 @@ export function parseRequest(text: string): Parsed {
           if (typeof m.text !== 'string') bad('The message has no text.')
           if ((m.text as string).length > REMOTE_LIMITS.text) bad(`A message can be at most ${REMOTE_LIMITS.text.toLocaleString('en-US')} characters.`)
           const mode = m.mode === 'prompt' || m.mode === 'steer' || m.mode === 'followUp' ? m.mode : bad('The send mode must be prompt, steer or followUp.')
-          return { t: 'send', id: rid, session: id(m.session, 'The session'), text: m.text as string, images: images(m.images), mode }
+          return { t: 'send', id: rid, session: id(m.session, 'The session'), epoch: optId(m.epoch, 'The epoch'), text: m.text as string, images: images(m.images), mode }
         }
         case 'stop':
         case 'changes':

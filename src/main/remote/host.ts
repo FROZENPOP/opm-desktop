@@ -224,6 +224,8 @@ export class RemoteHost {
   private stops = new Map<SessionKey, Promise<unknown>>()
   /** Sessions a phone's message went to since the queue was last cleared. */
   private queued = new Set<SessionKey>()
+  /** The file of the conversation each epoch showed, also of sessions closed since. */
+  private epochs = new Map<string, string | undefined>()
   private on = false
   private sessionsTimer?: NodeJS.Timeout
   private lastSessions = new WeakMap<Connection, string>()
@@ -443,7 +445,9 @@ export class RemoteHost {
       modelOf: (m) => this.models.remote(m),
       newId: randomId
     }))
-    l.feed = new Feed({ session: l.remoteId, epoch: randomId('e-'), emit: (json) => this.toWatchers(l.remoteId, json) })
+    const epoch = randomId('e-')
+    this.epochs.set(epoch, l.file)
+    l.feed = new Feed({ session: l.remoteId, epoch, emit: (json) => this.toWatchers(l.remoteId, json) })
     const later = (l.buffer ?? []).slice(mark < 0 ? 0 : mark)
     l.buffer = undefined
     // Questions asked before this began, first; then what came since; then without those answered meanwhile.
@@ -512,11 +516,12 @@ export class RemoteHost {
    *
    * `act` runs in the same tick as the check that the level Pi confirmed is still the owner's choice, and Pi takes
    * commands in order, so a choice made later also reaches Pi later. Waits as long as Pi does: the caller has the
-   * time limit, and marks the job stopped.
+   * time limit, and marks the job stopped. `epoch` is what the phone shows; a move after that check cancels the message.
    */
-  private async atLevel<T>(id: string, job: Job, act: (l: Live) => Promise<T>): Promise<T> {
+  private async atLevel<T>(id: string, job: Job, epoch: string | undefined, act: (l: Live) => Promise<T>): Promise<T> {
     for (;;) {
       const l = await this.ready(id, job)
+      this.sameConversation(l, epoch)
       const { gate } = l
       const choice = this.choices
       const r = await this.sendLevel(l.pi, this.phoneLevel())
@@ -527,6 +532,17 @@ export class RemoteHost {
       if (!handled(r)) throw this.unusable(l)
       return act(l)
     }
+  }
+
+  /**
+   * The epoch itself says too little: it is also new when the same conversation is read again (closed and opened, off
+   * and on, after an error), and a message is refused only when it was written for another one.
+   */
+  private sameConversation(l: Live, epoch: string | undefined): void {
+    if (epoch === undefined) return
+    if (!this.epochs.has(epoch)) throw new RemoteError('invalid', 'This computer does not know that epoch.')
+    const shown = this.epochs.get(epoch)
+    if (shown !== undefined && l.file !== undefined && shown !== l.file) throw new RemoteError('failed', UNSENT.move)
   }
 
   private sendLevel(pi: PiLike, level: PermissionLevel): Promise<RpcResult<unknown>> {
@@ -1095,7 +1111,7 @@ export class RemoteHost {
     const type = req.mode === 'prompt' ? 'prompt' : req.mode === 'steer' ? 'steer' : 'follow_up'
     const cmd: RpcCommandInput = { type, message: req.text }
     if (images.length) cmd.images = images.map((i) => ({ type: 'image', data: i.data, mimeType: i.mimeType }))
-    const r = await this.inTurn(req.session, job, async (l) => {
+    const r = await this.inTurn(req.session, job, req.epoch, async (l) => {
       if (images.length && l.projection?.state().model?.images === false) throw new RemoteError('invalid', "This model doesn't take images.")
       this.queued.add(l.key)
       return { answer: this.deps.manage.sending(l.key, cmd, () => l.pi.send(cmd)) }
@@ -1108,7 +1124,7 @@ export class RemoteHost {
    * `act` at the owner's level (atLevel), after this phone's earlier messages to the session have gone to Pi or failed.
    * The time limit counts from here, so a message the phone was told of as failed never goes later, however many wait.
    */
-  private async inTurn<T>(id: string, job: Job, act: (l: Live) => Promise<T>): Promise<T> {
+  private async inTurn<T>(id: string, job: Job, epoch: string | undefined, act: (l: Live) => Promise<T>): Promise<T> {
     const { key } = this.openOnly(id)
     const queue = `${job.phone} ${key}`
     const before = [this.turns.get(queue), this.stops.get(key)]
@@ -1127,7 +1143,7 @@ export class RemoteHost {
     const run = async (): Promise<T> => {
       await Promise.all(before)
       check(job)
-      return this.atLevel(id, job, (l) => {
+      return this.atLevel(id, job, epoch, (l) => {
         this.waiting.delete(w) // on its way to Pi, in this same tick
         return act(l)
       })
