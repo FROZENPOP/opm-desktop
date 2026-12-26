@@ -529,7 +529,7 @@ final class AppModel {
         // Nothing can say any more where these went.
         let waited = held.removeValue(forKey: session)?.texts ?? []
         let draft = Self.box(waited, typed)
-        putBack(lines[session]?.takeBack(waited, all: true) ?? [], in: session)
+        putBack(lines[session]?.takeLost(waited, ended: true) ?? [], in: session)
         lines[session] = nil
         let photos = photos(in: session), unready = (boxPhotos[session] ?? []).count - photos.count
         boxPhotos[session] = nil
@@ -621,6 +621,8 @@ final class AppModel {
             guard era == sentIn else { return }
             composerError = nil
             lines[session]?.isMine(outgoing, answered: true)
+            // The page was closed meanwhile. A stop from the list needs to know what was there before.
+            if conversation !== store, store.isLoaded { left[session] = left[session] ?? store }
             // Keep anything typed while it was sending.
             took(outgoing, from: session)
         } catch let error as RemoteError {
@@ -719,12 +721,15 @@ final class AppModel {
         // Stopped from the list: what was waiting when this phone last had it open.
         if let store = conversation, store.session == session, store.isLoaded { noteHeld(store) } else if let store = left[session] { held[session]?.note(store) }
         left[session] = nil
+        for m in lines[session]?.unseen ?? [] where earlier == nil { held[session]?.add(m.text, steers: m.steers) }
         do {
             let queued = try await conn.request(Requests.Stop(session: session)).queued
             guard era == sentIn else { return }
             held[session]?.remove(queued)
             if earlier == nil { held[session] = nil } else { lose(session) }
-            giveBack(queued, to: session, all: earlier == nil)
+            let back = lines[session]?.takeBack(queued, all: earlier == nil)
+            giveBack(queued, with: back?.photos ?? [], to: session)
+            if back?.sure == false { composerError = String(localized: "Your message may not have been sent. Check before you send it again.") }
         } catch {
             if era == sentIn { lose(session) }
             throw error
@@ -764,7 +769,7 @@ final class AppModel {
                 let sure = h.isSure(in: store) && unconfirmed[session] == nil
                 held[session]?.remove(missing)
                 returning.insert(session)
-                giveBack(missing, to: session, all: false)
+                giveBack(missing, with: lines[session]?.takeLost(missing) ?? [], to: session)
                 release(session)
                 composerError = sure
                     ? String(localized: "Your computer didn’t confirm the stop. What was still waiting is back in the message box.")
@@ -787,9 +792,7 @@ final class AppModel {
     }
 
     /// Messages a stop took out of the queue go back into the session's box, before what is typed there.
-    /// `all`: the computer said that these were all.
-    func giveBack(_ queued: [String], to session: String, all: Bool) {
-        let photos = lines[session]?.takeBack(queued, all: all) ?? []
+    func giveBack(_ queued: [String], with photos: [Photo] = [], to session: String) {
         guard !queued.isEmpty else { return }
         drafts[session] = Self.box(queued, drafts[session] ?? "")
         putBack(photos, in: session)

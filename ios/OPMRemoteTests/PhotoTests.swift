@@ -359,12 +359,58 @@ extension AppModelTests {
         let m = try await Self.ready("s-1")
         try await Self.control("/hold?session=s-1")
         try await Self.add(1, m, "s-1")
+        m.drafts["s-1"] = "Look"
         let photos = m.photos(in: "s-1")
         try await Self.control("/lose?t=send&done=1")
         await m.send(.queue)
         try await Self.eventually(8, "found") { m.photos(in: "s-1").isEmpty }
         await m.stop()
-        #expect(m.photos(in: "s-1") == photos && (m.drafts["s-1"] ?? "") == "")
+        #expect(m.photos(in: "s-1") == photos && m.drafts["s-1"] == "Look")
+        m.suspend()
+    }
+
+    /// Without a word it can't be told from a photo that another phone sent meanwhile: it stays in the box, once.
+    @Test(arguments: [0, 1]) func aPhotoAloneWithoutAnAnswerStaysInTheBox(_ arrived: Int) async throws {
+        let m = try await Self.ready("s-1")
+        try await Self.control("/hold?session=s-1")
+        try await Self.add(1, m, "s-1")
+        let photos = m.photos(in: "s-1")
+        try await Self.control("/lose?t=send&done=\(arrived)")
+        await m.send(.queue)
+        if arrived == 0 { try await Self.control("/queue?session=s-1&text=") }
+        try await Self.eventually(8, "looked for") { m.composerError == "Your message may not have been sent. Check before you send it again." }
+        #expect(m.conversation.map { Baseline.queue($0) } == [""])
+        await m.stop()
+        #expect(m.photos(in: "s-1") == photos)
+        #expect(try await Self.sent("send").count == 1)
+        m.suspend()
+    }
+
+    /// Sent, then back to the list while the photo is on its way up: the phone never sees it wait. Stopped from there,
+    /// it comes back all the same.
+    @Test(arguments: ["Look", ""], ["answered", "lost"]) func aStopFromTheListGivesBackWhatWasNeverSeenWaiting(_ text: String, _ how: String) async throws {
+        let m = try await Self.ready("s-1")
+        try await Self.control("/hold?session=s-1")
+        let row = try #require(m.shownSessions?.first { $0.id == "s-1" })
+        try await Self.add(1, m, "s-1")
+        let photos = m.photos(in: "s-1")
+        m.drafts["s-1"] = text
+        try await Self.control("/slow?t=send&ms=600")
+        async let sent: Void = m.send(.steer)
+        try await Task.sleep(for: .milliseconds(200))
+        m.close("s-1")
+        _ = await sent
+        #expect(m.photos(in: "s-1").isEmpty && m.lines["s-1"]?.photos == photos)
+        if how == "lost" { try await Self.control("/lose?t=stop&done=1") }
+        await m.stop(row)
+        if how == "lost" {
+            #expect(m.photos(in: "s-1").isEmpty)
+            m.open("s-1")
+        }
+        try await Self.eventually(12, "given back") { m.photos(in: "s-1") == photos && (m.drafts["s-1"] ?? "") == text }
+        m.open("s-1")
+        try await Self.eventually(8, "seen idle") { m.conversation?.state?.status == .idle }
+        #expect(m.photos(in: "s-1") == photos && (m.drafts["s-1"] ?? "") == text)
         m.suspend()
     }
 
@@ -524,13 +570,13 @@ extension AppModelTests {
             s.isTaken()
             s.shows(followUp: [""])
             s.shows()
-            #expect(s.line.takeBack([""], all: true) == [a])
+            #expect(s.line.takeBack([""], all: true).photos == [a])
         } else {
             // The link was gone: one look, and all of it has happened.
             s.isTaken()
             if way != "lost" { s.renumber() }
             s.shows(epoch: way == "lost" ? "e" : "f", idle: true)
-            #expect(s.line.takeBack([""], all: false) == [a])
+            #expect(s.line.takeLost([""]) == [a])
         }
         #expect(s.line.photos.isEmpty)
     }
@@ -543,7 +589,7 @@ extension AppModelTests {
         let c = try s.sends(.steer) { s.shows(steering: ["", ""], followUp: [""]) }
         #expect(s.line.photos == [b, c, a])
         s.stops()
-        #expect(s.line.takeBack(["", ""], all: true) == [c, a], "the steered one that was sent first had gone")
+        #expect(s.line.takeBack(["", ""], all: true).photos == [c, a], "the steered one that was sent first had gone")
         s.shows(idle: true)
         #expect(s.line.photos.isEmpty)
     }
@@ -558,7 +604,7 @@ extension AppModelTests {
         #expect(s.line.photos == [b] && a != b)
         s.stops()
         s.shows()
-        #expect(s.line.takeBack(["Look"], all: true) == [b])
+        #expect(s.line.takeBack(["Look"], all: true).photos == [b])
     }
 
     /// A photo from the computer's window or another phone waits too, before this phone's or after it.
@@ -573,7 +619,7 @@ extension AppModelTests {
         s.shows(followUp: [""])
         s.isTaken()
         s.shows()
-        #expect(s.line.takeBack([""], all: true) == (place == "before" ? [mine] : []))
+        #expect(s.line.takeBack([""], all: true).photos == (place == "before" ? [mine] : []))
     }
 
     /// Another's joined the line in the very place that this phone's left, all in one look.
@@ -585,7 +631,30 @@ extension AppModelTests {
         #expect(s.line.photos.isEmpty)
         s.stops()
         s.shows()
-        #expect(s.line.takeBack([""], all: true).isEmpty)
+        #expect(s.line.takeBack([""], all: true).photos.isEmpty)
+    }
+
+    /// Never seen waiting: among the others it still has the place of its kind.
+    @Test(arguments: [false, true]) func whatWasNeverSeenWaitingHasItsPlace(_ seenEmpty: Bool) throws {
+        let s = Session()
+        let a = try s.sends(.followUp) { s.shows(followUp: [""]) }
+        let b = try s.sends(.followUp) {}
+        let c = try s.sends(.steer) {}
+        #expect(s.line.unseen.map(\.steers) == [false, true])
+        s.stops()
+        if seenEmpty { s.shows(idle: true) }
+        #expect(s.line.takeBack(["", ""], all: true).photos == [a, b], "the one that steers had gone")
+        #expect(s.line.photos.isEmpty && c != a)
+    }
+
+    /// After a lost answer the order of the words says nothing.
+    @Test func lostOnesAreFoundInAnyOrder() throws {
+        let s = Session()
+        let a = try s.sends(.followUp, "later") { s.shows(followUp: ["later"]) }
+        let b = try s.sends(.steer, "now") { s.shows(steering: ["now"], followUp: ["later"]) }
+        s.stops()
+        s.shows(idle: true)
+        #expect(s.line.takeLost(["later", "now"]) == [b, a])
     }
 
     /// Not known to have arrived: its photos are in the box still, and stay out of this. Found later, they count.
@@ -598,7 +667,7 @@ extension AppModelTests {
         var found = s.line
         s.stops()
         s.shows()
-        #expect(s.line.takeBack([""], all: true).isEmpty)
+        #expect(s.line.takeBack([""], all: true).photos.isEmpty)
         found.isMine(sent, answered: false)
         #expect(found.photos == [photo])
     }

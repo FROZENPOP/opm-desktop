@@ -55,7 +55,7 @@ struct QueueLine {
         guard store.isLoaded else { return }
         if !sending { arrived = [] }
         for key in news(store) { take(key) }
-        let waited = !steering.isEmpty || !followUp.isEmpty
+        let waited = !steering.isEmpty || !followUp.isEmpty || !due.isEmpty
         let queue = store.state?.queue ?? .empty
         steering = align(steering, with: queue.steering, steers: true)
         followUp = align(followUp, with: queue.followUp, steers: false)
@@ -90,25 +90,77 @@ struct QueueLine {
         mark(&arrived)
     }
 
-    /// The photos of the messages that a stop took out of the line, in the line's order. `texts` are the end of it, also
-    /// of others' messages. `all`: the computer's own answer, so that whatever is not in it was taken up before.
-    mutating func takeBack(_ texts: [String], all: Bool) -> [Photo] {
+    /// This phone's messages that arrived and that it hasn't seen waiting: the conversation was closed by then.
+    var unseen: [(text: String, steers: Bool)] { due.map { ($0.key, $0.steers ?? false) } }
+
+    /// The photos of the messages that a stop's answer hands back, in the line's order. `texts` are the end of it, also
+    /// of others' messages, some of which this phone may not have been told of. `all`: whatever is not in it was taken up
+    /// before. `sure` is false when one that should have been taken up may as well be among them: then it comes back too.
+    mutating func takeBack(_ texts: [String], all: Bool) -> (photos: [Photo], sure: Bool) {
         // What came into the line after it was emptied has nothing to do with this stop.
-        let line = (emptied ? gone : gone + steering + followUp).filter { !$0.shown }
-        var end = line.count, taken: Set<Int> = [], photos: [Photo] = []
-        for text in texts.reversed() {
-            guard let i = line[..<end].lastIndex(where: { $0.key == Baseline.key(text) }) else { continue }
-            end = i
-            taken.insert(line[i].id)
-            photos.insert(contentsOf: line[i].photos, at: 0)
+        let line = emptied ? out : whole
+        var (taken, unknown) = Self.match(texts.map(Baseline.key), with: line)
+        let doubtful = line.indices.filter { !taken.contains($0) && !line[$0].photos.isEmpty && unknown.contains(line[$0].key) }
+        taken.formUnion(doubtful)
+        if all { gone = [] }
+        drop(Set((all ? Array(line.indices) : Array(taken)).map { line[$0].id }))
+        return (taken.sorted().flatMap { line[$0].photos }, doubtful.isEmpty)
+    }
+
+    /// As many of the texts as can be in the line in their order, and of those the ones nearest its end; and the texts
+    /// that are not in it.
+    private static func match(_ keys: [String], with line: [Waiting]) -> (Set<Int>, Set<String>) {
+        let n = keys.count, m = line.count
+        // How many fit among the first i texts and the first j in line.
+        var fit = Array(repeating: Array(repeating: 0, count: m + 1), count: n + 1)
+        for i in 0..<n {
+            for j in 0..<m { fit[i + 1][j + 1] = keys[i] == line[j].key ? fit[i][j] + 1 : max(fit[i][j + 1], fit[i + 1][j]) }
         }
-        func rest(_ list: [Waiting]) -> [Waiting] { list.filter { !taken.contains($0.id) } }
-        gone = all ? [] : rest(gone)
-        if !emptied {
-            steering = all ? [] : rest(steering)
-            followUp = all ? [] : rest(followUp)
+        var i = n, j = m, taken: Set<Int> = [], unknown: Set<String> = []
+        while i > 0 {
+            if j > 0, keys[i - 1] == line[j - 1].key {
+                i -= 1
+                j -= 1
+                taken.insert(j)
+            } else if j > 0, fit[i][j - 1] >= fit[i - 1][j] {
+                j -= 1
+            } else {
+                i -= 1
+                unknown.insert(keys[i])
+            }
         }
-        return photos
+        return (taken, unknown)
+    }
+
+    /// The same after a stop without an answer, for messages that are nowhere any more. `ended`: the session isn't there
+    /// either, so nobody saw them leave the line.
+    mutating func takeLost(_ texts: [String], ended: Bool = false) -> [Photo] {
+        var keys = texts.map(Baseline.key), taken: [Waiting] = []
+        for w in (ended ? whole : out).reversed() {
+            guard let i = keys.firstIndex(of: w.key) else { continue }
+            keys.remove(at: i)
+            taken.insert(w, at: 0)
+        }
+        drop(Set(taken.map(\.id)))
+        return taken.flatMap(\.photos)
+    }
+
+    /// Everything that may wait, in the order Pi takes it.
+    private var whole: [Waiting] {
+        (gone + steering + due.filter { $0.steers == true } + followUp + due.filter { $0.steers != true }).filter { !$0.shown }
+    }
+
+    /// What is out of the queue and nowhere else.
+    private var out: [Waiting] {
+        let place = (gone.lastIndex { $0.steers != false } ?? -1) + 1
+        return gone[..<place] + due.filter { $0.steers == true } + gone[place...] + due.filter { $0.steers != true }
+    }
+
+    private mutating func drop(_ ids: Set<Int>) {
+        gone.removeAll { ids.contains($0.id) }
+        steering.removeAll { ids.contains($0.id) }
+        followUp.removeAll { ids.contains($0.id) }
+        due.removeAll { ids.contains($0.id) }
     }
 
     // MARK: Following

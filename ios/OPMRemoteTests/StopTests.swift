@@ -231,6 +231,16 @@ extension AppModelTests {
         #expect(h.missing(in: store([("1", "a")])).isEmpty)
     }
 
+    @Test func oneThatSteersIsHeldBeforeWhatWasQueuedEarlier() {
+        var h = held(store([], followUp: ["later"]))
+        h.note(store([], steering: ["now"], followUp: ["later"]))
+        h.add("too", steers: true)
+        #expect(h.texts == ["now", "too", "later"])
+        h.remove(["now"])
+        h.add("last", steers: true)
+        #expect(h.texts == ["too", "last", "later"])
+    }
+
     /// After a new start of the session, ids say nothing and copies are counted.
     @Test func aNewEpochAndACutConversation() {
         let h = held(store([("1", "a")], steering: ["a"]))

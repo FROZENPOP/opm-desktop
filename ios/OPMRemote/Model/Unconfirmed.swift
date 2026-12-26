@@ -87,9 +87,10 @@ struct Unconfirmed {
     mutating func ignore(_ older: [RemoteItem]) { before.ignore(older) }
 
     /// Whether the conversation holds one more of this message than before. A queued one that has since been taken up
-    /// moves from the queue to the messages, so the two count together.
+    /// moves from the queue to the messages, so the two count together. Photos without a word can't be told from ones
+    /// that the window or another phone sent meanwhile: they stay in the box, for the person to check.
     func arrived(in store: ConversationStore) -> Bool {
-        before.arrived(text, in: store) + Baseline.queued(text, store) > queued
+        !Baseline.key(text).isEmpty && before.arrived(text, in: store) + Baseline.queued(text, store) > queued
     }
 }
 
@@ -100,7 +101,9 @@ struct HeldQueue {
     let computer: String?
     let title: String?
     private var before: Baseline?
+    /// In the order Pi takes them: those that steer come first.
     private(set) var texts: [String] = []
+    private var steering = 0
     /// The answer won't come any more.
     var lost = false
 
@@ -114,17 +117,25 @@ struct HeldQueue {
         guard store.isLoaded else { return }
         let before = before ?? Baseline(store)
         self.before = before
-        for text in Baseline.queue(store) {
+        let queue = store.state?.queue ?? .empty
+        for (text, steers) in queue.steering.map({ ($0, true) }) + queue.followUp.map({ ($0, false) }) {
             let held = texts.filter { Baseline.key($0) == Baseline.key(text) }.count
-            if held < before.arrived(text, in: store) + Baseline.queued(text, store) { texts.append(text) }
+            if held < before.arrived(text, in: store) + Baseline.queued(text, store) { add(text, steers: steers) }
         }
+    }
+
+    mutating func add(_ text: String, steers: Bool) {
+        texts.insert(text, at: steers ? steering : texts.count)
+        if steers { steering += 1 }
     }
 
     mutating func ignore(_ older: [RemoteItem]) { before?.ignore(older) }
 
     mutating func remove(_ given: [String]) {
         for text in given {
-            if let i = texts.firstIndex(where: { Baseline.key($0) == Baseline.key(text) }) { texts.remove(at: i) }
+            guard let i = texts.firstIndex(where: { Baseline.key($0) == Baseline.key(text) }) else { continue }
+            texts.remove(at: i)
+            if i < steering { steering -= 1 }
         }
     }
 

@@ -188,7 +188,7 @@ import Testing
         #expect(m.drafts["s-1"] == "Use metres\n\nThen update the docs\n\nand a draft")
         try await Self.eventually(3, "stopped") { m.sessions?.first { $0.id == "s-1" }?.ended == "stopped" }
         // Nothing more queued: the draft stays as it is.
-        m.giveBack([], to: "s-1", all: true)
+        m.giveBack([], to: "s-1")
         #expect(m.drafts["s-1"]?.hasSuffix("and a draft") == true)
         m.suspend()
     }
@@ -234,7 +234,7 @@ import Testing
         m.drafts["g-chain"] = "on its way"
         let send = Task { await m.send(.steer) }
         try await Task.sleep(for: .milliseconds(100))
-        m.giveBack(["Use metres"], to: "g-chain", all: true)
+        m.giveBack(["Use metres"], to: "g-chain")
         await send.value
         #expect(m.drafts["g-chain"] == "Use metres")
         m.suspend()
