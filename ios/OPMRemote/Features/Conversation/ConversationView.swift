@@ -15,6 +15,11 @@ struct ConversationView: View {
     /// The computer waits for an answer to something this version can't show.
     @State private var askedThere = false
     @Environment(\.dynamicTypeSize) private var typeSize
+    @Environment(\.verticalSizeClass) private var room
+    @State private var keyboard = false
+    @Environment(\.dismiss) private var dismiss
+    @State private var renaming: RemoteSession?
+    @State private var deleting: RemoteSession?
 
     private var following: Bool { position.edge == .bottom }
 
@@ -32,7 +37,7 @@ struct ConversationView: View {
                     transcript(store)
                         .frame(minHeight: store.asked == nil ? nil : leastTranscript)
                         .layoutPriority(store.asked == nil ? 0 : -1)
-                    if let problem = store.problem {
+                    if store.ended == nil, let problem = store.problem {
                         ProblemView(message: problem) { model.watchAgain() }
                             .padding(.horizontal, 20)
                             .background(Palette.bg)
@@ -44,18 +49,25 @@ struct ConversationView: View {
                             .id(store.turn)
                     } else if store.ended == nil {
                         ComposerView(store: store, onSend: { position.scrollTo(edge: .bottom) })
+                    } else {
+                        EndedPanel(store: store)
                     }
                 }
                 // The room there is, whatever is in it.
                 .frame(minHeight: 0, maxHeight: .infinity, alignment: .bottom)
                 .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height = $0 }
                 .background(TouchWatch(taps: taps))
-            } else if let ended = store?.ended {
-                ContentUnavailableView("Session ended", systemImage: "stop.circle", description: Text(ended))
+            } else if let store, store.ended != nil {
+                EndedPanel(store: store).frame(maxHeight: .infinity, alignment: .bottom)
             } else if let problem = store?.problem {
                 ProblemView(message: problem) { model.watchAgain() }
                     .padding(20)
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+            } else if model.link.isOut {
+                Text("The conversation shows here when it’s back.")
+                    .foregroundStyle(Palette.muted)
+                    .padding(24)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
                 ProgressView("Loading the conversation…")
                     .foregroundStyle(Palette.muted)
@@ -63,20 +75,17 @@ struct ConversationView: View {
             }
         }
         .background(Palette.bg)
-        .navigationBarTitleDisplayMode(.inline)
-        .toolbar {
-            ToolbarItem(placement: .principal) { header }
-        }
-        .toolbarBackground(Palette.bg, for: .navigationBar)
-        .toolbarBackgroundVisibility(.visible, for: .navigationBar)
-        .scrollEdgeEffectHidden(true, for: .top)
+        .pageBar { header }
         .safeAreaInset(edge: .top, spacing: 0) {
             VStack(spacing: 0) {
                 Rectangle().fill(Palette.border).frame(height: 1)
-                WaitingBanner()
+                // Typing sideways or in very large text leaves room for the field and its button alone.
+                if !(keyboard && (room == .compact || typeSize.isAccessibilitySize)) { WaitingBanner() }
                 ConnectionBanner()
             }
         }
+        .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillShowNotification)) { _ in keyboard = true }
+        .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillHideNotification)) { _ in keyboard = false }
         .task(id: waitsForSomethingElse) {
             askedThere = false
             // The list and the conversation don't change at the same moment.
@@ -85,8 +94,31 @@ struct ConversationView: View {
         }
         // Over a newer question, the line about the last one would read as if it were about this one.
         .onChange(of: store?.asked?.id) { _, asked in if asked != nil { model.answerNote = nil } }
-        .onAppear { model.open(sessionID) }
-        .onDisappear { model.close(sessionID) }
+        .onAppear { model.open(sessionID) } // `MainView` closes it once it is off the path: a subagent's page may cover it
+        .modifier(SessionDialogs(renaming: $renaming, deleting: $deleting, onDelete: { dismiss() }))
+    }
+
+    /// The session as the list has it, with what the open conversation knows better.
+    private var session: RemoteSession? {
+        guard var s = model.shownSessions?.first(where: { $0.id == sessionID }) else { return nil }
+        if let store, let state = store.state, store.ended == nil {
+            s.title = state.title
+            s.status = state.status
+            s.waiting = max(store.dialogs.count, askedThere ? s.waiting : 0)
+        }
+        return s
+    }
+
+    private func perform(_ action: SessionActions.Action, on session: RemoteSession) {
+        switch action {
+        case .stop: Task { await model.stop() }
+        case .rename: renaming = session
+        case .delete: deleting = session
+        case .unarchive: model.unarchive(session)
+        case .archive:
+            dismiss()
+            model.archive(session)
+        }
     }
 
     /// Room for some of the conversation above the card, unless the text is so large that the card needs it all.
@@ -105,27 +137,23 @@ struct ConversationView: View {
 
     private var subtitle: String {
         guard let store, let state = store.state else { return "" }
-        let status = store.asked == nil && !askedThere ? SessionWords.status(state.status) : String(localized: "Needs approval")
+        let status = if model.link.isOut { String(localized: "Not connected") }
+            else if let asked = store.asked { SessionWords.waiting(asked) }
+            else if askedThere { SessionWords.waiting(model.sessions?.first { $0.id == sessionID }) }
+            else { SessionWords.status(state.status) }
         return "\(state.folder) · \(status)"
     }
 
+    @ViewBuilder
     private var header: some View {
-        VStack(spacing: 1) {
-            Text(title)
-                .font(.headline)
-                .foregroundStyle(Palette.text)
-                .lineLimit(1)
-            Text(subtitle)
-                .font(.footnote)
-                .foregroundStyle(Palette.muted)
-                .lineLimit(1)
-                .accessibilityIdentifier("conversationStatus")
-        }
-        .accessibilityElement(children: .combine)
-        .accessibilityAddTraits(.isHeader)
-        // Text in a navigation bar stops growing with the text size; holding it shows it large, as in system bars.
-        .accessibilityShowsLargeContentViewer {
-            Text(verbatim: "\(title)\n\(subtitle)")
+        let actions = session.map { model.actions(for: $0).menu } ?? []
+        if !actions.isEmpty {
+            TitleMenu(title: title, subtitle: subtitle, actions: actions) { action in
+                if let session { perform(action, on: session) }
+            }
+            .equatable()
+        } else {
+            PageTitle(title: title, subtitle: subtitle).accessibilityAddTraits(.isHeader).accessibilityIdentifier("sessionTitle")
         }
     }
 
@@ -152,6 +180,7 @@ struct ConversationView: View {
                 let rows = store.rows
                 ForEach(Array(rows.enumerated()), id: \.element.id) { i, row in
                     RowView(row: row,
+                            store: store,
                             toolEdges: toolEdges(rows, i),
                             streaming: isStreaming(store, i, rows.count))
                         // Full width, so keeping a row in view never moves the transcript sideways.
@@ -159,20 +188,12 @@ struct ConversationView: View {
                         .padding(.horizontal, 20)
                 }
                 if askedThere {
-                    Label("Waiting for approval on your computer", systemImage: "checkmark.shield")
+                    Label(SessionWords.waitingThere(model.sessions?.first { $0.id == sessionID }), systemImage: "checkmark.shield")
                         .font(.subheadline)
                         .foregroundStyle(Palette.attention)
                         .frame(maxWidth: .infinity, minHeight: Metrics.target, alignment: .leading)
                         .padding(.horizontal, 20)
                         .accessibilityIdentifier("waitingApproval")
-                }
-                if let ended = store.ended {
-                    Label(ended, systemImage: "stop.circle")
-                        .font(.subheadline)
-                        .foregroundStyle(Palette.muted)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .padding(.horizontal, 20)
-                        .accessibilityIdentifier("sessionEnded")
                 }
                 Color.clear.frame(height: 4)
             }
@@ -195,6 +216,13 @@ struct ConversationView: View {
             g.visibleRect.maxY >= g.contentSize.height - 40
         } action: { _, end in
             atEnd = end
+        }
+        // Opening, the header's height can arrive after the place at the end: all of it fits, and its start is under the
+        // header with nothing to scroll.
+        .onScrollGeometryChange(for: Bool.self) { g in
+            g.contentSize.height <= g.containerSize.height + 1 && g.contentOffset.y + g.contentInsets.top > 1
+        } action: { _, hidden in
+            if hidden, following { position.scrollTo(edge: .bottom) }
         }
         .onScrollPhaseChange { _, phase in
             // Scrolled back to the end: hold on to it again.
@@ -239,8 +267,10 @@ struct ConversationView: View {
 
     /// One line above and one below a run of tools, none between them, as in the design.
     private func toolEdges(_ rows: [Row], _ i: Int) -> ToolEdges {
-        guard case .tool = rows[i].item else { return [] }
-        var edges: ToolEdges = []
+        guard case .tool(let tool) = rows[i].item else { return [] }
+        var edges: ToolEdges = i > 0 && rows[i - 1].isTool ? .joined : []
+        // A group of subagents draws its own lines.
+        if tool.isGroup { return edges }
         if i == rows.count - 1 || !rows[i + 1].isTool { edges.insert(.bottom) }
         if i == 0 || !rows[i - 1].isTool { edges.insert(.top) }
         return edges
@@ -251,6 +281,8 @@ struct ToolEdges: OptionSet {
     let rawValue: Int
     static let top = ToolEdges(rawValue: 1)
     static let bottom = ToolEdges(rawValue: 2)
+    /// Right under another one.
+    static let joined = ToolEdges(rawValue: 4)
 }
 
 extension Row {
@@ -263,6 +295,7 @@ extension Row {
 /// One row; it observes only its own item, so streaming into it redraws nothing else.
 struct RowView: View {
     let row: Row
+    let store: ConversationStore
     let toolEdges: ToolEdges
     let streaming: Bool
 
@@ -271,14 +304,21 @@ struct RowView: View {
         case let .user(_, text, images):
             UserBubble(text: text, images: images.count)
         case .text(_, let markdown):
-            MarkdownView(markdown: markdown, cursor: streaming)
+            MarkdownView(markdown: markdown, cursor: streaming, copies: true)
                 .equatable()
-                .accessibilityElement(children: .combine)
+                // One element, except that a code block's button has to be reached.
+                .accessibilityElement(children: MarkdownBlock.hasCode(markdown) ? .contain : .combine)
+                .accessibilityAction(named: Text("Copy")) { Copying.copy(markdown) }
                 .accessibilityAddTraits(streaming ? .updatesFrequently : [])
         case let .thinking(_, text, seconds):
             ThinkingRow(text: text, seconds: seconds, streaming: streaming)
         case .tool(let tool):
-            ToolRow(tool: tool, edges: toolEdges)
+            let began = store.began(tool) ?? row.seen
+            if tool.isGroup {
+                SubagentGroup(session: store.session, tool: tool, began: began, edges: toolEdges)
+            } else {
+                ToolRow(tool: tool, edges: toolEdges, began: began)
+            }
         case let .note(_, text, tone):
             Label(text, systemImage: tone == "error" ? "exclamationmark.triangle" : "info.circle")
                 .font(.subheadline)
@@ -289,6 +329,9 @@ struct RowView: View {
 }
 
 extension RemoteItem.Tool {
+    /// Shown as its subagents. One that ended without any is an ordinary call, with its output.
+    var isGroup: Bool { subagents.map { !$0.list.isEmpty } ?? (name == "subagent" && state == "running") }
+
     /// The output without the line breaks at its end, which would show as empty lines; nil when nothing is left. Line
     /// ends from Windows become plain ones: by code units, since Swift takes "\r\n" for one character.
     var shownOutput: String? {
@@ -334,15 +377,17 @@ struct UserBubble: View {
                 Text(text).withoutHyphens()
                     .font(.body)
                     .foregroundStyle(Palette.text)
-                    .textSelection(.enabled)
             }
             .padding(.horizontal, 15)
             .padding(.vertical, 10)
             .background(Palette.raised, in: RoundedRectangle(cornerRadius: Metrics.bubbleRadius))
             .overlay(RoundedRectangle(cornerRadius: Metrics.bubbleRadius).strokeBorder(Palette.border))
+            .contentShape(.contextMenuPreview, RoundedRectangle(cornerRadius: Metrics.bubbleRadius))
+            .modifier(Copyable(text: text))
         }
         .accessibilityElement(children: .combine)
         .accessibilityLabel(String(localized: "You: \(text)"))
+        .accessibilityAction(named: Text("Copy")) { Copying.copy(text) }
     }
 }
 
@@ -355,8 +400,10 @@ struct ThinkingRow: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
             Button { open.toggle() } label: {
-                Text(label)
-                    .font(.subheadline)
+                HStack(spacing: 6) {
+                    Text(label).font(.subheadline)
+                    OpensMark(open: open)
+                }
                     .foregroundStyle(Palette.muted)
                     .frame(minHeight: Metrics.target)
                     .contentShape(Rectangle())
@@ -384,8 +431,8 @@ struct ThinkingRow: View {
 struct ToolRow: View {
     var tool: RemoteItem.Tool
     var edges: ToolEdges
+    var began: Date
     @State private var open = false
-    @State private var firstSeen = Date()
     @Environment(\.dynamicTypeSize) private var typeSize
 
     var body: some View {
@@ -394,19 +441,25 @@ struct ToolRow: View {
                 // Beside the verb there is no room for the title at the accessibility sizes: a few characters of it.
                 VStack(alignment: .leading, spacing: 2) {
                     HStack(spacing: 10) {
-                        icon
-                            .font(.system(size: 17)) // stays in its box at every text size, as the prompt mark does
-                            .frame(width: 18, height: 18)
-                            .foregroundStyle(tool.state == "error" ? Palette.danger : Palette.muted)
-                            .accessibilityHidden(true)
-                        Text(verb)
+                        ToolIcon(name: tool.name)
+                            .foregroundStyle(tool.failed ? Palette.danger : Palette.muted)
+                        Text(ToolIcon.verb(tool.name))
                             .font(.subheadline.weight(.semibold))
-                            .foregroundStyle(tool.state == "error" ? Palette.danger : Palette.text)
-                        if typeSize.isAccessibilitySize { Spacer(minLength: 0) } else { title(lines: 1) }
-                        trailing
-                            .font(.footnote)
+                            .foregroundStyle(tool.failed ? Palette.danger : tool.wasStopped ? Palette.muted : Palette.text)
+                        if typeSize.isAccessibilitySize {
+                            if hasOutput { OpensMark(open: open) }
+                            Spacer(minLength: 0)
+                        } else {
+                            // The mark comes after the title, so that the numbers stand under each other at the edge.
+                            HStack(spacing: 6) {
+                                title(lines: 1)
+                                if hasOutput { OpensMark(open: open) }
+                            }
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                        }
+                        trailing.font(.footnote)
                     }
-                    if typeSize.isAccessibilitySize { title(lines: 3) }
+                    if typeSize.isAccessibilitySize { title(lines: 3).frame(maxWidth: .infinity, alignment: .leading) }
                 }
                 .frame(minHeight: Metrics.target)
                 .contentShape(Rectangle())
@@ -432,7 +485,7 @@ struct ToolRow: View {
         .overlay(alignment: .top) { if edges.contains(.top) { hairline } }
         .overlay(alignment: .bottom) { if edges.contains(.bottom) { hairline } }
         // The rows of one run of tools sit together.
-        .padding(.top, edges.contains(.top) ? 0 : -14)
+        .padding(.top, edges.contains(.joined) ? -14 : 0)
     }
 
     private var hairline: some View {
@@ -446,39 +499,20 @@ struct ToolRow: View {
             .lineLimit(lines)
             .truncationMode(.middle)
             .multilineTextAlignment(.leading)
-            .frame(maxWidth: .infinity, alignment: .leading)
     }
 
     private var hasOutput: Bool { tool.shownOutput != nil }
 
-    private var verb: String {
-        switch tool.name {
-        case "read": String(localized: "Read")
-        case "edit": String(localized: "Edit")
-        case "write": String(localized: "Write")
-        case _ where ToolApproval.isShell(tool.name): String(localized: "Run")
-        default: tool.name.prefix(1).uppercased() + tool.name.dropFirst()
-        }
-    }
-
-    @ViewBuilder
-    private var icon: some View {
-        switch tool.name {
-        case "read": Image(systemName: "doc")
-        case "edit", "write": Image(systemName: "pencil")
-        case _ where ToolApproval.isShell(tool.name): PromptMark().stroke(style: StrokeStyle(lineWidth: 1.8, lineCap: .round, lineJoin: .round))
-        default: Image(systemName: "wrench.and.screwdriver")
-        }
-    }
-
     @ViewBuilder
     private var trailing: some View {
         if tool.state == "running" {
-            TimelineView(.periodic(from: firstSeen, by: 1)) { context in
-                Text("\(Int(context.date.timeIntervalSince(firstSeen)))s")
+            TimelineView(.periodic(from: began, by: 1)) { context in
+                Text(Self.clock(context.date.timeIntervalSince(began)))
                     .foregroundStyle(Palette.accent)
                     .monospacedDigit()
             }
+        } else if tool.wasStopped {
+            Text("Stopped").foregroundStyle(Palette.muted)
         } else if let change = tool.change {
             Text(change.removed > 0 ? "+\(change.added) −\(change.removed)" : "+\(change.added)")
                 .foregroundStyle(Palette.muted)
@@ -490,18 +524,161 @@ struct ToolRow: View {
     }
 
     static func duration(_ s: Double) -> String {
-        s < 10 ? String(format: "%.1fs", s) : "\(Int(s.rounded()))s"
+        s < 10 ? String(format: "%.1fs", s) : clock(s.rounded())
+    }
+
+    /// "48s", "1m 12s", "2h 5m". Two clocks can differ by a moment, never into the past.
+    static func clock(_ seconds: Double) -> String {
+        let s = Int(max(0, seconds))
+        if s < 60 { return "\(s)s" }
+        return s < 3600 ? "\(s / 60)m \(s % 60)s" : "\(s / 3600)h \(s % 3600 / 60)m"
     }
 
     private var accessibilityText: String {
-        var parts = ["\(verb) \(tool.title)"]
+        var parts = ["\(ToolIcon.verb(tool.name)) \(tool.title)"]
         switch tool.state {
         case "running": parts.append(String(localized: "running"))
-        case "error": parts.append(String(localized: "failed"))
+        case "error": parts.append(tool.wasStopped ? String(localized: "stopped") : String(localized: "failed"))
         default: break
         }
         if let change = tool.change { parts.append(String(localized: "\(change.added) lines added, \(change.removed) removed")) }
         return parts.joined(separator: ", ")
+    }
+}
+
+/// A small chevron on rows that open in place.
+struct OpensMark: View {
+    var open: Bool
+
+    var body: some View {
+        Image(systemName: "chevron.right")
+            .font(.caption2.weight(.semibold))
+            .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
+            .rotationEffect(.degrees(open ? 90 : 0))
+            .foregroundStyle(Palette.muted)
+            .accessibilityHidden(true)
+    }
+}
+
+/// A tool's icon, in the same box at every text size, and its verb.
+struct ToolIcon: View {
+    var name: String
+
+    var body: some View {
+        icon
+            .font(.system(size: 17))
+            .frame(width: 18, height: 18)
+            .accessibilityHidden(true)
+    }
+
+    static func verb(_ name: String) -> String {
+        switch name {
+        case "read": String(localized: "Read")
+        case "edit": String(localized: "Edit")
+        case "write": String(localized: "Write")
+        case _ where ToolApproval.isShell(name): String(localized: "Run")
+        default: name.prefix(1).uppercased() + name.dropFirst()
+        }
+    }
+
+    @ViewBuilder
+    private var icon: some View {
+        switch name {
+        case "read": Image(systemName: "doc")
+        case "edit", "write": Image(systemName: "pencil")
+        case "grep", "find": Image(systemName: "magnifyingglass")
+        case "ls": Image(systemName: "folder")
+        case _ where ToolApproval.isShell(name): PromptMark().stroke(style: StrokeStyle(lineWidth: 1.8, lineCap: .round, lineJoin: .round))
+        default: Image(systemName: "wrench.and.screwdriver")
+        }
+    }
+}
+
+/// In place of the box once the session ended: the same session can be opened again.
+struct EndedPanel: View {
+    @Environment(AppModel.self) private var model
+    let store: ConversationStore
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text(store.ended ?? String(localized: "This session ended."))
+                .font(.subheadline)
+                .foregroundStyle(Palette.muted)
+                .fixedSize(horizontal: false, vertical: true)
+                .accessibilityIdentifier("sessionEnded")
+            if let problem = store.problem {
+                Label(problem, systemImage: "exclamationmark.circle")
+                    .font(.subheadline)
+                    .foregroundStyle(Palette.danger)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier("problem")
+            }
+            Button { model.openAgain() } label: {
+                HStack(spacing: 10) {
+                    if store.reopening { ProgressView().controlSize(.small) }
+                    Text(store.reopening ? String(localized: "Opening…") : String(localized: "Open again"))
+                }
+            }
+            .buttonStyle(WideButtonStyle(primary: false))
+            .disabled(store.reopening || !model.isConnected)
+            .opacity(model.isConnected ? 1 : 0.45)
+            .accessibilityIdentifier("openAgain")
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.horizontal, 20)
+        .padding(.vertical, 12)
+        .background(Palette.bg)
+        .overlay(alignment: .top) { Rectangle().fill(Palette.border).frame(height: 1) }
+    }
+}
+
+/// The computer is out of reach, or an app needs an update, and the page stays: it says so, with another try.
+struct OutStrip: View {
+    @Environment(AppModel.self) private var model
+    @Environment(\.dynamicTypeSize) private var typeSize
+
+    var body: some View {
+        let layout = typeSize.isAccessibilitySize ? AnyLayout(VStackLayout(alignment: .leading, spacing: 4)) : AnyLayout(HStackLayout(spacing: 12))
+        layout {
+            if !typeSize.isAccessibilitySize {
+                Image(systemName: blocked ? "arrow.down.app" : "wifi.slash").foregroundStyle(Palette.muted).accessibilityHidden(true)
+            }
+            // The time in it goes on.
+            TimelineView(.periodic(from: .now, by: 20)) { _ in
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(blocked ? String(localized: "An update is needed") : String(localized: "Can’t reach \(model.current?.name ?? String(localized: "your computer"))"))
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(Palette.text)
+                    if let detail { Text(detail).font(.footnote).foregroundStyle(Palette.muted) }
+                }
+                .fixedSize(horizontal: false, vertical: true)
+                .accessibilityElement(children: .combine)
+                .accessibilityIdentifier("outStrip")
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            Button { Task { await model.tryAgain() } } label: {
+                HStack(spacing: 6) {
+                    if model.trying { ProgressView().controlSize(.small) }
+                    Text(model.trying ? String(localized: "Trying…") : String(localized: "Try again")).textTarget()
+                }
+            }
+            .disabled(model.trying)
+            .accessibilityIdentifier("stripTryAgain")
+        }
+        .dynamicTypeSize(...DynamicTypeSize.accessibility3) // it leaves room for the page
+        .padding(.horizontal, 20)
+        .padding(.vertical, 8)
+        .frame(maxWidth: .infinity)
+        .background(Palette.bgSunken, ignoresSafeAreaEdges: [])
+        .overlay(alignment: .bottom) { Rectangle().fill(Palette.border).frame(height: 1) }
+    }
+
+    private var blocked: Bool { if case .blocked = model.link { true } else { false } }
+
+    private var detail: String? {
+        if case .blocked(let message) = model.link { return message }
+        if let note = model.linkNote { return note }
+        return model.lastConnected.map { String(localized: "Last connected \(RelativeTime.long($0))") }
     }
 }
 
@@ -510,7 +687,9 @@ struct ConnectionBanner: View {
     @Environment(AppModel.self) private var model
 
     var body: some View {
-        if let text {
+        if model.link.isOut {
+            OutStrip()
+        } else if let text {
             HStack(spacing: 8) {
                 if case .reconnecting = model.link { ProgressView().controlSize(.small).accessibilityHidden(true) }
                 if model.link == .connecting { ProgressView().controlSize(.small).accessibilityHidden(true) }

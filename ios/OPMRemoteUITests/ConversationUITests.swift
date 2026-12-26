@@ -122,7 +122,9 @@ final class ConversationUITests: XCTestCase {
             let banner = app.buttons["waitingBanner"] // over s-3, for the question in s-2
             XCTAssertEqual(banner.exists, id == "s-3")
             let gap = first.frame.minY - (banner.exists ? banner.frame.maxY : app.navigationBars.firstMatch.frame.maxY)
-            XCTAssertTrue((0..<40).contains(gap), "\(id): a short conversation starts under the header, not \(gap) pt below")
+            // On the smallest phones neither fits, and then the end is what shows.
+            let fits = app.windows.firstMatch.frame.height > 700
+            XCTAssertTrue(fits ? (0..<40).contains(gap) : gap < 40, "\(id): a short conversation starts under the header, not \(gap) pt below")
             for e in app.scrollViews["transcript"].staticTexts.allElementsBoundByIndex where e.frame.width > 0 {
                 XCTAssertGreaterThanOrEqual(e.frame.minX, 8, "\(id): \(e.label)")
                 XCTAssertLessThanOrEqual(e.frame.maxX, width - 8, "\(id): \(e.label)")

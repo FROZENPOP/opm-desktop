@@ -21,6 +21,24 @@ final class NewSessionUITests: XCTestCase {
 
     // MARK: 6. New session
 
+    /// What can't be seen in a folder's name is spelled out, and said.
+    func testAFoldersNameHidesNothing() {
+        FakeRemote.control("/folder?id=f-1", body: ["name": "safe\u{202E}gnihton", "path": "~/Projects/safe\u{202E}gnihton"])
+        FakeRemote.control("/folder?id=f-2", body: ["name": "Clean\u{200B}up", "path": "~/Projects/Clean\u{200B}up"])
+        FakeRemote.control("/folder?id=f-3", body: ["name": "ישן", "path": "~/Projects/תמונות/ישן"])
+        let app = XCUIApplication.paired()
+        openNew(app)
+        for (id, code) in [("f-1", "U+202E"), ("f-2", "U+200B")] {
+            let said = app.buttons["folder-\(id)"].label
+            XCTAssertEqual(said.components(separatedBy: "hidden character \(code)").count, 3, "in the name and in the path: \(said)")
+        }
+        XCTAssertTrue(app.buttons["folder-f-3"].label.contains("~/Projects/תמונות/ישן"))
+        let shot = XCTAttachment(screenshot: app.screenshot())
+        shot.name = "folders"
+        shot.lifetime = .keepAlways
+        add(shot)
+    }
+
     func testStartsInTheChosenFolderWithTheChosenModel() {
         FakeRemote.control("/models?n=60")
         let app = XCUIApplication.paired()
@@ -71,7 +89,6 @@ final class NewSessionUITests: XCTestCase {
     func testASlowStartCanBeLeft() {
         let app = XCUIApplication.paired()
         FakeRemote.control("/slow?t=start&ms=5000")
-        let before = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'session-'")).count
         openNew(app)
         type("Later", app)
         app.buttons["startSession"].tap()
@@ -80,10 +97,9 @@ final class NewSessionUITests: XCTestCase {
         leave.tap()
         XCTAssertTrue(app.buttons["newSession"].waitForExistence(timeout: 5))
         // It comes to the list by itself, and opens nothing over what the person does now.
-        let more = NSPredicate { _, _ in
-            MainActor.assumeIsolated { app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'session-'")).count > before }
-        }
-        XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: more, object: nil)], timeout: 15), .completed)
+        let started = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'session-' AND label CONTAINS 'New session'")).firstMatch
+        XCTAssertFalse(started.exists)
+        XCTAssertTrue(started.waitForExistence(timeout: 15))
         XCTAssertFalse(app.scrollViews["transcript"].exists)
         XCTAssertEqual(FakeRemote.requests("send").count, 0, "the message waits in its box")
     }

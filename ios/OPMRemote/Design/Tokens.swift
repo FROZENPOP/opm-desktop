@@ -20,6 +20,13 @@ enum Palette {
     static let stopFill = dynamic(dark: 0xebe9e2, light: 0x1f1e1d)
     static let stopGlyph = dynamic(dark: 0x1f1e1d, light: 0xfaf9f5)
 
+    /// Behind white text, on the buttons under a row; the same in both themes.
+    enum Action {
+        static let archive = Color(UIColor(hex: 0x2f6fad))
+        static let delete = Color(UIColor(hex: 0xb5443a))
+        static let stop = Color(UIColor(hex: 0x65625a))
+    }
+
     private static func dynamic(dark: UInt32, light: UInt32) -> Color {
         Color(UIColor { $0.userInterfaceStyle == .dark ? UIColor(hex: dark) : UIColor(hex: light) })
     }
@@ -70,6 +77,10 @@ struct LineIcon: Shape {
                                        [.init(x: 20, y: 16), .init(x: 20, y: 20), .init(x: 16, y: 20)], [.init(x: 8, y: 20), .init(x: 4, y: 20), .init(x: 4, y: 16)],
                                        [.init(x: 4, y: 12), .init(x: 20, y: 12)]])
 
+    /// Subagents: a branch.
+    static let branch = LineIcon(lines: [[.init(x: 6, y: 7), .init(x: 6, y: 17)], [.init(x: 6, y: 12), .init(x: 16, y: 12)]],
+                                 circles: [.init(x: 6, y: 5), .init(x: 6, y: 19), .init(x: 18, y: 12)])
+
     func path(in rect: CGRect) -> Path {
         var path = Path()
         for line in lines { path.addLines(line) }
@@ -93,6 +104,8 @@ extension VerticalAlignment {
 
 /// Placed a little above the middle, and scrolling when there is no room to spare.
 struct UpperScroll<Content: View>: View {
+    /// Whether some of it is out of sight.
+    var overflows: (Bool) -> Void = { _ in }
     @ViewBuilder var content: Content
     @State private var room: CGFloat = 0
 
@@ -106,6 +119,7 @@ struct UpperScroll<Content: View>: View {
         .scrollBounceBehavior(.basedOnSize)
         // Without the bars and the buttons at the bottom. The scroll view's own numbers count those twice for a while.
         .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { room = $0 }
+        .onScrollGeometryChange(for: Bool.self) { $0.contentSize.height > $0.visibleRect.height + 1 } action: { _, over in overflows(over) }
     }
 }
 
@@ -171,6 +185,8 @@ enum RelativeTime {
 
     /// "20 minutes ago", for the Offline screen.
     static func long(_ date: Date, now: Date = Date()) -> String {
-        date.formatted(.relative(presentation: .named, unitsStyle: .wide))
+        // Seconds would stand there and be wrong a moment later.
+        if now.timeIntervalSince(date) < 60 { return String(localized: "less than a minute ago") }
+        return date.formatted(.relative(presentation: .named, unitsStyle: .wide))
     }
 }

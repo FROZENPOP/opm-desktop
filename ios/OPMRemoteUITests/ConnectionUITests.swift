@@ -43,7 +43,8 @@ final class ConnectionUITests: XCTestCase {
         XCTAssertTrue(text(containing: "You said", in: app).waitForExistence(timeout: 10))
     }
 
-    func testOfflineScreenKeepsTheUnsentMessage() {
+    /// F4: an open conversation stays when the computer is out of reach, and so does what was typed in it.
+    func testAnOpenConversationStaysWhenOutOfReach() throws {
         let app = XCUIApplication.fresh(offlineAfter: 3)
         app.launch()
         app.pair()
@@ -55,13 +56,31 @@ final class ConnectionUITests: XCTestCase {
         field(app).tap()
         field(app).typeText("Add an install section")
         // Offline after three seconds unreachable.
-        XCTAssertTrue(app.descendants(matching: .any)["offlineTitle"].waitForExistence(timeout: 20))
-        XCTAssertTrue(text(containing: "Can’t reach Studio Mac", in: app).exists)
-        XCTAssertTrue(app.buttons["Pair another computer"].exists)
+        let strip = app.descendants(matching: .any)["outStrip"].firstMatch
+        XCTAssertTrue(strip.waitForExistence(timeout: 20))
+        XCTAssertTrue(strip.label.contains("Can’t reach Studio Mac"), strip.label)
+        XCTAssertTrue(strip.label.contains("Last connected less than a minute ago"), strip.label)
+        XCTAssertTrue(text(containing: "the tests pass", in: app).exists, "it can still be read")
+        XCTAssertFalse(app.descendants(matching: .any)["offlineTitle"].exists)
+        XCTAssertFalse(app.buttons["sessionMenu"].exists, "nothing is offered")
+        XCTAssertFalse(app.buttons["send"].isEnabled)
+        try auditAccessibility(app, "an open conversation out of reach")
+        // A tap on Try again shows, even when it fails at once.
+        let again = app.buttons["stripTryAgain"]
+        again.tap()
+        XCTAssertTrue(app.staticTexts["Trying…"].exists || again.label.contains("Trying"), again.label)
+        XCTAssertTrue(app.buttons["Try again"].waitForExistence(timeout: 10))
 
+        // Back on the list it is the Offline screen, and nothing behind it is there for VoiceOver.
+        app.navigationBars.buttons.firstMatch.tap()
+        XCTAssertTrue(app.descendants(matching: .any)["offlineTitle"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["Pair another computer"].exists)
+        XCTAssertFalse(app.buttons["session-s-3"].exists || app.buttons["newSession"].exists, app.debugDescription)
         FakeRemote.control("/up")
         app.buttons["offlineTryAgain"].tap()
         XCTAssertTrue(waitGone(app.descendants(matching: .any)["offlineTitle"], 15), "back from Offline")
+        app.openSession("s-3")
+        XCTAssertTrue(field(app).waitForExistence(timeout: 10))
         // The message is still in the box, and sends now.
         XCTAssertEqual(field(app).value as? String, "Add an install section")
         app.buttons["send"].tap()
@@ -222,6 +241,20 @@ final class ConnectionUITests: XCTestCase {
         XCTAssertTrue(waitGone(app.buttons["jumpToLatest"], 5))
     }
 
+    /// On the smallest phone the steps don't fit above the buttons.
+    func testPasteACodeIsInSightFromTheStart() {
+        let app = XCUIApplication.fresh()
+        app.launch()
+        let paste = app.buttons["pasteCode"]
+        XCTAssertTrue(paste.waitForExistence(timeout: 5))
+        sleep(1)
+        XCTAssertTrue(paste.isHittable)
+        XCTAssertGreaterThanOrEqual(paste.frame.height, 44)
+        for id in ["scanCode", "tryDemo"] { XCTAssertFalse(paste.frame.insetBy(dx: 0, dy: 1).intersects(app.buttons[id].frame), id) }
+        paste.tap()
+        XCTAssertTrue(app.descendants(matching: .any)["codeField"].firstMatch.waitForExistence(timeout: 5))
+    }
+
     // MARK: Pairing's failures, each with its own message and a way on
 
     private func failure(_ code: String) -> (XCUIApplication, String) {
@@ -235,10 +268,10 @@ final class ConnectionUITests: XCTestCase {
 
     func testExpiredCode() {
         let (app, title) = failure(FakeRemote.code("expired-code"))
-        XCTAssertEqual(title, "That code has expired")
-        XCTAssertTrue(app.buttons["pairPasteNew"].exists && app.buttons["pairScanNew"].exists)
-        // The way on: a new code works.
-        app.buttons["pairPasteNew"].tap()
+        XCTAssertEqual(title, "This code has expired")
+        XCTAssertEqual(app.staticTexts["pairFailureMessage"].label, "Get a new one in OPM Desktop, Settings, Remote control.")
+        // The way on, by the way it came: a new code works.
+        app.buttons["pairTryAgain"].tap()
         let field = app.textFields["codeField"].firstMatch.exists ? app.textFields["codeField"] : app.textViews["codeField"]
         XCTAssertTrue(field.waitForExistence(timeout: 5))
         field.tap()
@@ -250,8 +283,7 @@ final class ConnectionUITests: XCTestCase {
     func testDenied() {
         let (app, title) = failure(FakeRemote.code("denied-code"))
         XCTAssertEqual(title, "Not allowed on Studio Mac")
-        XCTAssertTrue(app.staticTexts["pairFailureMessage"].label.contains("wasn’t allowed"))
-        XCTAssertTrue(app.buttons["pairScanNew"].exists)
+        XCTAssertTrue(app.staticTexts["pairFailureMessage"].label.contains("choose Allow"))
     }
 
     func testUnreachable() {
@@ -259,6 +291,45 @@ final class ConnectionUITests: XCTestCase {
         XCTAssertEqual(title, "Can’t reach Studio Mac")
         XCTAssertTrue(app.staticTexts["pairFailureMessage"].label.contains("Tailscale"))
         XCTAssertTrue(app.buttons["pairTryAgain"].exists)
+    }
+
+    /// F8: from each failure there is another try, and a way back to the demo.
+    func testEveryFailureHasAnotherTryAndAWayBack() {
+        let app = XCUIApplication.fresh()
+        app.launch()
+        for code in [FakeRemote.code("expired-code"), FakeRemote.code("denied-code"), FakeRemote.code("fixture-code", port: 47699),
+                     FakeRemote.code("fixture-code", v: 2), "a shopping list"] {
+            app.pair(code: code)
+            XCTAssertTrue(app.staticTexts["pairFailureTitle"].waitForExistence(timeout: 15), code)
+            XCTAssertTrue(app.buttons["pairTryAgain"].isHittable, code)
+            app.buttons["pairBack"].tap()
+            XCTAssertTrue(app.buttons["tryDemo"].waitForExistence(timeout: 5), code)
+        }
+        app.buttons["tryDemo"].tap()
+        XCTAssertTrue(app.buttons["session-demo-1"].waitForExistence(timeout: 10))
+    }
+
+    /// F6: the same session again, with what was typed; when it can't be opened, the reason, and the way stays.
+    func testASessionThatEndedOpensAgain() throws {
+        let app = XCUIApplication.paired()
+        app.openSession("s-3")
+        XCTAssertTrue(field(app).waitForExistence(timeout: 10))
+        field(app).tap()
+        field(app).typeText("Add an install section")
+        FakeRemote.control("/end?session=s-3")
+        let again = app.buttons["openAgain"]
+        XCTAssertTrue(again.waitForExistence(timeout: 5))
+        XCTAssertFalse(field(app).exists)
+        XCTAssertTrue(app.staticTexts["sessionEnded"].exists)
+        XCTAssertGreaterThan(app.scrollViews["transcript"].staticTexts.firstMatch.frame.minY, app.navigationBars.firstMatch.frame.maxY + 8, "room under the header")
+        try auditAccessibility(app, "an ended session")
+        FakeRemote.control("/fail?t=watch")
+        again.tap()
+        XCTAssertTrue(app.descendants(matching: .any)["problem"].firstMatch.waitForExistence(timeout: 5))
+        XCTAssertTrue(again.exists)
+        again.tap()
+        XCTAssertTrue(field(app).waitForExistence(timeout: 10))
+        XCTAssertEqual(field(app).value as? String, "Add an install section")
     }
 
     func testWrongVersionSaysWhichAppToUpdate() {

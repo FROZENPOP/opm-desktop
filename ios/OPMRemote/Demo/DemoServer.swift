@@ -95,6 +95,9 @@ actor DemoServer {
         var answer: Answer?
         var folder: String?
         var model: String?
+        var name: String?
+        var item: String?
+        var index: Int?
 
         struct Answer: Decodable {
             var value: String?
@@ -120,10 +123,15 @@ actor DemoServer {
             await reply(head.id, Empty())
             let s = sim(id)
             await emitFrame(SnapshotOut(session: id, epoch: s.epoch, seq: s.seq, state: s.state, items: s.items, more: false,
-                                        dialogs: s.dialogs))
+                                        dialogs: s.dialogs, now: Date().timeIntervalSince1970 * 1000))
             if !s.started {
                 sims[id]?.started = true
-                if id == DemoData.liveID { play(id) }
+                switch id {
+                case DemoData.liveID: play(id, DemoData.liveScript)
+                case DemoData.fourID: play(id, DemoData.fourScript(s.items))
+                case DemoData.chainID: play(id, DemoData.chainScript(s.items))
+                default: break
+                }
             }
         case "unwatch":
             watching = nil
@@ -135,6 +143,7 @@ actor DemoServer {
             let busy = sim(id).state.status.isBusy
             if head.mode == "prompt" && busy { return await fail(head.id, "invalid", "It’s working on something: steer or queue instead.") }
             await reply(head.id, Empty())
+            await change(id) { $0.archived = nil } // a message brings it back to the list
             if head.mode == "prompt" {
                 answer(id, message)
             } else {
@@ -143,14 +152,47 @@ actor DemoServer {
                 await emit(id, [.state(state)])
             }
         case "stop":
-            await reply(head.id, Empty())
-            guard let id = head.session, sim(id).state.status.isBusy else { return }
+            guard let id = head.session, sessions.contains(where: { $0.id == id }) else { return await fail(head.id, "not-found", "That session is gone.") }
+            guard sim(id).state.status.isBusy else { return await reply(head.id, Empty()) }
             tasks[id]?.cancel()
             tasks[id] = nil
             var state = sim(id).state
+            let queued = state.queue.steering + state.queue.followUp
             state.status = .idle
             state.queue = .empty
-            await emit(id, [.put(.note(id: "stop-\(sim(id).seq)", text: "Stopped.", tone: "info")), .state(state)])
+            let ops = sim(id).items.compactMap { item -> RemoteOp? in
+                guard case .tool(let tool) = item, tool.state == "running" else { return nil }
+                return .put(.tool(DemoData.stopped(tool)))
+            }
+            await emit(id, sim(id).dialogs.map { .dialogGone(id: $0.id) } + ops
+                       + [.put(.note(id: "stop-\(sim(id).seq)", text: "Stopped.", tone: "info")), .state(state)])
+            await change(id) { $0.ended = "stopped" }
+            await reply(head.id, ["queued": queued])
+        case "rename":
+            guard let id = await quiet(head, evenBusy: true) else { return }
+            let name = (head.name ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !name.isEmpty else { return await fail(head.id, "invalid", "That name can’t be used.") }
+            var state = sim(id).state
+            state.title = name
+            await emit(id, [.state(state)], touch: false)
+            await change(id) { $0.title = name }
+            await reply(head.id, Empty())
+        case "archive", "unarchive":
+            guard let id = await quiet(head, evenBusy: head.t == "unarchive") else { return }
+            await change(id) { $0.archived = head.t == "archive" ? true : nil }
+            await reply(head.id, Empty())
+        case "delete":
+            guard let id = await quiet(head) else { return }
+            sessions.removeAll { $0.id == id }
+            sims[id] = nil
+            await emitFrame(SessionsOut(sessions: sessions))
+            await reply(head.id, Empty())
+        case "subagent":
+            guard let id = head.session, let item = head.item, let index = head.index,
+                  let detail = DemoData.detail(in: sim(id).items, item, index) else {
+                return await fail(head.id, "not-found", "That subagent is not in this session.")
+            }
+            await reply(head.id, detail)
         case "answer":
             guard let id = head.session, let dialog = sim(id).dialogs.first(where: { $0.id == head.dialog }) else {
                 return await fail(head.id, "already-answered", "Already answered")
@@ -204,6 +246,26 @@ actor DemoServer {
         }
     }
 
+    /// The session a request is about, unless it is gone or, for what can't be done meanwhile, works or waits.
+    private func quiet(_ head: Head, evenBusy: Bool = false) async -> String? {
+        guard let s = sessions.first(where: { $0.id == head.session }) else {
+            await fail(head.id, "not-found", "That session is gone.")
+            return nil
+        }
+        guard evenBusy || !s.isOccupied else {
+            await fail(head.id, "busy", "This session is working or waits for an answer. Stop it first.")
+            return nil
+        }
+        return s.id
+    }
+
+    private func change(_ id: String, _ what: (inout RemoteSession) -> Void) async {
+        guard let i = sessions.firstIndex(where: { $0.id == id }) else { return }
+        let before = sessions[i]
+        what(&sessions[i])
+        if sessions[i] != before { await emitFrame(SessionsOut(sessions: sessions)) }
+    }
+
     // MARK: Simulations
 
     private func sim(_ id: String) -> Sim {
@@ -213,9 +275,9 @@ actor DemoServer {
         return s
     }
 
-    private func play(_ id: String) {
+    private func play(_ id: String, _ script: [(Int, [RemoteOp])]) {
         tasks[id] = Task { [weak self] in
-            for (delay, ops) in DemoData.liveScript {
+            for (delay, ops) in script {
                 try? await Task.sleep(for: .milliseconds(delay))
                 if Task.isCancelled { return }
                 await self?.emit(id, ops)
@@ -255,7 +317,7 @@ actor DemoServer {
         await emit(id, [.state(state)])
     }
 
-    private func emit(_ id: String, _ ops: [RemoteOp]) async {
+    private func emit(_ id: String, _ ops: [RemoteOp], touch: Bool = true) async {
         var s = sim(id)
         for op in ops {
             switch op {
@@ -277,14 +339,22 @@ actor DemoServer {
         }
         s.seq += 1
         sims[id] = s
-        if let i = sessions.firstIndex(where: { $0.id == id }) {
+        if touch, let i = sessions.firstIndex(where: { $0.id == id }) {
             let before = sessions[i]
             sessions[i].status = s.state.status
             sessions[i].open = true
             sessions[i].updatedAt = Date().timeIntervalSince1970 * 1000
             sessions[i].waiting = s.dialogs.count
-            if !s.state.status.isBusy { sessions[i].activity = nil }
-            if let asked = s.dialogs.first { sessions[i].activity = asked.title }
+            sessions[i].waitingFor = s.dialogs.first.map { ToolApproval($0) == nil ? "question" : "approval" }
+            if s.state.status.isBusy { sessions[i].ended = nil } else { sessions[i].activity = nil }
+            if let asked = s.dialogs.first {
+                sessions[i].activity = ToolApproval(asked).map { "wants to run \($0.subject)" } ?? asked.title
+            } else if before.waiting > 0 {
+                sessions[i].activity = nil
+            }
+            for case .put(.tool(let tool)) in ops where tool.state == "running" {
+                sessions[i].activity = tool.subagents.map(DemoData.activity) ?? "running \(tool.title)"
+            }
             if before.status != sessions[i].status || before.waiting != sessions[i].waiting { await emitFrame(SessionsOut(sessions: sessions)) }
         }
         if watching == id { await emitFrame(UpdateOut(session: id, epoch: s.epoch, seq: s.seq, ops: ops)) }
@@ -319,6 +389,7 @@ actor DemoServer {
         var items: [RemoteItem]
         var more: Bool
         var dialogs: [RemoteDialog]
+        var now: Double
     }
 
     private struct UpdateOut: Encodable {
@@ -392,7 +463,8 @@ enum DemoData {
 
     static var hello: HelloOut {
         HelloOut(protocolVersion: Remote.protocolVersion,
-                 computer: RemoteComputer(id: "demo", name: String(localized: "Demo Mac"), platform: "mac", app: "demo"))
+                 computer: RemoteComputer(id: "demo", name: String(localized: "Demo computer"), platform: "demo", app: "demo",
+                                          features: [RemoteComputer.Feature.manage, RemoteComputer.Feature.subagents]))
     }
 
     struct HelloOut: Encodable {
@@ -405,11 +477,21 @@ enum DemoData {
         let now = Date().timeIntervalSince1970 * 1000
         return [
             RemoteSession(id: "demo-2", title: "Add a five-day forecast", folder: "weather-cli", updatedAt: now, open: true,
-                          status: .running, waiting: 1, activity: "wants to run npm test"),
+                          status: .running, waiting: 1, activity: "wants to run npm test", waitingFor: "approval"),
             RemoteSession(id: liveID, title: "Fix the wind chill formula", folder: "weather-cli", updatedAt: now - 60_000,
                           open: true, status: .running, waiting: 0, activity: "editing src/chill.ts"),
             RemoteSession(id: "demo-3", title: "Write the README", folder: "weather-cli", updatedAt: now - 7_200_000,
                           open: false, status: .idle, waiting: 0),
+            RemoteSession(id: fourID, title: "Speed up the photo import", folder: "photo-sorter", updatedAt: now - 120_000,
+                          open: true, status: .running, waiting: 0, activity: "4 subagents, 2 done"),
+            RemoteSession(id: chainID, title: "Plan the move to Node 24", folder: "weather-cli", updatedAt: now - 180_000,
+                          open: true, status: .running, waiting: 0, activity: "subagent 2 of 3"),
+            RemoteSession(id: endedID, title: "Find what the forecast needs", folder: "weather-cli", updatedAt: now - 10_800_000,
+                          open: false, status: .idle, waiting: 0, ended: "stopped"),
+            RemoteSession(id: "demo-old-1", title: "Read the city list from a file", folder: "weather-cli", updatedAt: now - 1_100_000_000,
+                          open: false, status: .idle, waiting: 0, archived: true),
+            RemoteSession(id: "demo-old-2", title: "Move the site to a new host", folder: "notes-site", updatedAt: now - 2_000_000_000,
+                          open: false, status: .idle, waiting: 0, archived: true),
             RemoteSession(id: "demo-4", title: "Group photos by month", folder: "photo-sorter", updatedAt: now - 86_400_000,
                           open: false, status: .idle, waiting: 0),
             RemoteSession(id: "demo-5", title: "Dark theme for code blocks", folder: "notes-site", updatedAt: now - 300_000_000,
@@ -445,6 +527,15 @@ enum DemoData {
                          ],
                          dialogs: [.select(id: "d-1", title: "Allow bash: npm test -- --run src/forecast.test.ts",
                                            options: ["Allow once", "Allow bash for this session", "Deny"])])
+        case fourID:
+            return .init(epoch: "demo", state: RemoteState(title: title, folder: folder, status: .running, model: model, tokensPerSecond: 41),
+                         items: fourItems, dialogs: [])
+        case chainID:
+            return .init(epoch: "demo", state: RemoteState(title: title, folder: folder, status: .running, model: model, tokensPerSecond: 41),
+                         items: chainItems, dialogs: [])
+        case endedID:
+            return .init(epoch: "demo", state: RemoteState(title: title, folder: folder, status: .idle, model: model),
+                         items: endedItems, dialogs: [])
         default:
             return .init(epoch: "demo", state: RemoteState(title: title, folder: folder, status: .idle, model: model),
                          items: [

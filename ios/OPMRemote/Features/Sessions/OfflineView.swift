@@ -47,8 +47,14 @@ struct OfflineView: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
             VStack(spacing: 10) {
-                Button("Try again") { model.reconnectNow() }
+                Button { Task { await model.tryAgain() } } label: {
+                    HStack(spacing: 10) {
+                        if model.trying { ProgressView().controlSize(.small).tint(Palette.onAccent) }
+                        Text(model.trying ? String(localized: "Trying…") : String(localized: "Try again"))
+                    }
+                }
                     .buttonStyle(WideButtonStyle(primary: true))
+                    .disabled(model.trying)
                     .accessibilityIdentifier("offlineTryAgain")
                 Button("Pair another computer") { showPairing = true }
                     .buttonStyle(WideButtonStyle(primary: false))

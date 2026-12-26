@@ -49,6 +49,7 @@ struct NewSessionView: View {
                     chosen = m
                     picking = false
                 }
+                .safeAreaInset(edge: .top, spacing: 0) { WaitingBanner() }
             }
         }
         // After a break too: a restarted computer has new ids for everything.
@@ -191,7 +192,7 @@ struct NewSessionView: View {
 
     private var composer: some View {
         VStack(alignment: .trailing, spacing: 4) {
-            TextField("What should we work on?", text: $message, axis: .vertical)
+            TextField("What should we work on?", text: $message, prompt: Text("What should we work on?").foregroundStyle(Palette.muted), axis: .vertical)
                 .font(.body)
                 .foregroundStyle(Palette.text)
                 .lineLimit(1...4)
@@ -230,7 +231,7 @@ struct NewSessionView: View {
         ScrollView {
             VStack(spacing: 14) {
                 ProgressView().controlSize(.large)
-                Text("Starting a session in \(starting.folder)…")
+                Text("Starting a session in \(Paths.name(starting.folder))…")
                     .font(.headline)
                     .foregroundStyle(Palette.text)
                     .accessibilityIdentifier("startProgress")

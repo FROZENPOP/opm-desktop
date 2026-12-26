@@ -62,10 +62,25 @@ struct RootView: View {
     }
 }
 
-/// Sessions, the conversation, and over them the Offline screen and the demo's label.
+/// A page behind the list.
+enum Screen: Hashable {
+    case session(String)
+    case archived
+    case subagent(session: String, item: String, index: Int)
+
+    /// The session it shows something of.
+    var session: String? {
+        switch self {
+        case .session(let id), .subagent(let id, _, _): id
+        case .archived: nil
+        }
+    }
+}
+
+/// Sessions, the conversation, and over the list the Offline screen, and the demo's label.
 struct MainView: View {
     @Environment(AppModel.self) private var model
-    @State private var path: [String] = []
+    @State private var path: [Screen] = []
     @State private var showSettings = false
     @State private var showPairing = false
     @State private var showNew = false
@@ -75,16 +90,24 @@ struct MainView: View {
             if model.isDemo { DemoBanner() }
             ZStack {
                 NavigationStack(path: $path) {
-                    SessionsView(showSettings: $showSettings, showNew: $showNew)
-                        .navigationDestination(for: String.self) { id in
+                    SessionsView(showSettings: $showSettings, showNew: $showNew, isFront: path.isEmpty && !covered,
+                                 covered: covered, open: { if path.isEmpty { path = [$0] } })
+                        .navigationDestination(for: Screen.self) { screen in
+                            switch screen {
                             // Going from one session straight to another is a new screen.
-                            ConversationView(sessionID: id).id(id)
+                            case .session(let id): ConversationView(sessionID: id).id(id)
+                            case .archived: ArchivedView()
+                            case let .subagent(session, item, index): SubagentView(session: session, item: item, index: index)
+                            }
                         }
                 }
+                .accessibilityHidden(covered)
                 // Another computer, or out of the demo: nothing typed or scrolled in the last one stays.
                 .id(model.era)
-                if model.link == .offline || isBlocked {
+                if covered {
                     OfflineView(showSettings: $showSettings, showPairing: $showPairing)
+                        .accessibilityElement(children: .contain)
+                        .accessibilityAddTraits(.isModal)
                         .transition(.opacity)
                 }
             }
@@ -108,7 +131,10 @@ struct MainView: View {
             showSettings = false
             showPairing = false
             showNew = false
-            path = [route.session]
+            path = [.session(route.session)]
+        }
+        .onChange(of: path) { _, path in
+            if let open = model.conversation?.session, !path.contains(.session(open)) { model.close(open) }
         }
         .onChange(of: model.era) {
             showPairing = false
@@ -117,7 +143,7 @@ struct MainView: View {
         }
         .onChange(of: model.closed) { old, new in
             guard let latest = new.first, !old.contains(latest) else { return }
-            path.removeAll { $0 == latest.session }
+            path.removeAll { $0.session == latest.session }
             AccessibilityNotification.Announcement(ClosedSessionCard.title(latest)).post()
         }
         .onChange(of: model.link) { old, new in
@@ -130,10 +156,8 @@ struct MainView: View {
         }
     }
 
-    private var isBlocked: Bool {
-        if case .blocked = model.link { return true }
-        return false
-    }
+    /// The Offline screen is the list's. A page that is open stays, and says so itself.
+    private var covered: Bool { model.link.isOut && path.isEmpty }
 }
 
 /// Says plainly that this is the demo, with the way out.
@@ -142,16 +166,13 @@ struct DemoBanner: View {
     @Environment(\.dynamicTypeSize) private var typeSize
 
     var body: some View {
-        // Stacked at the accessibility sizes, where the button would squeeze the words.
-        let layout = typeSize.isAccessibilitySize
-            ? AnyLayout(VStackLayout(alignment: .leading, spacing: 0))
-            : AnyLayout(HStackLayout(spacing: 10))
-        layout {
+        HStack(spacing: 10) {
             if !typeSize.isAccessibilitySize {
                 Image(systemName: "play.rectangle")
                     .accessibilityHidden(true)
             }
-            Text("Demo: a pretend computer. Nothing here runs for real.")
+            // One word at the accessibility sizes, where the button would squeeze more.
+            Text(typeSize.isAccessibilitySize ? String(localized: "Demo") : String(localized: "Demo: a pretend computer. Nothing here runs for real."))
                 .font(.footnote)
                 .fixedSize(horizontal: false, vertical: true)
                 .frame(maxWidth: .infinity, alignment: .leading)

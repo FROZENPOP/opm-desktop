@@ -43,7 +43,7 @@ struct ComposerView: View {
                 .accessibilityIdentifier("composerError")
             }
             VStack(alignment: .leading, spacing: 4) {
-                TextField(placeholder, text: draft, axis: .vertical)
+                TextField(placeholder, text: draft, prompt: Text(placeholder).foregroundStyle(Palette.muted), axis: .vertical)
                     .font(.body)
                     .foregroundStyle(Palette.text)
                     .lineLimit(1...(typeSize.isAccessibilitySize ? 4 : 6))
@@ -59,6 +59,9 @@ struct ComposerView: View {
             .padding(.bottom, 6)
             .background(Palette.raised, in: RoundedRectangle(cornerRadius: Metrics.composerRadius))
             .overlay(RoundedRectangle(cornerRadius: Metrics.composerRadius).strokeBorder(Palette.border))
+            .opacity(model.link.isOut ? 0.5 : 1)
+            // Nothing to send it to: the keyboard makes room for reading. A tap brings it back.
+            .onChange(of: model.link.isOut) { _, out in if out { focused = false } }
         }
         .padding(.horizontal, 12)
         .padding(.bottom, 8)
@@ -68,6 +71,7 @@ struct ComposerView: View {
     }
 
     private var placeholder: String {
+        if model.link.isOut { return String(localized: "You can send when it’s back") }
         guard busy else { return String(localized: "Message") }
         return mode == .steer ? String(localized: "Steer this run…") : String(localized: "Queue a message…")
     }
@@ -124,8 +128,8 @@ struct ComposerView: View {
                             .frame(width: Metrics.target, height: Metrics.target)
                             .background(Palette.accent, in: Circle())
                     }
-                    .disabled(!hasText || model.sending || model.confirming || !model.isConnected)
-                    .opacity(!hasText || model.confirming || !model.isConnected ? 0.45 : 1)
+                    .disabled(!hasText || model.sending || model.confirming || returning || !model.isConnected)
+                    .opacity(!hasText || model.confirming || returning || !model.isConnected ? 0.45 : 1)
                     .accessibilityLabel(sendLabel)
                     .accessibilityHint(model.isConnected ? "" : String(localized: "Not connected"))
                     .accessibilityIdentifier("send")
@@ -134,6 +138,8 @@ struct ComposerView: View {
         }
         .frame(maxWidth: .infinity, alignment: .trailing)
     }
+
+    private var returning: Bool { model.returning.contains(store.session) }
 
     private var sendLabel: String {
         guard busy else { return String(localized: "Send") }

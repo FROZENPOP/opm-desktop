@@ -6,6 +6,8 @@ import Observation
 final class Row: Identifiable {
     let id: String
     var item: RemoteItem
+    /// For a running tool when the computer doesn't say when it began.
+    let seen = Date()
 
     init(_ item: RemoteItem) {
         id = item.id
@@ -31,6 +33,10 @@ final class ConversationStore {
     private(set) var live = false
     /// Set when the computer says the session ended.
     private(set) var ended: String?
+    /// Being opened again after it ended.
+    var reopening = false
+    /// How far the computer's clock is ahead of this phone's, in seconds.
+    private(set) var clock: TimeInterval = 0
     /// The computer couldn't open or continue this session: its sentence. Watching again clears it.
     var problem: String?
     /// The same for older items.
@@ -81,12 +87,14 @@ final class ConversationStore {
         guard snap.session == session else { return }
         epoch = snap.epoch
         seq = snap.seq
+        clock = snap.now.map { $0 / 1000 - Date().timeIntervalSince1970 } ?? 0
         state = snap.state
         rows = snap.items.map(Row.init)
         more = snap.more
         dialogs = snap.dialogs
         turn = Self.nextTurn()
         ended = nil
+        reopening = false
         problem = nil
         olderProblem = nil
         reindex()
@@ -106,8 +114,13 @@ final class ConversationStore {
         return .applied
     }
 
+    /// When the tool began, by this phone's clock.
+    func began(_ tool: RemoteItem.Tool) -> Date? {
+        tool.startedAt.map { Date(timeIntervalSince1970: $0 / 1000 - clock) }
+    }
+
     func markEnded(_ message: String?) {
-        ended = message ?? "This session ended on the computer."
+        ended = message ?? String(localized: "This session ended.")
         dialogs = []
         turn = Self.nextTurn()
         if var s = state {

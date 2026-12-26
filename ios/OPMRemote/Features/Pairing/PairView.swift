@@ -8,9 +8,15 @@ struct PairView: View {
     @State private var showScanner = false
     @State private var showPaste = false
     @State private var lastCode: String?
+    /// The last code came from the camera, not pasted.
+    @State private var scanned = false
+    @Environment(\.dynamicTypeSize) private var typeSize
+    /// The steps don't fit: what comes after them goes below, where it is seen. It stays there, or it would go back and
+    /// forth. At the accessibility sizes, where the steps are cut off in plain sight, there is no room for it.
+    @State private var pasteBelow = false
 
     var body: some View {
-        UpperScroll {
+        UpperScroll(overflows: { if $0, model.pairing == .idle, !typeSize.isAccessibilitySize { pasteBelow = true } }) {
             VStack(alignment: .leading, spacing: 0) {
                 switch model.pairing {
                 case .idle: intro
@@ -29,12 +35,14 @@ struct PairView: View {
         .sheet(isPresented: $showScanner) {
             ScanSheet { text in
                 showScanner = false
+                scanned = true
                 start(text)
             }
         }
         .sheet(isPresented: $showPaste) {
             PasteSheet { text in
                 showPaste = false
+                scanned = false
                 start(text)
             }
         }
@@ -78,14 +86,16 @@ struct PairView: View {
                      String(localized: "In OPM Desktop, open Settings, then Remote control."))
                 step(3, String(localized: "Scan the code it shows"),
                      String(localized: "Then choose Allow on your computer."))
-                Button { showPaste = true } label: { Text("Paste a code").textTarget() }
-                    .accessibilityIdentifier("pasteCode")
-                    .padding(.leading, 44)
-                    .padding(.top, -20)
+                if !pasteBelow { paste.padding(.leading, 44).padding(.top, -20) }
             }
             .padding(.top, 24)
         }
         .padding(.horizontal, 24)
+    }
+
+    private var paste: some View {
+        Button { showPaste = true } label: { Text("Paste a code").textTarget() }
+            .accessibilityIdentifier("pasteCode")
     }
 
     private func step(_ n: Int, _ title: String, _ detail: String) -> some View {
@@ -164,6 +174,7 @@ struct PairView: View {
                 }
                 .buttonStyle(WideButtonStyle(primary: true))
                 .accessibilityIdentifier("scanCode")
+                if pasteBelow { paste }
                 if isFirstScreen {
                     Button("Try the demo") { model.startDemo() }
                         .buttonStyle(WideButtonStyle(primary: false))
@@ -182,28 +193,24 @@ struct PairView: View {
         .background(Palette.bg)
     }
 
+    /// Every failure has another try and a way back.
     @ViewBuilder
     private func failureButtons(_ failure: PairingFailure) -> some View {
-        switch failure.kind {
-        case .unreachable:
-            // The code was never used, so the same one can go again.
-            Button("Try again") { if let lastCode { start(lastCode) } }
-                .buttonStyle(WideButtonStyle(primary: true))
-                .accessibilityIdentifier("pairTryAgain")
-            Button("Scan another code") { model.clearPairingFailure(); showScanner = true }
-                .buttonStyle(WideButtonStyle(primary: false))
-        case .expired, .denied, .invalidCode, .other:
-            Button("Scan a new code") { model.clearPairingFailure(); showScanner = true }
-                .buttonStyle(WideButtonStyle(primary: true))
-                .accessibilityIdentifier("pairScanNew")
-            Button("Paste a new code") { model.clearPairingFailure(); showPaste = true }
-                .buttonStyle(WideButtonStyle(primary: false))
-                .accessibilityIdentifier("pairPasteNew")
-        case .updatePhone, .updateComputer:
-            Button("Back") { model.clearPairingFailure() }
-                .buttonStyle(WideButtonStyle(primary: true))
-                .accessibilityIdentifier("pairBack")
+        Button("Try again") {
+            switch failure.kind {
+            // The same code may do: it was never used, or the other app has been updated meanwhile.
+            case .unreachable, .updatePhone, .updateComputer: if let lastCode { start(lastCode) }
+            // It takes another code, the way the last one came.
+            case .expired, .denied, .invalidCode, .other:
+                model.clearPairingFailure()
+                if scanned { showScanner = true } else { showPaste = true }
+            }
         }
+        .buttonStyle(WideButtonStyle(primary: true))
+        .accessibilityIdentifier("pairTryAgain")
+        Button("Back") { model.clearPairingFailure() }
+            .buttonStyle(WideButtonStyle(primary: false))
+            .accessibilityIdentifier("pairBack")
     }
 }
 
@@ -220,7 +227,7 @@ struct PasteSheet: View {
                 Text("In OPM Desktop, open Settings > Remote control and copy the code under the QR code. Paste it here.")
                     .font(.body)
                     .foregroundStyle(Palette.muted)
-                TextField("Pairing code", text: $text, axis: .vertical)
+                TextField("Pairing code", text: $text, prompt: Text("Pairing code").foregroundStyle(Palette.muted), axis: .vertical)
                     .font(.code)
                     .lineLimit(3...8)
                     .textInputAutocapitalization(.never)
@@ -230,10 +237,8 @@ struct PasteSheet: View {
                     .overlay(RoundedRectangle(cornerRadius: Metrics.radius).strokeBorder(Palette.border))
                     .focused($focused)
                     .accessibilityIdentifier("codeField")
-                PasteButton(payloadType: String.self) { strings in
-                    if let s = strings.first { text = s }
-                }
-                .frame(minHeight: Metrics.target)
+                PasteControl { text = $0 }
+                    .fixedSize()
                 Spacer()
             }
             .padding(20)
@@ -251,6 +256,53 @@ struct PasteSheet: View {
                 }
             }
             .onAppear { focused = true }
+        }
+    }
+}
+
+/// The system's Paste button, which pastes without asking first. SwiftUI's own is 34 points high whatever its size is set to.
+private struct PasteControl: UIViewRepresentable {
+    var onText: (String) -> Void
+
+    func makeUIView(context: Context) -> Target { Target() }
+    func updateUIView(_ view: Target, context: Context) { view.onText = onText }
+
+    final class Target: UIView {
+        var onText: (String) -> Void = { _ in }
+        private let control: UIPasteControl
+
+        init() {
+            let look = UIPasteControl.Configuration()
+            look.baseBackgroundColor = UIColor(Palette.accent)
+            look.baseForegroundColor = UIColor(Palette.onAccent)
+            look.cornerStyle = .medium
+            control = UIPasteControl(configuration: look)
+            super.init(frame: .zero)
+            pasteConfiguration = UIPasteConfiguration(forAccepting: NSString.self)
+            control.target = self
+            control.translatesAutoresizingMaskIntoConstraints = false
+            addSubview(control)
+            NSLayoutConstraint.activate([
+                control.leadingAnchor.constraint(equalTo: leadingAnchor), control.trailingAnchor.constraint(equalTo: trailingAnchor),
+                control.topAnchor.constraint(equalTo: topAnchor), control.bottomAnchor.constraint(equalTo: bottomAnchor),
+                control.heightAnchor.constraint(greaterThanOrEqualToConstant: Metrics.target)
+            ])
+        }
+
+        @available(*, unavailable)
+        required init?(coder: NSCoder) { fatalError("not from a nib") }
+
+        override var intrinsicContentSize: CGSize {
+            let own = control.intrinsicContentSize
+            return CGSize(width: own.width + 16, height: max(own.height, Metrics.target))
+        }
+
+        override func paste(itemProviders: [NSItemProvider]) {
+            guard let found = itemProviders.first(where: { $0.canLoadObject(ofClass: NSString.self) }) else { return }
+            _ = found.loadObject(ofClass: NSString.self) { [weak self] object, _ in
+                guard let text = object as? String else { return }
+                Task { @MainActor in self?.onText(text) }
+            }
         }
     }
 }

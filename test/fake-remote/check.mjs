@@ -101,6 +101,8 @@ try {
   assert.equal((await phone.request('sessions')).data.sessions.length, 6)
   assert.equal((await phone.request('watch', { session: 's-1' })).t, 'ok')
   const snap = await phone.next((m) => m.t === 'snapshot')
+  assert.ok(Math.abs(snap.now - Date.now()) < 5000)
+  delete snap.now
   assert.deepEqual(snap, fixture('snapshot-live.json'))
   await phone.next((m) => m.t === 'update' && m.seq === 10)
   const conv = { state: snap.state, items: structuredClone(snap.items) }
@@ -256,6 +258,62 @@ try {
   assert.equal((await pc.request('answer', { session: 's-2', dialog: 'd-1', answer: { value: 'Allow powershell for this session' } })).t, 'ok')
   await control('/reset')
   assert.equal((await (await connect()).request('hello', { protocol: 1, app: '1.0', token: 'fixture-token-not-a-secret' })).data.computer.platform, 'mac')
+
+  // Managing sessions: put away and back, renamed, deleted; one that waits is busy, and a message brings one back.
+  await control('/scene?v=managed')
+  const m = await signIn()
+  const rows = async () => Object.fromEntries((await m.request('sessions')).data.sessions.map((s) => [s.id, s]))
+  assert.equal(Object.values(await rows()).filter((s) => s.archived).length, 4)
+  assert.equal((await rows())['s-2'].waitingFor, 'approval')
+  for (const t of ['archive', 'delete']) assert.equal((await m.request(t, { session: 's-2' })).code, 'busy')
+  await m.request('watch', { session: 's-3' })
+  assert.equal((await m.request('archive', { session: 's-3' })).t, 'ok')
+  assert.equal((await m.next((x) => x.t === 'ended')).message, 'This session was archived.')
+  assert.equal((await rows())['s-3'].archived, true)
+  assert.equal((await m.request('archive', { session: 's-3' })).t, 'ok')
+  await m.request('watch', { session: 's-3' })
+  assert.equal((await rows())['s-3'].archived, true)
+  await m.request('send', { session: 's-3', text: 'Go on', mode: 'prompt' })
+  assert.equal((await rows())['s-3'].archived, undefined)
+  await m.request('unarchive', { session: 'a-1' })
+  assert.equal((await rows())['a-1'].archived, undefined)
+  assert.equal((await m.request('rename', { session: 's-4', name: '  ' })).code, 'invalid')
+  assert.equal((await m.request('rename', { session: 's-4', name: ' By\nmonth ' })).t, 'ok')
+  assert.equal((await rows())['s-4'].title, 'By month')
+  for (let i = 0; i < 2; i++) assert.equal((await m.request('delete', { session: 's-5' })).t, 'ok')
+  assert.equal((await rows())['s-5'], undefined)
+  // Stopping ends the question and gives back what was queued.
+  await m.request('watch', { session: 's-2' })
+  await m.request('send', { session: 's-2', text: 'later', mode: 'followUp' })
+  await m.request('send', { session: 's-2', text: 'first', mode: 'steer' })
+  assert.deepEqual((await m.request('stop', { session: 's-2' })).data, { queued: ['first', 'later'] })
+  await m.next(has('dialogGone', (o) => o.id === 'd-1'))
+  const stoppedRow = (await rows())['s-2']
+  assert.deepEqual([stoppedRow.ended, stoppedRow.waiting, stoppedRow.status], ['stopped', 0, 'idle'])
+
+  // Subagents: a line each with the tool, one in full on request, and what a stop leaves.
+  await control('/scene?v=subagents')
+  const sub = await signIn()
+  await sub.request('watch', { session: 'g-chain' })
+  const chain = await sub.next((x) => x.t === 'snapshot')
+  const call = chain.items.at(-1)
+  assert.equal(Math.round((chain.now - call.startedAt) / 1000), 72)
+  const third = await sub.request('subagent', { session: 'g-chain', item: call.id, index: 2 })
+  assert.deepEqual([third.data.state, third.data.task, third.data.steps], ['waiting', 'Find where our code uses them. Say which files, and what each one does with them.', []])
+  assert.equal((await sub.request('subagent', { session: 'g-chain', item: call.id, index: 3 })).code, 'not-found')
+  assert.match((await sub.request('subagent', { session: 'g-four', item: 'g4-3', index: 0 })).data.result, /^## Files/)
+  await sub.request('stop', { session: 'g-chain' })
+  const cut = await sub.next(has('put', (o) => o.item.id === call.id))
+  const left = cut.ops.find((o) => o.item?.id === call.id).item
+  assert.deepEqual([left.stopped, ...left.subagents.list.map((a) => a.state)], [true, 'done', 'stopped', 'notRun'])
+
+  // An older computer: none of it.
+  await control('/old')
+  const older = await signIn()
+  assert.equal((await older.request('archive', { session: 'g-four' })).code, 'invalid')
+  await control('/scene?v=shop')
+  assert.equal((await (await connect()).request('hello', { protocol: 1, app: '1.0', token: 'fixture-token-not-a-secret' })).data.computer.name, 'DESKTOP-7F3K2Q')
+
   process.stdout.write('fake-remote: all checks passed\n')
 } finally {
   p.kill()

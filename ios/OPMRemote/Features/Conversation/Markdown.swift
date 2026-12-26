@@ -11,11 +11,19 @@ enum MarkdownBlock: Equatable {
     case table(header: [String], rows: [[String]])
     case rule
 
+    var isCode: Bool {
+        if case .code = self { return true }
+        return false
+    }
+
     struct ListItem: Equatable {
         var marker: String
         var depth: Int
         var text: String
     }
+
+    /// Without parsing: whether there may be a code block.
+    static func hasCode(_ markdown: String) -> Bool { markdown.contains("```") || markdown.contains("~~~") }
 
     static func parse(_ markdown: String) -> [MarkdownBlock] {
         let lines = markdown.replacing("\r\n", with: "\n").components(separatedBy: "\n")
@@ -253,12 +261,18 @@ struct MarkdownView: View, Equatable {
     var markdown: String
     /// The streaming cursor at the end.
     var cursor = false
+    /// A long press on anything but code copies all of it, as it was written.
+    var copies = false
 
     var body: some View {
         let blocks = MarkdownBlock.parse(markdown)
         VStack(alignment: .leading, spacing: 10) {
             ForEach(Array(blocks.enumerated()), id: \.offset) { i, block in
-                view(block, last: i == blocks.count - 1)
+                if copies, !block.isCode {
+                    view(block, last: i == blocks.count - 1).modifier(Copyable(text: markdown, spoken: false))
+                } else {
+                    view(block, last: i == blocks.count - 1)
+                }
             }
             if blocks.isEmpty && cursor {
                 Text(Self.cursorText).accessibilityHidden(true)
@@ -341,7 +355,7 @@ struct CodeBlock: View {
                 .font(.code)
                 .foregroundStyle(Palette.text)
                 .fixedSize(horizontal: true, vertical: false)
-                .padding(12)
+                .padding(EdgeInsets(top: 12, leading: 14, bottom: 12, trailing: Metrics.target + 4))
                 .textSelection(.enabled)
         }
         .scrollIndicators(.visible)
@@ -350,6 +364,21 @@ struct CodeBlock: View {
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(language.isEmpty ? String(localized: "Code") : String(localized: "\(language) code"))
         .accessibilityValue(text)
+        .overlay(alignment: .topTrailing) {
+            CopyButton(text: text) { copied in
+                Image(systemName: copied ? "checkmark" : "doc.on.doc")
+                    .font(.system(size: 14))
+                    .foregroundStyle(copied ? Palette.connected : Palette.muted)
+                    .frame(width: 32, height: 32)
+                    .background(Palette.bgSunken, in: RoundedRectangle(cornerRadius: Metrics.radius)) // long lines pass under it
+                    .frame(width: Metrics.target, height: Metrics.target)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Copy code")
+            .accessibilityIdentifier("copyCode")
+        }
+        .frame(minHeight: Metrics.target)
     }
 }
 

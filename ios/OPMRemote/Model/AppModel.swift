@@ -1,3 +1,4 @@
+import Accessibility
 import Foundation
 import Observation
 
@@ -11,6 +12,16 @@ enum Link: Equatable, Sendable {
     case offline
     /// Retrying won't help until someone updates an app.
     case blocked(String)
+}
+
+extension Link {
+    /// Not coming back by itself any moment: the page says so, with another try.
+    var isOut: Bool {
+        switch self {
+        case .offline, .blocked: true
+        default: false
+        }
+    }
 }
 
 /// A pairing attempt, as the Pair screen shows it.
@@ -36,6 +47,10 @@ final class AppModel {
         var backoff = Backoff()
         /// After catching up, how long a message whose reply was lost may take to show.
         var confirmGrace: Duration = .milliseconds(1500)
+        /// How long Send takes no taps after a stop put messages back in the box.
+        var returnGrace: Duration = .seconds(1)
+        /// After catching up, how long a stop whose answer was lost may still take to empty the queue.
+        var lateStop: Duration = .seconds(30)
         /// Unreachable this long: the Offline screen.
         var offlineAfter: Double = 30
         var heartbeat: Duration = .seconds(15)
@@ -68,6 +83,24 @@ final class AppModel {
     var drafts: [String: String] = [:]
     var composerError: String?
     private(set) var sending = false
+    /// Sessions with a stop on its way, or whose box a stop has just put messages back into. Nothing is sent from them:
+    /// a tap meant for Stop, or for what was typed, must not send what came back.
+    private(set) var returning: Set<String> = []
+    /// What the computer in use can do beyond the first version, from its last hello.
+    private(set) var features: Set<String> = []
+    /// Try again was tapped and hasn't come to anything yet.
+    private(set) var trying = false
+    /// Sessions on their way into the archive (true) or out of it: shown there before the computer's list says so.
+    var moving: [String: Bool] = [:]
+    /// Sessions being moved to the computer's trash.
+    var deleting: Set<String> = []
+    /// Said for a moment above New session.
+    var listNote: ListNote?
+    @ObservationIgnored var listNoteTask: Task<Void, Never>?
+    /// The archiving that Undo has to wait for.
+    @ObservationIgnored var archiving: [String: Task<Void, Never>] = [:]
+    /// The session this phone showed last.
+    private(set) var lastLeft: String?
     /// Sessions that went away while the phone still showed them or held a message for them, newest first.
     private(set) var closed: [ClosedSession] = []
     /// Questions of the open session: what was typed for them and how their answers stand, by dialog id.
@@ -94,17 +127,22 @@ final class AppModel {
     /// Goes up when the phone turns to another computer: what was asked of, or shown for, the last one no longer counts.
     private(set) var era = 0
     private var unconfirmed: [String: Unconfirmed] = [:]
+    /// By session: what waited when a stop went out, until its answer is in or the conversation shows where it went.
+    private var held: [String: HeldQueue] = [:]
     private var attempt = 0
     private var firstFailure: Date?
     private var retryTask: Task<Void, Never>?
     private var pairingConnection: RemoteConnection?
     private var rewatching = false
+    private var attempting = false
+    let defaults: UserDefaults
     private var savedBeforeDemo: PairedComputer?
 
     init(factory: TransportFactory = NetworkTransportFactory(), tokens: TokenStore = Keychain(),
          defaults: UserDefaults = .standard, settings: Settings = Settings()) {
         self.realFactory = factory
         self.tokens = tokens
+        self.defaults = defaults
         self.paired = PairedComputers(defaults: defaults)
         self.settings = settings
         computers = paired.load()
@@ -123,9 +161,8 @@ final class AppModel {
         retryTask = nil
         generation += 1
         let gen = generation
-        connection?.close()
-        connection = nil
-        outOfTouch()
+        attempting = true
+        hangUp()
         switch link {
         case .offline, .blocked: break
         default: link = attempt == 0 ? .connecting : .reconnecting(attempt: attempt)
@@ -134,9 +171,9 @@ final class AppModel {
     }
 
     /// Back from the background, or Try again: at once, and from the start of the backoff.
-    func reconnectNow() {
+    func reconnectNow(keepSaying: Bool = false) {
         guard current != nil else { return }
-        if case .blocked = link { link = .connecting }
+        if case .blocked = link, !keepSaying { link = .connecting }
         if link == .connected, let c = connection, !c.isClosed { return }
         attempt = 0
         // The time spent away doesn't count as unreachable.
@@ -144,14 +181,37 @@ final class AppModel {
         connect()
     }
 
+    /// Try again, by hand: it shows for a moment even when the answer is immediate.
+    func tryAgain() async {
+        guard !trying else { return }
+        trying = true
+        defer { trying = false }
+        reconnectNow(keepSaying: true)
+        try? await Task.sleep(for: .milliseconds(700))
+        while attempting { try? await Task.sleep(for: .milliseconds(50)) }
+    }
+
+    /// Lets go of the connection, and remembers when the computer was last heard over it.
+    private func hangUp() {
+        if let heard = connection?.lastHeard, link == .connected {
+            lastConnected = heard
+            if !isDemo, var c = current {
+                c.lastConnected = heard
+                update(c)
+            }
+        }
+        connection?.close()
+        connection = nil
+        outOfTouch()
+    }
+
     /// Into the background: iOS would close the connection anyway.
     func suspend() {
         retryTask?.cancel()
         retryTask = nil
         generation += 1
-        connection?.close()
-        connection = nil
-        outOfTouch()
+        attempting = false
+        hangUp()
         if link == .connected { link = .idle }
     }
 
@@ -191,7 +251,10 @@ final class AppModel {
             await loadSessions()
             guard gen == generation else { return }
             keepDrafts(of: before)
-            if let store = conversation { await watch(store) }
+            // One that ended is opened again only when asked.
+            if let store = conversation {
+                if store.ended == nil { await watch(store) } else { Task { await recover(store) } }
+            }
         } catch let error as RemoteError {
             guard gen == generation else { return }
             helloFailed(error, computer: computer, gen: gen)
@@ -205,9 +268,11 @@ final class AppModel {
     private func connected(_ computer: RemoteComputer) {
         Log.info("connected")
         attempt = 0
+        attempting = false
         firstFailure = nil
         rewatching = false
         link = .connected
+        features = Set(computer.features ?? [])
         linkNote = nil
         let now = Date()
         lastConnected = now
@@ -219,6 +284,7 @@ final class AppModel {
     }
 
     private func helloFailed(_ error: RemoteError, computer: PairedComputer, gen: Int) {
+        attempting = false
         connection?.close()
         connection = nil
         switch error {
@@ -240,8 +306,8 @@ final class AppModel {
     private func lost(_ error: TransportError, gen: Int, note: String? = nil) {
         guard gen == generation else { return }
         generation += 1
-        connection = nil
-        outOfTouch()
+        attempting = false
+        hangUp()
         if case .closed(let code) = error {
             Log.info("connection ended, code \(code.map(String.init) ?? "none")")
             if code == Remote.Close.unauthorized || code == Remote.Close.removed, let c = current {
@@ -277,11 +343,13 @@ final class AppModel {
         switch message {
         case .sessions(let list):
             sessions = list
+            keepHeld()
         case .snapshot(let snap):
             guard let store = conversation, store.session == snap.session else { return }
             let before = (store.epoch, store.dialogs)
             store.apply(snap)
             rewatching = false
+            noteHeld(store)
             checkUnconfirmed(store)
             // After a new epoch the same questions have new ids: nothing says they were answered.
             if before.0 == store.epoch { settled(store, before: before.1) }
@@ -295,6 +363,7 @@ final class AppModel {
             switch store.apply(update) {
             case .applied:
                 rewatching = false
+                noteHeld(store)
                 checkUnconfirmed(store)
                 settled(store, before: before)
             case .ignored:
@@ -325,6 +394,7 @@ final class AppModel {
             guard connection === conn else { return false }
             sessions = list
             sessionsError = nil
+            keepHeld()
             return true
         } catch {
             // A lost connection says so itself, and loads the list when it's back.
@@ -334,7 +404,10 @@ final class AppModel {
     }
 
     func open(_ session: String) {
-        if conversation?.session == session { return }
+        if let shown = conversation?.session {
+            if shown == session { return }
+            lastLeft = shown
+        }
         let store = ConversationStore(session: session)
         conversation = store
         composerError = nil
@@ -346,6 +419,7 @@ final class AppModel {
 
     func close(_ session: String) {
         guard conversation?.session == session else { return }
+        lastLeft = session
         conversation = nil
         let conn = connection
         Task { _ = try? await conn?.request(Requests.Unwatch()) }
@@ -363,13 +437,28 @@ final class AppModel {
             store.problem = nil
             store.olderProblem = nil
             store.setLive(true)
+            Task { await recover(store) }
             await confirm(store)
         } catch {
             guard connection === conn, conversation === store else { return }
             let closed = await closedIfGone(store, error)
             guard !closed, connection === conn, conversation === store else { return }
+            store.reopening = false
             rewatching = false
             store.problem = Self.sentence(error)
+        }
+    }
+
+    /// Opens a session that ended once more. Without the epoch and place, so that it answers with all of it.
+    func openAgain() {
+        guard let store = conversation, store.ended != nil, !store.reopening else { return }
+        guard let conn = connection else { return }
+        store.problem = nil
+        store.reopening = true
+        Task {
+            await watch(store, epoch: nil, after: nil)
+            // The snapshot that ends this comes right behind the answer, unless the link went.
+            if connection !== conn { store.reopening = false }
         }
     }
 
@@ -406,8 +495,11 @@ final class AppModel {
     }
 
     private func addClosed(_ session: String, title: String?) {
-        let draft = drafts.removeValue(forKey: session) ?? ""
-        let maybeSent = unconfirmed.removeValue(forKey: session)?.draft == draft
+        let typed = drafts.removeValue(forKey: session) ?? ""
+        // Nothing can say any more where these went.
+        let waited = held.removeValue(forKey: session)?.texts ?? []
+        let draft = Self.box(waited, typed)
+        let maybeSent = unconfirmed.removeValue(forKey: session)?.draft == typed || !waited.isEmpty
         let blank = draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         closed.removeAll { $0.session == session }
         closed.insert(ClosedSession(session: session, title: title, unsent: blank ? nil : draft, maybeSent: !blank && maybeSent), at: 0)
@@ -420,6 +512,14 @@ final class AppModel {
         for s in before where !there.contains(s.id) && s.id != conversation?.session {
             guard !(drafts[s.id] ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { continue }
             addClosed(s.id, title: s.title)
+        }
+    }
+
+    /// The same for what a lost stop took out of the queue of a session that is gone since.
+    private func keepHeld() {
+        guard let sessions else { return }
+        for (id, h) in held where h.lost && h.computer == current?.id && id != conversation?.session && !sessions.contains(where: { $0.id == id }) {
+            addClosed(id, title: h.title)
         }
     }
 
@@ -440,6 +540,7 @@ final class AppModel {
         do {
             let reply = try await conn.request(Requests.History(session: store.session, before: first))
             unconfirmed[store.session]?.ignore(reply.items)
+            held[store.session]?.ignore(reply.items)
             store.prepend(reply.items, more: reply.more)
         } catch {
             // Whatever the reason, `not-found` included: only the older messages are missing, the session stays open.
@@ -457,7 +558,7 @@ final class AppModel {
         let session = store.session
         let draft = drafts[session] ?? ""
         let text = draft.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !text.isEmpty, !sending, !confirming else { return }
+        guard !text.isEmpty, !sending, !confirming, !returning.contains(session) else { return }
         guard text.count <= Remote.Limits.text else {
             composerError = String(localized: "That message is too long to send.")
             return
@@ -477,7 +578,7 @@ final class AppModel {
             guard era == sentIn else { return }
             composerError = nil
             // Keep anything typed while it was sending.
-            if drafts[session] == draft { drafts[session] = "" }
+            took(draft, from: session)
         } catch let error as RemoteError {
             guard era == sentIn else { return }
             if case .server(_, let message) = error {
@@ -505,7 +606,7 @@ final class AppModel {
     private func checkUnconfirmed(_ store: ConversationStore) {
         guard let u = unconfirmed[store.session], u.arrived(in: store) else { return }
         unconfirmed[store.session] = nil
-        if drafts[store.session] == u.draft { drafts[store.session] = "" }
+        took(u.draft, from: store.session)
         composerError = nil
     }
 
@@ -528,11 +629,109 @@ final class AppModel {
 
     func stop() async {
         guard let store = conversation, let conn = connection else { return }
+        let sentIn = era
         do {
-            _ = try await conn.request(Requests.Stop(session: store.session))
+            try await halt(store.session, title: store.state?.title, on: conn)
         } catch {
+            guard era == sentIn else { return }
             if await !closedIfGone(store, error), conversation === store { composerError = Self.sentence(error) }
         }
+    }
+
+    /// Stops a session, open or not, and puts what the computer still had waiting back into its box.
+    func halt(_ session: String, title: String?, on conn: RemoteConnection) async throws {
+        guard returning.insert(session).inserted else { return }
+        let sentIn = era
+        defer { if era == sentIn { release(session) } }
+        // An earlier stop may have been lost, and what it took not found yet.
+        let earlier = held[session]
+        held[session] = earlier ?? HeldQueue(computer: current?.id, title: title)
+        held[session]?.lost = false
+        if let store = conversation, store.session == session { noteHeld(store) }
+        do {
+            let queued = try await conn.request(Requests.Stop(session: session)).queued
+            guard era == sentIn else { return }
+            held[session]?.remove(queued)
+            if earlier == nil { held[session] = nil } else { lose(session) }
+            giveBack(queued, to: session)
+        } catch {
+            if era == sentIn { lose(session) }
+            throw error
+        }
+    }
+
+    func forgetHeld(_ session: String) { held[session] = nil }
+
+    private func noteHeld(_ store: ConversationStore) {
+        if held[store.session]?.lost == false { held[store.session]?.note(store) }
+    }
+
+    /// No answer will say what waited in this session: look for it, now or when it is watched again.
+    private func lose(_ session: String) {
+        held[session]?.lost = true
+        if held[session]?.texts.isEmpty == true { held[session] = nil }
+        if let store = conversation, store.session == session, isConnected { Task { await recover(store) } }
+    }
+
+    /// After a stop whose answer was lost: what the computer no longer has goes back into the box, once, and is never
+    /// sent from here. What it still has stays there; the stop may only be late, so that is watched for a while.
+    private func recover(_ store: ConversationStore) async {
+        let session = store.session
+        guard held[session]?.lost == true, let conn = connection else { return }
+        // Everything missed comes before this answer.
+        _ = try? await conn.request(Requests.Sessions())
+        let end = ContinuousClock.now + settings.lateStop
+        var last: [String] = []
+        while connection === conn, conversation === store, store.isLoaded, let h = held[session], h.lost {
+            let missing = h.missing(in: store)
+            // Twice in a row: a message leaves the queue a moment before it shows in the conversation.
+            if !missing.isEmpty, missing == last {
+                let sure = h.isSure(in: store) && unconfirmed[session] == nil
+                held[session]?.remove(missing)
+                returning.insert(session)
+                giveBack(missing, to: session)
+                release(session)
+                composerError = sure
+                    ? String(localized: "Your computer didn’t confirm the stop. What was still waiting is back in the message box.")
+                    : String(localized: "Your computer didn’t confirm the stop. What was waiting is back in the message box, but it may have been sent. Check before you send it again.")
+            } else if missing.isEmpty, !h.isWaiting(in: store) || ContinuousClock.now > end {
+                held[session] = nil
+            }
+            last = missing
+            try? await Task.sleep(for: settings.confirmGrace)
+        }
+    }
+
+    /// The box with these before what is typed in it, a blank line between.
+    private static func box(_ queued: [String], _ draft: String) -> String {
+        guard !queued.isEmpty else { return draft }
+        let blank = draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        return (queued + (blank ? [] : [draft])).joined(separator: "\n\n")
+    }
+
+    /// Messages a stop took out of the queue go back into the session's box, before what is typed there.
+    func giveBack(_ queued: [String], to session: String) {
+        guard !queued.isEmpty else { return }
+        drafts[session] = Self.box(queued, drafts[session] ?? "")
+        if conversation?.session == session {
+            AccessibilityNotification.Announcement(queued.count == 1 ? String(localized: "A message that was waiting is back in the message box")
+                : String(localized: "\(queued.count) messages that were waiting are back in the message box")).post()
+        }
+    }
+
+    /// Send comes where Stop was, so a second tap on Stop lands on it: it takes no taps for a moment after.
+    private func release(_ session: String) {
+        guard !(drafts[session] ?? "").isEmpty else { returning.remove(session); return }
+        Task { [era] in
+            try? await Task.sleep(for: settings.returnGrace)
+            if self.era == era { returning.remove(session) }
+        }
+    }
+
+    /// The message was sent: it leaves the box, and what a stop put before it meanwhile stays.
+    private func took(_ draft: String, from session: String) {
+        guard let now = drafts[session] else { return }
+        if now == draft { drafts[session] = "" } else if now.hasSuffix("\n\n" + draft) { drafts[session] = String(now.dropLast(draft.count + 2)) }
     }
 
     // MARK: Pairing
@@ -591,10 +790,12 @@ final class AppModel {
 
     private static func failure(_ error: Error, name: String) -> PairingFailure {
         switch error {
-        case RemoteError.server(.codeExpired, let message):
-            .init(kind: .expired, title: String(localized: "That code has expired"), message: message)
-        case RemoteError.server(.denied, let message):
-            .init(kind: .denied, title: String(localized: "Not allowed on \(name)"), message: message)
+        case RemoteError.server(.codeExpired, _):
+            .init(kind: .expired, title: String(localized: "This code has expired"),
+                  message: String(localized: "Get a new one in OPM Desktop, Settings, Remote control."))
+        case RemoteError.server(.denied, _):
+            .init(kind: .denied, title: String(localized: "Not allowed on \(name)"),
+                  message: String(localized: "Show a new code there, and choose Allow when it asks."))
         case RemoteError.server(.updatePhone, let message):
             .init(kind: .updatePhone, title: String(localized: "Update OPM Remote"), message: message)
         case RemoteError.server(.updateComputer, let message):
@@ -683,14 +884,25 @@ final class AppModel {
             isDemo = false
             savedBeforeDemo = nil
             drafts = [:]
+            held = held.filter { $0.value.computer != current?.id }
             lastConnected = nil
         }
         era += 1
+        // No answer comes from there any more. What waited is kept like what was typed, for when it is in use again.
+        returning = []
+        for session in held.keys { held[session]?.lost = true }
+        held = held.filter { !$0.value.texts.isEmpty }
         unconfirmed = [:]
         closed = []
         asks = [:]
         answerNote = nil
         starting = nil
+        moving = [:]
+        deleting = []
+        archiving = [:]
+        dismissListNote()
+        lastLeft = nil
+        features = []
         route = nil
         firstMessage = nil
         retryTask?.cancel()
@@ -717,7 +929,7 @@ final class AppModel {
         leaveComputer()
         savedBeforeDemo = before
         isDemo = true
-        current = PairedComputer(id: "demo", name: String(localized: "Demo Mac"), host: "demo", port: 0, platform: "mac")
+        current = PairedComputer(id: "demo", name: String(localized: "Demo computer"), host: "demo", port: 0, platform: "demo")
         connect()
     }
 

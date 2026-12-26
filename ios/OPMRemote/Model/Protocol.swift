@@ -1,6 +1,6 @@
 import Foundation
 
-// The phone's copy of src/shared/remote.ts (ARCHITECTURE.md v13). App Store versions lag behind the desktop, so every
+// The phone's copy of src/shared/remote.ts (ARCHITECTURE.md v14). App Store versions lag behind the desktop, so every
 // decoder here ignores message types, item kinds, ops and fields it doesn't know, without losing the rest.
 
 enum Remote {
@@ -37,6 +37,14 @@ struct RemoteComputer: Codable, Equatable, Sendable {
     /// 'mac' or 'windows', or one this version doesn't know.
     var platform: String
     var app: String
+    /// What it can do beyond the first version; one that lists nothing is older.
+    var features: [String]?
+
+    enum Feature {
+        /// Rename, archive, unarchive and delete.
+        static let manage = "manage"
+        static let subagents = "subagents"
+    }
 }
 
 /// A string the computer may extend: unknown values are kept, not refused.
@@ -69,7 +77,15 @@ struct RemoteSession: Codable, Equatable, Identifiable, Sendable {
     var status: RemoteStatus
     var waiting: Int
     var activity: String?
+    var archived: Bool?
+    /// 'stopped' or 'failed'; nil when its last run ended normally.
+    var ended: String?
+    /// With `waiting`: 'approval' or 'question'.
+    var waitingFor: String?
 
+    var isArchived: Bool { archived ?? false }
+    /// Works, or waits for an answer: it can only be stopped and renamed.
+    var isOccupied: Bool { status.isBusy || waiting > 0 }
     var updated: Date { Date(timeIntervalSince1970: updatedAt / 1000) }
 }
 
@@ -116,6 +132,14 @@ enum RemoteItem: Codable, Equatable, Sendable, Identifiable {
         var seconds: Double?
         var output: String?
         var change: RemoteChangeSummary?
+        /// With 'error': the run was stopped, nothing failed.
+        var stopped: Bool?
+        /// When it began, in milliseconds by the computer's clock.
+        var startedAt: Double?
+        var subagents: RemoteSubagents?
+
+        var wasStopped: Bool { stopped ?? false }
+        var failed: Bool { state == "error" && !wasStopped }
     }
 
     var id: String {
@@ -163,6 +187,59 @@ enum RemoteItem: Codable, Equatable, Sendable, Identifiable {
             try c.encode(text, forKey: .text); try c.encode(tone, forKey: .tone)
         }
     }
+}
+
+extension RemoteItem.Tool {
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decode(String.self, forKey: .id)
+        name = try c.decode(String.self, forKey: .name)
+        title = try c.decode(String.self, forKey: .title)
+        state = try c.decode(String.self, forKey: .state)
+        seconds = try? c.decodeIfPresent(Double.self, forKey: .seconds)
+        output = try? c.decodeIfPresent(String.self, forKey: .output)
+        change = try? c.decodeIfPresent(RemoteChangeSummary.self, forKey: .change)
+        stopped = try? c.decodeIfPresent(Bool.self, forKey: .stopped)
+        startedAt = try? c.decodeIfPresent(Double.self, forKey: .startedAt)
+        subagents = try? c.decodeIfPresent(RemoteSubagents.self, forKey: .subagents)
+    }
+}
+
+/// The helpers of one `subagent` call, in the call's order.
+struct RemoteSubagents: Codable, Equatable, Sendable {
+    /// 'single', 'chain' or 'parallel'.
+    var mode: String
+    var list: [RemoteSubagent]
+}
+
+struct RemoteSubagent: Codable, Equatable, Sendable {
+    /// The agent: scout, researcher.
+    var kind: String
+    /// The task's first line.
+    var task: String
+    /// 'waiting', 'running', 'done', 'failed', 'stopped' or 'notRun'.
+    var state: String
+    /// The last tool and its subject, the result's first line, or why it failed.
+    var line: String?
+}
+
+struct RemoteSubagentDetail: Codable, Equatable, Sendable {
+    struct Step: Codable, Equatable, Sendable {
+        var name: String
+        var title: String
+    }
+
+    var kind: String
+    var task: String
+    var state: String
+    var steps: [Step]
+    /// Earlier steps aren't kept.
+    var cut: Bool?
+    var result: String?
+    var reason: String?
+    var turns: Int?
+    var tokens: Int?
+    var model: String?
 }
 
 /// Pi's extension dialogs, text in full.
@@ -369,6 +446,7 @@ struct RemoteErrorCode: RawRepresentable, Codable, Hashable, Sendable {
     static let notFound = RemoteErrorCode(rawValue: "not-found")
     static let alreadyAnswered = RemoteErrorCode(rawValue: "already-answered")
     static let invalid = RemoteErrorCode(rawValue: "invalid")
+    static let busy = RemoteErrorCode(rawValue: "busy")
     static let tooMany = RemoteErrorCode(rawValue: "too-many")
     static let failed = RemoteErrorCode(rawValue: "failed")
 }

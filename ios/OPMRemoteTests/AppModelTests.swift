@@ -102,7 +102,7 @@ import Testing
 
         await m.pair(with: Self.code("expired-code"))
         guard case .failed(let expired) = m.pairing else { Issue.record("expired"); return }
-        #expect(expired.kind == .expired && expired.message.contains("Show a new one"))
+        #expect(expired.kind == .expired && expired.title == "This code has expired" && expired.message == "Get a new one in OPM Desktop, Settings, Remote control.")
 
         await m.pair(with: Self.code("denied-code"))
         guard case .failed(let denied) = m.pairing else { Issue.record("denied"); return }
@@ -241,6 +241,9 @@ import Testing
 
         await m.stop()
         try await Self.eventually(5, "stopped") { m.conversation?.state?.status == .idle }
+        // What was queued is back in the box; Send takes no taps for a moment after.
+        #expect(m.drafts["s-1"] == "Use metric\n\nThen update the README")
+        try await Self.eventually(3, "Send works again") { m.returning.isEmpty }
 
         // A slash command: the computer's sentence, as it is, and the text stays.
         m.drafts["s-1"] = "/opm-permissions full"
@@ -553,7 +556,7 @@ import Testing
         let h = try await Self.harness()
         let m = h.model
         m.startDemo()
-        try await Self.eventually(5, "demo sessions") { m.sessions?.count == 5 }
+        try await Self.eventually(5, "demo sessions") { m.sessions?.count == DemoData.sessions.count }
         m.open(DemoData.liveID)
         m.drafts[DemoData.liveID] = "Typed in the demo"
         await m.pair(with: Self.code())
@@ -588,7 +591,7 @@ import Testing
         let m = AppModel(factory: UnreachableFactory(), tokens: MemoryTokens(), defaults: UserDefaults(suiteName: "opm-demo-\(UUID())")!)
         m.startDemo()
         #expect(m.isDemo)
-        try await Self.eventually(5, "demo sessions") { m.sessions?.count == 5 && m.link == .connected }
+        try await Self.eventually(5, "demo sessions") { m.sessions?.count == DemoData.sessions.count && m.link == .connected }
         m.open(DemoData.liveID)
         try await Self.eventually(10, "demo stream") {
             m.conversation?.items.contains { if case .text(_, let md) = $0 { md.contains("all three pass") } else { false } } == true
