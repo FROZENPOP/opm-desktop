@@ -103,7 +103,28 @@ final class ChangesUITests: RemoteTestCase {
         XCTAssertTrue(app.buttons["file-0"].label.hasPrefix("src\\chill.ts,"))
         XCTAssertEqual(line(app, "Line 1, removed").label, "Line 1, removed, one")
         XCTAssertTrue(app.buttons["file-1"].label.contains("⟨U+202E⟩"), app.buttons["file-1"].label)
-        XCTAssertTrue(line(app, "Line 1, added, x").label.contains("⟨U+202E⟩"))
+        XCTAssertEqual(line(app, "Line 1, added, x").label, "Line 1, added, x = \", hidden character U+202E, evil\"")
+    }
+
+    /// Asked again and refused: what is there stays, and is called old, until an answer comes.
+    func testARefreshThatFailsIsSaid() throws {
+        let app = XCUIApplication.paired()
+        FakeRemote.control("/changes", body: ["files": [file("a.ts", [("e", lines(10))])]])
+        open(app)
+        XCTAssertTrue(line(app, "Line 1, added").waitForExistence(timeout: 5))
+        FakeRemote.control("/changes", body: ["files": [file("a.ts", [("e", lines(10))]), file("b.ts", [("f", lines(3))])]])
+        FakeRemote.control("/fail?t=changes")
+        FakeRemote.control("/put?session=s-3", body: [["op": "put", "item": ["id": "f", "kind": "tool", "name": "edit", "title": "b.ts", "state": "done",
+                                                                              "change": ["path": "b.ts", "added": 3, "removed": 0]]]])
+        let said = app.staticTexts["changesStale"]
+        XCTAssertTrue(said.waitForExistence(timeout: 5))
+        XCTAssertEqual(said.label, "Couldn’t refresh, so the latest changes may be missing. Pi stopped responding. Try again in a moment.")
+        XCTAssertTrue(line(app, "Line 1, added").exists)
+        XCTAssertFalse(app.buttons["file-1"].exists)
+        try auditAccessibility(app, "changes that may be old")
+        app.buttons["changesTryAgain"].tap()
+        XCTAssertTrue(app.buttons["file-1"].waitForExistence(timeout: 5))
+        XCTAssertFalse(said.exists)
     }
 
     /// Ten files of 5,000 lines: opens at once, a long file on demand, and says what isn't there.

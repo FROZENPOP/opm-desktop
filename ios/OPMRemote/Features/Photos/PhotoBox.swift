@@ -113,53 +113,99 @@ struct UnsentPhotos: View {
     }
 }
 
-/// Adds photos to a box, from the library or the camera. Off, and saying why when tapped, for a model without eyes.
+/// Which of the pages that add photos is open. The page with the box shows them, not the box itself: an approval that
+/// comes in meanwhile takes the box away, and with it the photo that is being taken or chosen.
+@MainActor @Observable
+final class PhotoPages {
+    /// From the first tap until the page has slid away.
+    private(set) var isOpen = false
+    fileprivate var picking = false { didSet { changed() } }
+    fileprivate var camera = false { didSet { changed() } }
+    fileprivate var refused = false { didSet { changed() } }
+    @ObservationIgnored private var closing: Task<Void, Never>?
+
+    fileprivate func openCamera() {
+        isOpen = true // iOS may ask first
+        Task { if await Camera.mayUse() { camera = true } else { refused = true } }
+    }
+
+    fileprivate func openLibrary() { picking = true }
+
+    private func changed() {
+        closing?.cancel()
+        if picking || camera || refused {
+            isOpen = true
+        } else {
+            // What waits behind it comes up once it can be seen: nobody taps on it by accident.
+            closing = Task {
+                try? await Task.sleep(for: .milliseconds(600))
+                if !Task.isCancelled { isOpen = false }
+            }
+        }
+    }
+}
+
+/// Adds photos to a box, from the library or the camera. Off, and saying why when tapped, for a model without eyes. The
+/// page around it has the pages it opens: `photoPages`.
 struct PhotoButton: View {
     @Environment(AppModel.self) private var model
+    @Environment(PhotoPages.self) private var pages
     let box: String
     let to: RemoteModel?
-    @State private var picking = false
-    @State private var picked: [PhotosPickerItem] = []
-    @State private var camera = false
-    @State private var refused = false
 
     var body: some View {
-        let room = model.room(in: box)
-        AddPhotoButton(why: AppModel.noPhotos(to) ?? (room == 0 ? String(localized: "Only \(Remote.Limits.images) photos fit in a message.") : nil),
+        AddPhotoButton(why: AppModel.noPhotos(to) ?? (model.room(in: box) == 0 ? String(localized: "Only \(Remote.Limits.images) photos fit in a message.") : nil),
                        hasCamera: Camera.isThere) { choice in
             switch choice {
-            case .library: picking = true
-            case .camera: Task { if await Camera.mayUse() { camera = true } else { refused = true } }
+            case .library: pages.openLibrary()
+            case .camera: pages.openCamera()
             case .off(let why):
                 model.photoProblem[box] = why
                 AccessibilityNotification.Announcement(why).post()
             }
         }
         .equatable()
-        // iOS's own picker: the app sees what is chosen and nothing else of the library, so it needs no permission.
-        .photosPicker(isPresented: $picking, selection: $picked, maxSelectionCount: max(1, room), selectionBehavior: .ordered,
-                      matching: .images, preferredItemEncoding: .current)
-        .onChange(of: picked) { _, items in
-            guard !items.isEmpty else { return }
-            picked = []
-            model.addPhotos(items.map { item in
-                { @Sendable in
-                    guard let data = try await item.loadTransferable(type: Data.self) else { throw PhotoMaker.Unreadable() }
-                    return data
-                }
-            }, to: box)
-        }
-        .fullScreenCover(isPresented: $camera) {
-            Camera.view { photo in
-                camera = false
-                if let photo { model.addPhotos([photo], to: box) }
-            }
-            .ignoresSafeArea()
-        }
-        .modifier(PermissionAlert(shown: $refused, title: String(localized: "OPM Remote can’t use the camera"),
-                                  message: String(localized: "Turn on Camera for OPM Remote in the Settings app, then try again. You can still add photos from your library.")))
         // What it said no longer holds for another model.
         .onChange(of: to?.id) { model.photoProblem[box] = nil }
+    }
+}
+
+extension View {
+    /// For a page with a message box: it shows the pages that add photos to that box.
+    func photoPages(_ pages: PhotoPages, for box: String) -> some View { modifier(PhotoPagesShown(pages: pages, box: box)) }
+}
+
+private struct PhotoPagesShown: ViewModifier {
+    @Environment(AppModel.self) private var model
+    @Bindable var pages: PhotoPages
+    let box: String
+    @State private var picked: [PhotosPickerItem] = []
+
+    func body(content: Content) -> some View {
+        content
+            .environment(pages)
+            // iOS's own picker: the app sees what is chosen and nothing else of the library, so it needs no permission.
+            .photosPicker(isPresented: $pages.picking, selection: $picked, maxSelectionCount: max(1, model.room(in: box)),
+                          selectionBehavior: .ordered, matching: .images, preferredItemEncoding: .current)
+            .onChange(of: picked) { _, items in
+                guard !items.isEmpty else { return }
+                picked = []
+                model.addPhotos(items.map { item in
+                    { @Sendable in
+                        guard let data = try await item.loadTransferable(type: Data.self) else { throw PhotoMaker.Unreadable() }
+                        return data
+                    }
+                }, to: box)
+            }
+            .fullScreenCover(isPresented: $pages.camera) {
+                Camera.view { photo in
+                    pages.camera = false
+                    if let photo { model.addPhotos([photo], to: box) }
+                }
+                .ignoresSafeArea()
+            }
+            .modifier(PermissionAlert(shown: $pages.refused, title: String(localized: "OPM Remote can’t use the camera"),
+                                      message: String(localized: "Turn on Camera for OPM Remote in the Settings app, then try again. You can still add photos from your library.")))
     }
 }
 

@@ -304,9 +304,45 @@ extension AppModelTests {
         try await Self.add(1, m, "s-1")
         m.drafts["s-1"] = "Look at this"
         await m.send(.queue)
-        #expect(m.sentPhotos["s-1"]?.count == 1)
+        #expect(m.sent["s-1"]?.count == 1)
         try await Self.eventually(20, "taken up") { Self.sentImages(m).count == 1 }
-        #expect(m.sentPhotos["s-1"]?.isEmpty == true)
+        #expect(m.sent["s-1"]?.isEmpty == true)
+        m.suspend()
+    }
+
+    /// The first try never arrived, its photo was swapped for another, and the same words went out again: a stop gives
+    /// back the photo that went with them.
+    @Test func aStopGivesBackThePhotoThatReallyWent() async throws {
+        let m = try await Self.ready("s-1")
+        try await Self.control("/hold?session=s-1")
+        try await Self.add(1, m, "s-1")
+        m.drafts["s-1"] = "Look"
+        try await Self.control("/lose?t=send&done=0")
+        await m.send(.steer)
+        try await Self.eventually(8, "looked for") { m.composerError == "Your message may not have been sent. Check before you send it again." }
+        #expect(m.sent["s-1"]?.isEmpty == true, "its photo is in the box and nowhere else")
+        m.removePhoto(m.photos(in: "s-1")[0].id, from: "s-1")
+        try await Self.add(1, m, "s-1")
+        let second = m.photos(in: "s-1")
+        await m.send(.steer)
+        #expect(m.composerError == nil && m.photos(in: "s-1").isEmpty)
+        try await Self.eventually(5, "it waits") { m.conversation.map { Baseline.queue($0) } == ["Look"] }
+        await m.stop()
+        #expect(m.drafts["s-1"] == "Look" && m.photos(in: "s-1") == second)
+        m.suspend()
+    }
+
+    /// Arrived, but only the next look finds it: a stop still gives its photo back.
+    @Test func aStopGivesBackThePhotoOfOneThatWasLookedFor() async throws {
+        let m = try await Self.ready("s-1")
+        try await Self.control("/hold?session=s-1")
+        try await Self.add(1, m, "s-1")
+        let photos = m.photos(in: "s-1")
+        try await Self.control("/lose?t=send&done=1")
+        await m.send(.queue)
+        try await Self.eventually(8, "found") { m.photos(in: "s-1").isEmpty }
+        await m.stop()
+        #expect(m.photos(in: "s-1") == photos && (m.drafts["s-1"] ?? "") == "")
         m.suspend()
     }
 
@@ -372,6 +408,24 @@ extension AppModelTests {
         m.suspend()
     }
 
+    /// Not only what was ready: a photo still on its way is missed too, and said.
+    @Test func aPhotoThatWasntReadyWhenItsSessionWentIsCounted() async throws {
+        let m = try await Self.ready()
+        try await Self.add(1, m)
+        m.addPhotos([{ try await Task.sleep(for: .seconds(10)); return Pictures.taken(300, 200) }, { Pictures.taken(300, 200) }], to: "s-3")
+        try await Self.control("/remove?session=s-3")
+        try await Self.control("/drop")
+        try await Self.eventually(8, "said on the list") { m.closed.first?.photos.count == 1 }
+        #expect(m.closed.first?.unready == 2 && m.closed.first?.hasMessage == true)
+        // The same from the list, with nothing else in the box.
+        m.addPhotos([{ try await Task.sleep(for: .seconds(10)); return Pictures.taken(300, 200) }], to: "s-2")
+        try await Self.control("/remove?session=s-2")
+        try await Self.control("/drop")
+        try await Self.eventually(8, "said for the other") { m.closed.first?.session == "s-2" }
+        #expect(m.closed.first?.unready == 1 && m.closed.first?.photos.isEmpty == true)
+        m.suspend()
+    }
+
     @Test func theDemoTakesAndShowsPhotos() async throws {
         let m = AppModel(factory: UnreachableFactory(), tokens: MemoryTokens(), defaults: UserDefaults(suiteName: "opm-test-\(UUID().uuidString)")!)
         m.startDemo()
@@ -387,5 +441,47 @@ extension AppModelTests {
         #expect(try await m.images.full(sent, in: "demo-5", over: m.connection).size.width == 300)
         m.exitDemo()
         #expect(m.images.kept == 0 && m.boxPhotos.isEmpty)
+    }
+}
+
+/// Which of several messages with the same words still wait.
+@MainActor @Suite struct SentMessageTests {
+    private func store(_ said: [(String, String)], steering: [String] = [], followUp: [String] = []) -> ConversationStore {
+        let s = ConversationStore(session: "s")
+        s.apply(Snapshot(session: "s", epoch: "e", seq: 0,
+                         state: .init(title: "t", folder: "f", status: .running, queue: .init(steering: steering, followUp: followUp)),
+                         items: said.map { .user(id: $0.0, text: $0.1, images: []) }, more: false, dialogs: []))
+        return s
+    }
+
+    private func sent(_ mode: Requests.Send.Mode, in store: ConversationStore, _ text: String = "") -> SentMessage {
+        SentMessage(Unconfirmed(draft: text, text: text, mode: mode, store: store), steers: mode == .steer)
+    }
+
+    @Test func theFirstSentIsTakenUpFirst() {
+        let empty = store([])
+        let a = sent(.steer, in: empty), b = sent(.steer, in: empty)
+        var all = SentMessage.waiting([a, b], in: store([], steering: ["", ""]))
+        #expect(all.map(\.id) == [a.id, b.id])
+        all = SentMessage.waiting(all, in: store([("1", "")], steering: [""]))
+        #expect(all.map(\.id) == [b.id])
+        all = SentMessage.waiting(all, in: store([("1", ""), ("2", "")]))
+        #expect(all.isEmpty)
+    }
+
+    /// Steering goes before what is queued, whichever was sent first.
+    @Test func steeringAndTheQueueAreKeptApart() {
+        let empty = store([])
+        let queued = sent(.followUp, in: empty), steered = sent(.steer, in: empty)
+        let all = SentMessage.waiting([queued, steered], in: store([], steering: [""], followUp: [""]))
+        #expect(SentMessage.waiting(all, in: store([("1", "")], followUp: [""])).map(\.id) == [queued.id])
+    }
+
+    /// The computer said yes, and its queue hasn't come yet: that one isn't gone, and neither is the one before it.
+    @Test func oneThatIsNotInTheQueueYetStays() {
+        let empty = store([])
+        let a = sent(.steer, in: empty, "Look"), b = sent(.steer, in: empty, "Look")
+        #expect(SentMessage.waiting([a], in: empty).count == 1)
+        #expect(SentMessage.waiting([a, b], in: store([], steering: ["Look"])).count == 2)
     }
 }

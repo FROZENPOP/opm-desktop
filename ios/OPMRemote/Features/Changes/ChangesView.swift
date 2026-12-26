@@ -65,6 +65,7 @@ struct ChangesView: View {
                 Rectangle().fill(Palette.border).frame(height: 1)
                 WaitingBanner()
                 ConnectionBanner()
+                if changes != nil, model.isConnected, let problem { stale(problem) }
             }
         }
         .pageBar {
@@ -122,6 +123,29 @@ struct ChangesView: View {
             .padding(.vertical, 20)
     }
 
+    /// What is shown stays, and doesn't pass for the latest.
+    private func stale(_ problem: String) -> some View {
+        VStack(alignment: .leading, spacing: 0) {
+            Text("Couldn’t refresh, so the latest changes may be missing. \(problem)")
+                .foregroundStyle(Palette.danger)
+                .fixedSize(horizontal: false, vertical: true)
+                .accessibilityIdentifier("changesStale")
+            HStack(spacing: 10) {
+                Button { asked += 1 } label: { Text("Try again").textTarget() }
+                    .disabled(loading)
+                    .accessibilityIdentifier("changesTryAgain")
+                if loading { ProgressView().controlSize(.small) }
+            }
+        }
+        .font(.subheadline)
+        .dynamicTypeSize(...DynamicTypeSize.accessibility2) // leaves room for the changes
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.horizontal, 16)
+        .padding(.top, 10)
+        .background(Palette.bg)
+        .overlay(alignment: .bottom) { Rectangle().fill(Palette.border).frame(height: 1) }
+    }
+
     private var empty: some View {
         VStack(spacing: 6) {
             Text("No code changes yet").font(.headline).foregroundStyle(Palette.text)
@@ -175,8 +199,11 @@ struct ChangesView: View {
                 }
             }
         } catch {
-            guard changes == nil, model.isConnected else { return }
+            // Without a connection the page says that, and asks again when it is back.
+            guard model.isConnected, !Task.isCancelled else { return }
+            let first = problem == nil
             problem = AppModel.sentence(error)
+            if first, changes != nil { AccessibilityNotification.Announcement(String(localized: "Couldn’t refresh, so the latest changes may be missing.")).post() }
         }
     }
 
@@ -356,7 +383,7 @@ private struct LineView: View, Equatable {
                 .padding(.trailing, 8)
                 .frame(width: size.number, alignment: .trailing)
             Text(line.kind == .add ? "+" : line.kind == .del ? "−" : "").frame(width: size.sign, alignment: .leading)
-            Text(verbatim: line.text).fixedSize()
+            words.fixedSize()
         }
         .lineLimit(1)
         .font(.system(size: size.font, design: .monospaced))
@@ -367,6 +394,21 @@ private struct LineView: View, Equatable {
         .accessibilityElement(children: .ignore)
         .accessibilityAddTraits(.isStaticText) // to read, nothing to tap
         .accessibilityLabel(spoken)
+    }
+
+    /// The app's own words are light on dark or dark on light, the other way round from the page: no file can do that.
+    private var words: Text {
+        guard !line.parts.isEmpty else { return Text(verbatim: line.text) }
+        var out = AttributedString()
+        for part in line.parts {
+            var s = AttributedString(part.drawn)
+            if case .text = part {} else {
+                s.foregroundColor = Palette.bg
+                s.backgroundColor = Palette.text
+            }
+            out += s
+        }
+        return Text(out)
     }
 
     private var ink: Color {
@@ -391,7 +433,7 @@ private struct LineView: View, Equatable {
         case .del: String(localized: "removed")
         default: ""
         }
-        let text = line.text.allSatisfy(\.isWhitespace) ? String(localized: "empty line") : line.text
+        let text = line.text.allSatisfy(\.isWhitespace) ? String(localized: "empty line") : line.spoken
         return [line.n.map { String(localized: "Line \($0)") } ?? "", what, text].filter { !$0.isEmpty }.joined(separator: ", ")
     }
 }

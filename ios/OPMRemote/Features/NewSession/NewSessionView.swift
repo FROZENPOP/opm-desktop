@@ -14,6 +14,7 @@ struct NewSessionView: View {
     @State private var allFolders = false
     @State private var message = ""
     @State private var picking = false
+    @State private var photoPages = PhotoPages()
     @FocusState private var typing: Bool
 
     /// More than this and the rest is behind one more tap.
@@ -53,6 +54,7 @@ struct NewSessionView: View {
                 .safeAreaInset(edge: .top, spacing: 0) { WaitingBanner() }
             }
         }
+        .photoPages(photoPages, for: AppModel.newBox)
         // After a break too: a restarted computer has new ids for everything.
         .task(id: model.isConnected) { await load() }
         .onChange(of: model.starting) { _, now in

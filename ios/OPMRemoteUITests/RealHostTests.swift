@@ -105,6 +105,48 @@ final class RealHostTests: RemoteTestCase {
         XCTAssertFalse(text(containing: "You: first of two", in: app).exists, "and not sent")
     }
 
+    /// Photos without a word that wait: a stop hands back their empty texts, and the phone puts the photos in the box.
+    func testAStopGivesBackPhotosWithoutWords() throws {
+        guard let path = ProcessInfo.processInfo.environment["REMOTE_CODE_FILE"] else {
+            throw XCTSkip("Set TEST_RUNNER_REMOTE_CODE_FILE to run against OPM Desktop")
+        }
+        continueAfterFailure = false
+        let app = XCUIApplication.fresh()
+        app.launchEnvironment["OPM_CAMERA"] = "works"
+        app.launch()
+        app.pair(code: try freshCode(path))
+        app.waitForSessions()
+        let row = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'session-' AND label CONTAINS 'Real question'")).firstMatch
+        XCTAssertTrue(row.waitForExistence(timeout: 10), "the seeded session")
+        row.tap()
+        XCTAssertTrue(app.messageField.waitForExistence(timeout: 20))
+        say("slow: count", app)
+        XCTAssertTrue(app.buttons["stop"].waitForExistence(timeout: 10))
+        for mode in ["Steer", "Queue"] {
+            app.buttons["addPhoto"].tap()
+            app.buttons["Take a photo"].firstMatch.tap()
+            app.buttons["Use Photo"].tap()
+            let photo = app.buttons["boxPhoto-0"]
+            XCTAssertTrue(photo.waitForExistence(timeout: 10))
+            XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: NSPredicate(format: "enabled == true"), object: photo)], timeout: 10), .completed)
+            if mode == "Queue" {
+                app.buttons.matching(NSPredicate(format: "label CONTAINS 'When to send' OR label == 'Steer'")).firstMatch.tap()
+                app.buttons["Queue"].firstMatch.tap()
+            }
+            app.buttons["send"].tap()
+            XCTAssertTrue(photo.waitForNonExistence(timeout: 10), "it waits on the computer")
+        }
+        Thread.sleep(forTimeInterval: 1)
+        XCTAssertTrue(app.buttons["stop"].exists, "still at work")
+        app.buttons["stop"].tap()
+        XCTAssertTrue(app.buttons["boxPhoto-1"].waitForExistence(timeout: 15), "both are back")
+        XCTAssertFalse(app.buttons["boxPhoto-2"].exists)
+        XCTAssertTrue(waitGone(app.buttons["stop"], 10), "it did stop")
+        Thread.sleep(forTimeInterval: 3)
+        XCTAssertTrue(app.buttons["boxPhoto-1"].exists, "and stay")
+        XCTAssertFalse(text(containing: "I received", in: app).exists, "and Pi never got them")
+    }
+
     /// What an edit changed, in a file with Windows' line ends; a photo sent and shown; and one far over the limit, which
     /// goes in the size the computer takes. Needs a README.md that holds "Hello" in the seeded session's folder.
     func testWhatAnEditChangedAndPhotos() throws {

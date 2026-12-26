@@ -29,20 +29,30 @@ import Testing
         #expect(f.pieces.flatMap(\.lines).map(\.text) == ["a", "b", "c"])
         // Unless they are what changed.
         let g = Self.file([Self.line("same", 1, "a\r"), Self.line("del", 2, "b\r"), Self.line("add", 2, "b")])
-        #expect(g.pieces.flatMap(\.lines).map(\.text) == ["a", "b⟨CR⟩", "b"])
+        #expect(g.pieces.flatMap(\.lines).map(\.text) == ["a", "bCR", "b"])
+        #expect(g.pieces[0].lines[1].parts == [.text("b"), .hidden("CR")])
     }
 
     @Test func whatCantBeSeenIsSpelledOut() {
         let texts = ["\tif x", "ab\tc", "a\u{202E}b", "a\u{200B}b", "a\rb", "naïve 漢字 👩‍👩‍👧", ""]
         #expect(Self.file(texts.map { Self.line("add", nil, $0) }).pieces[0].lines.map(\.text)
-                == ["    if x", "ab  c", "a⟨U+202E⟩b", "a⟨U+200B⟩b", "a⟨U+000D⟩b", "naïve 漢字 👩‍👩‍👧", ""])
+                == ["    if x", "ab  c", "aU+202Eb", "aU+200Bb", "aU+000Db", "naïve 漢字 👩‍👩‍👧", ""])
         #expect(Changes.File.width("abc") == 3 && Changes.File.width("漢字") == 4)
+    }
+
+    /// A file that holds what the app would say is text like any other; only the app's own parts are labels.
+    @Test func aFileCantSpeakForTheApp() {
+        let texts = ["a⟨U+202E⟩b", "aU+202Eb", "a\u{202E}b", "end… 500 more characters", "500 more characters"]
+        let lines = Self.file(texts.map { Self.line("add", 1, $0) }).pieces[0].lines
+        #expect(lines.map(\.parts) == [[], [], [.text("a"), .hidden("U+202E"), .text("b")], [], []])
+        #expect(lines[1].text == lines[2].text && lines[2].spoken == "a, hidden character U+202E, b")
     }
 
     @Test func aVeryLongLineIsCutAndSaysSo() {
         let f = Self.file([Self.line("add", 1, String(repeating: "a", count: 100_000))])
         let text = f.pieces[0].lines[0].text
-        #expect(text.hasPrefix(String(repeating: "a", count: 2_000) + "… 98") && text.hasSuffix("more characters"))
+        #expect(text.hasPrefix(String(repeating: "a", count: 2_000) + "98") && text.hasSuffix("more characters"))
+        #expect(f.pieces[0].lines[0].parts == [.text(String(repeating: "a", count: 2_000)), .more(98_000)])
         #expect(f.columns == text.count)
     }
 

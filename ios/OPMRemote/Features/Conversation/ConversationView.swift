@@ -20,6 +20,7 @@ struct ConversationView: View {
     @Environment(\.dismiss) private var dismiss
     @State private var renaming: RemoteSession?
     @State private var deleting: RemoteSession?
+    @State private var photoPages = PhotoPages()
 
     private var following: Bool { position.edge == .bottom }
 
@@ -32,18 +33,20 @@ struct ConversationView: View {
             if let store, store.isLoaded {
                 // The composer sits below the transcript, not in its safe area: a scroll view that holds on to its end
                 // overshoots by the height of a bottom inset.
+                // A question waits while a photo is being taken or chosen.
+                let asked = photoPages.isOpen ? nil : store.asked
                 VStack(spacing: 0) {
                     // The card takes the room it needs and scrolls when that isn't enough; the transcript gets the rest.
                     transcript(store)
-                        .frame(minHeight: store.asked == nil ? nil : leastTranscript)
-                        .layoutPriority(store.asked == nil ? 0 : -1)
+                        .frame(minHeight: asked == nil ? nil : leastTranscript)
+                        .layoutPriority(asked == nil ? 0 : -1)
                     if store.ended == nil, let problem = store.problem {
                         ProblemView(message: problem) { model.watchAgain() }
                             .padding(.horizontal, 20)
                             .background(Palette.bg)
                     }
-                    if store.asked == nil, let note = model.answerNote, note.session == sessionID { AnswerNoteView(note: note) }
-                    if let dialog = store.asked {
+                    if asked == nil, let note = model.answerNote, note.session == sessionID { AnswerNoteView(note: note) }
+                    if let dialog = asked {
                         // Another turn is another card: nothing of the last one, a finger on it included, carries over.
                         AskCard(store: store, dialog: dialog, turn: store.turn, taps: taps)
                             .id(store.turn)
@@ -105,6 +108,7 @@ struct ConversationView: View {
         .onChange(of: store?.asked?.id) { _, asked in if asked != nil { model.answerNote = nil } }
         .onAppear { model.open(sessionID) } // `MainView` closes it once it is off the path: a subagent's page may cover it
         .modifier(SessionDialogs(renaming: $renaming, deleting: $deleting, onDelete: { dismiss() }))
+        .photoPages(photoPages, for: sessionID)
     }
 
     /// The session as the list has it, with what the open conversation knows better.

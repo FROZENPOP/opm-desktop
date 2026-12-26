@@ -68,6 +68,27 @@ final class ScreenshotTests: RemoteTestCase {
         media("dark", extra: ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"], suffix: "-ax")
     }
 
+    /// The app's own marks in a line beside a file that imitates them, and a refresh that failed.
+    func testMediaMarksAndOldChanges() {
+        let texts = ["let a = \"safe\u{202E}gnihton\"", "let b = \"safe⟨U+202E⟩ or U+202E as text\"", "tab\tand end\r", String(repeating: "x", count: 2_500), "… 500 more characters"]
+        let lines = texts.enumerated().map { ["kind": $0 == 2 ? "del" : $0 == 4 ? "same" : "add", "n": $0 + 1, "text": $1] as [String: Any] }
+        for appearance in ["dark", "light"] {
+            FakeRemote.control("/reset")
+            let app = XCUIApplication.paired(appearance: appearance)
+            FakeRemote.control("/changes", body: ["files": [["path": "src/names.ts", "added": 3, "removed": 1, "cut": false, "edits": [["item": "a", "lines": lines]]]]])
+            app.openSession("s-3")
+            app.buttons["seeChanges"].tap()
+            XCTAssertTrue(app.buttons["file-0"].waitForExistence(timeout: 5))
+            FakeRemote.control("/fail?t=changes")
+            FakeRemote.control("/put?session=s-3", body: [["op": "put", "item": ["id": "f", "kind": "tool", "name": "edit", "title": "b.ts", "state": "done",
+                                                                                  "change": ["path": "b.ts", "added": 3, "removed": 0]]]])
+            XCTAssertTrue(app.staticTexts["changesStale"].waitForExistence(timeout: 5))
+            shot(app, "M-marks-\(appearance)")
+            for _ in 0..<25 { app.scrollViews["changesPage"].scrollViews.firstMatch.swipeLeft(velocity: 8_000) }
+            shot(app, "M-marks-end-\(appearance)")
+        }
+    }
+
     /// Photos and code changes, in the demo.
     private func media(_ appearance: String, extra: [String], suffix: String = "") {
         let tag = "\(appearance)\(suffix)"
@@ -92,6 +113,19 @@ final class ScreenshotTests: RemoteTestCase {
         shot(app, "M-changes-\(tag)")
         app.navigationBars.buttons.firstMatch.tap()
         app.navigationBars.buttons.firstMatch.tap()
+        for _ in 0..<4 where !app.buttons["settings"].firstMatch.exists { app.collectionViews.firstMatch.swipeDown() }
+        app.buttons["settings"].firstMatch.tap()
+        let theme = app.descendants(matching: .any)["theme"].firstMatch
+        XCTAssertTrue(app.buttons["settingsDone"].waitForExistence(timeout: 5))
+        for _ in 0..<8 where !theme.exists || theme.frame.maxY > app.frame.maxY - 20 { app.swipeUp(velocity: .slow) }
+        XCTAssertTrue(theme.isHittable)
+        shot(app, "M-theme-\(tag)")
+        theme.tap()
+        XCTAssertTrue(app.buttons["Light"].firstMatch.waitForExistence(timeout: 3))
+        shot(app, "M-theme-open-\(tag)")
+        app.buttons[appearance.capitalized].firstMatch.tap()
+        app.buttons["settingsDone"].tap()
+        XCTAssertTrue(app.buttons["settingsDone"].waitForNonExistence(timeout: 5))
         app.openSession("demo-5")
         XCTAssertTrue(app.buttons["photo"].waitForExistence(timeout: 10))
         for _ in 0..<2 {

@@ -12,30 +12,46 @@ struct BoxPhoto: Identifiable, Equatable, Sendable {
     }
 }
 
-/// Photos that went out with a message for the queue. A stop hands back only the texts of what waited, so the phone
-/// keeps these until the message is taken up.
+/// A message that went out to steer or to wait, with its photos or without. A stop hands back only the texts of what
+/// waited, so the phone keeps the photos until the message is taken up.
 @MainActor
-struct SentPhotos {
+struct SentMessage: Identifiable {
+    let id: UUID
     let text: String
     let photos: [Photo]
+    let steers: Bool
     private var before: Baseline
+    /// Seen in the queue.
     private var waited = false
 
-    init(text: String, photos: [Photo], store: ConversationStore) {
-        self.text = text
-        self.photos = photos
-        before = Baseline(store)
+    init(_ sent: Unconfirmed, steers: Bool) {
+        id = sent.id
+        text = sent.text
+        photos = sent.photos
+        self.steers = steers
+        before = sent.before
     }
 
     mutating func ignore(_ older: [RemoteItem]) { before.ignore(older) }
 
-    /// Whether the message is out of the queue, or came without ever being seen in it.
-    mutating func isTaken(in store: ConversationStore) -> Bool {
-        if Baseline.queued(text, store) > 0 {
-            waited = true
-            return false
+    /// Those that the computer has not taken up yet, or that it may not have in its queue yet. Of several with the same
+    /// text, the first that were sent are taken up first.
+    static func waiting(_ all: [SentMessage], in store: ConversationStore) -> [SentMessage] {
+        let queue = store.state?.queue ?? .empty
+        var out = all
+        for steers in [true, false] {
+            let texts = (steers ? queue.steering : queue.followUp).map(Baseline.key)
+            for key in Set(all.map { Baseline.key($0.text) }) {
+                let n = texts.count { $0 == key }
+                var same = out.filter { $0.steers == steers && Baseline.key($0.text) == key }
+                for m in same where same.count > n && (m.before.arrived(m.text, in: store) > 0 || (n == 0 && m.waited)) {
+                    same.removeAll { $0.id == m.id }
+                    out.removeAll { $0.id == m.id }
+                }
+                for m in same.prefix(n) { if let i = out.firstIndex(where: { $0.id == m.id }) { out[i].waited = true } }
+            }
         }
-        return waited || before.arrived(text, in: store) > 0
+        return out
     }
 }
 
@@ -112,11 +128,16 @@ extension AppModel {
         boxPhotos[box, default: []].insert(contentsOf: photos.filter { !there.contains($0.id) }.map(BoxPhoto.init), at: 0)
     }
 
-    /// The photos that went out with these texts, which are forgotten with it.
+    /// The photos that went out with these texts, in the order they were sent; they are forgotten with it. Of several
+    /// messages with the same text, the newest are those that still waited.
     func takeSent(with texts: [String], from session: String) -> [Photo] {
-        texts.flatMap { text -> [Photo] in
-            guard let i = sentPhotos[session]?.firstIndex(where: { Baseline.key($0.text) == Baseline.key(text) }) else { return [] }
-            return sentPhotos[session]?.remove(at: i).photos ?? []
+        var taken: Set<UUID> = []
+        for text in texts {
+            guard let m = sent[session]?.last(where: { !taken.contains($0.id) && Baseline.key($0.text) == Baseline.key(text) }) else { continue }
+            taken.insert(m.id)
         }
+        let photos = (sent[session] ?? []).filter { taken.contains($0.id) }.flatMap(\.photos)
+        sent[session]?.removeAll { taken.contains($0.id) }
+        return photos
     }
 }

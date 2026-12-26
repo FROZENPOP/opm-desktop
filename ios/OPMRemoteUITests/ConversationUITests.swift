@@ -185,4 +185,20 @@ final class ConversationUITests: RemoteTestCase {
             XCTAssertFalse(b.label.isEmpty, "a button without a label: \(b.identifier)")
         }
     }
+
+    /// At every size, the title keeps clear of the buttons beside it.
+    func testALongTitleStaysBetweenTheButtons() {
+        for size in ["UICTContentSizeCategoryL", "UICTContentSizeCategoryAccessibilityXXXL"] {
+            let app = XCUIApplication.paired(extra: ["-UIPreferredContentSizeCategoryName", size])
+            FakeRemote.control("/title?session=s-3", body: ["title": "Dark theme for code blocks and for everything else too"])
+            app.openSession("s-3")
+            let title = app.descendants(matching: .any)["sessionMenu"].firstMatch
+            XCTAssertTrue(title.waitForExistence(timeout: 10))
+            XCTAssertTrue(app.buttons["seeChanges"].waitForExistence(timeout: 5))
+            // Round, 44 points wide, whatever iOS reports of the icon in them.
+            let back = app.navigationBars.buttons.firstMatch.frame.midX + 22, changes = app.buttons["seeChanges"].frame.midX - 22
+            XCTAssertGreaterThanOrEqual(title.frame.minX, back, size)
+            XCTAssertLessThanOrEqual(title.frame.maxX, changes, size)
+        }
+    }
 }

@@ -38,9 +38,45 @@ struct Changes: Equatable, Sendable {
 
     struct Line: Equatable, Sendable {
         enum Kind: Sendable { case same, add, del, gap }
+        /// A part of a line that holds something of the app's own.
+        enum Part: Equatable, Sendable {
+            case text(String)
+            /// A character that can't be seen, by its code. Nothing in a file can look like this: it is drawn as a label.
+            case hidden(String)
+            /// So many characters that aren't drawn.
+            case more(Int)
+
+            var drawn: String {
+                switch self {
+                case .text(let s), .hidden(let s): s
+                case .more(let n): String(localized: "\(n) more characters")
+                }
+            }
+
+            var spoken: String {
+                switch self {
+                case .text(let s): s
+                case .hidden(let code): String(localized: ", hidden character \(code), ")
+                case .more(let n): String(localized: ", \(n) more characters that aren’t shown")
+                }
+            }
+        }
+
         var kind: Kind
         var n: Int?
+        /// The whole line as it is drawn.
         var text: String
+        /// The same in parts, when some of it is the app's own. Nearly no line has them.
+        var parts: [Part] = []
+
+        init(kind: Kind, n: Int?, _ parts: [Part]) {
+            self.kind = kind
+            self.n = n
+            text = parts.count == 1 ? parts[0].drawn : parts.map(\.drawn).joined()
+            if parts.contains(where: { if case .text = $0 { false } else { true } }) { self.parts = parts }
+        }
+
+        var spoken: String { parts.isEmpty ? text : parts.map(\.spoken).joined() }
     }
 
     static let pieceLines = 12
@@ -99,7 +135,7 @@ extension Changes.File {
                 // What was skipped is the same in both, so both numbers go up by it.
                 let skipped = n - ((kind == .del ? old : new) ?? n)
                 if skipped > 0 {
-                    out.append(.init(kind: .gap, n: nil, text: ""))
+                    out.append(.init(kind: .gap, n: nil, []))
                     old = old.map { $0 + skipped }
                     new = new.map { $0 + skipped }
                 }
@@ -111,38 +147,54 @@ extension Changes.File {
                     old = old.map { $0 + 1 }
                 }
             }
-            out.append(.init(kind: kind, n: line.n, text: drawn(line.text, end: mixed && kind != .same)))
+            out.append(.init(kind: kind, n: line.n, parts(line.text, end: mixed && kind != .same)))
         }
         return out
     }
 
-    /// The line as it has to be seen: tabs as room, and whatever can't be seen or turns the direction spelled out.
-    static func drawn(_ text: String, end: Bool) -> String {
+    /// The line as it has to be seen: tabs as room, and whatever can't be seen or turns the direction as a label.
+    static func parts(_ text: String, end: Bool) -> [Changes.Line.Part] {
         var scalars = Substring(text).unicodeScalars
-        var tail = ""
+        var tail: [Changes.Line.Part] = []
         if scalars.last == "\r" {
             scalars.removeLast()
-            if end { tail = "⟨CR⟩" }
+            if end { tail = [.hidden("CR")] }
         }
         if scalars.count > Changes.lineLimit {
             let left = scalars.count - Changes.lineLimit
             scalars = scalars.prefix(Changes.lineLimit)
-            tail = String(localized: "… \(left) more characters") + tail
+            tail.insert(.more(left), at: 0)
         }
         // Nearly every line: nothing to look at one by one.
-        if scalars.allSatisfy({ $0.value >= 0x20 && $0.value < 0x7f }) { return String(scalars) + tail }
-        var out = "", column = 0
+        if scalars.allSatisfy({ $0.value >= 0x20 && $0.value < 0x7f }) { return [.text(String(scalars))] + tail }
+        var out: [Changes.Line.Part] = [], run = "", column = 0
+        func mark(_ code: String) {
+            if !run.isEmpty { out.append(.text(run)) }
+            run = ""
+            out.append(.hidden(code))
+        }
         for c in String(scalars) {
             if c == "\t" {
                 let room = 4 - column % 4
-                out += String(repeating: " ", count: room)
+                run += String(repeating: " ", count: room)
                 column += room
             } else {
-                let s = (c.isASCII && c >= " " && c != "\u{7f}") || isPicture(c) ? String(c) : VisibleText(String(c)).plain
-                out += s == "\n" ? "⟨U+000A⟩" : s
+                if (c.isASCII && c >= " " && c != "\u{7f}") || isPicture(c) {
+                    run.append(c)
+                } else {
+                    for piece in VisibleText(String(c)).pieces {
+                        switch piece {
+                        case .plain(let s): run += s
+                        case .hidden(let code): mark(code)
+                        case .lineEnd: mark("U+000A")
+                        case .spaces(let n): run += String(repeating: " ", count: n)
+                        }
+                    }
+                }
                 column += 1
             }
         }
+        if !run.isEmpty { out.append(.text(run)) }
         return out + tail
     }
 

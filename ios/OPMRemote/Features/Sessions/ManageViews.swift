@@ -266,8 +266,16 @@ struct PageTitle: View {
     var subtitle: String
     /// It opens a menu.
     var opens = false
+    @Environment(\.titleWidth) private var width
 
     var body: some View {
+        NoWider(most: width) { lines }
+            .accessibilityElement(children: .combine)
+            // Text in a navigation bar stops growing with the text size; holding it shows it large, as in system bars.
+            .accessibilityShowsLargeContentViewer { Text(verbatim: "\(title)\n\(subtitle)") }
+    }
+
+    private var lines: some View {
         VStack(spacing: 1) {
             HStack(spacing: 5) {
                 Text(title)
@@ -286,9 +294,6 @@ struct PageTitle: View {
                 .foregroundStyle(Palette.muted)
                 .lineLimit(1)
         }
-        .accessibilityElement(children: .combine)
-        // Text in a navigation bar stops growing with the text size; holding it shows it large, as in system bars.
-        .accessibilityShowsLargeContentViewer { Text(verbatim: "\(title)\n\(subtitle)") }
     }
 }
 
@@ -305,9 +310,42 @@ extension View {
             }
     }
 
-    func pageBar<Middle: View>(@ViewBuilder _ middle: () -> Middle) -> some View {
-        navigationBarTitleDisplayMode(.inline)
-            .toolbar { ToolbarItem(placement: .principal, content: middle) }
+    func pageBar<Middle: View>(@ViewBuilder _ middle: () -> Middle) -> some View { modifier(PageBar(middle: middle())) }
+}
+
+private extension EnvironmentValues {
+    /// The room between the buttons of the bar.
+    @Entry var titleWidth: CGFloat = .infinity
+}
+
+/// The bar asks a title how wide it wants to be and lets it run under the buttons beside it: this one answers with no
+/// more than there is.
+private struct NoWider: Layout {
+    let most: CGFloat
+
+    private func offer(_ proposal: ProposedViewSize) -> ProposedViewSize { .init(width: min(proposal.width ?? most, most), height: proposal.height) }
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        subviews.first?.sizeThatFits(offer(proposal)) ?? .zero
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        subviews.first?.place(at: CGPoint(x: bounds.midX, y: bounds.midY), anchor: .center, proposal: .init(width: min(bounds.width, most), height: bounds.height))
+    }
+}
+
+private struct PageBar<Middle: View>: ViewModifier {
+    let middle: Middle
+    @State private var width: CGFloat = .infinity
+
+    /// A round button at the edge of the bar, and a little room beside it.
+    private static var button: CGFloat { 68 }
+
+    func body(content: Content) -> some View {
+        content
+            .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width = $0 }
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar { ToolbarItem(placement: .principal) { middle.environment(\.titleWidth, max(80, width - 2 * Self.button)) } }
             .toolbarBackground(Palette.bg, for: .navigationBar)
             .toolbarBackgroundVisibility(.visible, for: .navigationBar)
             .scrollEdgeEffectHidden(true, for: .top)

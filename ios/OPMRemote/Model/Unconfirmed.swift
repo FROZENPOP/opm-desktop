@@ -60,21 +60,24 @@ struct Baseline {
 /// A message whose reply never came: the computer may or may not have it.
 @MainActor
 struct Unconfirmed {
+    let id = UUID()
     /// The box's text as it was sent, before trimming.
     let draft: String
     let text: String
     /// The box's photos that went with it.
-    let photos: [UUID]
-    private var before: Baseline
+    let photos: [Photo]
+    let mode: Requests.Send.Mode
+    private(set) var before: Baseline
     /// How many of the queued messages already had this text.
     private let queued: Int
     /// Caught up without finding it; the person has been told.
     var settled = false
 
-    init(draft: String, text: String, photos: [UUID] = [], store: ConversationStore) {
+    init(draft: String, text: String, photos: [Photo] = [], mode: Requests.Send.Mode = .prompt, store: ConversationStore) {
         self.draft = draft
         self.text = text
         self.photos = photos
+        self.mode = mode
         before = Baseline(store)
         queued = Baseline.queued(text, store)
     }
@@ -152,6 +155,10 @@ struct ClosedSession: Equatable, Identifiable {
     var said: String?
     var unsent: String?
     var photos: [Photo] = []
+    /// Photos that weren't ready yet, so they aren't here.
+    var unready = 0
     /// The message went out and no answer came, so it may have arrived after all.
     var maybeSent = false
+
+    var hasMessage: Bool { unsent != nil || !photos.isEmpty || unready > 0 }
 }

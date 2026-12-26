@@ -90,7 +90,8 @@ final class AppModel {
     /// Someone is speaking into a box.
     var dictation: Dictation?
     var dictationProblem: BoxProblem?
-    @ObservationIgnored var sentPhotos: [String: [SentPhotos]] = [:]
+    /// Messages that may still wait in a session's queue, in the order they were sent.
+    @ObservationIgnored var sent: [String: [SentMessage]] = [:]
     @ObservationIgnored let images = ImageStore()
     var composerError: String?
     private(set) var sending = false
@@ -529,13 +530,15 @@ final class AppModel {
         let waited = held.removeValue(forKey: session)?.texts ?? []
         let draft = Self.box(waited, typed)
         putBack(takeSent(with: waited, from: session), in: session)
-        sentPhotos[session] = nil
-        let photos = photos(in: session)
+        sent[session] = nil
+        let photos = photos(in: session), unready = (boxPhotos[session] ?? []).count - photos.count
         boxPhotos[session] = nil
         let maybeSent = unconfirmed.removeValue(forKey: session)?.draft == typed || !waited.isEmpty
         let blank = draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         closed.removeAll { $0.session == session }
-        closed.insert(ClosedSession(session: session, title: title, unsent: blank ? nil : draft, photos: photos, maybeSent: (!blank || !photos.isEmpty) && maybeSent), at: 0)
+        var card = ClosedSession(session: session, title: title, unsent: blank ? nil : draft, photos: photos, unready: unready)
+        card.maybeSent = card.hasMessage && maybeSent
+        closed.insert(card, at: 0)
     }
 
     /// Messages typed in sessions that `before` listed and the computer no longer has.
@@ -543,7 +546,7 @@ final class AppModel {
         guard let before, let sessions else { return }
         let there = Set(sessions.map(\.id))
         for s in before where !there.contains(s.id) && s.id != conversation?.session {
-            guard !(drafts[s.id] ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !photos(in: s.id).isEmpty else { continue }
+            guard !(drafts[s.id] ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !(boxPhotos[s.id] ?? []).isEmpty else { continue }
             addClosed(s.id, title: s.title)
         }
     }
@@ -574,7 +577,7 @@ final class AppModel {
             let reply = try await conn.request(Requests.History(session: store.session, before: first))
             unconfirmed[store.session]?.ignore(reply.items)
             held[store.session]?.ignore(reply.items)
-            for i in (sentPhotos[store.session] ?? []).indices { sentPhotos[store.session]?[i].ignore(reply.items) }
+            for i in (sent[store.session] ?? []).indices { sent[store.session]?[i].ignore(reply.items) }
             store.prepend(reply.items, more: reply.more)
         } catch {
             // Whatever the reason, `not-found` included: only the older messages are missing, the session stays open.
@@ -606,10 +609,10 @@ final class AppModel {
         let mode: Requests.Send.Mode = (store.state?.status.isBusy ?? false) ? (busyMode == .steer ? .steer : .followUp) : .prompt
         let sentIn = era
         let epoch = store.epoch // now, not after the photos are ready: the page can show another conversation by then
-        let outgoing = Unconfirmed(draft: draft, text: text, photos: photos.map(\.id), store: store)
+        let outgoing = Unconfirmed(draft: draft, text: text, photos: photos, mode: mode, store: store)
         unconfirmed[session] = nil
         photoProblem[session] = nil
-        if mode != .prompt, !photos.isEmpty { sentPhotos[session, default: []].append(SentPhotos(text: text, photos: photos, store: store)) }
+        waits(outgoing, in: session)
         sending = true
         defer { sending = false }
         do {
@@ -623,7 +626,7 @@ final class AppModel {
             guard era == sentIn else { return }
             if case .server(_, let message) = error {
                 // Refused: it waits nowhere but in the box.
-                sentPhotos[session]?.removeAll { $0.photos == photos }
+                forget(outgoing, in: session)
                 if await !closedIfGone(store, error), era == sentIn, conversation?.session == session { composerError = message }
                 return
             }
@@ -634,8 +637,19 @@ final class AppModel {
             checkUnconfirmed(shown)
             if connection === conn { await confirm(store) }
         } catch {
+            forget(outgoing, in: session)
             composerError = RemoteError.disconnected.message
         }
+    }
+
+    /// It may wait in the queue from now on.
+    private func waits(_ message: Unconfirmed, in session: String) {
+        if message.mode != .prompt { sent[session, default: []].append(SentMessage(message, steers: message.mode == .steer)) }
+    }
+
+    /// It isn't on the computer: its photos are in the box and nowhere else.
+    private func forget(_ message: Unconfirmed, in session: String) {
+        sent[session]?.removeAll { $0.id == message.id }
     }
 
     @concurrent
@@ -651,10 +665,8 @@ final class AppModel {
     /// Photos of messages that waited and were taken up are the computer's now.
     private func settleSent(_ store: ConversationStore) {
         let session = store.session
-        guard sentPhotos[session] != nil, !stopping.contains(session), held[session] == nil else { return }
-        for i in (sentPhotos[session] ?? []).indices.reversed() where sentPhotos[session]?[i].isTaken(in: store) == true {
-            sentPhotos[session]?.remove(at: i)
-        }
+        guard let all = sent[session], !sending, !stopping.contains(session), held[session] == nil else { return }
+        sent[session] = SentMessage.waiting(all, in: store)
     }
 
     /// Whether this session's last message is still being looked for; sending waits for that.
@@ -667,6 +679,8 @@ final class AppModel {
     private func checkUnconfirmed(_ store: ConversationStore) {
         guard let u = unconfirmed[store.session], u.arrived(in: store) else { return }
         unconfirmed[store.session] = nil
+        // Late, after it was given up.
+        if u.settled { waits(u, in: store.session) }
         took(u, from: store.session)
         composerError = nil
     }
@@ -683,8 +697,9 @@ final class AppModel {
         try? await Task.sleep(for: settings.confirmGrace)
         guard connection === conn, conversation === store, store.isLoaded else { return }
         checkUnconfirmed(store)
-        guard unconfirmed[store.session] != nil else { return }
+        guard let u = unconfirmed[store.session] else { return }
         unconfirmed[store.session]?.settled = true
+        forget(u, in: store.session)
         composerError = String(localized: "Your message may not have been sent. Check before you send it again.")
     }
 
@@ -786,9 +801,12 @@ final class AppModel {
     /// Messages a stop took out of the queue go back into the session's box, before what is typed there.
     func giveBack(_ queued: [String], to session: String) {
         guard !queued.isEmpty else { return }
+        let photos = takeSent(with: queued, from: session)
         drafts[session] = Self.box(queued, drafts[session] ?? "")
-        putBack(takeSent(with: queued, from: session), in: session)
-        if conversation?.session == session {
+        putBack(photos, in: session)
+        // Photos alone that came from elsewhere: nothing of them is here.
+        let nothing = photos.isEmpty && queued.allSatisfy { Baseline.key($0).isEmpty }
+        if conversation?.session == session, !nothing {
             AccessibilityNotification.Announcement(queued.count == 1 ? String(localized: "A message that was waiting is back in the message box")
                 : String(localized: "\(queued.count) messages that were waiting are back in the message box")).post()
         }
@@ -808,7 +826,7 @@ final class AppModel {
     /// The message was sent: it leaves the box, and what a stop put before it meanwhile stays.
     private func took(_ sent: Unconfirmed, from session: String) {
         let draft = sent.draft
-        boxPhotos[session]?.removeAll { sent.photos.contains($0.id) }
+        boxPhotos[session]?.removeAll { p in sent.photos.contains { $0.id == p.id } }
         guard let now = drafts[session] else { return }
         if now == draft { drafts[session] = "" } else if now.hasSuffix("\n\n" + draft) { drafts[session] = String(now.dropLast(draft.count + 2)) }
     }
@@ -967,7 +985,7 @@ final class AppModel {
             drafts = [:]
             boxPhotos = [:]
             photoProblem = [:]
-            sentPhotos = [:]
+            sent = [:]
             held = held.filter { $0.value.computer != current?.id }
             lastConnected = nil
         }

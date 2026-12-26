@@ -277,6 +277,8 @@ func auditAccessibility(_ app: XCUIApplication, _ screen: String) throws {
         // From the fourth line on, larger text pushes a file's lines off the page: testTheDemoAtTheLargestText measures them.
         if issue.auditType == .dynamicType, screen == "changes", let e,
            e.frame.minY >= text(containing: "Line 14, )", in: app).frame.minY - 1 { return true }
+        // The same for all of them, below the note that a refresh failed; and that stops growing two sizes early.
+        if issue.auditType == .dynamicType, screen == "changes that may be old" { return true }
         // A changed line's sign, one thin stroke in the line's own colours, which ContrastTests measures.
         if issue.auditType == .contrast, let e, ["+", "−"].contains(e.label) { return true }
         // Likewise the session's title in the question card, now and then: thin text in the page's main colour on the

@@ -91,6 +91,48 @@ final class PhotoUITests: RemoteTestCase {
         XCTAssertTrue(app.buttons["boxPhoto-0"].waitForExistence(timeout: 10))
     }
 
+    /// Pi asks while iOS's picker is open: it stays open, what is chosen stays, and the question comes after it.
+    func testAQuestionWaitsForThePicker() {
+        let app = paired(camera: nil)
+        open(app)
+        app.buttons["addPhoto"].tap()
+        let image = app.scrollViews.images.matching(NSPredicate(format: "label BEGINSWITH 'Photo'")).firstMatch
+        XCTAssertTrue(image.waitForExistence(timeout: 20))
+        FakeRemote.control("/ask?session=s-3", body: FakeRemote.approval("p-1", "npm run build"))
+        Thread.sleep(forTimeInterval: 2)
+        XCTAssertTrue(image.exists, "the picker is still open")
+        XCTAssertFalse(app.askCard.exists)
+        image.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+        let add = app.buttons.matching(NSPredicate(format: "label IN {'Add', 'Done'}")).firstMatch
+        XCTAssertTrue(add.waitForExistence(timeout: 5))
+        add.tap()
+        app.waitForQuestion("npm run build")
+        XCTAssertTrue(FakeRemote.answers().isEmpty)
+        app.buttons["deny"].tap()
+        XCTAssertTrue(app.buttons["boxPhoto-0"].waitForExistence(timeout: 10), "what was chosen is in the box")
+        XCTAssertEqual(FakeRemote.answers(), ["p-1: Deny"])
+    }
+
+    /// The same with the camera, when the photo is taken and when it isn't.
+    func testAQuestionWaitsForTheCamera() {
+        let app = paired()
+        open(app)
+        for (i, button) in ["Cancel", "Use Photo"].enumerated() {
+            app.buttons["addPhoto"].tap()
+            app.buttons["Take a photo"].firstMatch.tap()
+            XCTAssertTrue(app.buttons["Use Photo"].waitForExistence(timeout: 5))
+            FakeRemote.control("/ask?session=s-3", body: FakeRemote.approval("c-\(i)", "npm run build"))
+            Thread.sleep(forTimeInterval: 2)
+            XCTAssertTrue(app.buttons["Use Photo"].isHittable, "the camera is still open")
+            app.buttons[button].tap()
+            app.waitForQuestion("npm run build")
+            app.buttons["deny"].tap()
+            XCTAssertTrue(app.messageField.waitForExistence(timeout: 5))
+            XCTAssertEqual(app.buttons["boxPhoto-0"].waitForExistence(timeout: 2), i == 1, button)
+        }
+        XCTAssertEqual(FakeRemote.answers(), ["c-0: Deny", "c-1: Deny"])
+    }
+
     func testAModelWithoutEyesSaysSo() {
         let app = paired()
         app.openSession("s-3")
