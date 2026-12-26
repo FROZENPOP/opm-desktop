@@ -50,8 +50,8 @@ interface Script {
 let pis: Script[]
 /** What the next Pi says before it is open. */
 let early: object[]
-/** Where an extension takes it right away. */
-let hops: string | undefined
+/** Where an extension takes it right away; null: it names no file. */
+let hops: string | null | undefined
 let dir: string
 let [A, B, sessions] = ['', '', '']
 let host: RemoteHost | undefined
@@ -173,7 +173,7 @@ beforeEach(async () => {
   h.startPi.mockReset().mockImplementation(async (_cwd: string, file: string | undefined, opts: { onSpawn(p: Pi): void }) => {
     const { pi, at } = script(file ?? join(sessions, `new-${pis.length}.jsonl`))
     pis.push(at)
-    at.file = hops ?? at.file
+    at.file = hops === null ? undefined : (hops ?? at.file)
     opts.onSpawn(pi)
     at.says(...early.splice(0))
     await sleep(5)
@@ -597,14 +597,25 @@ describe("a phone's message names the epoch it shows", () => {
     expect(texts(pi).at(-1)).toBe('prompt: still for the copy')
   })
 
-  it('a Pi that names no file is not taken for another conversation', async () => {
-    const { pi, p, id, epoch } = await shown()
-    pi.file = undefined
+  it('while Pi names no file, before or now, nothing is taken for another conversation', async () => {
+    hops = null
+    const { key, pi, p, id, epoch } = await shown()
+    await send(p, id, 'one', epoch)
+    pi.file = join(sessions, 'a.jsonl')
+    await ipc(Channels.send, key, { type: 'prompt', message: '/x' })
+    await send(p, id, 'two', epoch)
     host!.stop()
     host!.start()
     await sleep(20)
-    await send(p, id, 'go', epoch)
-    expect(texts(pi)).toEqual(['prompt: go'])
+    await p.watch()
+    const named = epochs(p).at(-1)
+    pi.file = undefined
+    await ipc(Channels.send, key, { type: 'prompt', message: '/x' })
+    host!.stop()
+    host!.start()
+    await sleep(20)
+    await send(p, id, 'three', named)
+    expect(texts(pi).filter((t) => t !== 'prompt: /x')).toEqual(['prompt: one', 'prompt: two', 'prompt: three'])
   })
 
   it('an epoch this computer never gave, or one that is no text, is refused', async () => {
