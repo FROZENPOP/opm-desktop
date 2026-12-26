@@ -81,7 +81,7 @@ extension AppModel {
 
     /// Photos go back into a box, before those in it, and none of them twice.
     func putBack(_ photos: [Photo], in box: String) {
-        let there = Set((boxPhotos[box] ?? []).map(\.id))
-        boxPhotos[box, default: []].insert(contentsOf: photos.filter { !there.contains($0.id) }.map(BoxPhoto.init), at: 0)
+        var there = Set((boxPhotos[box] ?? []).map(\.id))
+        boxPhotos[box, default: []].insert(contentsOf: photos.filter { there.insert($0.id).inserted }.map(BoxPhoto.init), at: 0)
     }
 }

@@ -173,8 +173,13 @@ final class SlowTransport: RemoteTransport {
 /// With test/fake-remote.
 extension AppModelTests {
     /// s-3 open, idle, with a model that takes photos.
-    private static func ready(_ session: String = "s-3") async throws -> AppModel {
-        let m = try await paired().model
+    /// `older`: a computer from before messages had keys.
+    private static func ready(_ session: String = "s-3", repeats: Bool = true, older: Bool = false) async throws -> AppModel {
+        let m = try await paired(repeats: repeats).model
+        if older {
+            try await control("/old")
+            try await eventually(8, "back") { m.isConnected && m.features.isEmpty }
+        }
         m.open(session)
         try await eventually(8, "open") { m.conversation?.isLoaded == true && m.conversation?.live == true }
         #expect(await m.setModel(try #require(try await m.models().models.last)) == nil)
@@ -253,7 +258,7 @@ extension AppModelTests {
 
     /// Refused, never arrived, or arrived without a word: text and photos stay together, and are never sent twice.
     @Test(arguments: ["refused", "never arrived", "arrived"]) func aFailedSendKeepsThePhotosWithTheText(_ how: String) async throws {
-        let m = try await Self.ready()
+        let m = try await Self.ready(repeats: false)
         try await Self.add(2, m)
         m.drafts["s-3"] = "What is wrong here?"
         let photos = m.photos(in: "s-3")
@@ -270,7 +275,8 @@ extension AppModelTests {
                 #expect(m.composerError == "Pi stopped responding. Try again in a moment.")
             }
             #expect(m.drafts["s-3"] == "What is wrong here?" && m.photos(in: "s-3") == photos)
-            #expect(try await Self.sent("send").count == 1, "nothing goes out by itself")
+            #expect(try await Self.sent("send").count == 1, "nothing goes out by itself any more")
+            try await Self.eventually(3, "read") { m.returning.isEmpty }
             // By the person's hand it goes, whole.
             await m.send()
             #expect(m.photos(in: "s-3").isEmpty && m.drafts["s-3"] == "")
@@ -289,7 +295,7 @@ extension AppModelTests {
             await m.send(mode)
             #expect(m.composerError == nil && m.photos(in: "s-1").isEmpty)
         }
-        try await Self.eventually(5, "both wait") { m.conversation.map { Baseline.queue($0) } == ["Look at this", ""] }
+        try await Self.eventually(5, "both wait") { m.conversation.map(Self.queue) == ["Look at this", ""] }
         m.drafts["s-1"] = "typed"
         try await Self.add(1, m, "s-1")
         if how == "lost" { try await Self.control("/lose?t=stop&done=1") }
@@ -326,29 +332,30 @@ extension AppModelTests {
         try await Self.add(1, m, "s-1")
         m.drafts["s-1"] = "Look at this"
         await m.send(.queue)
-        #expect(m.lines["s-1"]?.photos.count == 1)
+        #expect(m.posted(in: "s-1").map(\.photos.count) == [1])
         try await Self.eventually(20, "taken up") { Self.sentImages(m).count == 1 }
-        #expect(m.lines["s-1"]?.photos.isEmpty == true)
+        try await Self.eventually(5, "and forgotten") { m.posted.isEmpty }
         m.suspend()
     }
 
     /// The first try never arrived, its photo was swapped for another, and the same words went out again: a stop gives
     /// back the photo that went with them.
     @Test func aStopGivesBackThePhotoThatReallyWent() async throws {
-        let m = try await Self.ready("s-1")
+        let m = try await Self.ready("s-1", repeats: false)
         try await Self.control("/hold?session=s-1")
         try await Self.add(1, m, "s-1")
         m.drafts["s-1"] = "Look"
         try await Self.control("/lose?t=send&done=0")
         await m.send(.steer)
         try await Self.eventually(8, "looked for") { m.composerError == "Your message may not have been sent. Check before you send it again." }
-        #expect(m.lines["s-1"]?.photos.isEmpty == true, "its photo is in the box and nowhere else")
+        #expect(m.posted(in: "s-1").map(\.stage) == [.unsure], "its photo is in the box and nowhere else")
         m.removePhoto(m.photos(in: "s-1")[0].id, from: "s-1")
         try await Self.add(1, m, "s-1")
         let second = m.photos(in: "s-1")
+        try await Self.eventually(3, "read") { m.returning.isEmpty }
         await m.send(.steer)
         #expect(m.composerError == nil && m.photos(in: "s-1").isEmpty)
-        try await Self.eventually(5, "it waits") { m.conversation.map { Baseline.queue($0) } == ["Look"] }
+        try await Self.eventually(5, "it waits") { m.conversation.map(Self.queue) == ["Look"] }
         await m.stop()
         #expect(m.drafts["s-1"] == "Look" && m.photos(in: "s-1") == second)
         m.suspend()
@@ -369,20 +376,66 @@ extension AppModelTests {
         m.suspend()
     }
 
-    /// Without a word it can't be told from a photo that another phone sent meanwhile: it stays in the box, once.
-    @Test(arguments: [0, 1]) func aPhotoAloneWithoutAnAnswerStaysInTheBox(_ arrived: Int) async throws {
+    /// Without a word, and another phone sends one just like it meanwhile: each is known by its key.
+    @Test(arguments: [0, 1]) func aPhotoAloneIsToldFromAnothers(_ arrived: Int) async throws {
         let m = try await Self.ready("s-1")
         try await Self.control("/hold?session=s-1")
         try await Self.add(1, m, "s-1")
         let photos = m.photos(in: "s-1")
         try await Self.control("/lose?t=send&done=\(arrived)")
         await m.send(.queue)
-        if arrived == 0 { try await Self.control("/queue?session=s-1&text=") }
-        try await Self.eventually(8, "looked for") { m.composerError == "Your message may not have been sent. Check before you send it again." }
-        #expect(m.conversation.map { Baseline.queue($0) } == [""])
+        try await Self.control("/queue?session=s-1&text=")
+        try await Self.eventually(8, "both wait") { m.photos(in: "s-1").isEmpty && m.conversation.map(Self.queue) == ["", ""] }
+        #expect(m.composerError == nil)
         await m.stop()
-        #expect(m.photos(in: "s-1") == photos)
-        #expect(try await Self.sent("send").count == 1)
+        #expect(m.photos(in: "s-1") == photos && m.drafts["s-1"] ?? "" == "")
+        #expect(Set(try await Self.sent("send").compactMap { $0["key"] as? String }).count == 1)
+        m.suspend()
+    }
+
+    /// Stopped in the computer's window, or its Pi ends: nobody else has the photo, so it comes back with its text and a
+    /// word, also while the session isn't open here.
+    @Test(arguments: ["halt", "end"], [true, false]) func aStopElsewhereGivesThePhotosBack(_ how: String, _ open: Bool) async throws {
+        let m = try await Self.ready("s-1")
+        try await Self.control("/hold?session=s-1")
+        try await Self.add(1, m, "s-1")
+        let photos = m.photos(in: "s-1")
+        m.drafts["s-1"] = "Look"
+        await m.send(.queue)
+        #expect(m.photos(in: "s-1").isEmpty && m.posted.count == 1)
+        if !open { m.close("s-1") }
+        try await Self.control("/\(how)?session=s-1")
+        try await Self.eventually(5, "given back") { m.photos(in: "s-1") == photos }
+        #expect(m.drafts["s-1"] == "Look" && m.posted.isEmpty)
+        if !open { m.open("s-1") }
+        #expect(m.composerError?.hasPrefix("Pi didn’t get your message") == true)
+        m.suspend()
+    }
+
+    /// A computer from before the keys: whatever isn't certain comes back with a word, and what is shown is forgotten.
+    @Test(arguments: ["taken", "stopped", "stopped elsewhere", "lost"]) func anOlderComputerLosesNoPhotos(_ how: String) async throws {
+        let m = try await Self.ready("s-1", older: true)
+        #expect(!m.keepsAccount)
+        try await Self.control("/hold?session=s-1")
+        try await Self.add(1, m, "s-1")
+        let photos = m.photos(in: "s-1")
+        if how == "lost" { try await Self.control("/lose?t=send&done=1") }
+        await m.send(.queue)
+        #expect(try await Self.sent("send").last?["key"] == nil)
+        switch how {
+        case "taken":
+            #expect(m.photos(in: "s-1").isEmpty)
+            try await Self.control("/take?session=s-1")
+            try await Self.eventually(5, "forgotten") { m.posted.isEmpty && Self.sentImages(m).count == 1 }
+            #expect(m.photos(in: "s-1").isEmpty && m.composerError == nil)
+        case "lost":
+            try await Self.eventually(8, "said") { m.composerError == AppModel.doubt }
+            #expect(m.photos(in: "s-1") == photos)
+        default:
+            if how == "stopped" { await m.stop() } else { try await Self.control("/halt?session=s-1") }
+            try await Self.eventually(8, "given back") { m.photos(in: "s-1") == photos }
+            #expect(m.composerError?.contains("Check before you send it again") == true)
+        }
         m.suspend()
     }
 
@@ -400,7 +453,7 @@ extension AppModelTests {
         try await Task.sleep(for: .milliseconds(200))
         m.close("s-1")
         _ = await sent
-        #expect(m.photos(in: "s-1").isEmpty && m.lines["s-1"]?.photos == photos)
+        #expect(m.photos(in: "s-1").isEmpty && m.posted(in: "s-1").map(\.photos) == [photos])
         if how == "lost" { try await Self.control("/lose?t=stop&done=1") }
         await m.stop(row)
         if how == "lost" {
@@ -509,181 +562,5 @@ extension AppModelTests {
         #expect(try await m.images.full(sent, in: "demo-5", over: m.connection).size.width == 300)
         m.exitDemo()
         #expect(m.images.kept == 0 && m.boxPhotos.isEmpty)
-    }
-}
-
-/// Who waits, and whose photos a stop hands back, when the texts are all the same.
-@MainActor @Suite struct QueueLineTests {
-    /// One session as the phone sees it.
-    @MainActor private final class Session {
-        let store = ConversationStore(session: "s")
-        var line = QueueLine()
-        var stopping = false
-        private var said: [RemoteItem] = []
-        private var ids = 0
-
-        init() { shows() }
-
-        func shows(steering: [String] = [], followUp: [String] = [], epoch: String = "e", idle: Bool = false) {
-            store.apply(Snapshot(session: "s", epoch: epoch, seq: 0,
-                                 state: .init(title: "t", folder: "f", status: idle ? .idle : .running, queue: .init(steering: steering, followUp: followUp)),
-                                 items: said, more: false, dialogs: []))
-            line.follow(store, stopping: stopping)
-        }
-
-        /// It will be in the conversation the next time that is shown.
-        func isTaken(_ text: String = "") {
-            ids += 1
-            said.append(.user(id: "u-\(ids)", text: text, images: []))
-        }
-
-        /// A new epoch: other ids for everything.
-        func renumber() {
-            said = said.map { if case let .user(id, text, images) = $0 { .user(id: "n-\(id)", text: text, images: images) } else { $0 } }
-        }
-
-        /// This phone sends a photo; `meanwhile`, before the answer, the computer puts it in line.
-        func sends(_ mode: Requests.Send.Mode, _ text: String = "", meanwhile: () -> Void) throws -> Photo {
-            let photo = try Pictures.photo()
-            line.follow(store)
-            let sent = Unconfirmed(draft: text, text: text, photos: [photo], mode: mode, place: line.next, store: store)
-            meanwhile()
-            line.isMine(sent, answered: true)
-            return photo
-        }
-
-        func stops() {
-            stopping = true
-            line.stopGoesOut()
-        }
-    }
-
-    /// A queued, B steered: B goes first, and does while the stop is on its way.
-    @Test(arguments: ["answered", "lost", "lost, new ids"]) func whatIsTakenUpDuringAStopStaysGone(_ way: String) throws {
-        let s = Session()
-        let a = try s.sends(.followUp) { s.shows(followUp: [""]) }
-        let b = try s.sends(.steer) { s.shows(steering: [""], followUp: [""]) }
-        #expect(s.line.photos == [b, a])
-        s.stops()
-        if way == "answered" {
-            s.shows(followUp: [""])
-            s.isTaken()
-            s.shows(followUp: [""])
-            s.shows()
-            #expect(s.line.takeBack([""], all: true).photos == [a])
-        } else {
-            // The link was gone: one look, and all of it has happened.
-            s.isTaken()
-            if way != "lost" { s.renumber() }
-            s.shows(epoch: way == "lost" ? "e" : "f", idle: true)
-            #expect(s.line.takeLost([""]) == [a])
-        }
-        #expect(s.line.photos.isEmpty)
-    }
-
-    /// The answer can also come before the queue is seen empty.
-    @Test func theEndOfTheLineComesBack() throws {
-        let s = Session()
-        let a = try s.sends(.followUp) { s.shows(followUp: [""]) }
-        let b = try s.sends(.steer) { s.shows(steering: [""], followUp: [""]) }
-        let c = try s.sends(.steer) { s.shows(steering: ["", ""], followUp: [""]) }
-        #expect(s.line.photos == [b, c, a])
-        s.stops()
-        #expect(s.line.takeBack(["", ""], all: true).photos == [c, a], "the steered one that was sent first had gone")
-        s.shows(idle: true)
-        #expect(s.line.photos.isEmpty)
-    }
-
-    @Test func theSameWordsTwice() throws {
-        let s = Session()
-        let a = try s.sends(.steer, "Look") { s.shows(steering: ["Look"]) }
-        let b = try s.sends(.steer, "Look") { s.shows(steering: ["Look", "Look"]) }
-        s.shows(steering: ["Look"])
-        s.isTaken("Look")
-        s.shows(steering: ["Look"])
-        #expect(s.line.photos == [b] && a != b)
-        s.stops()
-        s.shows()
-        #expect(s.line.takeBack(["Look"], all: true).photos == [b])
-    }
-
-    /// A photo from the computer's window or another phone waits too, before this phone's or after it.
-    @Test(arguments: ["before", "after"]) func anothersPhotoIsNotMistakenForThisPhones(_ place: String) throws {
-        let s = Session()
-        if place == "before" { s.shows(followUp: [""]) }
-        let mine = try s.sends(.followUp) { s.shows(followUp: place == "before" ? ["", ""] : [""]) }
-        s.shows(followUp: ["", ""])
-        #expect(s.line.photos == [mine])
-        s.stops()
-        // The first is taken up; one comes back.
-        s.shows(followUp: [""])
-        s.isTaken()
-        s.shows()
-        #expect(s.line.takeBack([""], all: true).photos == (place == "before" ? [mine] : []))
-    }
-
-    /// Another's joined the line in the very place that this phone's left, all in one look.
-    @Test func aPlaceTakenByAnother() throws {
-        let s = Session()
-        _ = try s.sends(.steer) { s.shows(steering: [""]) }
-        s.isTaken()
-        s.shows(steering: [""])
-        #expect(s.line.photos.isEmpty)
-        s.stops()
-        s.shows()
-        #expect(s.line.takeBack([""], all: true).photos.isEmpty)
-    }
-
-    /// Never seen waiting: among the others it still has the place of its kind.
-    @Test(arguments: [false, true]) func whatWasNeverSeenWaitingHasItsPlace(_ seenEmpty: Bool) throws {
-        let s = Session()
-        let a = try s.sends(.followUp) { s.shows(followUp: [""]) }
-        let b = try s.sends(.followUp) {}
-        let c = try s.sends(.steer) {}
-        #expect(s.line.unseen.map(\.steers) == [false, true])
-        s.stops()
-        if seenEmpty { s.shows(idle: true) }
-        #expect(s.line.takeBack(["", ""], all: true).photos == [a, b], "the one that steers had gone")
-        #expect(s.line.photos.isEmpty && c != a)
-    }
-
-    /// After a lost answer the order of the words says nothing.
-    @Test func lostOnesAreFoundInAnyOrder() throws {
-        let s = Session()
-        let a = try s.sends(.followUp, "later") { s.shows(followUp: ["later"]) }
-        let b = try s.sends(.steer, "now") { s.shows(steering: ["now"], followUp: ["later"]) }
-        s.stops()
-        s.shows(idle: true)
-        #expect(s.line.takeLost(["later", "now"]) == [b, a])
-    }
-
-    /// Not known to have arrived: its photos are in the box still, and stay out of this. Found later, they count.
-    @Test func oneWithoutAnAnswerKeepsItsOwnWay() throws {
-        let s = Session()
-        let photo = try Pictures.photo()
-        let sent = Unconfirmed(draft: "", text: "", photos: [photo], mode: .steer, place: s.line.next, store: s.store)
-        s.shows(steering: [""])
-        #expect(s.line.photos.isEmpty)
-        var found = s.line
-        s.stops()
-        s.shows()
-        #expect(s.line.takeBack([""], all: true).photos.isEmpty)
-        found.isMine(sent, answered: false)
-        #expect(found.photos == [photo])
-    }
-
-    /// After the run nothing waits, also when the computer's own Stop took it out.
-    @Test func nothingIsKeptAfterTheRun() throws {
-        let s = Session()
-        _ = try s.sends(.steer) { s.shows(steering: [""]) }
-        s.shows(idle: true)
-        #expect(s.line.photos.isEmpty)
-        // Taken up before the answer came: gone at once.
-        _ = try s.sends(.steer) {
-            s.line.follow(s.store, sending: true)
-            s.isTaken()
-        }
-        s.shows()
-        #expect(s.line.photos.isEmpty)
     }
 }

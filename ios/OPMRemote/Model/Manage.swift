@@ -132,7 +132,7 @@ extension AppModel {
             // Gone because this phone asked: nothing typed in it is missed.
             if self.drafts[session.id] == draft { self.drafts[session.id] = nil }
             if self.boxPhotos[session.id] == photos { self.boxPhotos[session.id] = nil }
-            self.forgetHeld(session.id)
+            self.forgetPosted(session.id)
         }
         guard let problem else { return }
         deleting.remove(session.id)

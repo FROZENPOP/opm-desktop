@@ -357,7 +357,7 @@ final class ScreenshotTests: RemoteTestCase {
 
         let field = app.descendants(matching: .any)["messageField"].firstMatch
         XCTAssertTrue(field.waitForExistence(timeout: 10))
-        FakeRemote.control("/lose?t=send&done=0")
+        FakeRemote.control("/lose?t=send&done=0&times=2") // it goes out once more by itself
         field.tap()
         field.typeText("Add an install section")
         app.buttons["send"].tap()

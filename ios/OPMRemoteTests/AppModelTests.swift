@@ -28,12 +28,13 @@ import Testing
         let defaults: UserDefaults
     }
 
-    static func harness(offlineAfter: Double = 30, tokens: TokenStore = MemoryTokens(), defaults: UserDefaults? = nil,
+    static func harness(offlineAfter: Double = 30, repeats: Bool = true, tokens: TokenStore = MemoryTokens(), defaults: UserDefaults? = nil,
                         speech: (@MainActor @Sendable () -> any SpeechSource)? = nil) async throws -> Harness {
         try await control("/reset")
         var settings = AppModel.Settings()
         settings.backoff = Backoff(base: 0.1, max: 0.4, jitter: 0)
         settings.offlineAfter = offlineAfter
+        if !repeats { settings.repeatWithin = .zero }
         settings.pairTimeout = .seconds(10)
         settings.phoneName = "Test iPhone"
         if let speech { settings.speech = speech }
@@ -53,8 +54,8 @@ import Testing
         }
     }
 
-    static func paired(_ offlineAfter: Double = 30, speech: (@MainActor @Sendable () -> any SpeechSource)? = nil) async throws -> Harness {
-        let h = try await harness(offlineAfter: offlineAfter, speech: speech)
+    static func paired(_ offlineAfter: Double = 30, repeats: Bool = true, speech: (@MainActor @Sendable () -> any SpeechSource)? = nil) async throws -> Harness {
+        let h = try await harness(offlineAfter: offlineAfter, repeats: repeats, speech: speech)
         await h.model.pair(with: code())
         try await eventually(5, "sessions") { h.model.sessions != nil }
         return h
@@ -443,8 +444,41 @@ import Testing
         m.suspend()
     }
 
-    @Test func aMessageThatDidNotArriveStaysAndIsNotSentAgainByItself() async throws {
-        let h = try await Self.paired()
+    /// The computer never had it: it goes out once more by itself, as the same message.
+    @Test func aMessageThatDidNotArriveIsSentOnceMore() async throws {
+        let m = try await Self.paired().model
+        m.open("s-3")
+        try await Self.eventually(5, "snapshot") { m.conversation?.isLoaded == true }
+        try await Self.control("/lose?t=send&done=0")
+        m.drafts["s-3"] = "Go on"
+        await m.send()
+        try await Self.eventually(10, "sent") { m.drafts["s-3"] == "" && Self.said("Go on", m) == 1 }
+        #expect(m.composerError == nil && !m.sending)
+        let keys = try await Self.sends().map { $0["key"] as? String }
+        #expect(keys.count == 2 && keys[0] != nil && keys[0] == keys[1])
+        try await Self.eventually(5, "and forgotten") { m.posted.isEmpty }
+        m.suspend()
+    }
+
+    /// Changed meanwhile, or its page closed, it isn't what the person sent any more.
+    @Test(arguments: ["changed", "closed"]) func aMessageThatIsNoLongerInItsBoxIsNotSentAgain(_ how: String) async throws {
+        let m = try await Self.paired().model
+        m.open("s-3")
+        try await Self.eventually(5, "snapshot") { m.conversation?.isLoaded == true }
+        try await Self.control("/lose?t=send&done=0")
+        m.drafts["s-3"] = "Go on"
+        await m.send()
+        if how == "changed" { m.drafts["s-3"] = "Go on, but slowly" } else { m.close("s-3") }
+        try await Self.eventually(10, "asked") { m.isDoubtful("s-3") }
+        if how == "closed" { m.open("s-3") }
+        try await Self.eventually(5, "said so") { m.composerError == AppModel.doubt }
+        #expect(m.drafts["s-3"]?.hasPrefix("Go on") == true && Self.said("Go on", m) == 0)
+        #expect(try await Self.sends().count == 1)
+        m.suspend()
+    }
+
+    @Test func aMessageThatDidNotArriveStaysAfterAWhile() async throws {
+        let h = try await Self.paired(repeats: false)
         let m = h.model
         m.open("s-3")
         try await Self.eventually(5, "snapshot") { m.conversation?.isLoaded == true }
@@ -458,8 +492,9 @@ import Testing
         try await Self.eventually(10, "said so") { m.composerError?.contains("may not have been sent") == true }
         #expect(m.drafts["s-3"] == "Go on")
         #expect(try await Self.sends().count == 2)
-        // Sending it again is the person's choice, and works.
-        #expect(!m.confirming)
+        // Sending it again is the person's choice, and works, but not with a tap from before this was said.
+        #expect(!m.confirming && m.returning == ["s-3"])
+        try await Self.eventually(3, "read") { m.returning.isEmpty }
         await m.send()
         #expect(m.drafts["s-3"] == "" && m.composerError == nil)
         try await Self.eventually(5, "there") { Self.said("Go on", m) == 2 }

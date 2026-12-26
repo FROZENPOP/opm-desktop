@@ -22,6 +22,7 @@ enum Remote {
         static let diffLines = 5_000
         static let messageBytes = 20 * 1024 * 1024
         static let images = 6
+        static let keys = 100
         static let imageBytes = 5 * 1024 * 1024
     }
 }
@@ -48,6 +49,8 @@ struct RemoteComputer: Codable, Equatable, Sendable {
         /// Rename, archive, unarchive and delete.
         static let manage = "manage"
         static let subagents = "subagents"
+        /// Takes a key with each message and says what became of it.
+        static let messageKeys = "messageKeys"
     }
 }
 

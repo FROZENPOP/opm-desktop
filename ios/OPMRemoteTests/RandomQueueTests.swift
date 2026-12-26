@@ -6,6 +6,7 @@ import UIKit
 /// The queue of a session in random order: sends, steers, stops, lost answers and other people's messages, against a small
 /// computer that follows Pi's rules, through the app's own connection. Afterwards every photo that this phone sent is in
 /// exactly one place: the computer has it, it waits there, or it is back in the box; or the app said that it can't tell.
+/// The computer keeps the account of design v15; in one run of eight it is an older one that doesn't.
 ///
 /// A failure names its seed: `TEST_RUNNER_QUEUE_SEED=123` runs that one alone. `TEST_RUNNER_QUEUE_RUNS=100000` runs more.
 extension AppModelTests {
@@ -76,7 +77,8 @@ private final class PiModel {
         let text: String
         let photos: [String]
         let mine: Bool
-        @MainActor var key: String { Baseline.key(text) }
+        /// Its key, if this phone sent it and the computer takes keys.
+        let key: String?
     }
 
     enum Call {
@@ -86,8 +88,8 @@ private final class PiModel {
 
     /// What goes over one connection.
     final class Wire {
-        /// `ids`: the messages it tells of. `more`: the next one follows at once.
-        struct Frame { let json: String; let ids: [Int]; let more: Bool }
+        /// `more`: the next one follows at once.
+        struct Frame { let json: String; let more: Bool }
         var out: [Frame] = []
         var buffer: [String] = []
         var reader: CheckedContinuation<String, Error>?
@@ -107,19 +109,39 @@ private final class PiModel {
     private(set) var had: [Message] = []
     /// Asked for and not done yet.
     private(set) var calls: [(call: Call, id: String, wire: Wire)] = []
-    /// Messages that the phone was told of.
-    private(set) var told: Set<Int> = []
-    var onStop: ([Message]) -> Void = { _ in }
+    /// What became of each message that came with a key, and last words that it can't say yet.
+    private(set) var account: [String: Fate] = [:]
+    private(set) var late: [String: Fate] = [:]
+    /// Whether it keeps that account at all.
+    let keeps: Bool
     private var epoch = 1, seq = 0, ids = 0, log: [(seq: Int, frame: Wire.Frame)] = []
     var dice: Dice
 
-    init(_ dice: Dice) { self.dice = dice }
+    init(_ dice: Dice, keeps: Bool) {
+        self.dice = dice
+        self.keeps = keeps
+    }
 
     var waiting: [Message] { steering + followUp }
 
-    func message(_ text: String, _ photos: [String] = [], mine: Bool = false) -> Message {
+    func message(_ text: String, _ photos: [String] = [], mine: Bool = false, key: String? = nil) -> Message {
         ids += 1
-        return Message(id: ids, text: text, photos: photos, mine: mine)
+        return Message(id: ids, text: text, photos: photos, mine: mine, key: key)
+    }
+
+    /// Writes down the last word on it and tells the phone, in no fixed order with the news of the conversation. It may
+    /// need a moment, and now and then it can't say.
+    private func became(_ m: Message, _ fate: Fate) {
+        guard let key = m.key else { return }
+        late[key] = dice.chance(1) ? .unknown : fate
+        if dice.chance(70) { falls() }
+    }
+
+    func falls() {
+        guard !late.isEmpty else { return }
+        account.merge(late) { _, new in new }
+        if let wire { post(frame(["t": "fates", "fates": late.mapValues(\.rawValue)]), over: wire) }
+        late = [:]
     }
 
     // MARK: Pi
@@ -134,6 +156,7 @@ private final class PiModel {
         } else {
             guard running else { return "It has already finished: send it as a new message." }
             if mode == "steer" { steering.append(m) } else { followUp.append(m) }
+            if let key = m.key { account[key] = .waiting }
             tell([state])
         }
         return nil
@@ -153,17 +176,21 @@ private final class PiModel {
         tell([state])
     }
 
-    func stops() -> [Message] {
+    /// `mine`: a stop of the phone. What it took out is known at once, and told right after its answer.
+    @discardableResult
+    func stops(mine: Bool) -> [String] {
         let rest = waiting
         steering = []
         followUp = []
-        onStop(rest)
+        for m in rest {
+            if mine, let key = m.key { account[key] = .returned } else { became(m, .returned) }
+        }
         if !rest.isEmpty { tell([state]) }
         if running {
             running = false
             tell([state])
         }
-        return rest
+        return rest.compactMap(\.key)
     }
 
     /// OPM Desktop reads the session again: other ids for everything.
@@ -174,14 +201,23 @@ private final class PiModel {
         if let wire, wire.watches { post(snapshot, over: wire) }
     }
 
-    func goes() {
+    /// The session is closed, or the whole app starts again: then it knows nothing of before.
+    func goes(restart: Bool) {
+        for m in waiting { became(m, .returned) }
+        falls()
+        steering = []
+        followUp = []
+        if restart { account = [:] }
         isGone = true
         cut()
     }
 
     private func shows(_ m: Message) {
         had.append(m)
+        let first = dice.chance(50)
+        if first { became(m, .taken) }
         tell([["op": "put", "item": item(had.count - 1)], state])
+        if !first { became(m, .taken) }
     }
 
     // MARK: The server
@@ -194,7 +230,9 @@ private final class PiModel {
         let early = dice.chance(30)
         switch call {
         case let .send(m, mode):
-            if early, mode != "prompt", running {
+            if let key = m.key, account[key] != nil || late[key] != nil {
+                answer(id, [:], over: wire)
+            } else if early, mode != "prompt", running {
                 answer(id, [:], over: wire)
                 gets(m, mode)
             } else if let why = gets(m, mode) {
@@ -203,11 +241,12 @@ private final class PiModel {
                 answer(id, [:], over: wire)
             }
         case .stop:
-            let texts = waiting.map(\.text)
-            let data: [String: Any] = texts.isEmpty ? [:] : ["queued": texts]
+            var data: [String: Any] = waiting.isEmpty ? [:] : ["queued": waiting.map(\.text)]
+            if keeps, !waiting.isEmpty { data["keys"] = waiting.map { $0.key as Any? ?? NSNull() } }
             if early { answer(id, data, over: wire) }
-            _ = stops()
+            let keys = stops(mine: true)
             if !early { answer(id, data, over: wire) }
+            if !keys.isEmpty, let now = self.wire { post(frame(["t": "fates", "fates": Dictionary(uniqueKeysWithValues: keys.map { ($0, "returned") })]), over: now) }
         }
     }
 
@@ -244,7 +283,7 @@ private final class PiModel {
               let type = body["t"] as? String, let id = body["id"] as? String else { return }
         switch type {
         case "hello":
-            answer(id, ["protocol": 1, "computer": ["id": "c", "name": "Mac", "platform": "mac", "app": "1", "features": ["manage"]]], over: w)
+            answer(id, ["protocol": 1, "computer": ["id": "c", "name": "Mac", "platform": "mac", "app": "1", "features": keeps ? ["manage", "messageKeys"] : ["manage"]]], over: w)
         case "sessions":
             func row(_ id: String, _ status: String) -> [String: Any] {
                 ["id": id, "status": status, "title": "t", "folder": "f", "updatedAt": 1, "open": true, "waiting": 0]
@@ -264,7 +303,12 @@ private final class PiModel {
             answer(id, [:], over: w)
         case "send":
             let images = (body["images"] as? [[String: String]] ?? []).map { String(decoding: Data(base64Encoded: $0["data"]!)!, as: UTF8.self) }
-            calls.append((.send(message(body["text"] as! String, images, mine: true), mode: body["mode"] as! String), id, w))
+            let m = message(body["text"] as! String, images, mine: true, key: body["key"] as? String)
+            calls.append((.send(m, mode: body["mode"] as! String), id, w))
+        case "fates":
+            let keys = body["keys"] as? [String] ?? []
+            let fates = keys.map { ($0, (late[$0] == nil ? account[$0] ?? .unknown : .waiting).rawValue) }
+            answer(id, ["fates": Dictionary(uniqueKeysWithValues: fates)], over: w)
         case "stop":
             calls.append((.stop, id, w))
         default:
@@ -278,7 +322,6 @@ private final class PiModel {
         var left = n
         while left > 0, !wire.out.isEmpty {
             let f = wire.out.removeFirst()
-            told.formUnion(f.ids)
             if let r = wire.reader {
                 wire.reader = nil
                 r.resume(returning: f.json)
@@ -309,15 +352,15 @@ private final class PiModel {
         if let wire, wire.watches { post(f, over: wire) }
     }
 
-    private func answer(_ id: String, _ data: [String: Any], over w: Wire) { post(frame(["t": "ok", "id": id, "data": data], tells: false), over: w) }
+    private func answer(_ id: String, _ data: [String: Any], over w: Wire) { post(frame(["t": "ok", "id": id, "data": data]), over: w) }
 
     private func refuse(_ id: String, over w: Wire, _ code: String, _ why: String = "No.") {
-        post(frame(["t": "error", "id": id, "code": code, "message": why], tells: false), over: w)
+        post(frame(["t": "error", "id": id, "code": code, "message": why]), over: w)
     }
 
-    private func frame(_ body: [String: Any], tells: Bool = true, more: Bool = false) -> Wire.Frame {
+    private func frame(_ body: [String: Any], more: Bool = false) -> Wire.Frame {
         let json = String(decoding: try! JSONSerialization.data(withJSONObject: body), as: UTF8.self)
-        return Wire.Frame(json: json, ids: tells ? (had + waiting).map(\.id) : [], more: more)
+        return Wire.Frame(json: json, more: more)
     }
 
     private func post(_ f: Wire.Frame, over w: Wire) {
@@ -362,13 +405,10 @@ private final class Play {
     private var dice: Dice
     private let pi: PiModel
     private let m: AppModel
-    /// The last message that this phone sent, while its photos can still leave the box because of it.
-    private var flying: (key: String, photos: [String])?
     /// Whether the computer's window stops the run now and then in this one.
     private let othersStop: Bool
-
-    /// Others never say the same: then nothing is left that the phone couldn't know.
-    private static let apart = ProcessInfo.processInfo.environment["QUEUE_APART"] != nil
+    /// An older computer doesn't say whose photos show up: there, nothing is sure once others send some.
+    private let othersHavePhotos: Bool
 
     private static let tokens: TokenStore = {
         let t = MemoryTokens()
@@ -385,15 +425,16 @@ private final class Play {
 
     init(seed: UInt64) {
         dice = Dice(state: seed)
-        othersStop = dice.chance(10)
-        pi = PiModel(Dice(state: seed &+ 7_777_777))
+        othersStop = dice.chance(30)
+        pi = PiModel(Dice(state: seed &+ 7_777_777), keeps: !dice.chance(12))
+        othersHavePhotos = pi.keeps || dice.chance(50)
+        if !pi.keeps { trace.append("an older computer\(othersHavePhotos ? ", and others' photos" : "")") }
         var settings = AppModel.Settings()
         settings.backoff = Backoff(base: 0.001, max: 0.002, jitter: 0)
         settings.confirmGrace = .milliseconds(3)
         settings.returnGrace = .milliseconds(1)
-        settings.lateStop = .seconds(20)
+        settings.repeatWithin = dice.chance(80) ? .seconds(60) : .zero
         m = AppModel(factory: ModelTransport(pi), tokens: Self.tokens, defaults: Self.defaults, settings: settings)
-        pi.onStop = { [weak self] rest in self?.stopped(rest) }
     }
 
     private var box: [String] { m.photos(in: "s").map(Self.label) }
@@ -420,15 +461,17 @@ private final class Play {
             pi.works()
             await settle()
         }
+        pi.falls()
         if !pi.isGone { m.open("s") }
-        await verify("then")
+        await verify("then", running: pi.running)
         guard fault == nil, !pi.isGone else { return m.suspend() }
         while !pi.waiting.isEmpty {
             pi.takes()
+            pi.falls()
             await settle()
         }
         pi.ends()
-        await verify("after the run")
+        await verify("after the run", running: false)
         m.suspend()
     }
 
@@ -459,15 +502,15 @@ private final class Play {
             note(pi.lags ? "slow" : "fast")
             if !pi.lags { pi.delivers() }
         case 97:
-            if othersStop, pi.running { note("the window stops"); byOther = true; _ = pi.stops(); byOther = false }
+            if othersStop, pi.running { note("the window stops"); pi.stops(mine: false) }
         case 98:
             guard dice.chance(40) else { return }
-            note("the session goes")
-            // Not a stop: what waited goes with the computer, words and photos, as before there were photos.
-            for w in pi.waiting where w.mine { except(w.photos, "it went with the computer") }
-            pi.goes()
+            let restart = dice.chance(50)
+            note(restart ? "the computer starts again" : "the session goes")
+            pi.goes(restart: restart)
         default: break
         }
+        if dice.chance(50) { pi.falls() }
         // Later than asked for.
         if !pi.calls.isEmpty, dice.chance(60) { note("done"); pi.works() }
         if pi.lags, dice.chance(50) { pi.delivers(dice.pick([1, 1, 2, 4])) }
@@ -486,7 +529,7 @@ private final class Play {
         let words = m.drafts["s"] ?? "", sent = box
         guard !sent.isEmpty || !words.isEmpty else { return }
         note("\(mode) \"\(words.replacingOccurrences(of: "\n", with: "/"))\" \(sent)")
-        flying = (Baseline.key(words), sent)
+        if !pi.keeps, othersHavePhotos { except(sent, "an older computer, and others' photos") }
         let before = pi.calls.count
         Task { await m.send(mode) }
         await until(40) { self.pi.calls.count > before || (!self.m.sending && self.m.composerError != nil) }
@@ -495,12 +538,9 @@ private final class Play {
 
     /// From the window or another phone.
     private func other() {
-        let msg = pi.message(dice.pick(Self.apart ? ["c", "d"] : ["", "", "a", "b"]), dice.chance(50) ? ["x"] : [])
+        let msg = pi.message(dice.pick(["", "", "a", "b"]), othersHavePhotos && dice.chance(50) ? ["x"] : [])
         let mode = pi.running ? dice.pick(["steer", "followUp"]) : "prompt"
         note("other's \(mode) \"\(msg.text)\"")
-        // The later of two alike that come while one of this phone has no answer yet counts as this phone's: nothing in
-        // the protocol tells them apart.
-        if let flying, flying.key == msg.key { except(flying.photos, "another's with the same words while it had no answer") }
         pi.gets(msg, mode)
     }
 
@@ -520,49 +560,45 @@ private final class Play {
         if dice.chance(50) { note("done"); pi.works() }
     }
 
-    private var byOther = false
-
-    private func stopped(_ rest: [PiModel.Message]) {
-        for w in rest where w.mine {
-            // The window has the words then. The computer tells no phone whose they were.
-            if byOther { except(w.photos, "stopped by another") }
-        }
-        // With the page closed the phone doesn't know of others' messages, and goes by the words.
-        let unheard = Set((pi.had + rest).filter { !$0.mine && !pi.told.contains($0.id) }.map(\.key))
-        for w in pi.had + rest where w.mine && unheard.contains(w.key) { except(w.photos, "another's with the same words that this phone wasn't told of") }
-    }
-
     private func except(_ photos: [String], _ why: String) {
         for p in photos where excepted[p] == nil { excepted[p] = why }
     }
 
     // MARK: The rule
 
-    private func wrong() -> String? {
+    /// `running`: with an older computer the phone holds on to photos until the run ends, and only then can tell.
+    private func wrong(running: Bool) -> String? {
+        let held = running && !pi.keeps ? m.posted.filter { $0.stage == .there }.flatMap { $0.photos.map(Self.label) } : []
         let there = pi.had.filter(\.mine).flatMap(\.photos), waits = pi.waiting.filter(\.mine).flatMap(\.photos)
         let here = box + cards.flatMap { $0.photos.map(Self.label) }
         for n in 1...max(1, made) where made > 0 {
             let p = "p\(n)"
             guard excepted[p] == nil else { continue }
             let on = (there + waits).filter { $0 == p }.count, back = here.filter { $0 == p }.count
-            if on + back == 0 { return "\(p) is nowhere" }
+            if on > 1, !said.contains(p) { return "\(p) was sent \(on) times" }
+            if on + back == 0, !held.contains(p) { return "\(p) is nowhere" }
             if back > 1 { return "\(p) is in the box \(back) times" }
             if on > 0, back > 0, !said.contains(p) { return "\(p) is on the computer and in the box, and nothing says so" }
         }
         return nil
     }
 
-    private func verify(_ when: String) async {
+    private func verify(_ when: String, running: Bool) async {
         // Looking for something lost takes a few moments.
         for i in 0..<250 {
             await settle()
-            if i > 5, !m.sending, m.stopping.isEmpty, wrong() == nil { break }
+            pi.works()
+            if i > 5, !m.sending, m.stopping.isEmpty, wrong(running: running) == nil { break }
         }
-        fault = wrong().map { "\(when), \($0). Box \(box), had \(pi.had.map(\.photos)), waits \(pi.waiting.map(\.photos)), says \(m.composerError ?? "nothing")" }
+        fault = wrong(running: running).map { "\(when), \($0). Box \(box), had \(pi.had.map(\.photos)), waits \(pi.waiting.map(\.photos)), says \(m.composerError ?? "nothing"), holds \(m.posted.map { "\($0.photos.map(Self.label)) \($0.stage)" }), sending \(m.sending)" }
         cameBack += box.count
     }
 
-    private func note(_ what: String) { trace.append(what) }
+    private func note(_ what: String) {
+        trace.append(what)
+        if Self.tells { print("  \(what) | box \(box) posted \(m.posted.map { "\($0.photos.map(Self.label)) \($0.stage)" }) says \(m.composerError ?? "") live \(m.isConnected)") }
+    }
+    private static let tells = ProcessInfo.processInfo.environment["QUEUE_SEED"] != nil
 
     private func settle() async {
         listen()
@@ -571,7 +607,6 @@ private final class Play {
             await Task.yield()
             listen()
         }
-        if let f = flying, !m.sending, !f.photos.contains(where: box.contains) { flying = nil }
     }
 
     private func listen() {

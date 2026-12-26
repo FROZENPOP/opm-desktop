@@ -101,6 +101,8 @@ actor DemoServer {
         var index: Int?
         var images: [Image]?
         var image: String?
+        var key: String?
+        var keys: [String]?
 
         struct Image: Decodable {
             var mimeType: String
@@ -115,8 +117,16 @@ actor DemoServer {
 
     /// Photos of the demo, its own and those sent to it, by id.
     private var images: [String: ImageOut] = [:]
-    /// Those of queued messages, by the message's text, until it is taken up.
-    private var waiting: [(session: String, text: String, images: [RemoteImageRef])] = []
+    /// What waits, beside the texts in the session's queue.
+    private struct Waiting {
+        var session: String
+        var steers: Bool
+        var key: String?
+        var images: [RemoteImageRef]
+    }
+    private var waiting: [Waiting] = []
+    /// What became of each message, by its key.
+    private var fates: [String: Fate] = [:]
 
     struct ChangesOut: Encodable {
         var files: [RemoteFileChange]
@@ -173,12 +183,13 @@ actor DemoServer {
                 return ref
             }
             if head.mode == "prompt" {
-                answer(id, message, refs)
+                answer(id, message, refs, key: head.key)
             } else {
-                if !refs.isEmpty { waiting.append((id, message, refs)) }
+                waiting.append(Waiting(session: id, steers: head.mode == "steer", key: head.key, images: refs))
                 var state = sim(id).state
                 if head.mode == "steer" { state.queue.steering.append(message) } else { state.queue.followUp.append(message) }
                 await emit(id, [.state(state)])
+                if let key = head.key { fates[key] = .waiting }
             }
         case "changes":
             await reply(head.id, ChangesOut(files: DemoData.changes(head.session ?? "")))
@@ -193,6 +204,8 @@ actor DemoServer {
             tasks[id] = nil
             var state = sim(id).state
             let queued = state.queue.steering + state.queue.followUp
+            let back = waiting.filter { $0.session == id }
+            let keys = back.filter(\.steers).map(\.key) + back.filter { !$0.steers }.map(\.key)
             waiting.removeAll { $0.session == id }
             state.status = .idle
             state.queue = .empty
@@ -202,8 +215,12 @@ actor DemoServer {
             }
             await emit(id, sim(id).dialogs.map { .dialogGone(id: $0.id) } + ops
                        + [.put(.note(id: "stop-\(sim(id).seq)", text: "Stopped.", tone: "info")), .state(state)])
+            for case let key? in keys { fates[key] = .returned }
             await change(id) { $0.ended = "stopped" }
-            await reply(head.id, ["queued": queued])
+            await reply(head.id, StopOut(queued: queued, keys: keys))
+        case "fates":
+            let asked = (head.keys ?? []).map { ($0, (fates[$0] ?? .unknown).rawValue) }
+            await reply(head.id, ["fates": Dictionary(asked, uniquingKeysWith: { a, _ in a })])
         case "rename":
             guard let id = await quiet(head, evenBusy: true) else { return }
             let name = (head.name ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
@@ -322,7 +339,7 @@ actor DemoServer {
         }
     }
 
-    private func answer(_ id: String, _ message: String, _ images: [RemoteImageRef]) {
+    private func answer(_ id: String, _ message: String, _ images: [RemoteImageRef], key: String?) {
         tasks[id] = Task { [weak self] in
             guard let self else { return }
             let seq = await self.sim(id).seq
@@ -331,6 +348,7 @@ actor DemoServer {
             let reply = "reply-\(seq)"
             await self.emit(id, [.put(.user(id: "user-\(seq)", text: message, images: images)), .state(state),
                                  .put(.text(id: reply, markdown: ""))])
+            if let key { await self.taken(key) }
             for word in DemoData.answer(to: message.isEmpty ? String(localized: "your photo") : message).split(separator: " ", omittingEmptySubsequences: false) {
                 try? await Task.sleep(for: .milliseconds(45))
                 if Task.isCancelled { return }
@@ -340,14 +358,20 @@ actor DemoServer {
         }
     }
 
+    private func taken(_ key: String) async {
+        fates[key] = .taken
+        await emitFrame(FatesOut(fates: [key: Fate.taken.rawValue]))
+    }
+
     /// The run ends: a queued message starts the next, otherwise it goes idle.
     private func settle(_ id: String) async {
         var state = sim(id).state
         if let next = state.queue.steering.first ?? state.queue.followUp.first {
+            let steers = !state.queue.steering.isEmpty
             if !state.queue.steering.isEmpty { state.queue.steering.removeFirst() } else { state.queue.followUp.removeFirst() }
             await emit(id, [.state(state)])
-            let i = waiting.firstIndex { $0.session == id && $0.text == next }
-            answer(id, next, i.map { waiting.remove(at: $0).images } ?? [])
+            let first = waiting.firstIndex { $0.session == id && $0.steers == steers }.map { waiting.remove(at: $0) }
+            answer(id, next, first?.images ?? [], key: first?.key)
             return
         }
         state.status = .idle
@@ -437,6 +461,16 @@ actor DemoServer {
         var ops: [RemoteOp]
     }
 
+    private struct FatesOut: Encodable {
+        var t = "fates"
+        var fates: [String: String]
+    }
+
+    private struct StopOut: Encodable {
+        var queued: [String]
+        var keys: [String?]
+    }
+
     private struct ModelsOut: Encodable {
         var models: [RemoteModel]
         var current: String
@@ -523,7 +557,7 @@ enum DemoData {
     static var hello: HelloOut {
         HelloOut(protocolVersion: Remote.protocolVersion,
                  computer: RemoteComputer(id: "demo", name: String(localized: "Demo computer"), platform: "demo", app: "demo",
-                                          features: [RemoteComputer.Feature.manage, RemoteComputer.Feature.subagents]))
+                                          features: [RemoteComputer.Feature.manage, RemoteComputer.Feature.subagents, RemoteComputer.Feature.messageKeys]))
     }
 
     struct HelloOut: Encodable {
