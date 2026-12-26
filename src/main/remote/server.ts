@@ -24,7 +24,7 @@ export const FIRST_BYTES = 8 * 1024
 /** Connections that haven't authenticated: in all, and from one address. They have no part of the phones' four. */
 export const PENDING = 16
 export const PENDING_PER_ADDRESS = 4
-/** A connection that answered nothing since the last ping is dead, and is dropped at the next. */
+/** A connection nothing was heard from since the last ping is dead, and is dropped at the next. */
 export const PING_MS = 30_000
 /** Past this much unsent data a connection gets no more pushes until it drains (then a fresh snapshot). */
 export const LAG_BYTES = 4 * 1024 * 1024
@@ -170,7 +170,7 @@ export async function startServer(host: string, port: number, deps: ServerDeps):
     }
     socket.on('data', count)
     wss.handleUpgrade(req, socket, head, (ws) =>
-      accept(ws, p, () => {
+      accept(ws, socket, p, () => {
         clearTimeout(p.timer)
         socket.off('data', count)
         pending.delete(socket)
@@ -178,7 +178,7 @@ export async function startServer(host: string, port: number, deps: ServerDeps):
     )
   })
 
-  function accept(ws: WebSocket, p: Pending, authenticated: () => void): void {
+  function accept(ws: WebSocket, socket: Duplex, p: Pending, authenticated: () => void): void {
     const address = p.address
     ws.on('error', () => {})
     sockets.add(ws)
@@ -214,10 +214,15 @@ export async function startServer(host: string, port: number, deps: ServerDeps):
     beat.unref()
     ws.on('pong', () => (heard = true))
     ws.on('ping', () => (heard = true))
+    // A message counts only once it is whole, and the phone's pong waits behind it: six photos take minutes on a slow
+    // line. Listened to from the sign-in on, so nobody else keeps a connection by sending a byte now and then. A paired
+    // phone may, as it may by answering pings: it has one of the four connections and at most one message in memory.
+    const arrived = (): void => void (heard = true)
     const limit = createRateLimit(REMOTE_LIMITS.requestsPerSecond)
 
     ws.on('close', () => {
       clearInterval(beat)
+      socket.off('data', arrived)
       pairing?.abort()
       sockets.delete(ws)
       if (!conn && !closing) fail()
@@ -280,6 +285,7 @@ export async function startServer(host: string, port: number, deps: ServerDeps):
 
     function connected(phone: PairedPhone): Conn {
       authenticated()
+      socket.on('data', arrived)
       const c: Conn = {
         id: nextId++,
         ws,
