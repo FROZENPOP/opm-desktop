@@ -611,18 +611,92 @@ describe('the window does something else before it has sent the others again', (
     q.fromWindow({ type: 'abort' })
     expect([words, list]).toEqual([{}, []])
     steer('b')
-    expect(words).toEqual({ a: 'returned', b: 'returned' }) // the first copy of 'b'
+    expect(words).toEqual({ b: 'returned' }) // the first copy of 'b'
     delete words.b
     steer('c', 'c')
     clear() // The Stop may still go on: only a pause ends that.
     q.fromWindow({ type: 'abort' })
-    expect(words).toEqual({ a: 'returned' })
+    expect(words).toEqual({ a: 'unknown' })
     vi.advanceTimersByTime(1000)
-    expect([words, q.removing]).toEqual([{ a: 'returned', b: 'returned', c: 'returned' }, undefined])
-    steer('d', 'd')
+    expect([words, q.removing]).toEqual([{ a: 'unknown', b: 'returned', c: 'returned' }, undefined])
+  })
+
+  it('is slow, so that the wait is over: what it sends again then says nothing of those of the next removal', () => {
+    const { q, words, steer, clear, list } = start()
+    for (const t of ['a', 'b']) steer(t)
+    clear()
+    vi.advanceTimersByTime(1000)
+    expect(q.removing).toBeUndefined()
+    for (const t of ['c', 'a', 'd']) steer(t, t)
+    clear()
+    const slow = { type: 'steer', message: 'a' } // the first removal's
+    q.fromWindow(slow)
+    q.wrote(slow)
+    list.push('a')
+    q.event({ type: 'queue_update', steering: ['a'], followUp: [] })
+    expect(words).toEqual({ a: 'returned' })
+    steer('c') // the second's, before Pi's answer to the first's
+    q.answered(slow, { ok: true, data: { disposition: 'queued' } })
+    expect(words).toEqual({ a: 'returned', c: 'returned' })
+    vi.advanceTimersByTime(1000)
+    expect(words).toEqual({ a: 'returned', c: 'returned', d: 'returned' })
+    // Until one runs out of time with nothing left to send again.
+    for (let i = 0; i < 2; i++) {
+      clear()
+      vi.advanceTimersByTime(1000)
+    }
+    steer('e', 'e')
     clear()
     q.fromWindow({ type: 'abort' })
-    expect(words.d).toBe('returned')
+    expect(words.e).toBe('returned')
+  })
+
+  it('sends a new message with the text of one that waits: those before that are not gone', () => {
+    const { q, words, steer, clear } = start()
+    for (const t of ['a', 'b', 'c', 'd', 'e']) steer(t, t)
+    clear()
+    steer('d') // new
+    expect(words).toEqual({})
+    steer('a')
+    steer('c') // b is the one it took out
+    steer('e') // new
+    expect(words).toEqual({ a: 'returned', b: 'returned', c: 'returned' }) // their first copies
+    steer('d')
+    steer('e')
+    expect(words).toEqual({ a: 'returned', b: 'returned', c: 'returned', d: 'returned', e: 'returned' })
+    expect(q.removing).toBeUndefined()
+  })
+
+  it('can send again only what Pi lists', () => {
+    const { q, words, steer } = start()
+    for (const t of ['a', 'b']) steer(t, t)
+    const cmd = { type: 'clear_queue' }
+    q.fromWindow(cmd)
+    q.wrote(cmd)
+    q.answered(cmd, { ok: true, data: { steering: ['b'], followUp: [] } })
+    expect(words).toEqual({ a: 'returned' })
+  })
+
+  it('sends again what a failed run took with it, as Pi still lists that: the others keep their places', () => {
+    const { q, words, steer, clear, list } = start()
+    q.event({ type: 'agent_start' })
+    for (const t of ['x', 'a', 'x', 'b']) steer(t, t === 'x' ? `x${list.length}` : t)
+    q.event({ type: 'turn_end' })
+    q.event({ type: 'message_start', message: { role: 'assistant', content: [] } }) // with it went the first x
+    q.event({ type: 'queue_update', steering: ['x', 'x', 'b'], followUp: [] })
+    q.event({ type: 'message_start', message: { role: 'user', content: [{ type: 'text', text: 'a' }] } })
+    list.splice(1, 1)
+    expect(words).toEqual({ x0: 'unknown', a: 'taken' })
+    clear()
+    steer('x') // the lost one
+    vi.advanceTimersByTime(900)
+    expect(words).toEqual({ x0: 'unknown', a: 'taken' })
+    steer('x')
+    expect(words).toEqual({ x0: 'unknown', a: 'taken', x2: 'returned' }) // its first copy
+    vi.advanceTimersByTime(900)
+    expect(q.removing).toBeDefined()
+    vi.advanceTimersByTime(100)
+    expect(words).toEqual({ x0: 'unknown', a: 'taken', x2: 'returned', b: 'returned' })
   })
 
   it('sends a new message, or stops', () => {

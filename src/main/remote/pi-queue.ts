@@ -66,6 +66,8 @@ interface Removal<T> {
   answered: boolean
   /** It has sent one again. */
   again?: boolean
+  /** The one it took out was passed by. */
+  passed?: boolean
   /** Another was not done when it began, and may still go on: only time ends this one. */
   overtook: boolean
   timer?: NodeJS.Timeout
@@ -137,6 +139,8 @@ export class PiQueue<T extends object> {
   /** Clears after which the window sent another before it was done with the first: what it still sends again of those
    * can't be followed. */
   private overtaken = new WeakSet<RpcCommandInput>()
+  /** The last removal ran out of time before the window had sent all of it again: that may still come. */
+  private unfinished = false
   private handedOut = new WeakMap<RpcCommandInput, Message<T>[]>()
   /** Messages the window sent again, by the command. */
   private copies = new WeakMap<RpcCommandInput, T>()
@@ -161,7 +165,7 @@ export class PiQueue<T extends object> {
   /** The window is about to send this. */
   fromWindow(cmd: RpcCommandInput): void {
     if (cmd.type === 'clear_queue') {
-      const overtook = this.removal !== undefined
+      const overtook = this.removal !== undefined || this.unfinished
       if (this.removal) {
         this.overtaken.add(this.removal.cmd)
         this.removal.end('unknown')
@@ -197,17 +201,20 @@ export class PiQueue<T extends object> {
       if (cmd.type === 'abort' && r.answered && !r.overtook) r.end(r.again ? 'unknown' : 'returned')
       return
     }
-    // It sends texts only, each once Pi has answered the one before; any other message is a new one.
-    if (!r.answered || (Array.isArray(cmd.images) && cmd.images.length)) return
+    // It sends texts only, each once Pi has answered the one before; any other message is a new one. After an earlier
+    // clear that may still go on, one can also be of that, with the same text: it says nothing of those before it.
+    if ((!r.answered && !r.overtook) || (Array.isArray(cmd.images) && cmd.images.length)) return
     const at = r.rest.findIndex((m) => m.kind === kind && m.text === cmd.message)
-    if (at < 0) return
+    // It leaves out one, so a message that would pass more is a new one as well, with the text of one that waits.
+    if (at < 0 || (!r.overtook && at > (r.passed ? 0 : 1))) return
+    if (at) r.passed = true
     const m = r.rest[at]
     // Without its photos it isn't the message that was sent.
     if (m.tag && !m.last && !m.photos?.length) {
       this.copies.set(cmd, m.tag)
       this.deps.again(m.tag)
     }
-    for (const x of r.rest.splice(0, at + 1)) x.resendable = false
+    for (const x of r.overtook ? r.rest.splice(at, 1) : r.rest.splice(0, at + 1)) x.resendable = false
     this.settle()
     if (!r.rest.length && !r.overtook) return r.end('returned')
     r.again = true
@@ -234,7 +241,7 @@ export class PiQueue<T extends object> {
     const u = i < 0 ? undefined : this.underway.splice(i, 1)[0]
     const data = r.ok && isObj(r.data) ? r.data : {}
     if (u?.message) this.messageAnswered(u, u.message, r.ok, data.disposition)
-    else if (cmd.type === 'clear_queue') this.cleared(cmd, r.ok, u?.upTo ?? this.seq)
+    else if (cmd.type === 'clear_queue') this.cleared(cmd, r.ok ? { steering: strings(data.steering), followUp: strings(data.followUp) } : undefined, u?.upTo ?? this.seq)
     // Pi answers an abort once it is idle. If the run's end wasn't told before, Pi is on its way out and tells nothing.
     else if (cmd.type === 'abort' && r.ok && !this.running) this.nothingShows()
     else if (MOVES.has(cmd.type) && r.ok && data.cancelled !== true) {
@@ -250,7 +257,7 @@ export class PiQueue<T extends object> {
     if (!this.underway.some((x) => x.message)) this.strangers = []
     const removal = this.removal
     if (removal?.own !== cmd) return
-    removal.limit ??= setTimeout(() => removal.end('returned'), 3 * this.resendMs).unref()
+    removal.limit ??= setTimeout(() => this.timeUp(removal), 3 * this.resendMs).unref()
     this.waitForWindow(removal)
   }
 
@@ -383,9 +390,9 @@ export class PiQueue<T extends object> {
     for (const w of this.worlds) w.queue[kind].push(m)
   }
 
-  private cleared(cmd: RpcCommandInput, ok: boolean, upTo: number): void {
+  private cleared(cmd: RpcCommandInput, texts: Record<Kind, string[]> | undefined, upTo: number): void {
     const removal = this.removal?.cmd === cmd ? this.removal : undefined
-    if (!ok) return removal?.end('returned')
+    if (!texts) return removal?.end('returned')
     const out = new Set<Message<T>>()
     for (const w of this.worlds)
       for (const k of KINDS) {
@@ -399,19 +406,38 @@ export class PiQueue<T extends object> {
     for (const m of list) {
       m.clear = this.clears
       m.showable = this.between
-      m.resendable = removal !== undefined
       if (this.overtaken.has(cmd)) this.last(m, 'unknown')
     }
     this.handedOut.set(cmd, list)
-    if (removal) removal.rest = [...list]
+    if (removal) removal.rest = KINDS.flatMap((k) => this.listed(k, texts[k], list.filter((m) => m.kind === k)))
+    for (const m of list) m.resendable = removal?.rest.includes(m)
     this.settle()
+  }
+
+  /** What Pi lists: `its`, and among them texts that wait no more. A failed run took those with it, and the window sends
+   * them again like the others. */
+  private listed(kind: Kind, texts: string[], its: Message<T>[]): Message<T>[] {
+    const left = [...its]
+    const all: Message<T>[] = []
+    // From the end: what a run took was first in the queue.
+    for (const text of texts.toReversed()) {
+      const i = left.findLastIndex((m) => m.text === text)
+      all.unshift(i < 0 ? { text, kind, seq: 0, turn: 0 } : left[i])
+      if (i >= 0) left.splice(i)
+    }
+    return all
   }
 
   /** The window is next, unless it still waits for an answer itself. Nobody else's commands count. */
   private waitForWindow(r: Removal<T>, isNext = true): void {
     clearTimeout(r.timer)
     r.answered = isNext
-    if (isNext) r.timer = setTimeout(() => r.end('returned'), this.resendMs).unref()
+    if (isNext) r.timer = setTimeout(() => this.timeUp(r), this.resendMs).unref()
+  }
+
+  private timeUp(r: Removal<T>): void {
+    this.unfinished = r.rest.length > 0
+    r.end('returned')
   }
 
   /** What a clear took out can't be on its way into the conversation any more. */
