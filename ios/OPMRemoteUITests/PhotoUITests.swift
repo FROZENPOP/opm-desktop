@@ -155,8 +155,12 @@ final class PhotoUITests: RemoteTestCase {
         XCTAssertTrue(app.descendants(matching: .any)["demoBanner"].waitForExistence(timeout: 5))
         app.openSession("demo-5")
         XCTAssertTrue(app.buttons["addPhoto"].waitForExistence(timeout: 10))
-        // It opens at its end; on the smallest phone the photo is further up at this size.
-        for _ in 0..<8 where !photos(app).firstMatch.waitForExistence(timeout: 1) { app.transcript.swipeDown() }
+        // It opens at its end; on the smallest phone the photo is further up at this size. The finger starts below the
+        // banner of the demo's question, which covers most of the page there.
+        for _ in 0..<15 where !photos(app).firstMatch.waitForExistence(timeout: 1) {
+            let from = app.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: 60, dy: app.buttons["waitingBanner"].firstMatch.frame.maxY + 15))
+            from.press(forDuration: 0.05, thenDragTo: from.withOffset(CGVector(dx: 0, dy: 150)))
+        }
         XCTAssertTrue(photos(app).firstMatch.exists)
         takePhoto(app, 0)
         XCTAssertTrue(app.buttons["send"].isHittable)

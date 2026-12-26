@@ -537,6 +537,7 @@ final class ApprovalUITests: RemoteTestCase {
         let field = app.descendants(matching: .any)["askField"].firstMatch
         field.tap()
         app.type("feature/forecast", into: field)
+        XCTAssertTrue(field.isHittable && app.buttons["askSubmit"].isHittable, "both in sight above the keyboard, without a swipe")
         app.scrollCard(to: "askSubmit").tap()
         app.waitForQuestion("Edit the commit message", "askTitle")
         app.scrollCard(to: "askSubmit").tap()

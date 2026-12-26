@@ -12,6 +12,8 @@ struct AskCard: View {
     let taps: TapGuard
 
     @State private var height: CGFloat = 0
+    /// The field and its buttons together.
+    @State private var writingHeight: CGFloat = 0
     @State private var more = false
     @State private var answersInSight = false
     @FocusState private var typing: Bool
@@ -49,8 +51,10 @@ struct AskCard: View {
                 .scrollBounceBehavior(typing ? .always : .basedOnSize)
                 .scrollDismissesKeyboard(.interactively)
                 .onScrollGeometryChange(for: Bool.self) { $0.contentSize.height - $0.visibleRect.maxY > 24 } action: { _, below in more = below }
-                .onScrollGeometryChange(for: CGFloat.self) { $0.containerSize.height } action: { _, _ in
+                .onScrollGeometryChange(for: CGFloat.self) { $0.containerSize.height } action: { _, room in
+                    // The keyboard came: the field with its Send in sight, not the field alone above Cancel.
                     if oneLine { reader.scrollTo(Self.writing, anchor: .center) }
+                    else if typing, writingHeight <= room { reader.scrollTo(Self.writing, anchor: .bottom) }
                 }
                 .frame(maxHeight: max(height, 1)) // or the room there is, if that is less
                 .overlay(alignment: .bottom) { if more && !answersInSight && !typing { moreBelow } } // never over a button
@@ -302,6 +306,7 @@ struct AskCard: View {
                 if typing { hideKeyboard }
             }
         }
+        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { writingHeight = $0 }
         .id(Self.writing)
         let typed = VisibleText(draft.wrappedValue, crlf: true)
         if typed.hasHidden {
