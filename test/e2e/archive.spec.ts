@@ -751,6 +751,10 @@ test('an open session moved to another folder keeps the message being typed, its
   await expect(win.getByTestId('session-folder')).toHaveText(to)
   await expect.poll(() => inside(win, 'garden')).toEqual(['shop one'])
   await expect(box(win)).toHaveValue('half a thought')
+  await expect(box(win)).toBeFocused()
+  await win.keyboard.type(' more') // goes on where it ended
+  await expect(box(win)).toHaveValue('half a thought more')
+  await box(win).fill('half a thought')
   await expect(chips).toContainText('notes.md')
   await expect(chips.getByRole('img', { name: 'dot.png' })).toBeVisible()
   await expect(chips.getByRole('listitem')).toHaveCount(2)
@@ -782,6 +786,30 @@ test('archived after its Pi went elsewhere unseen: the archived one is what was 
   await box(win).fill('hello there')
   await box(win).press('Enter')
   await expect(win.getByRole('log')).toContainText('hello there')
+  expect(r.errors).toEqual([])
+})
+
+test('a message sent right after /clone or a fork goes to the new conversation', async () => {
+  const r = await launch(temp(), true)
+  const { win } = r
+  const send = async (text: string): Promise<void> => {
+    await box(win).fill(text)
+    await box(win).press('Escape') // the list of commands
+    await box(win).press('Enter')
+  }
+  await open(win, 'shop one')
+  slowBy(r.dir, 500)
+  await send('/clone')
+  await expect(box(win)).toHaveValue('')
+  await send('right after the clone')
+  // Pi is on the clone alone by then: a message that reaches it is saved there.
+  await expect(win.getByRole('log')).toContainText('right after the clone')
+  await expect(win.getByRole('button', { name: 'Send' })).toBeVisible()
+  await send('/fork')
+  await win.getByRole('listbox', { name: 'Fork from a message' }).getByRole('option', { name: 'right after the clone' }).click()
+  await send('right after the fork')
+  await expect(win.getByRole('log')).toContainText('right after the fork')
+  await expect(win.getByText(/another conversation/)).toHaveCount(0)
   expect(r.errors).toEqual([])
 })
 

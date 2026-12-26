@@ -1138,6 +1138,7 @@ describe('an open session is moved to another folder', () => {
     expect(opened).toEqual([{ cwd: NEW, sessionFile: MOVED }])
     expect(usePiStore.getState().activeKey).toBe('k2')
     expect(box()).toHaveValue('half a thought')
+    expect((box() as HTMLTextAreaElement).selectionStart).toBe('half a thought'.length)
     expect(screen.getAllByText('notes.md')).toHaveLength(1)
     expect([...drafts.keys()]).toEqual(['k2'])
     expect([takeDraft(undefined, B), takeDraft(undefined, MOVED)]).toEqual([{}, {}])

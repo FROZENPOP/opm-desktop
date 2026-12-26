@@ -385,7 +385,11 @@ export const usePiStore = create<PiStore>()((set, get) => {
   /** A message for the model (prompt, steer, follow_up), never sent to a session that lost the app's level, nor to another
    * conversation than the one it was written in (`on`, by switchesOf). */
   const sendMessage = async (key: SessionKey, command: RpcCommandInput, on = switchesOf(key)): Promise<RpcResult<unknown>> => {
-    if (unlevelled.has(key) && !(await levelled(key))) return { ok: false, error: 'No permission level.' }
+    // A Fork or Clone of ours: it is for the new file, which the window knows only at the end of that.
+    for (let under = goingOn.get(key); under || unlevelled.has(key); under = goingOn.get(key)) {
+      if (under) await under
+      else if (!(await levelled(key))) return { ok: false, error: 'No permission level.' }
+    }
     if (switchesOf(key) !== on) return { ok: false, error: 'Pi went on in another conversation.' }
     return send(key, command, get().sessions[key]?.sessionFile) // main knows of a switch first
   }
