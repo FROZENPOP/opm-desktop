@@ -615,6 +615,19 @@ Owner's wishes 2026-12-24: swipe out of and back into sessions; swipe a session 
 | 2 | `ios-manage`: spec sections A to F on the phone | frontend | `ios/*`, `test/fake-remote/*` |
 | 3 | `ios-changes-media`, then `ios-store` | frontend, builder | as in v13 |
 
+## v15: a key for each message a phone sends (rc-manage-9, ios-changes-media)
+
+**Why.** The phone was told of waiting messages only by their texts, and had to work out from those which of its messages, and so which photos, were taken up, were waiting or came back. A random test showed that no phone code can always tell: two messages of photos only look the same. The computer sees every step in order, so it keeps the account.
+
+- **`send` carries `key`**, made at random by the phone, one for each message and never used again. The same key again, from the same phone in the same session, is answered as the first one was, and nothing is sent twice; while the first is still on its way, the answer waits for it. A send that was refused, so that nothing reached Pi, frees its key.
+- **What became of it** is one of: `waiting` (in Pi's queue), `taken` (Pi took it into the conversation), `returned` (a stop, the window or another phone took it out of the queue, or Pi ended first), `unknown` (this computer never had it, or it was too long ago). The phone can ask for any of its keys at any time, also after a lost link and for a session it has closed, and is told while it watches. A stop's answer names the keys beside the texts it hands back.
+- **Whose.** A phone learns only of its own keys. Messages of the window and of other phones have none; they are what they were.
+- **Certain or not.** Main follows Pi's queue by place, not by text, knowing every command that goes to Pi from the window and from phones, and compares the photos where texts are the same. Where Pi itself leaves it open, main says `unknown`, never a guess.
+- **The phone** keeps a message's text and photos until it hears `taken`. `returned` puts them back in the box, once: after its own stop as today; after someone else's, the photos and a sentence, since the text went back to whoever stopped it. `unknown` keeps them too and says that the message may not have been sent.
+- **Feature `messageKeys`** in the computer's `features`. Without it the phone keeps photos in the box and says so whenever it isn't certain; it doesn't work it out from texts.
+
+The v13 rules stay: `send` carries the `epoch` of the page that is shown, main compares the conversation behind it, and a message for another conversation is refused.
+
 ## Versions
 
 Owner decision 2026-12-10: releases stay below 1.0, titled "OPM Desktop 0.x.y (beta)" (every release is on the 0.9 line: on 2026-12-10 the first four, 0.1.0, 0.2.0, 0.2.1 and 0.3.0, were renumbered 0.9.0 to 0.9.3; the first three installers still report their old numbers), until the app has had user feedback and has no known functional bugs. Only the owner decides when it becomes 1.0. Releases are never marked as GitHub pre-releases, because that would break the `releases/latest/download/OPM-Desktop-Setup.exe` link.
