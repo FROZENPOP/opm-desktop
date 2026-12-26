@@ -1,7 +1,7 @@
 // Archive in OPM Desktop's own window, and what a phone does to sessions while the window is open: the real app and the
 // real server on 127.0.0.1, the fake Pi, and a folder of the test's as the Trash or Recycle Bin.
 import { _electron as electron, expect, test, type ElectronApplication, type Locator, type Page } from '@playwright/test'
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, utimesSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, renameSync, rmSync, utimesSync, writeFileSync } from 'node:fs'
 import { createServer } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
@@ -75,6 +75,8 @@ const slowBy = (dir: string, ms: number): void => writeFileSync(join(dir, 'slow'
 // "Landed elsewhere" is on "blog one" from then on, whose messages come after `messagesMs`. One named
 // "Slipped away" doesn't have that name when it is asked. A new session has a file then. A message with "on the blog"
 // has it on "blog one" too, before it asks anything; while <dir>/refuse is there, Pi refuses messages, 2.5 s late.
+// With <dir>/hop, an extension takes it to the `file` in it, and opm-permissions says so.
+// Once <dir>/moved is there, Pi is on "blog one", by itself and without a word.
 // With <dir>/told, a question comes with the `cwd` in it, as opm-permissions says it, and with the `title` in it.
 async function launch(dir = temp(), slow = false, messagesMs = 0): Promise<Rig> {
   if (!existsSync(join(dir, 'sessions'))) seed(dir)
@@ -84,10 +86,21 @@ async function launch(dir = temp(), slow = false, messagesMs = 0): Promise<Rig> 
   let pi = resolve('test/fake-pi/fake-pi.mjs')
   if (slow) {
     slowBy(dir, 0)
-    const slowPi = `import { existsSync, readFileSync } from 'node:fs'
+    const slowPi = `import { existsSync, readFileSync, rmSync } from 'node:fs'
 const write = process.stdout.write.bind(process.stdout)
 let moved = false
+let to = ${JSON.stringify(join(dir, 'sessions', 'Session-2.jsonl'))}
+setInterval(() => {
+  const hop = ${JSON.stringify(join(dir, 'hop'))}
+  if (!existsSync(hop)) return
+  const statusText = readFileSync(hop, 'utf8')
+  rmSync(hop)
+  to = JSON.parse(statusText).file
+  moved = true
+  write(JSON.stringify({ type: 'extension_ui_request', id: 'hop', method: 'setStatus', statusKey: 'opm-folder', statusText }) + '\\n')
+}, 50).unref()
 process.stdout.write = (line, ...rest) => {
+  if (existsSync(${JSON.stringify(join(dir, 'moved'))})) moved = true
   if (line.includes('session_info_changed') && line.includes('Landed elsewhere')) moved = true
   if (line.includes('"message_start"') && line.includes('on the blog')) moved = true
   if (line.includes('"disposition":"started"') && existsSync(${JSON.stringify(join(dir, 'refuse'))})) {
@@ -102,7 +115,7 @@ process.stdout.write = (line, ...rest) => {
   }
   if (moved && line.includes('"command":"get_state"')) {
     const m = JSON.parse(line)
-    m.data.sessionFile = ${JSON.stringify(join(dir, 'sessions', 'Session-2.jsonl'))}
+    m.data.sessionFile = to
     line = JSON.stringify(m) + '\\n'
   }
   if (line.includes('"command":"get_state"') && line.includes('Slipped away')) {
@@ -720,6 +733,112 @@ test('a command and a folder of any length: what is too long for its box scrolls
   }
 })
 
+test('an open session moved to another folder keeps the message being typed, its file and its photo, and sends them there', async () => {
+  const r = await launch()
+  const { app, win } = r
+  const to = join(r.dir, 'work', 'garden')
+  mkdirSync(to)
+  await app.evaluate(({ dialog }, dir) => void (dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [dir] })), to)
+  const chips = win.getByRole('list', { name: 'Attachments' })
+  await open(win, 'shop one')
+  await box(win).fill('half a thought')
+  await win.getByLabel('Attach files').setInputFiles([
+    { name: 'notes.md', mimeType: 'text/markdown', buffer: Buffer.from('some notes') },
+    { name: 'dot.png', mimeType: 'image/png', buffer: Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==', 'base64') }
+  ])
+  await expect(chips.getByRole('listitem')).toHaveCount(2)
+  await choose(win, 'shop one', 'Move to folder…')
+  await expect(win.getByTestId('session-folder')).toHaveText(to)
+  await expect.poll(() => inside(win, 'garden')).toEqual(['shop one'])
+  await expect(box(win)).toHaveValue('half a thought')
+  await expect(box(win)).toBeFocused()
+  await win.keyboard.type(' more') // goes on where it ended
+  await expect(box(win)).toHaveValue('half a thought more')
+  await box(win).fill('half a thought')
+  await expect(chips).toContainText('notes.md')
+  await expect(chips.getByRole('img', { name: 'dot.png' })).toBeVisible()
+  await expect(chips.getByRole('listitem')).toHaveCount(2)
+  await win.screenshot({ path: 'test-results/screens/moved-with-message.png' })
+  // Nowhere else, and it is this conversation's.
+  await open(win, 'shop two')
+  await expect(box(win)).toHaveValue('')
+  await expect(chips).toHaveCount(0)
+  await open(win, 'shop one')
+  await expect(box(win)).toHaveValue('half a thought')
+  await box(win).press('Enter')
+  await expect(win.getByRole('log')).toContainText('half a thought')
+  await expect(box(win)).toHaveValue('')
+  await expect(chips).toHaveCount(0)
+  expect(r.errors).toEqual([])
+})
+
+test('archived after its Pi went elsewhere unseen: the archived one is what was pointed at, and that Pi is shown where it is', async () => {
+  const r = await launch(temp(), true)
+  const { win } = r
+  await open(win, 'shop one')
+  writeFileSync(join(r.dir, 'moved'), '')
+  await choose(win, 'shop one', 'Archive')
+  await expect.poll(() => inside(win, 'shop')).toEqual(['shop two'])
+  await expect(win.getByRole('log')).toContainText('An old question')
+  await openArchived(win)
+  await expect.poll(() => inside(win, 'Archived')).toEqual(['shop one'])
+  // It is the same Pi, and it answers.
+  await box(win).fill('hello there')
+  await box(win).press('Enter')
+  await expect(win.getByRole('log')).toContainText('hello there')
+  expect(r.errors).toEqual([])
+})
+
+test('a message sent right after /clone or a fork goes to the new conversation', async () => {
+  const r = await launch(temp(), true)
+  const { win } = r
+  const send = async (text: string): Promise<void> => {
+    await box(win).fill(text)
+    await box(win).press('Escape') // the list of commands
+    await box(win).press('Enter')
+  }
+  await open(win, 'shop one')
+  slowBy(r.dir, 500)
+  await send('/clone')
+  await expect(box(win)).toHaveValue('')
+  await send('right after the clone')
+  // Pi is on the clone alone by then: a message that reaches it is saved there.
+  await expect(win.getByRole('log')).toContainText('right after the clone')
+  await expect(win.getByRole('button', { name: 'Send' })).toBeVisible()
+  await send('/fork')
+  await win.getByRole('listbox', { name: 'Fork from a message' }).getByRole('option', { name: 'right after the clone' }).click()
+  await send('right after the fork')
+  await expect(win.getByRole('log')).toContainText('right after the fork')
+  await expect(win.getByText(/another conversation/)).toHaveCount(0)
+  expect(r.errors).toEqual([])
+})
+
+test('Pi goes to another conversation in the same folder: that one is shown, with the message being typed kept for its own', async () => {
+  const r = await launch(temp(), true)
+  const { win } = r
+  await open(win, 'shop one')
+  await box(win).fill('only for shop one')
+  const news = win.evaluate(() => new Promise<string | undefined>((done) => window.pi.onSessionChanged!((c) => done(c.key))))
+  const next = join(r.dir, 'hop.next')
+  writeFileSync(next, JSON.stringify({ cwd: join(r.dir, 'work', 'shop'), file: join(r.dir, 'sessions', 'Session-1.jsonl') }))
+  renameSync(next, join(r.dir, 'hop')) // whole at once
+  await expect(win.getByRole('log')).toContainText('An old question')
+  await expect(win.getByRole('log')).not.toContainText('Read shop one.')
+  await expect(box(win)).toHaveValue('')
+  await expect(win.getByText(/^Pi went on in another conversation, which is shown here now/)).toBeVisible()
+  await win.screenshot({ path: 'test-results/screens/same-folder.png' })
+  // One for the conversation before, as from a window that hasn't heard of it yet: main doesn't pass it on.
+  const late = await win.evaluate(([key, file]) => window.pi.send(key!, { type: 'prompt', message: 'too late' }, file), [await news, join(r.dir, 'sessions', 'Session-0.jsonl')])
+  expect(late.ok).toBe(false)
+  await box(win).fill('for shop two')
+  await box(win).press('Enter')
+  await expect(win.getByRole('log')).toContainText('for shop two')
+  await expect(win.getByRole('log')).not.toContainText('too late')
+  await open(win, 'shop one')
+  await expect(box(win)).toHaveValue('only for shop one')
+  expect(r.errors).toEqual([])
+})
+
 test('a message refused after Pi went on elsewhere is back with the conversation it was written in', async () => {
   const r = await launch(temp(), true)
   const { win } = r
@@ -807,6 +926,57 @@ test('what a phone does shows at once: renamed, archived, brought back, deleted;
   await win.screenshot({ path: 'test-results/screens/archive-phone-deleted-dark-narrow.png' })
   await win.getByRole('button', { name: 'Dismiss' }).click()
   await expect(win.getByText('from your phone')).toHaveCount(0)
+  expect(r.errors).toEqual([])
+})
+
+test('at 360 px, the permission menu stays in the window, and Stop in the message box once tok/s shows', async () => {
+  const r = await launch()
+  const { win } = r
+  await open(win, 'shop one')
+  await box(win).fill('hello')
+  await box(win).press('Enter')
+  const tps = win.getByTestId('tps')
+  const ring = win.getByRole('img', { name: /^Context:/ })
+  await expect(tps).toBeVisible()
+  await expect(ring).toBeVisible()
+  await expect(win.getByRole('button', { name: 'Send' })).toBeVisible()
+  const edges = (l: Locator): Promise<{ left: number; right: number; top: number; bottom: number }> => l.evaluate((el) => el.getBoundingClientRect().toJSON() as DOMRect)
+  /** The last button is inside the box's bar, and nothing in the bar is over anything else. */
+  const fits = async (last: string): Promise<void> => {
+    const bar = win.getByRole('button', { name: last }).locator('..')
+    const end = await edges(win.getByRole('button', { name: last }))
+    const b = await edges(bar)
+    expect(end.right).toBeLessThanOrEqual(b.right)
+    const row = [win.getByLabel('Attach files').locator('..'), win.getByRole('button', { name: /^Permissions: / }), win.getByRole('button', { name: /^Model: / }), ring, win.getByRole('button', { name: /voice input/ }), win.getByRole('button', { name: last })]
+    const all = await Promise.all(row.map(edges))
+    for (let i = 1; i < all.length; i++) expect(all[i].left).toBeGreaterThanOrEqual(all[i - 1].right)
+  }
+  // The figure is there whole, or not at all.
+  const figure = (): Promise<string> =>
+    tps.evaluate((el) => {
+      const [f, p] = [el.getBoundingClientRect(), el.parentElement!.getBoundingClientRect()]
+      return f.top >= p.bottom ? 'none' : f.left >= p.left && f.right <= p.right && f.bottom <= p.bottom + 1 ? 'whole' : 'cut'
+    })
+  for (const [width, there] of [[390, /^whole$/], [375, /whole|none/], [360, /whole|none/], [320, /^none$/]] as const) {
+    await win.setViewportSize({ width, height: 640 })
+    await expect.poll(() => win.evaluate(() => innerWidth)).toBe(width)
+    await fits('Send')
+    expect(await figure(), `${width}`).toMatch(there) // how wide it is goes by the speed and the font
+  }
+  await win.setViewportSize({ width: 360, height: 640 })
+
+  await win.getByRole('button', { name: /^Permissions: / }).click()
+  const m = await edges(win.getByRole('listbox', { name: 'Permission level' }).locator('..'))
+  expect([m.left >= 0, m.right <= 360, m.top >= 0]).toEqual([true, true, true])
+  await win.screenshot({ path: 'test-results/screens/permission-menu-narrow.png' })
+  await win.keyboard.press('Escape')
+
+  // A question keeps the run going: Stop is there.
+  await box(win).fill('select: Which one?')
+  await box(win).press('Enter')
+  await expect(win.getByRole('button', { name: 'Stop', exact: true })).toBeVisible()
+  await fits('Stop')
+  await win.screenshot({ path: 'test-results/screens/stop-narrow.png' })
   expect(r.errors).toEqual([])
 })
 

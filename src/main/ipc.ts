@@ -22,7 +22,7 @@ import { isHeadless } from './web-preferences'
 import { folderIn, sameFolder } from './sessions'
 import { createArchive } from './sessions/archive'
 import { fileKey } from './sessions/file-key'
-import { createSessionManager, isLooking, type SessionManager } from './sessions/manage'
+import { createSessionManager, isLooking, MESSAGES, type SessionManager } from './sessions/manage'
 import { isNetworkPath, readFile, readImage } from './files'
 import { transcribe, voiceStatus } from './voice'
 import { firstChars } from './text'
@@ -350,10 +350,13 @@ export function registerIpc(
     return true
   }
 
-  ipcMain.handle(Channels.send, async (_e, key: SessionKey, command: RpcCommandInput): Promise<RpcResult<unknown>> => {
+  ipcMain.handle(Channels.send, async (_e, key: SessionKey, command: RpcCommandInput, on?: unknown): Promise<RpcResult<unknown>> => {
     const s = open.get(key)
     if (!s) return { ok: false, error: 'This session is not running.' }
     if (typeof command?.type !== 'string') return { ok: false, error: 'Command needs a type.' }
+    // The window has been told already, or is about to be, and gives the message back where it was written.
+    if (typeof on === 'string' && MESSAGES.has(command.type) && s.sessionFile !== undefined && fileKey(on) !== fileKey(s.sessionFile))
+      return { ok: false, error: "Pi went on in another conversation, so the message wasn't sent." }
     // Reads and the level the window sends by itself, to show a session the phone started.
     if (!isLooking(command)) s.window = true
     sessionHub.emit('sending', key, command)

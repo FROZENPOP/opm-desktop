@@ -202,6 +202,17 @@ export function onSwitch(cb: SwitchListener): () => void {
   switchListeners.add(cb)
   return () => void switchListeners.delete(cb)
 }
+/** Where a session that is moved to another folder went on: in its file, or, a new one with nothing in it yet, as another
+ * new session. Nowhere when no Pi would start again. */
+export type Landed = { file: string } | { key: SessionKey } | undefined
+/** Told right before a session is closed to be moved. Takes what was typed in it and not sent, and returns how to put
+ * that where the session goes on; undefined when there is nothing. */
+type MoveListener = (s: SessionState) => ((to: Landed) => void) | undefined
+const moveListeners = new Set<MoveListener>()
+export function onMove(cb: MoveListener): () => void {
+  moveListeners.add(cb)
+  return () => void moveListeners.delete(cb)
+}
 // Sessions that went on in another conversation with messages in Pi's queue, as they were, until Pi says whether it has
 // any now. Pi drops the queue of the one it leaves, and says nothing of it.
 const queued = new Map<SessionKey, { was: SessionState; photos: number }>()
@@ -246,15 +257,17 @@ export const usePiStore = create<PiStore>()((set, get) => {
   const fail = (key: SessionKey, message: string): void =>
     patch(key, (s) => (s.status === 'exited' ? { ...s, actionError: message } : { ...s, error: message }))
 
-  /** Send a command; a failure lands in the session (see fail) instead of being thrown. */
-  const send = async <T>(key: SessionKey, command: RpcCommandInput): Promise<RpcResult<T>> => {
+  /** Send a command; a failure lands in the session (see fail) instead of being thrown. `on`: the file it is for; when
+   * another one is shown by then, the failure isn't of that one. */
+  const send = async <T>(key: SessionKey, command: RpcCommandInput, on?: string): Promise<RpcResult<T>> => {
+    const shown = switchesOf(key)
     let r: RpcResult<T>
     try {
-      r = await api().send<T>(key, command)
+      r = await (on === undefined ? api().send<T>(key, command) : api().send<T>(key, command, on))
     } catch (e) {
       r = { ok: false, error: errorMessage(e) }
     }
-    if (!r.ok) fail(key, r.error)
+    if (!r.ok && (on === undefined || switchesOf(key) === shown)) fail(key, r.error)
     return r
   }
 
@@ -372,9 +385,13 @@ export const usePiStore = create<PiStore>()((set, get) => {
   /** A message for the model (prompt, steer, follow_up), never sent to a session that lost the app's level, nor to another
    * conversation than the one it was written in (`on`, by switchesOf). */
   const sendMessage = async (key: SessionKey, command: RpcCommandInput, on = switchesOf(key)): Promise<RpcResult<unknown>> => {
-    if (unlevelled.has(key) && !(await levelled(key))) return { ok: false, error: 'No permission level.' }
+    // A Fork or Clone of ours: it is for the new file, which the window knows only at the end of that.
+    for (let under = goingOn.get(key); under || unlevelled.has(key); under = goingOn.get(key)) {
+      if (under) await under
+      else if (!(await levelled(key))) return { ok: false, error: 'No permission level.' }
+    }
     if (switchesOf(key) !== on) return { ok: false, error: 'Pi went on in another conversation.' }
-    return send(key, command)
+    return send(key, command, get().sessions[key]?.sessionFile) // main knows of a switch first
   }
 
   /** The same, counted while it is under way: Pi may start a run on it before the window hears of one. */
@@ -479,18 +496,36 @@ export const usePiStore = create<PiStore>()((set, get) => {
     const s = get().sessions[key]
     if (!s) return undefined
     if (get().opening) throw new Error('Wait for the other session to open before moving one')
-    if (s.status !== 'idle' && s.status !== 'exited') throw new Error('Stop the run before moving this session')
+    if ((s.status !== 'idle' && s.status !== 'exited') || underway.has(key)) throw new Error('Stop the run before moving this session')
+    // One that came just after a run ended stays in Pi's queue, and would go with that Pi.
+    if (s.status === 'idle' && texts(s.queue).length) throw new Error('A message is still waiting in this session. Stop it, or send another message first.')
     const others = get().activeKey !== key ? get().activeKey : undefined
     const back = (k: SessionKey | undefined): SessionKey | undefined => {
       if (others && get().sessions[others]) set({ activeKey: others }) // a background move keeps the view
       return k
     }
-    if (isEmpty(s) || !s.sessionFile) {
+    const unsent = (): ((to: Landed) => void) | undefined => {
+      const put = [...moveListeners].flatMap((f) => f(get().sessions[key] ?? s) ?? [])
+      get().setDraft(key, false)
+      return put.length ? (to) => put.forEach((f) => f(to)) : undefined
+    }
+    if (!s.sessionFile || (fresh.has(key) && !unread.has(key) && s.messages.length === 0)) {
+      const put = unsent()
       await get().closeSession(key)
-      return back(await start({ cwd }))
+      const into = (key: SessionKey): void => put?.({ key })
+      let next = await start({ cwd }, into)
+      if (!next && put) {
+        // Back to where it was, with what was typed in it.
+        const { error } = get()
+        next = s.cwd === undefined ? undefined : await start({ cwd: s.cwd }, into)
+        if (next) fail(next, `Couldn't move the session: ${error}`)
+        else put(undefined)
+      }
+      return back(next)
     }
     const from = s.cwd ?? (await askFolder(key, s))
     set({ opening: { cwd } })
+    const put = unsent()
     await get().closeSession(key)
     let to = { cwd, sessionFile: s.sessionFile }
     let problem: string | undefined
@@ -503,6 +538,7 @@ export const usePiStore = create<PiStore>()((set, get) => {
       to = { cwd: from, sessionFile: s.sessionFile } // reopen it where it was
     }
     set({ opening: undefined })
+    put?.({ file: to.sessionFile })
     const next = await start(to)
     if (problem && next) fail(next, problem) // why it stayed, or the copy left behind
     return back(next)

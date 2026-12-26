@@ -215,6 +215,13 @@
   font-size: var(--text-ui);
 }
 
+/* Phone width, as for the permission chip: room for the tok/s figure. */
+@media (max-width: 479.98px) {
+  .bar {
+    gap: var(--space-1);
+  }
+}
+
 /* Attach: a 32 px icon button. */
 .tool {
   flex: none;

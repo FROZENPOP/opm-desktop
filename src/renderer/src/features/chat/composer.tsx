@@ -96,6 +96,8 @@ export function Composer({
     input.focus()
     input.setSelectionRange(caret, caret)
   }
+  // Text that was here before (after a move, /reload or another session) is gone on with at its end.
+  useEffect(() => input?.setSelectionRange(input.value.length, input.value.length), [input])
   // A new session, or Ctrl+N landing on the empty one, puts the caret here; never while a sidebar row is being
   // renamed (a double-click on a closed row opens it, then renames it).
   const focusRequest = usePiStore((s) => s.composerFocus)

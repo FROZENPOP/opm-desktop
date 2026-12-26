@@ -6,7 +6,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testi
 import userEvent, { type UserEvent } from '@testing-library/user-event'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { PiApi, PiEvent, SessionChange, SessionSummary } from '../../../../shared/ipc'
-import { emptySession, usePiStore, type SessionState } from '../../store'
+import { emptySession, isEmpty, usePiStore, type SessionState } from '../../store'
 import { Conversation } from '../chat'
 import { drafts, takeDraft } from '../chat/drafts'
 import { sendFrom } from '../chat/returns'
@@ -110,6 +110,7 @@ const show = async (conversation = false): Promise<void> => {
   )
   await screen.findByRole('button', { name: /^Newest/ })
 }
+const box = (): HTMLElement => screen.getByRole('combobox', { name: 'Message' })
 const groups = (): string[] =>
   screen.getAllByRole('region').map((g) => `${g.getAttribute('aria-label')}: ${[...g.querySelectorAll('[data-row]')].map((r) => r.firstChild?.textContent).join(', ')}`)
 const row = (name: RegExp): HTMLElement => screen.getByRole('button', { name })
@@ -526,7 +527,6 @@ describe('the Archived group', () => {
 })
 
 describe('from the phone', () => {
-  const box = (): HTMLElement => screen.getByRole('combobox', { name: 'Message' })
 
   it('a new name shows at once, in the row and over the conversation; no focus or reload needed', async () => {
     hold()
@@ -634,6 +634,38 @@ describe('from the phone', () => {
     goOn()
     await waitFor(() => expect(screen.getByRole('textbox', { name: 'Session name' })).toHaveValue('Two'))
     expect(window.pi.renameSession).not.toHaveBeenCalled()
+  })
+
+  it('to another one in the same folder: shown at once, and what was being typed stays with its own', async () => {
+    hold()
+    await show(true)
+    await user.type(box(), 'only for the first')
+    send.mockImplementation(() => new Promise(() => {})) // before Pi has answered anything
+    act(() => tell({ file: A, key: 'k', what: 'renamed', cwd: 'C:\\work\\alpha' }))
+    expect(usePiStore.getState().sessions.k).toMatchObject({ sessionFile: A, cwd: 'C:\\work\\alpha' })
+    expect(box()).toHaveValue('')
+    expect(screen.getByText(new RegExp(says.slice(0, 40)))).toBeInTheDocument()
+    expect(takeDraft(undefined, B).draft?.text).toBe('only for the first')
+    act(() => usePiStore.getState().dropSession('k')) // what was never answered ends here
+  })
+
+  it.each(['prompt', 'steer', 'followUp'] as const)('a %s says which conversation it is for; refused because Pi is in another, it is back with its own, and the new one shows no error', async (how) => {
+    hold({ messages: [{ role: 'user', content: 'before', timestamp: 1 }] as never })
+    await show(true)
+    const type = { prompt: 'prompt', steer: 'steer', followUp: 'follow_up' }[how]
+    send.mockImplementation(async (_k: string, c: { type: string; message?: string }) => {
+      if (c.message === 'only for the first') {
+        tell({ file: A, key: 'k', what: 'renamed', cwd: 'C:\\work\\alpha' }) // main's word comes before its answer
+        return { ok: false, error: 'Not there.' }
+      }
+      return { ok: true, data: c.type === 'get_messages' ? { messages: [] } : c.type === 'get_commands' ? { commands: [] } : c.type === 'get_state' ? { sessionFile: A } : { disposition: 'handled' } }
+    })
+    await act(() => sendFrom(usePiStore.getState().sessions.k, { text: 'only for the first', attachments: [] }, () => usePiStore.getState()[how]('k', 'only for the first')))
+    expect(send.mock.calls.filter(([, c]) => c.type === type && c.message === 'only for the first')).toEqual([['k', { type, message: 'only for the first' }, 'c:/s/--a--/2.jsonl']])
+    expect(usePiStore.getState().sessions.k.sessionFile).toBe(A)
+    expect(usePiStore.getState().sessions.k.error).toBeUndefined()
+    expect(box()).toHaveValue('')
+    expect(takeDraft(undefined, B).draft?.text).toBe('only for the first')
   })
 
   // What main says of a refused rename, in its order, before the call rejects.
@@ -836,6 +868,28 @@ describe('from the phone', () => {
     expect(n).toBe(queue.length)
     act(() => tell({ file: B, key: 'k', what: 'renamed', name: 'One' }))
     expect(box()).toHaveValue(back)
+  })
+
+  it('archived after its Pi went elsewhere unseen: that Pi stays in view with its question, and the archived one is what was pointed at', async () => {
+    hold()
+    await show(true)
+    await user.type(box(), 'half a thought')
+    // Main asks Pi, finds it on the other one, and archives only the file.
+    archiveSession.mockImplementationOnce(async (file, on) => void mark(file, on))
+    send.mockImplementation(async (_k: string, c: { type: string }) => ({
+      ok: true,
+      data: c.type === 'get_messages' ? { messages: [{ role: 'user', content: 'the other one', timestamp: 1 }] } : c.type === 'get_commands' ? { commands: [] } : { sessionFile: C, sessionName: 'Two' }
+    }))
+    await pick(/^middle one/, 'Archive')
+    await screen.findByText('the other one')
+    ask() // from there
+    expect(usePiStore.getState().sessions.k).toMatchObject({ sessionFile: C, name: 'Two' })
+    expect(usePiStore.getState().activeKey).toBe('k')
+    expect(usePending.getState().dialogs.k).toHaveLength(1)
+    expect(close).not.toHaveBeenCalled()
+    await waitFor(() => expect(groups()).toContain('alpha: Newest'))
+    expect(box()).toHaveValue('')
+    expect(takeDraft(undefined, B).draft?.text).toBe('half a thought') // for when it is brought back
   })
 
   it('a refused delete says why, and leaves the session open, in front, with its run and its unsent message', async () => {
@@ -1044,5 +1098,180 @@ describe('from the phone', () => {
     await act(async () => answers[1]([list[0]]))
     await act(async () => answers[0](before))
     expect(groups()).toEqual(['alpha: Newest'])
+  })
+})
+
+describe('an open session is moved to another folder', () => {
+  const MOVED = 'C:\\s\\--new--\\2.jsonl'
+  const NEW = 'C:\\work\\new'
+  let opened: { cwd: string; sessionFile?: string }[]
+  /** Pi doesn't start in these folders. */
+  let bad: string[]
+  beforeEach(() => {
+    let n = 1
+    for (const k of ['k2', 'k3', 'k4']) usePiStore.getState().setDraft(k, false)
+    opened = []
+    bad = []
+    Object.assign(window.pi, {
+      open: vi.fn(async (o: (typeof opened)[number]) => {
+        opened.push(o)
+        if (bad.includes(o.cwd)) throw new Error('No Pi here.')
+        return { key: `k${++n}` }
+      }),
+      moveSession: vi.fn(async () => ({ file: MOVED }))
+    })
+  })
+  const move = async (key = 'k'): Promise<void> => {
+    await act(async () => void (await usePiStore.getState().moveSession(key, NEW).catch((e: Error) => usePiStore.setState({ error: e.message }))))
+    await act(async () => {})
+  }
+  const attach = (name = 'notes.md'): Promise<void> => user.upload(screen.getByLabelText('Attach files'), new File(['hello'], name, { type: 'text/markdown' }))
+  const old = { messages: [{ role: 'user', content: 'before', timestamp: 1 }] as never }
+
+  it('what was typed, and its attachment, are in its box after the move, once, and nowhere else', async () => {
+    hold(old)
+    await show(true)
+    await user.type(box(), 'half a thought')
+    await attach()
+    await screen.findByText('notes.md')
+    await move()
+    expect(opened).toEqual([{ cwd: NEW, sessionFile: MOVED }])
+    expect(usePiStore.getState().activeKey).toBe('k2')
+    expect(box()).toHaveValue('half a thought')
+    expect((box() as HTMLTextAreaElement).selectionStart).toBe('half a thought'.length)
+    expect(screen.getAllByText('notes.md')).toHaveLength(1)
+    expect([...drafts.keys()]).toEqual(['k2'])
+    expect([takeDraft(undefined, B), takeDraft(undefined, MOVED)]).toEqual([{}, {}])
+  })
+
+  it('it cannot be moved, or Pi does not start there: the message is still with it', async () => {
+    hold(old)
+    await show(true)
+    await user.type(box(), 'half a thought')
+    vi.mocked(window.pi.moveSession).mockRejectedValueOnce(new Error('In use.'))
+    await move()
+    expect(opened.at(-1)).toEqual({ cwd: 'C:\\work\\alpha', sessionFile: 'c:/s/--a--/2.jsonl' })
+    expect(box()).toHaveValue('half a thought')
+    bad = [NEW]
+    await move('k2')
+    expect(usePiStore.getState().sessions).toEqual({})
+    expect(takeDraft(undefined, MOVED).draft?.text).toBe('half a thought') // for when its row is opened
+  })
+
+  it('one in the background keeps its message, and the one in front its own', async () => {
+    hold(old)
+    const front = { ...emptySession('front', 'C:\\work\\beta', A), ...old }
+    act(() => usePiStore.setState((s) => ({ sessions: { ...s.sessions, front }, activeKey: 'front' })))
+    drafts.set('k', { text: 'for the moved one', attachments: [] })
+    await show(true)
+    await user.type(box(), 'for the front')
+    await move()
+    expect(usePiStore.getState().activeKey).toBe('front')
+    expect(box()).toHaveValue('for the front')
+    expect(drafts.has('k')).toBe(false)
+    act(() => usePiStore.getState().setActive('k2'))
+    expect(box()).toHaveValue('for the moved one')
+  })
+
+  describe('a new one with only a message being typed', () => {
+    let key: string
+    const start = async (): Promise<void> => {
+      await show(true)
+      await act(async () => void (key = (await usePiStore.getState().openSession({ cwd: 'C:\\work\\alpha' }))!))
+      act(() => usePiStore.setState((s) => ({ sessions: { [key]: { ...s.sessions[key], sessionFile: B } } })))
+      await user.type(box(), 'my first words')
+      opened = []
+    }
+
+    it('starts anew in the other folder, with it', async () => {
+      await start()
+      await move(key)
+      expect(opened).toEqual([{ cwd: NEW }]) // it has no file yet to move
+      expect(window.pi.moveSession).not.toHaveBeenCalled()
+      expect(box()).toHaveValue('my first words')
+      expect(isEmpty(usePiStore.getState().sessions[usePiStore.getState().activeKey!])).toBe(false)
+    })
+
+    it('leaves no empty file behind', async () => {
+      list = list.map((s) => (s.file === B ? { ...s, firstPrompt: undefined } : s))
+      await start()
+      await move(key)
+      expect(window.pi.deleteSession).toHaveBeenCalledWith(B)
+    })
+
+    it('in the background, it is not taken for an empty one there', async () => {
+      await start()
+      const front = { ...emptySession('front', 'C:\\work\\beta', A), ...old }
+      act(() => usePiStore.setState((s) => ({ sessions: { ...s.sessions, front }, activeKey: 'front' })))
+      // Before anything of the one that is moved is drawn.
+      let empty: boolean | undefined
+      const off = usePiStore.subscribe((s) => {
+        const there = Object.values(s.sessions).find((x) => x.cwd === NEW)
+        if (there) empty ??= isEmpty(there)
+      })
+      await move(key)
+      off()
+      expect(empty).toBe(false)
+      expect(usePiStore.getState().activeKey).toBe('front')
+    })
+
+    it('goes back to its folder when Pi does not start in the other one, and says why', async () => {
+      await start()
+      bad = [NEW]
+      await move(key)
+      expect(opened).toEqual([{ cwd: NEW }, { cwd: 'C:\\work\\alpha' }])
+      expect(box()).toHaveValue('my first words')
+      expect(Object.values(usePiStore.getState().sessions)[0].error).toBe("Couldn't move the session: No Pi here.")
+    })
+
+    it('is offered on top when Pi starts nowhere any more', async () => {
+      await start()
+      bad = [NEW, 'C:\\work\\alpha']
+      await move(key)
+      const line = useGone.getState().gone[0]
+      expect(line).toMatchObject({ what: 'closed', lost: { text: 'my first words' } })
+      expect(screen.getByText(/couldn't be moved, or opened again\.$/)).toBeInTheDocument()
+      expect(screen.getByText('my first words')).toBeInTheDocument()
+    })
+
+    it('joins what is typed in a new one that is in that folder already', async () => {
+      await start()
+      await act(async () => void (await usePiStore.getState().openSession({ cwd: NEW })))
+      const there = usePiStore.getState().activeKey!
+      expect(there).not.toBe(key)
+      await move(key)
+      expect(usePiStore.getState().activeKey).toBe(there)
+      expect(box()).toHaveValue('my first words')
+      expect(Object.keys(usePiStore.getState().sessions)).toEqual([there])
+    })
+  })
+
+  it('a message on its way, or one that waits in the queue: refused, and nothing closes', async () => {
+    hold(old)
+    await show(true)
+    let answer = (_: unknown): void => {}
+    send.mockImplementationOnce(() => new Promise((r) => (answer = r)))
+    await act(async () => void usePiStore.getState().prompt('k', 'just sent'))
+    await move()
+    expect(usePiStore.getState().error).toBe('Stop the run before moving this session')
+    await act(async () => answer({ ok: true, data: { disposition: 'started' } }))
+    act(() => usePiStore.setState((s) => ({ sessions: { k: { ...s.sessions.k, status: 'idle', queue: { steering: ['wait'], followUp: [] } } } })))
+    await move()
+    expect(usePiStore.getState().error).toBe('A message is still waiting in this session. Stop it, or send another message first.')
+    expect(close).not.toHaveBeenCalled()
+    expect(opened).toEqual([])
+  })
+
+  it('from its row, after its Pi has ended: the message waits for it in its new place', async () => {
+    window.pi.pickFolder = async () => NEW
+    hold({ ...old, status: 'exited' })
+    drafts.set('k', { text: 'half a thought', attachments: [] })
+    await show(true)
+    await pick(/^About beta|^middle one/, 'Move to folder…')
+    await waitFor(() => expect(window.pi.moveSession).toHaveBeenCalled())
+    await waitFor(() => expect(usePiStore.getState().sessions).toEqual({}))
+    await act(async () => {})
+    expect(takeDraft(undefined, MOVED).draft?.text).toBe('half a thought')
+    expect(takeDraft(undefined, B)).toEqual({})
   })
 })

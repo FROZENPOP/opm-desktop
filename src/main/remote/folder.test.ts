@@ -429,3 +429,80 @@ it('a session whose file names another folder than it is opened with: the window
   await sleep(40)
   expect([heard(), h.shown]).toEqual([[B, 'q0', 'q1'], ['other: needs your approval', 'Its name: needs your approval']])
 })
+
+const texts = (pi: Script): unknown[] => pi.got.flatMap((c) => (typeof c.message === 'string' && !c.message.startsWith('/opm-permissions') ? [`${String(c.type)}: ${c.message}`] : []))
+const changes = (): unknown[] => h.toWindow.flatMap(([c, x]) => (c === Channels.sessionChanged ? [x] : []))
+
+it('Pi goes to another conversation in the same folder: the window hears of it once, before anything from there', async () => {
+  const { key, pi } = await opens(saved('a.jsonl', A))
+  pi.says(starts(A, pi.file))
+  await sleep(20)
+  expect(changes()).toEqual([])
+  h.toWindow = []
+  pi.file = saved('b.jsonl', A)
+  pi.says(starts(A, pi.file), { type: 'turn_start' }, asksIn(A, pi.file), approval('q1'))
+  await sleep(40)
+  expect(h.toWindow.slice(0, 1)).toEqual([[Channels.sessionChanged, { file: pi.file, key, what: 'renamed', cwd: A }]])
+  expect(heard()).toEqual([A, 'turn_start', 'q1'])
+  // Without opm-permissions: at the next question.
+  h.toWindow = []
+  pi.file = saved('c.jsonl', A)
+  pi.says(approval('q2'))
+  await sleep(40)
+  expect(heard()).toEqual([A, 'q2'])
+  expect(changes()).toEqual([{ file: pi.file, key, what: 'renamed', cwd: A }])
+})
+
+it.each(['prompt', 'steer', 'follow_up'])('a %s for the conversation the window shows is refused once Pi is in another, and reaches it in its own', async (type) => {
+  const a = saved('a.jsonl', A)
+  const { key, pi } = await opens(a)
+  const send = (message: string, ...on: unknown[]): Promise<unknown> => ipc(Channels.send, key, { type, message }, ...on)
+  pi.file = saved('b.jsonl', A)
+  pi.says(starts(A, pi.file))
+  await sleep(20)
+  expect(await send('for a', a)).toEqual({ ok: false, error: "Pi went on in another conversation, so the message wasn't sent." })
+  expect(texts(pi)).toEqual([])
+  // Its own, written another way too; and one from a window that knows of no file yet.
+  for (const [message, ...on] of [['for b', pi.file], ['other slashes', `${sessions}/./b.jsonl`], ['new']]) expect(await send(message!, ...on)).toMatchObject({ ok: true })
+  expect(texts(pi)).toEqual([`${type}: for b`, `${type}: other slashes`, `${type}: new`])
+})
+
+it('only messages are refused: Stop and what is read still reach Pi', async () => {
+  const a = saved('a.jsonl', A)
+  const { key, pi } = await opens(a)
+  pi.file = saved('b.jsonl', A)
+  pi.says(starts(A, pi.file))
+  await sleep(20)
+  for (const type of ['abort', 'clear_queue', 'get_messages']) expect(await ipc(Channels.send, key, { type }, a)).toMatchObject({ ok: true })
+})
+
+it('the folder Pi says it is in holds although its get_state still names the file before', async () => {
+  const a = saved('a.jsonl', A)
+  const { key, pi } = await opens(a)
+  const p = phone()
+  await sleep(20)
+  h.toWindow = []
+  pi.says(starts(B, saved('b.jsonl', B)), asksIn(B, join(sessions, 'b.jsonl')), approval('q1'))
+  await sleep(40)
+  expect([heard(), folders()]).toEqual([[B, 'q1'], [B]])
+  expect((await p.row()).folder).toBe('other')
+  expect(changes()).toEqual([{ file: a, key, what: 'renamed', cwd: B }])
+})
+
+it('the phone hears of a switch within the folder, and shows the new conversation', async () => {
+  const { key, pi } = await opens(saved('a.jsonl', A))
+  const p = phone()
+  await ipc(Channels.send, key, { type: 'prompt', message: '/opm-permissions ask' })
+  const id = await p.watch()
+  const shown = (): string[] => p.pushes.flatMap((x) => (x.t === 'snapshot' ? [x.epoch] : []))
+  const first = shown().at(-1)
+  p.pushes.length = 0
+  pi.file = saved('b.jsonl', A)
+  pi.says(starts(A, pi.file))
+  await sleep(60)
+  expect(shown()).toHaveLength(1)
+  expect(shown()[0]).not.toBe(first)
+  // Now that it shows the new one, a message goes there.
+  await p.ask({ t: 'send', session: id, text: 'for b', mode: 'prompt' })
+  expect(texts(pi)).toEqual(['prompt: for b'])
+})

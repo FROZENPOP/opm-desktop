@@ -239,6 +239,28 @@ describe('a session whose Pi goes on in another conversation', () => {
     await vi.waitFor(() => expect(open).toHaveBeenCalledWith({ cwd: 'C:\\w', sessionFile: 'C:\\s\\2.jsonl' }))
   })
 
+  it.each((['clone', 'fork'] as const).flatMap((what) => (['prompt', 'steer', 'followUp'] as const).map((how) => [how, what] as const)))('a %s right after a %s: it is for the new file, and goes once the window knows that', async (how, what) => {
+    const NEW = 'C:\\s\\--w--\\2.jsonl'
+    void (what === 'clone' ? st().clone('k') : st().fork('k', 'e'))
+    const sent = st()[how]('k', 'right away')
+    const messages = (): unknown[] => send.mock.calls.filter(([, c]) => c.message === 'right away').map(([, , on]) => on)
+    await answer(what, { ok: true, data: { cancelled: false } })
+    await answer('prompt', { ok: true, data: { disposition: 'handled' } }) // the level
+    expect(messages()).toEqual([])
+    await answer('get_state', { ok: true, data: { sessionFile: NEW } })
+    await answer('get_messages', { ok: true, data: { messages: [] } })
+    expect(messages()).toEqual([NEW])
+    await answer({ prompt: 'prompt', steer: 'steer', followUp: 'follow_up' }[how])
+    expect(await sent).toBe(true)
+  })
+
+  it('a message right after a clone that is cancelled goes to the one it was written in', async () => {
+    void st().clone('k')
+    void st().prompt('k', 'right away')
+    await answer('clone', { ok: true, data: { cancelled: true } })
+    expect(send).toHaveBeenLastCalledWith('k', { type: 'prompt', message: 'right away' }, FILE)
+  })
+
   it.each(['clone', 'fork'] as const)('renamed right after a %s: the new one gets the name, once the window shows it', async (what) => {
     renameSession.mockImplementation(async () => {})
     void (what === 'clone' ? st().clone('k') : st().fork('k', 'e'))

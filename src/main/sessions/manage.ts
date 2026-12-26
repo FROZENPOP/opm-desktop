@@ -172,7 +172,7 @@ interface Now {
 /** Commands that only read, and the permission level, which the app sends by itself. */
 export const isLooking = (c: RpcCommandInput): boolean => c.type.startsWith('get_') || (typeof c.message === 'string' && c.message.startsWith('/opm-permissions '))
 
-const MESSAGES = new Set(['prompt', 'steer', 'follow_up'])
+export const MESSAGES: ReadonlySet<string> = new Set(['prompt', 'steer', 'follow_up'])
 const TRASH = process.platform === 'darwin' ? 'Trash' : 'Recycle Bin'
 /** As Pi writes it down. */
 const asNamed = (name: string): string => name.replace(/[\r\n]+/g, ' ').trim()
@@ -229,18 +229,21 @@ export function createSessionManager(deps: ManageDeps): SessionManager {
     changed()
   }
 
-  const setFolder = (key: SessionKey, s: OpenSession, cwd: string | undefined): void => {
-    if (cwd === s.cwd || (cwd !== undefined && s.cwd !== undefined && sameFolder(cwd, s.cwd))) return
+  /** True when it is another folder: the window was told, with the file. */
+  const setFolder = (key: SessionKey, s: OpenSession, cwd: string | undefined): boolean => {
+    if (cwd === s.cwd || (cwd !== undefined && s.cwd !== undefined && sameFolder(cwd, s.cwd))) return false
     s.cwd = cwd
     deps.hub.emit('folder', key, cwd)
     tell({ file: s.sessionFile ?? '', key, what: 'renamed', cwd: cwd ?? null }, true)
     // A tool's approval holds Pi where it is until it is answered; any other question may be from the folder it left.
     if (cwd !== undefined) for (const [id, q] of [...(doing.get(key)?.dialogs ?? [])]) if (q.cwd !== undefined && q.cwd !== cwd) deps.withdraw(key, id)
+    return true
   }
 
   /** Pi is on `file` now. The folder is known from what opm-permissions said of that file, or from its header, and from
-   * nothing else: a new conversation has no file yet, and its name and place don't say where it runs. */
-  const learnFolder = (key: SessionKey, s: OpenSession, file: string | undefined): void => {
+   * nothing else: a new conversation has no file yet, and its name and place don't say where it runs. Returns what
+   * setFolder does. */
+  const learnFolder = (key: SessionKey, s: OpenSession, file: string | undefined): boolean => {
     const at = file === undefined ? '' : fileKey(file)
     s.first ??= at
     if (s.first !== at) s.first = '\0'
@@ -248,12 +251,12 @@ export function createSessionManager(deps: ManageDeps): SessionManager {
       s.folderOf = at
       return setFolder(key, s, s.told.cwd)
     }
-    if (s.folderOf === at) return
+    if (s.folderOf === at) return false
     const read = file === undefined ? undefined : folderIn(file)
     s.folderOf = typeof read === 'string' ? at : undefined
     // Still on the conversation it was started with: in the folder it was started in, until the header says it.
     const start = read === undefined && !s.told && s.first === at ? s.startedIn : undefined
-    setFolder(key, s, read ?? start)
+    return setFolder(key, s, read ?? start)
   }
 
   const learn = async (key: SessionKey, ask?: PiLike['send']): Promise<PiState | undefined> => {
@@ -268,8 +271,11 @@ export function createSessionManager(deps: ManageDeps): SessionManager {
     const d = of(key)
     const now = file === undefined ? '' : fileKey(file)
     d.about ??= s.sessionFile === undefined ? now : fileKey(s.sessionFile)
+    const before = s.sessionFile
     s.sessionFile = file
-    learnFolder(key, s, file)
+    const told = learnFolder(key, s, file)
+    // Another conversation in the same folder: the window shows the one before until it hears of it.
+    if (!told && file !== undefined && before !== undefined && fileKey(before) !== now) tell({ file, key, what: 'renamed', cwd: s.cwd ?? null }, true)
     // The session it left took its queue and its compaction along, and Pi says no more of them. News since this answer
     // may be of the new session: then the next answer settles it.
     if (d.about !== now && d.heard === at) {

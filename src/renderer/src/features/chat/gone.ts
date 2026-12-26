@@ -9,7 +9,8 @@ export interface Gone {
   id: number
   file: string
   title: string
-  what: 'archived' | 'deleted' | 'left'
+  /** 'closed': it was to be moved, and no Pi would start again for it. */
+  what: 'archived' | 'deleted' | 'left' | 'closed'
   /** Archived or left with an unsent message, which is back when the session is opened again. */
   kept?: boolean
   /** Left: not the one on screen. */
