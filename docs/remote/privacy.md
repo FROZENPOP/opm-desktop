@@ -8,7 +8,8 @@
 
 Everything goes to one place: the computer you paired it with.
 
-- **When you pair:** the one-time code from the computer's screen, the name iOS gives the app for your phone (usually just "iPhone"), and the app's version.
+- **When you pair:** the one-time code from the computer's screen, the name iOS gives the app for your phone (usually just "iPhone"), and the app's version. The computer answers with a key for this phone.
+- **Each time it connects after that:** that key, so that the computer knows your phone, and the app's version.
 - **When you use it:** your messages, your answers to approvals, and what you ask for, such as opening, starting, renaming, archiving or deleting a session.
 - **Photos you add to a message.** The app makes them smaller and removes the location and other details stored in the file before it sends them. It gets only the photos you pick or take. <!-- after ios-changes-media -->
 
@@ -25,9 +26,13 @@ Pi passes your messages to the model you chose. A model that runs on your comput
 ## What stays on the iPhone
 
 - **The key for each paired computer**, in the iPhone's Keychain, for this device only. It isn't synced to iCloud and doesn't move to another phone with a backup.
-- **A few settings:** the name and address of each paired computer, when you last connected, and small choices such as the theme. <!-- the theme: after ios-changes-media -->
+- **A few settings:** the name and address of each paired computer, when you last connected, and small choices such as the theme. These are part of the iPhone's backup, also in iCloud if you back up there. <!-- the theme: after ios-changes-media -->
 
 Conversations are kept only in memory while the app runs. It doesn't save them on the phone.
+
+When you leave an app, iOS keeps a picture of its page for the app switcher. OPM Remote covers its page first, so your conversation isn't in that picture. <!-- after ios-changes-media -->
+
+Text you copy in the app goes to the iPhone's clipboard, as in any app.
 
 ## What the app asks for
 
@@ -47,7 +52,7 @@ If you tap a web link in a conversation, it opens in your browser, and that webs
 
 We have no data about you, so there is nothing for us to delete. To remove what is on your devices:
 
-1. **On the phone:** open the app's Settings and choose **Remove** beside each computer. That deletes its key, name and address. Then delete the app.
+1. **On the phone:** open the app's Settings and choose **Remove** beside each computer. That deletes its key, name and address. Then delete the app. If you delete the app first, the key can stay in the iPhone's Keychain; step 2 makes it useless.
 2. **On the computer:** open OPM Desktop's **Settings**, **Remote control**, and choose **Remove** beside the phone. Its key stops working at once.
 3. **Your sessions** are on your computer. Delete them there or from the phone; they go to the Trash or Recycle Bin.
 

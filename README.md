@@ -41,7 +41,7 @@ Closing the window keeps the app in the menu bar so Pi can keep working; click i
 **OPM Remote** puts your OPM Desktop sessions on your iPhone, at home or away. Your computer and your models do the work; the phone shows it as it happens. You can:
 
 - follow a session live, send messages, steer or stop a run
-- see a command or file change in full, and allow or deny it
+- allow or deny what Pi asks for: you see the whole command, or which file it wants to change
 - start a session in a folder you have used, with the model you choose
 - read the code changes, add photos, and dictate a message <!-- after ios-changes-media -->
 - follow subagents, and rename, archive or delete sessions

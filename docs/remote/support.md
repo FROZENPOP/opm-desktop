@@ -18,14 +18,14 @@ Go through these in order. After each one, tap **Try again** in the app.
 | The app says | What to do |
 |---|---|
 | **This code has expired** | A code works once, for two minutes. Scan the one that is on the computer's screen now, or click **New code** there. |
-| **Not allowed on …** | Someone chose **Deny** on the computer. Scan a new code and choose **Allow**. |
-| **Nobody answered on …** | The computer asks whether the phone may control it. Scan a new code and choose **Allow** there. |
+| **Not allowed on …** | Someone chose **Deny** on the computer, or nobody chose **Allow** there within two minutes. Scan a new code and choose **Allow**. |
+| **Nobody answered on …** | No answer came from the computer at all. Check that OPM Desktop is still open, scan a new code and choose **Allow** there. |
 | **That isn't a pairing code** | Copy the whole text with **Copy code** on the computer, and paste all of it. |
 | **Can't reach …** | See [above](#the-app-cant-reach-the-computer). |
 | **Update OPM Remote** or **Update OPM Desktop** | The two versions don't fit together. Update the one it names: the app in the App Store, OPM Desktop from its [releases page](https://github.com/FROZENPOP/opm-desktop/releases). |
-| **No camera here** | Choose **Copy code** on the computer, and **Paste a code** in the app. |
+| **No camera here** | This device can't scan codes. Choose **Copy code** on the computer, and **Paste a code** in the app. |
 
-If the camera shows no picture, open the iPhone's **Settings**, **Apps**, **OPM Remote** and turn on **Camera**.
+If the app says that the camera is off for OPM Remote, you once refused it. Tap the button to the iPhone's Settings there and turn on **Camera**, or choose **Paste a code**. <!-- after ios-changes-media -->
 
 ## On the computer, there is no pairing code
 
@@ -42,7 +42,7 @@ If the camera shows no picture, open the iPhone's **Settings**, **Apps**, **OPM 
 
 **Why is the photo button off?** The model you use doesn't take images. Choose another one below the message box. <!-- after ios-changes-media -->
 
-**Why can't I dictate?** Check that the app may use the microphone: the iPhone's **Settings**, **Apps**, **OPM Remote**. For a language you haven't used before, the iPhone first downloads a speech model from Apple, which needs the internet. Some languages have none. <!-- after ios-changes-media -->
+**Why can't I dictate?** Check that the app may use the microphone: the iPhone's **Settings**, **Apps**, **OPM Remote**. Dictation uses the iPhone's first language, under **Settings**, **General**, **Language & Region**. For a language you haven't used before, the iPhone first downloads a speech model from Apple, which needs the internet. Some languages have none. <!-- after ios-changes-media -->
 
 **Why doesn't a command such as `/compact` work?** Commands that begin with `/` can only be used on the computer, and so can the permission level.
 
