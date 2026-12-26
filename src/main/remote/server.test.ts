@@ -1,4 +1,4 @@
-import { createConnection } from 'node:net'
+import { createConnection, createServer, type AddressInfo, type Server, type Socket } from 'node:net'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import WebSocket from 'ws'
 import { REMOTE_LIMITS, RemoteClose, type RemoteRequest } from '../../shared/remote'
@@ -10,8 +10,10 @@ import { DROP_BYTES, LAG_BYTES, PENDING_PER_ADDRESS, RemoteError, startServer, t
 const computer = { id: 'c-1', name: 'Test Mac', platform: 'mac' as const, app: '0.0.0' }
 const servers: RemoteServer[] = []
 const clients: RemoteClient[] = []
+const lines: Server[] = []
 afterEach(async () => {
   for (const c of clients.splice(0)) c.ws.terminate()
+  for (const l of lines.splice(0)) l.close()
   for (const s of servers.splice(0)) await s.close()
 })
 
@@ -425,6 +427,116 @@ describe('a phone that falls behind', () => {
     expect(t.server.connections()).toHaveLength(1)
     expect(await alive.request('sessions')).toMatchObject({ t: 'ok' })
   })
+})
+
+/** A line between phone and computer whose upload can be slowed or stopped. Everything keeps its place on it, pongs too. */
+async function slowLine(server: RemoteServer): Promise<{ url: string; slow(bytes: number, everyMs: number): void; stop(): void; passed(): number }> {
+  let rate: { bytes: number; everyMs: number } | undefined
+  let stopped = false
+  let passed = 0
+  const line = createServer((phone: Socket) => {
+    const computer = createConnection({ host: '127.0.0.1', port: server.port, noDelay: true })
+    let waiting = Buffer.alloc(0)
+    let timer: NodeJS.Timeout | undefined
+    const pass = (): void => {
+      timer = undefined
+      if (stopped || !waiting.length) return
+      const part = waiting.subarray(0, rate?.bytes)
+      waiting = waiting.subarray(part.length)
+      passed += part.length
+      computer.write(part)
+      if (waiting.length) timer = setTimeout(pass, rate?.everyMs)
+    }
+    phone.on('data', (d) => {
+      waiting = Buffer.concat([waiting, d])
+      if (!timer) pass()
+    })
+    computer.pipe(phone)
+    for (const [a, b] of [
+      [phone, computer],
+      [computer, phone]
+    ])
+      a.on('error', () => {}).on('close', () => (clearTimeout(timer), b.destroy()))
+  })
+  lines.push(line)
+  await new Promise<void>((resolve) => line.listen(0, '127.0.0.1', resolve))
+  return {
+    url: `ws://127.0.0.1:${(line.address() as AddressInfo).port}`,
+    slow: (bytes, everyMs) => void (rate = { bytes, everyMs }),
+    stop: () => void (stopped = true),
+    passed: () => passed
+  }
+}
+
+describe('a big message on a slow line', () => {
+  const pingMs = 150
+  interface OnSlowLine {
+    t: Harness
+    line: Awaited<ReturnType<typeof slowLine>>
+    phone: RemoteClient
+    /** The server's end of the connection. */
+    socket: Socket
+  }
+  /** A phone that has signed in over a slow line. */
+  const onSlowLine = async (): Promise<OnSlowLine> => {
+    const t = await setup({ pingMs })
+    const { token } = await t.paired()
+    clients[0].ws.terminate()
+    await vi.waitFor(() => expect(t.server.connections()).toHaveLength(0))
+    const line = await slowLine(t.server)
+    const phone = await RemoteClient.connect(line.url)
+    clients.push(phone)
+    expect(await phone.request('hello', { protocol: 1, app: '1', token })).toMatchObject({ t: 'ok' })
+    const socket = (t.server.connections()[0] as unknown as { ws: { _socket: Socket } }).ws._socket
+    return { t, line, phone, socket }
+  }
+
+  it('gets through however many pings it takes: what arrives of it counts as heard', async () => {
+    const { t, line, phone } = await onSlowLine()
+    line.slow(1000, 10)
+    const text = 'x'.repeat(REMOTE_LIMITS.text)
+    const began = performance.now()
+    const reply = await Promise.race([phone.request('send', { session: 's', text, mode: 'prompt' }), phone.closed])
+    expect(reply).toMatchObject({ t: 'ok' })
+    expect(performance.now() - began).toBeGreaterThan(4 * pingMs)
+    expect(t.handled).toEqual([expect.objectContaining({ t: 'send', text })])
+    // And the connection goes on as before.
+    line.slow(100_000, 1)
+    expect(await phone.request('sessions')).toMatchObject({ t: 'ok' })
+  }, 20_000)
+
+  it('ends as soon as any other connection when nothing more of it arrives, and leaves no listener behind', async () => {
+    const { t, line, phone, socket } = await onSlowLine()
+    expect(socket.listenerCount('data')).toBeGreaterThan(0)
+    line.slow(1000, 10)
+    void phone.request('send', { session: 's', text: 'x'.repeat(REMOTE_LIMITS.text), mode: 'prompt' })
+    await vi.waitFor(() => expect(line.passed()).toBeGreaterThan(20_000), { timeout: 5000 })
+    line.stop()
+    const stopped = performance.now()
+    await phone.closed
+    // Heard until it stopped: dropped at the second ping after that, as a connection that says nothing is.
+    expect(performance.now() - stopped).toBeLessThan(2 * pingMs + 500)
+    expect(t.server.connections()).toHaveLength(0)
+    expect(t.handled).toEqual([])
+    expect(socket.listenerCount('data')).toBe(0)
+  }, 20_000)
+
+  it("doesn't hold a connection open before the phone is let in, not even while the computer asks", async () => {
+    let asked: AbortSignal | undefined
+    const t = await setup({ pingMs, askAllow: (_name, signal) => ((asked = signal), new Promise(() => {})) })
+    const line = await slowLine(t.server)
+    const phone = await RemoteClient.connect(line.url)
+    clients.push(phone)
+    void phone.request('pair', { protocol: 1, app: '1', code: t.codes.make(), phone: 'P' })
+    await vi.waitFor(() => expect(asked).toBeDefined())
+    // Under the 8 KB a phone may send before that, and slow enough to last ten pings.
+    line.slow(20, 10)
+    const before = line.passed()
+    void phone.request('sessions', { pad: 'x'.repeat(3000) })
+    await phone.closed
+    expect(line.passed() - before).toBeLessThan(2500)
+    expect(asked?.aborted).toBe(true)
+  }, 20_000)
 })
 
 describe('before a connection authenticates (review 4, 7, 10)', () => {
