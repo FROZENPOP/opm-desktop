@@ -3,6 +3,7 @@ import SwiftUI
 @main
 struct OPMRemoteApp: App {
     @State private var model: AppModel
+    private let cover: PageCover
     @Environment(\.scenePhase) private var phase
 
     init() {
@@ -22,6 +23,7 @@ struct OPMRemoteApp: App {
         #endif
         if let theme = env["OPM_APPEARANCE"].flatMap(Theme.init) { model.theme = theme }
         _model = State(initialValue: model)
+        cover = PageCover { model.theme.style }
     }
 
     var body: some Scene {

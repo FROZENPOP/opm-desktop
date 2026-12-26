@@ -74,7 +74,13 @@ final class ScreenshotTests: XCTestCase {
         let app = XCUIApplication.fresh(appearance: appearance, extra: extra)
         app.launchEnvironment["OPM_CAMERA"] = "works"
         app.launchEnvironment["OPM_SPEECH"] = "works"
+        app.launchEnvironment["OPM_SCANNER"] = "refused"
         app.launch()
+        app.buttons["scanCode"].tap()
+        XCTAssertTrue(app.buttons["openSettings"].waitForExistence(timeout: 5))
+        shot(app, "M-camera-off-\(tag)")
+        app.navigationBars.buttons["Cancel"].tap()
+        XCTAssertTrue(waitGone(app.buttons["openSettings"], 5))
         app.buttons["tryDemo"].tap()
         XCTAssertTrue(app.descendants(matching: .any)["demoBanner"].waitForExistence(timeout: 5))
         app.openSession("demo-1")

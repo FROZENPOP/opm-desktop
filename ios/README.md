@@ -25,7 +25,7 @@ There is no development team in the project; the simulator needs none. To run on
 DEVELOPMENT_TEAM = ABCDE12345
 ```
 
-The simulator has no camera and recognises no speech. Debug builds take stand-ins from the environment: `OPM_CAMERA=works` (or `refused`), `OPM_SPEECH=works` (or `slow`, `taken`, `refused`, `language`, `offline`). On a real phone the words come from Apple's recogniser on the phone itself (`Model/Recogniser.swift`); it needs only the microphone's permission, and iOS downloads a language once.
+The simulator has no camera and recognises no speech. Debug builds take stand-ins from the environment: `OPM_SCANNER=allowed` (or `refused`, `broken`), `OPM_CAMERA=works` (or `refused`, `large`), `OPM_SPEECH=works` (or `slow`, `taken`, `refused`, `language`, `offline`). On a real phone the words come from Apple's recogniser on the phone itself (`Model/Recogniser.swift`); it needs only the microphone's permission, and iOS downloads a language once.
 
 ## Run it against the fake server
 

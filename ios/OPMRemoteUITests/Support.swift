@@ -234,6 +234,8 @@ func auditAccessibility(_ app: XCUIApplication, _ screen: String) throws {
            app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'subagent-'")).allElementsBoundByIndex.contains(where: { $0.frame.contains(e.frame) }) { return true }
         // On a small phone it sometimes doesn't say which line it means.
         if issue.auditType == .textClipped, !fits, e == nil, app.descendants(matching: .any)["subagents"].firstMatch.exists { return true }
+        // The app's blue on iOS's own glass button, measured through the glass. ContrastTests has it on the page and on white.
+        if issue.auditType == .contrast, e?.label == "Cancel", let e, app.navigationBars.firstMatch.frame.contains(e.frame) { return true }
         // It takes a word with a full stop for something no person wrote. The note under a stopped run says just that.
         if issue.auditType == .sufficientElementDescription, e?.label == "Stopped." { return true }
         // Behind a question, larger text moves the conversation out of what the audit can measure; the same rows are
