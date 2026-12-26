@@ -25,13 +25,15 @@ There is no development team in the project; the simulator needs none. To run on
 DEVELOPMENT_TEAM = ABCDE12345
 ```
 
+The simulator has no camera and recognises no speech. Debug builds take stand-ins from the environment: `OPM_CAMERA=works` (or `refused`), `OPM_SPEECH=works` (or `slow`, `taken`, `refused`, `language`, `offline`). On a real phone the words come from Apple's recogniser on the phone itself (`Model/Recogniser.swift`); it needs only the microphone's permission, and iOS downloads a language once.
+
 ## Run it against the fake server
 
 ```bash
 node test/fake-remote/fake-remote.mjs
 ```
 
-It prints a pairing code. In the simulator choose **Paste a code** and paste it. The header of `fake-remote.mjs` lists its switches: cutting the network, losing or delaying the answer to a request, refusing a code, ending a session, naming a folder or a session anything, asking any kind of question and answering or replacing it "on the computer", being a Windows computer (`/platform?v=windows`), restarting the computer's app (new ids for everything), another computer with archived sessions or subagents (`/scene?v=managed`, `shop`, `subagents`), an older OPM Desktop that can't manage sessions (`/old`), a 400-item session that streams without end. `node test/fake-remote/check.mjs` checks the server itself.
+It prints a pairing code. In the simulator choose **Paste a code** and paste it. The header of `fake-remote.mjs` lists its switches: cutting the network, losing or delaying the answer to a request, refusing a code, ending a session, naming a folder or a session anything, asking any kind of question and answering or replacing it "on the computer", being a Windows computer (`/platform?v=windows`), restarting the computer's app (new ids for everything), another computer with archived sessions or subagents (`/scene?v=managed`, `shop`, `subagents`), an older OPM Desktop that can't manage sessions (`/old`), going on in another conversation (`/goon`), code changes and images of your own (`/changes`, `/image`), a 400-item session that streams without end. `node test/fake-remote/check.mjs` checks the server itself.
 
 ## Run it against OPM Desktop
 
@@ -58,7 +60,7 @@ and `TEST_RUNNER_LOST_STOP_PORT=47617` tells the test.
 | `OPMRemote/Connection` | The WebSocket (Network.framework), reconnecting, the Keychain, paired computers |
 | `OPMRemote/Model` | The protocol's types, the conversation built from snapshots and updates, the app's state |
 | `OPMRemote/Demo` | The demo: a pretend computer inside the app, no network |
-| `OPMRemote/Features` | The screens: `Pairing`, `Sessions` (the list, archived ones, what a row offers, swiping back in), `Conversation` (with subagents), `Approvals` (the question card and the guard on its taps), `NewSession` (starting one, choosing a model), `Settings` |
+| `OPMRemote/Features` | The screens: `Pairing`, `Sessions` (the list, archived ones, what a row offers, swiping back in), `Conversation` (with subagents), `Approvals` (the question card and the guard on its taps), `Changes` (what a session changed, file by file), `Photos` (adding, sending and looking at them), `Dictation`, `NewSession` (starting one, choosing a model), `Settings` |
 | `OPMRemote/Design` | Colours, sizes, shared styles |
 
 ## Approving

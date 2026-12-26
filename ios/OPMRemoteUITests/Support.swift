@@ -248,6 +248,10 @@ func auditAccessibility(_ app: XCUIApplication, _ screen: String) throws {
         if issue.auditType == .dynamicType, let e,
            app.buttons.matching(identifier: "waitingBanner").allElementsBoundByIndex.contains(where: { $0.frame.contains(e.frame) }) { return true }
         if issue.auditType == .contrast, let e, e.label.contains("windChill()") || e.label.contains("src/import.ts") || e.label.contains("src/exif.ts") { return true }
+        // The box while someone speaks stops growing two sizes early, so that its buttons fit the smallest phone.
+        if issue.auditType == .dynamicType, screen == "dictation", let e, app.descendants(matching: .any)["dictation"].firstMatch.frame.contains(e.frame) { return true }
+        // Many words scroll in it, the last ones in sight.
+        if issue.auditType == .textClipped, screen == "dictation", e?.identifier == "dictatedText" { return true }
         // From the fourth line on, larger text pushes a file's lines off the page: testTheDemoAtTheLargestText measures them.
         if issue.auditType == .dynamicType, screen == "changes", let e,
            e.frame.minY >= text(containing: "Line 14, )", in: app).frame.minY - 1 { return true }

@@ -51,8 +51,8 @@ final class ChangesUITests: XCTestCase {
         XCTAssertTrue(line(app, "Line 15, removed").waitForExistence(timeout: 3))
         app.navigationBars.buttons.firstMatch.tap()
         XCTAssertTrue(app.messageField.waitForExistence(timeout: 5))
-        XCTAssertGreaterThanOrEqual(app.buttons["seeChanges"].frame.width, 44)
-        app.buttons["seeChanges"].tap()
+        // iOS reports the icon; its round button around it takes the tap, 44 points wide.
+        app.buttons["seeChanges"].coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).withOffset(CGVector(dx: -20, dy: 0)).tap()
         XCTAssertTrue(file.waitForExistence(timeout: 5))
     }
 

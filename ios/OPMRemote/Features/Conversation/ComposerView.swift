@@ -17,6 +17,8 @@ struct ComposerView: View {
         Binding(get: { model.drafts[store.session] ?? "" }, set: { model.drafts[store.session] = $0 })
     }
 
+    private var dictating: Bool { model.dictation?.box == store.session }
+
     private var hasContent: Bool {
         !draft.wrappedValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !(model.boxPhotos[store.session] ?? []).isEmpty
     }
@@ -50,17 +52,24 @@ struct ComposerView: View {
                 .accessibilityIdentifier("composerError")
             }
             VStack(alignment: .leading, spacing: 4) {
-                PhotoStrip(box: store.session, to: store.state?.model)
-                TextField(placeholder, text: draft, prompt: Text(placeholder).foregroundStyle(Palette.muted), axis: .vertical)
-                    .font(.body)
-                    .foregroundStyle(Palette.text)
-                    .lineLimit(1...(typeSize.isAccessibilitySize ? 4 : 6))
-                    .focused($focused)
-                    .accessibilityLabel("Message")
-                    .accessibilityIdentifier("messageField")
-                    .padding(.top, 2)
-                controls
+                // At the largest sizes the words need the room; the photos are back when it ends.
+                if !(dictating && typeSize.isAccessibilitySize) { PhotoStrip(box: store.session, to: store.state?.model) }
+                if let dictation = model.dictation, dictation.box == store.session {
+                    DictationBox(dictation: dictation, text: draft.wrappedValue, placeholder: placeholder).padding(.top, 2)
+                } else {
+                    TextField(placeholder, text: draft, prompt: Text(placeholder).foregroundStyle(Palette.muted), axis: .vertical)
+                        .font(.body)
+                        .foregroundStyle(Palette.text)
+                        .lineLimit(1...(typeSize.isAccessibilitySize ? 4 : 6))
+                        .focused($focused)
+                        .accessibilityLabel("Message")
+                        .accessibilityIdentifier("messageField")
+                        .padding(.top, 2)
+                    DictationNote(box: store.session)
+                    controls
+                }
             }
+            .modifier(MicrophoneAlert(box: store.session))
             .padding(.leading, 16)
             .padding(.trailing, 8)
             .padding(.top, 12)
@@ -112,6 +121,7 @@ struct ComposerView: View {
     private var adding: some View {
         HStack(spacing: 2) {
             PhotoButton(box: store.session, to: store.state?.model)
+            DictateButton(box: store.session, text: draft) { focused = false }
         }
         .padding(.leading, -12) // the icon stands under the text, its target around it
     }

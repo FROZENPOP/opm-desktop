@@ -12,6 +12,9 @@ struct OPMRemoteApp: App {
         // Hooks for the UI tests; a normal launch sets none of these.
         if let s = env["OPM_OFFLINE_AFTER"].flatMap(Double.init) { settings.offlineAfter = s }
         if let s = env["OPM_BACKOFF_MAX"].flatMap(Double.init) { settings.backoff.max = s }
+        #if DEBUG
+        if let kind = StandInSpeech.kind { settings.speech = { StandInSpeech(kind) } }
+        #endif
         let model = AppModel(settings: settings)
         if env["OPM_RESET"] == "1" { model.resetEverything() }
         #if DEBUG

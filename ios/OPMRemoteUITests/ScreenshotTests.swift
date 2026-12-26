@@ -73,6 +73,7 @@ final class ScreenshotTests: XCTestCase {
         let tag = "\(appearance)\(suffix)"
         let app = XCUIApplication.fresh(appearance: appearance, extra: extra)
         app.launchEnvironment["OPM_CAMERA"] = "works"
+        app.launchEnvironment["OPM_SPEECH"] = "works"
         app.launch()
         app.buttons["tryDemo"].tap()
         XCTAssertTrue(app.descendants(matching: .any)["demoBanner"].waitForExistence(timeout: 5))
@@ -94,6 +95,11 @@ final class ScreenshotTests: XCTestCase {
         }
         XCTAssertTrue(app.buttons["boxPhoto-1"].waitForExistence(timeout: 5))
         shot(app, "M-photos-\(tag)")
+        app.buttons["removePhoto-1"].tap()
+        app.buttons["dictate"].tap()
+        XCTAssertTrue(text(containing: "match it to the", in: app).waitForExistence(timeout: 10))
+        shot(app, "M-dictate-\(tag)")
+        app.buttons["dictationCancel"].tap()
         if suffix.isEmpty == false { return } // the photo is out of sight at this size
         app.buttons["photo"].firstMatch.tap()
         XCTAssertTrue(app.descendants(matching: .any)["fullPhoto"].firstMatch.waitForExistence(timeout: 5))

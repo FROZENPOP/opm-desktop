@@ -60,6 +60,8 @@ final class AppModel {
         var appVersion = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0"
         var build = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "0"
         var phoneName = "iPhone"
+        /// Where a dictation's words come from.
+        var speech: @MainActor @Sendable () -> any SpeechSource = { LiveSpeech() }
     }
 
     // MARK: State the screens show
@@ -85,6 +87,9 @@ final class AppModel {
     var boxPhotos: [String: [BoxPhoto]] = [:]
     /// What went wrong with a box's photos.
     var photoProblem: [String: String] = [:]
+    /// Someone is speaking into a box.
+    var dictation: Dictation?
+    var dictationProblem: BoxProblem?
     @ObservationIgnored var sentPhotos: [String: [SentPhotos]] = [:]
     @ObservationIgnored let images = ImageStore()
     var composerError: String?
@@ -222,6 +227,7 @@ final class AppModel {
 
     /// Into the background: iOS would close the connection anyway.
     func suspend() {
+        dictation?.stop() // the microphone is for the screen that shows it; the words stay
         retryTask?.cancel()
         retryTask = nil
         generation += 1

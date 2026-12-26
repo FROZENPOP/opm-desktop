@@ -4,6 +4,7 @@ import SwiftUI
 struct NewSessionView: View {
     @Environment(AppModel.self) private var model
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.dynamicTypeSize) private var typeSize
 
     @State private var folders: [RemoteFolder]?
     @State private var models: [RemoteModel] = []
@@ -63,6 +64,7 @@ struct NewSessionView: View {
             model.leaveStart()
             model.boxPhotos[AppModel.newBox] = nil
             model.photoProblem[AppModel.newBox] = nil
+            model.dictationProblem = nil
         }
     }
 
@@ -199,34 +201,16 @@ struct NewSessionView: View {
 
     private var composer: some View {
         VStack(alignment: .trailing, spacing: 4) {
-            PhotoStrip(box: AppModel.newBox, to: chosen).frame(maxWidth: .infinity, alignment: .leading)
-            TextField("What should we work on?", text: $message, prompt: Text("What should we work on?").foregroundStyle(Palette.muted), axis: .vertical)
-                .font(.body)
-                .foregroundStyle(Palette.text)
-                .lineLimit(1...4)
-                .focused($typing)
-                .padding(.top, 2)
-                .accessibilityLabel("First message, optional")
-                .accessibilityIdentifier("firstMessage")
-            HStack(spacing: 2) {
-                PhotoButton(box: AppModel.newBox, to: chosen).padding(.leading, -12)
-                Spacer(minLength: 4)
-                Button {
-                    guard canStart, let folder else { return }
-                    typing = false
-                    Task { await model.start(folder: folder, model: chosen, message: message, photos: model.photos(in: AppModel.newBox)) }
-                } label: {
-                    SendArrow()
-                        .frame(width: Metrics.target, height: Metrics.target)
-                        .background(Palette.accent, in: Circle())
-                }
-                .disabled(!canStart)
-                .opacity(canStart ? 1 : 0.45)
-                .accessibilityLabel("Start")
-                .accessibilityHint(folder == nil ? String(localized: "Choose a folder first") : "")
-                .accessibilityIdentifier("startSession")
+            if !(model.dictation?.box == AppModel.newBox && typeSize.isAccessibilitySize) {
+                PhotoStrip(box: AppModel.newBox, to: chosen).frame(maxWidth: .infinity, alignment: .leading)
+            }
+            if let dictation = model.dictation, dictation.box == AppModel.newBox {
+                DictationBox(dictation: dictation, text: message, placeholder: String(localized: "What should we work on?")).padding(.top, 2)
+            } else {
+                writing
             }
         }
+        .modifier(MicrophoneAlert(box: AppModel.newBox))
         .padding(.leading, 16)
         .padding(.trailing, 8)
         .padding(.top, 12)
@@ -237,6 +221,38 @@ struct NewSessionView: View {
         .padding(.bottom, 8)
         .padding(.top, 4)
         .background(Palette.bg)
+    }
+
+    @ViewBuilder
+    private var writing: some View {
+        TextField("What should we work on?", text: $message, prompt: Text("What should we work on?").foregroundStyle(Palette.muted), axis: .vertical)
+            .font(.body)
+            .foregroundStyle(Palette.text)
+            .lineLimit(1...4)
+            .focused($typing)
+            .padding(.top, 2)
+            .accessibilityLabel("First message, optional")
+            .accessibilityIdentifier("firstMessage")
+        DictationNote(box: AppModel.newBox).frame(maxWidth: .infinity, alignment: .leading)
+        HStack(spacing: 2) {
+            PhotoButton(box: AppModel.newBox, to: chosen).padding(.leading, -12)
+            DictateButton(box: AppModel.newBox, text: $message) { typing = false }
+            Spacer(minLength: 4)
+            Button {
+                guard canStart, let folder else { return }
+                typing = false
+                Task { await model.start(folder: folder, model: chosen, message: message, photos: model.photos(in: AppModel.newBox)) }
+            } label: {
+                SendArrow()
+                    .frame(width: Metrics.target, height: Metrics.target)
+                    .background(Palette.accent, in: Circle())
+            }
+            .disabled(!canStart)
+            .opacity(canStart ? 1 : 0.45)
+            .accessibilityLabel("Start")
+            .accessibilityHint(folder == nil ? String(localized: "Choose a folder first") : "")
+            .accessibilityIdentifier("startSession")
+        }
     }
 
     private func progress(_ starting: Starting) -> some View {
