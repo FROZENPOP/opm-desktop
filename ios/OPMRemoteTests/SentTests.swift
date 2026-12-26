@@ -226,7 +226,7 @@ extension AppModelTests {
 
     // MARK: Typed before the answer
 
-    @Test(arguments: [("Go on, and test it", ", and test it"), ("Go on\n\nThen the docs", "Then the docs"), ("Go west", "Go west"), ("Go only", "Go only"), ("", "")])
+    @Test(arguments: [("Go on\n\nThen the docs", "Then the docs"), ("Go on, and test it", "Go on, and test it"), ("Go west", "Go west"), ("Go on ", ""), ("", "")])
     func wordsAddedBeforeTheAnswerStayWithoutTheOnesSent(_ typed: String, _ left: String) async throws {
         let m = try await Self.paired().model
         try await Self.opened(m, "s-3")
@@ -244,13 +244,47 @@ extension AppModelTests {
         m.suspend()
     }
 
-    @Test func aMessageIsTakenOutOfItsBoxWordForWord() {
+    @Test func onlyAMessageThatStandsByItselfIsTakenOutOfItsBox() {
         #expect(AppModel.box("Go on", without: "Go on") == "")
         #expect(AppModel.box("Before\n\nGo on", without: "Go on") == "Before")
-        #expect(AppModel.box("Before\n\nGo on\n\nAfter", without: "Go on") == "Before\n\nAfter")
-        #expect(AppModel.box("a\n\nab", without: "a") == "ab")
-        #expect(AppModel.box("ab", without: "a") == nil)
-        #expect(AppModel.box("Please go on", without: "go on") == nil)
-        #expect(AppModel.box("👍 yes", without: "👍") == "yes")
+        #expect(AppModel.box("Go on\nAfter", without: "Go on") == "After")
+        #expect(AppModel.box("Go on\n \n\n  After\n\nand more", without: "Go on") == "  After\n\nand more")
+        #expect(AppModel.box("Go on\n\n", without: "Go on") == "")
+        // Typed anew, these only begin or read like it.
+        for (now, sent) in [("Fix the tests\n\nFix the tests in ios too", "tests"), ("Fix the tests in ios too", "Fix the tests"), ("Use version 2.5", "Use version 2."), ("I can't do it", "I can"),
+                            ("Before\n\nGo on\n\nAfter", "Go on"), ("Before\nGo on", "Go on"), ("Please go on", "go on"), ("Go on", "")] {
+            #expect(AppModel.box(now, without: sent) == nil, "\(now)")
+        }
+        #expect(AppModel.box("Fix the tests\n\nFix the tests in ios too", without: "Fix the tests") == "Fix the tests in ios too")
+    }
+
+    /// Something else is typed while the page says that it looks for the message.
+    @Test(arguments: ["Fix the typo on top", ""], [true, false]) func aMessageThatIsReplacedWhileItIsLookedForIsNotForgotten(_ typed: String, _ open: Bool) async throws {
+        let h = try await Self.paired(repeats: false)
+        let m = h.model
+        try await Self.opened(m, "s-3")
+        try await Self.control("/lose?t=send&done=0")
+        try await Self.control("/slow?t=fates&ms=700")
+        m.drafts["s-3"] = "Add an install section"
+        await m.send()
+        try await Self.eventually(3, "looking") { m.composerError == AppModel.checking }
+        m.sawBox()
+        m.drafts["s-3"] = typed
+        if !open { m.close("s-3") }
+        try await Self.eventually(8, "answered") { m.posted.isEmpty }
+        if !open { try await Self.opened(m, "s-3") }
+        #expect(m.composerError == AppModel.perhapsLost && !m.isDoubtful("s-3") && m.returning.isEmpty)
+        #expect(Self.kept(h).count == 1, "until it has been seen")
+        m.sawBox()
+        #expect(Self.kept(h).isEmpty)
+        if !typed.isEmpty {
+            await m.send()
+            #expect(m.drafts["s-3"] == "" && m.composerError == nil)
+        }
+        // Once.
+        m.close("s-3")
+        try await Self.opened(m, "s-3")
+        #expect(m.composerError == nil)
+        m.suspend()
     }
 }

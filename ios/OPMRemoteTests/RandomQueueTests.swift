@@ -6,7 +6,7 @@ import UIKit
 /// The queue of a session in random order: sends, steers, stops, lost answers, other people's messages, words typed while
 /// a message is on its way, pairing again, and iOS ending the app, against a small computer that follows Pi's rules,
 /// through the app's own connection. Afterwards every word and photo that this phone sent is in exactly one place: the
-/// computer has it, it waits there, or it is back in the box; or the app said that it can't tell, which counts only for a
+/// computer has it, it waits there, or it is back in the box, as is every word that was only typed; or the app said that it can't tell, which counts only for a
 /// message that the computer called `unknown`. What went with the app's memory has been said, unless the person had seen
 /// it unsent in the box, or removed it.
 ///
@@ -125,6 +125,9 @@ private final class PiModel {
     private(set) var late: [Key: Fate] = [:]
     /// The keys that it called `unknown`, in an answer or a push.
     private(set) var unknown: Set<String> = []
+    /// Questions for fates, when those take their time.
+    var thinks = false
+    private var asks: [(keys: [Key], id: String, wire: Wire)] = []
     /// Each pairing makes the phone another one.
     private var phones = 1
     private var epoch = 1, seq = 0, ids = 0, log: [(seq: Int, frame: Wire.Frame)] = []
@@ -160,6 +163,15 @@ private final class PiModel {
             if !mine.isEmpty { post(frame(["t": "fates", "fates": Self.told(mine)]), over: wire) }
         }
         late = [:]
+    }
+
+    func tellsFates() {
+        for (keys, id, w) in asks where !w.closed {
+            let fates = Dictionary(uniqueKeysWithValues: keys.map { ($0, late[$0] == nil ? account[$0] ?? .unknown : .waiting) })
+            unknown.formUnion(fates.filter { $0.value == .unknown }.keys.map(\.id))
+            answer(id, ["fates": Self.told(fates)], over: w)
+        }
+        asks = []
     }
 
     private static func told(_ fates: [Key: Fate]) -> [String: String] {
@@ -338,9 +350,8 @@ private final class PiModel {
             calls.append((.send(m, mode: body["mode"] as! String), id, w))
         case "fates":
             let keys = (body["keys"] as? [String] ?? []).map { Key(phone: w.phone, id: $0) }
-            let fates = Dictionary(uniqueKeysWithValues: keys.map { ($0, late[$0] == nil ? account[$0] ?? .unknown : .waiting) })
-            unknown.formUnion(fates.filter { $0.value == .unknown }.keys.map(\.id))
-            answer(id, ["fates": Self.told(fates)], over: w)
+            asks.append((keys, id, w))
+            if !thinks { tellsFates() }
         case "stop":
             calls.append((.stop, id, w))
         default:
@@ -453,6 +464,9 @@ private final class Play {
     var unknown: Set<String> { pi.unknown.reduce(into: []) { $0.formUnion(sent[$1] ?? []) } }
     /// Things that were in the box when the app said that they may have been sent, or that they were sent before a change.
     private(set) var said: Set<String> = [], changed: Set<String> = []
+    /// Things in a box that the app left as it was when its message arrived, seen or not. If that comes back, they are
+    /// there twice.
+    private var leftWhole: Set<String> = []
     private(set) var made = 0, cameBack = 0, ends = 0, pairs = 0
     /// Taken out of the box by the person.
     private var dropped: Set<String> = []
@@ -465,6 +479,11 @@ private final class Play {
     private(set) var lossSaid: Set<String> = []
     /// Not on the phone's list any more, because its computer was removed.
     private(set) var unwritten: Set<String> = []
+    /// Every word and photo there ever was in the box.
+    private var all: Set<String> = []
+    /// Messages that the person put something else in the place of while the page said that they are being looked for;
+    /// and those that the app has said since are lost.
+    private var replaced: Set<String> = [], replacedSaid: Set<String> = []
     /// Messages of before the app was ended.
     private var earlier: Set<String> = []
 
@@ -518,6 +537,8 @@ private final class Play {
         asked = false
         pi.isDown = false
         pi.lags = false
+        pi.thinks = false
+        pi.tellsFates()
         pi.delivers()
         m.reconnectNow()
         await until { self.m.isConnected }
@@ -581,6 +602,11 @@ private final class Play {
         default: await pairsAgain()
         }
         if dice.chance(50) { pi.falls() }
+        if pi.thinks, dice.chance(40) {
+            note("says what became of them")
+            pi.thinks = false
+            pi.tellsFates()
+        }
         // Later than asked for.
         if !pi.calls.isEmpty, dice.chance(60) { note("done"); pi.works() }
         if pi.lags, dice.chance(50) { pi.delivers(dice.pick([1, 1, 2, 4])) }
@@ -588,14 +614,16 @@ private final class Play {
 
     private func thing(_ kind: String) -> String {
         made += 1
+        all.insert("\(kind)\(made)")
         return "\(kind)\(made)"
     }
 
     private func open() async {
         note("open")
+        let anew = m.conversation?.session != "s"
         m.open("s")
         // Before anything is typed there.
-        if m.composerError?.contains("Check before you send it again") == true, Set(Self.all(m.drafts["s"] ?? "") + box).isDisjoint(with: words) {
+        if anew, m.composerError?.contains("Check before you send it again") == true, Set(Self.all(m.drafts["s"] ?? "") + box).isDisjoint(with: words) {
             fault = "it warns of \(box), which was never sent"
         }
     }
@@ -615,6 +643,14 @@ private final class Play {
         await until(40) { self.pi.calls.count > before || (!self.m.sending && self.m.composerError != nil) }
         if dice.chance(35) { types() }
         if dice.chance(60) { note("done"); pi.works() }
+        guard dice.chance(6), pi.wire != nil else { return }
+        // Its answer is lost, and the computer takes a while to say what became of it.
+        note("cut")
+        pi.thinks = true
+        pi.cut()
+        await settle()
+        if dice.chance(50) { types() }
+        if dice.chance(40) { await pairsAgain() }
     }
 
     /// The person goes on typing, whatever is on its way.
@@ -637,6 +673,8 @@ private final class Play {
         for p in m.posted where p.stage != .there {
             let all = Self.things(p.text)
             if all.count(where: Self.things(m.drafts["s"] ?? "").contains) * 2 < all.count, p.photos.isEmpty { changed.formUnion(all) }
+            let left = Set(Self.all(m.drafts["s"] ?? "") + m.photos(in: "s").map(Self.label))
+            if p.stage == .looking, left.isDisjoint(with: Self.all(p.text) + p.photos.map(Self.label)) { replaced.insert(p.key) }
         }
         note("types \"\((m.drafts["s"] ?? "").replacingOccurrences(of: "\n", with: "/"))\"")
     }
@@ -676,6 +714,7 @@ private final class Play {
         pi.delivers()
         if removes {
             // The list is only for paired computers; what the app still holds goes on it again.
+            replaced = []
             unwritten.formUnion(owed.subtracting(lossSaid).union(Set(box + cards).subtracting(read)).subtracting(m.posted.flatMap(Self.things(of:))))
             m.remove("c")
         }
@@ -714,13 +753,17 @@ private final class Play {
     private func wrong() -> String? {
         let excused = said.intersection(unknown).union(changed)
         let on = (pi.had + pi.waiting).flatMap(Self.things), here = box + cards
-        for p in Set(sent.values.joined()).union(here).union(owed).sorted() {
+        // What the person took out while it was being looked for, and Pi never got.
+        if let key = replaced.subtracting(replacedSaid).first(where: { !pi.has($0) && (sent[$0] ?? []).isDisjoint(with: on + here) }) {
+            return "\(sent[key] ?? []) never arrived, isn't in the box, and nothing says so"
+        }
+        for p in all.union(here).sorted() {
             let there = on.count { $0 == p }, back = here.count { $0 == p }
             if there > 1, !excused.contains(p) { return "\(p) was sent \(there) times" }
             if there + back == 0, !dropped.contains(p), !forgiven.contains(p), !unwritten.contains(p), !lossSaid.contains(p) {
                 return owed.contains(p) ? "\(p) went with the app, and nothing says so" : "\(p) is nowhere"
             }
-            if back > 1, !excused.contains(p) { return "\(p) is in the box \(back) times" }
+            if back > 1, !excused.contains(p), !leftWhole.contains(p) { return "\(p) is in the box \(back) times" }
             if there > 0, back > 0, !excused.contains(p) { return "\(p) is on the computer and in the box, and nothing says so" }
         }
         return nil
@@ -764,6 +807,9 @@ private final class Play {
             if p.stage != .unsure { going.formUnion(all) }
         }
         read.subtract(going)
+        // Given back after all.
+        for key in replaced where !(sent[key] ?? []).isDisjoint(with: box + cards) { replaced.remove(key) }
+        if (m.notes["s"] ?? m.composerError ?? "").contains(AppModel.sentAsItWas) { leftWhole.formUnion(box) }
         if sees {
             m.sawBox()
             read.formUnion(Set(box).subtracting(going))
@@ -780,12 +826,20 @@ private final class Play {
 
     /// What the person reads, and whether it is true.
     private func hears(_ sentence: String, with box: [String]) {
-        if sentence.contains("Check before you send it again") { said.formUnion(box) }
+        if sentence.contains("Check before you send it again") {
+            said.formUnion(box)
+            replacedSaid.formUnion(m.posted.filter { $0.stage == .unsure }.map(\.key))
+        }
         if sentence.contains(AppModel.sentAsItWas) { changed.formUnion(box) }
+        if sentence.contains("no longer in the message box") {
+            replacedSaid.formUnion(replaced)
+            if sent.keys.allSatisfy(pi.has), pi.unknown.isEmpty { fault = "it says \"\(sentence)\", and Pi has them all" }
+        }
         guard sentence.contains("before the app was closed") else { return }
         lossSaid.formUnion(owed)
+        replacedSaid.formUnion(replaced.intersection(earlier))
         let missing = earlier.contains { !pi.has($0) }
-        if sentence.contains("didn’t reach Pi") ? !missing : sentence.contains("may not have") && !missing && earlier.isDisjoint(with: pi.unknown) {
+        if sentence.contains("before the app was closed didn’t reach Pi") ? !missing : sentence.contains("before the app was closed may not have") && !missing && earlier.isDisjoint(with: pi.unknown) {
             fault = "it says \"\(sentence)\", and all of them are there"
         }
     }

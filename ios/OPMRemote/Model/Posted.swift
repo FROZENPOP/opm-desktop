@@ -85,6 +85,8 @@ extension AppModel {
     static let checking = String(localized: "Your computer didn’t confirm your message. Checking whether it arrived…")
     static let doubt = String(localized: "Your message may not have been sent. Check before you send it again.")
     static let sentAsItWas = String(localized: "Your message was sent as it was before you changed it. What is in the message box wasn’t sent.")
+    static let lost = String(localized: "A message you sent didn’t reach Pi. It is no longer in the message box.")
+    static let perhapsLost = String(localized: "A message you sent may not have reached Pi. It is no longer in the message box.")
     static let unknown = String(localized: "Your computer can’t say whether Pi got your message, so it is back in the message box. It may have been sent. Check before you send it again.")
 
     /// A message is on its way. Nothing else is sent until that is over.
@@ -118,6 +120,13 @@ extension AppModel {
         } else {
             notes[session] = all
         }
+    }
+
+    /// A message goes out, and what was said before is over. Not that one is lost, if nobody can have seen that yet.
+    func clearSentence(_ session: String) {
+        let said = composerError ?? ""
+        let lost = sentenceSeen ? [] : [Self.lost, Self.perhapsLost, lossSentence(session)].compactMap(\.self).filter(said.contains)
+        composerError = lost.isEmpty ? nil : lost.joined(separator: " ")
     }
 
     /// The page showed its message box or the sentence about it.
@@ -227,8 +236,35 @@ extension AppModel {
         }
     }
 
+    /// It isn't in the box any more, and Pi doesn't have it, or may not. What is in the box now is nothing of it.
+    private func sayLost(_ p: Posted, _ fate: Fate) {
+        let sentence = fate == .returned ? Self.lost : Self.perhapsLost
+        if conversation?.session != p.session, let sessions, !sessions.contains(where: { $0.id == p.session }) {
+            notes[p.session] = [notes[p.session], sentence].compactMap(\.self).joined(separator: " ")
+            listLost(p.session)
+        } else {
+            tell(p.session, sentence)
+        }
+    }
+
+    /// The session goes with the page, or is gone: nothing can say any more what became of these.
+    func loseReplaced(_ session: String) {
+        for p in posted(in: session) where p.stage != .unsure && isReplaced(p) {
+            posted.removeAll { $0.key == p.key }
+            toBeRead(p, .unknown)
+            notes[session] = [notes[session], Self.perhapsLost].compactMap(\.self).joined(separator: " ")
+        }
+    }
+
     /// The session is gone, so the list says it.
     func listLost(_ session: String) {
+        for sentence in [Self.lost, Self.perhapsLost] where notes[session]?.contains(sentence) == true {
+            notes[session] = notes[session]?.replacingOccurrences(of: sentence, with: "").trimmingCharacters(in: .whitespaces)
+            var card = ClosedSession(session: "sent-\(UUID().uuidString)", said: sentence)
+            let onCards = Set(closed.flatMap(\.keys))
+            card.keys = remembered.filter { $0.sent.session == session && $0.last != nil && $0.isSaid && !onCards.contains($0.sent.key) }.map(\.sent.key)
+            addCard(card)
+        }
         guard let said = lossSentence(session) else { return }
         var card = ClosedSession(session: "sent-\(UUID().uuidString)", said: said)
         for i in remembered.indices where remembered[i].sent.session == session && remembered[i].isLost {
@@ -262,7 +298,8 @@ extension AppModel {
                 } else {
                     noDoubt(p.key, in: p.session)
                     doubt(p.doubts, in: p.session)
-                    unsay(p.session) // the box has it still
+                    unsay(p.session)
+                    if isReplaced(p) { sayLost(p, fate) } // or the box has it still
                 }
             case .unknown:
                 // One that the box still holds is for `look` to decide.
@@ -314,7 +351,14 @@ extension AppModel {
         boxPhotos[p.session]?.removeAll { b in p.photos.contains { $0.id == b.id } }
         var changed = false
         if !p.leftBox, let now = drafts[p.session], !now.isEmpty, !p.text.isEmpty || now == p.draft {
-            if let rest = Self.box(now, without: p.draft) ?? Self.box(now, without: p.text) { drafts[p.session] = rest } else { changed = !now.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+            let words = now.trimmingCharacters(in: .whitespacesAndNewlines)
+            if words == p.text {
+                drafts[p.session] = ""
+            } else if let rest = Self.box(now, without: p.draft) ?? Self.box(now, without: p.text) {
+                drafts[p.session] = rest
+            } else {
+                changed = !words.isEmpty
+            }
         }
         unsay(p.session)
         if changed { tell(p.session, Self.sentAsItWas) }
@@ -325,22 +369,17 @@ extension AppModel {
         }
     }
 
-    /// The box without a message that was sent from it; nil if that isn't there word for word.
+    /// The box without a message that was sent from it. Nil if it isn't there by itself: no words are taken out then.
     static func box(_ now: String, without sent: String) -> String? {
         if now == sent { return "" }
-        guard let last = sent.last else { return nil }
-        var before = now.startIndex..<now.endIndex
-        while let found = now.range(of: sent, options: .backwards, range: before) {
-            let head = now[..<found.lowerBound], tail = now[found.upperBound...]
-            // “Go” isn't in “Going”.
-            let whole = !(last.isLetter || last.isNumber) || !(tail.first.map { $0.isLetter || $0.isNumber } ?? false)
-            if whole, head.isEmpty || head.hasSuffix("\n\n") {
-                let rest = tail.drop { $0.isWhitespace }
-                return rest.isEmpty ? String(head.dropLast(2)) : String(head + rest)
-            }
-            before = now.startIndex..<now.index(before: found.upperBound)
-        }
-        return nil
+        if sent.isEmpty { return nil }
+        // What a stop gives back goes before it.
+        let end = "\n\n" + sent
+        if now.hasSuffix(end) { return String(now.dropLast(end.count)) }
+        guard now.hasPrefix(sent), now.dropFirst(sent.count).first?.isNewline == true else { return nil }
+        var rest = now.dropFirst(sent.count)
+        while let line = rest.firstIndex(where: \.isNewline), rest[..<line].allSatisfy(\.isWhitespace) { rest = rest[rest.index(after: line)...] }
+        return rest.allSatisfy(\.isWhitespace) ? "" : String(rest)
     }
 
     /// Messages that Pi won't get, or may not have got, without an answer to a stop of this phone. With a stop elsewhere
@@ -370,7 +409,7 @@ extension AppModel {
             guard let at = posted.firstIndex(where: { $0.key == key }) else { continue }
             let p = posted.remove(at: at)
             toBeRead(p, .returned)
-            if p.stage == .there { messages.append((p.text, p.photos)) } // or the box has it still
+            if p.stage == .there || isReplaced(p) { messages.append((p.text, p.photos)) } // or the box has it still
         }
         giveBack(messages, to: session)
         lostStops.remove(session)
@@ -429,9 +468,14 @@ extension AppModel {
                 let again = posted[i]
                 Task { await post(again, over: conn) }
             } else if !stillIn(p) {
-                // The person took it out of the box: nothing there to be sent twice.
+                // Nothing there to be sent twice.
                 posted.remove(at: i)
+                doubt(p.doubts, in: p.session)
                 unsay(p.session)
+                if isReplaced(p) {
+                    toBeRead(p, .unknown)
+                    sayLost(p, .unknown)
+                }
             } else {
                 posted[i].stage = .unsure
                 doubt(p.doubts + [Doubt(p)], in: p.session)
@@ -455,6 +499,9 @@ extension AppModel {
     private func stillIn(_ p: Posted) -> Bool {
         !p.leftBox && Doubt(p).isIn(drafts[p.session] ?? "", boxPhotos[p.session] ?? [])
     }
+
+    /// The person put something else in its place, or nothing, before anyone could say what became of it.
+    func isReplaced(_ p: Posted) -> Bool { p.stage != .there && !p.leftBox && !stillIn(p) }
 
     /// The box is just as it was sent.
     func holds(_ p: Posted) -> Bool {
@@ -487,6 +534,7 @@ extension AppModel {
     func closeGone(_ ids: some Sequence<String>, titles: [String: String] = [:]) {
         guard let sessions else { return }
         for id in ids where id != conversation?.session && !sessions.contains(where: { $0.id == id }) {
+            loseReplaced(id)
             listLost(id)
             let waits = posted(in: id)
             guard !waits.isEmpty || !(drafts[id] ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !(boxPhotos[id] ?? []).isEmpty else { continue }

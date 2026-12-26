@@ -530,6 +530,7 @@ final class AppModel {
         let conn = connection
         await look(in: session)
         guard conversation === store, connection === conn else { return false }
+        keepUnseen()
         addClosed(session, title: title)
         conversation = nil
         composerError = nil
@@ -545,6 +546,7 @@ final class AppModel {
     func addCard(_ card: ClosedSession) { closed.insert(card, at: 0) }
 
     func addClosed(_ session: String, title: String?) {
+        loseReplaced(session)
         listLost(session)
         if dictation?.box == session { dictation?.stop() }
         let doubtful = isDoubtful(session)
@@ -620,7 +622,7 @@ final class AppModel {
         mine.insert(message.key)
         posted.append(message)
         photoProblem[session] = nil
-        composerError = nil
+        clearSentence(session)
         await post(message, over: conn)
     }
 

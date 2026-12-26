@@ -64,9 +64,9 @@ struct Doubt: Equatable, Sendable {
     func isIn(_ draft: String, _ photos: [BoxPhoto]) -> Bool {
         if photos.contains(where: { self.photos.contains($0.id) }) { return true }
         if draft.isEmpty || text.isEmpty { return false }
-        if draft.contains(text) { return true }
+        if words.isEmpty { return draft.contains(text) }
         let there = Set(Self.words(draft))
-        return !words.isEmpty && words.count { there.contains($0) } * 2 >= words.count
+        return words.count { there.contains($0) } * 2 >= words.count
     }
 
     private static func words(_ text: String) -> [String] {
