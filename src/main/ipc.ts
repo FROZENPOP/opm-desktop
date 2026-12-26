@@ -16,7 +16,7 @@ import {
   type SessionKey
 } from '../shared/ipc'
 import { MOVES } from './pi/moves'
-import { startPi, type PiProcess, type Told } from './pi/pi-process'
+import { startPi, type BeforeEndRun, type PiProcess, type Told } from './pi/pi-process'
 import { createNotifier, type Notifier, type ShowNotification } from './pi/notifications'
 import { isHeadless } from './web-preferences'
 import { folderIn, sameFolder } from './sessions'
@@ -58,6 +58,9 @@ const sessionHub = new EventEmitter<{
   sending: [SessionKey, RpcCommandInput]
   /** A command the window sent and Pi's answer. */
   sent: [SessionKey, RpcCommandInput, RpcResult<unknown>]
+  /** A command went to Pi, whoever sent it, and Pi's answer, in order with the events; `ahead`: before some that came earlier. */
+  wrote: [SessionKey, RpcCommandInput]
+  replied: [SessionKey, RpcCommandInput, RpcResult<unknown>, ahead: boolean]
   /** The window answered a dialog. */
   answered: [SessionKey, string]
   /** Pi said which file it writes to, the same as before or another, and that session's name. */
@@ -92,8 +95,12 @@ export interface SessionAccess {
   /** Closes a session the phone was opening, unless the window uses it too. */
   abandon(key: SessionKey): Promise<void>
   claimAnswer(key: SessionKey, id: string): boolean
+  /** `run` is asked right before a session's Pi is told to end, and may still send to it; undefined when it needn't. */
+  beforeEnd(run: BeforeEnd): void
   manage: SessionManager
 }
+export type BeforeEnd = (key: SessionKey, send: PiProcess['send']) => BeforeEndRun | undefined
+let beforeEnd: BeforeEnd | undefined
 // Set by registerIpc; closeAll clears it.
 let activeNotifier: Notifier | undefined
 // Children spawned whose `open` hasn't resolved yet; tracked so quitting shuts them down too.
@@ -101,9 +108,10 @@ const starting = new Set<PiProcess>()
 // Children told to close that haven't exited yet; tracked so quitting waits until they are gone.
 const closing = new Map<PiProcess, Promise<void>>()
 
-function closePi(pi: PiProcess): Promise<void> {
+function closePi(pi: PiProcess, key?: SessionKey): Promise<void> {
   let done = closing.get(pi)
-  if (!done) closing.set(pi, (done = pi.close().finally(() => closing.delete(pi))))
+  const first = done || key === undefined ? undefined : beforeEnd?.(key, (cmd, mark) => pi.send(cmd, mark))
+  if (!done) closing.set(pi, (done = pi.close(undefined, first).finally(() => closing.delete(pi))))
   return done
 }
 
@@ -229,6 +237,8 @@ export function registerIpc(
         onSpawn: (p) => {
           starting.add((child = p))
           p.on('event', onEvent)
+          p.on('sent', (cmd) => sessionHub.emit('wrote', key, cmd))
+          p.on('answer', (cmd, r, ahead) => sessionHub.emit('replied', key, cmd, r, ahead))
           p.asking = async (ask, now) => {
             if (open.has(key)) return manage.place(key, ask, now)
             // Still opening. What Pi itself says holds, and is where it is until it says more.
@@ -310,7 +320,7 @@ export function registerIpc(
     answered.delete(key)
     notifier.remove(key)
     if (s) sessionHub.emit('closed', key, why)
-    if (s) await closePi(s.pi)
+    if (s) await closePi(s.pi, key)
   }
   const abandon = async (key: SessionKey): Promise<void> => {
     if (!open.get(key)?.window) await closePath(key)
@@ -499,19 +509,19 @@ export function registerIpc(
     ipcMain.handle(Channels.getTheme, () => theme.get())
     ipcMain.handle(Channels.setTheme, (_e, mode: unknown) => theme.set(mode))
   }
-  return { hub: sessionHub, get: (key) => open.get(key), keys: () => [...open.keys()], open: openOnce, abandon, claimAnswer: claim, manage }
+  return { hub: sessionHub, get: (key) => open.get(key), keys: () => [...open.keys()], open: openOnce, abandon, claimAnswer: claim, beforeEnd: (run) => (beforeEnd = run), manage }
 }
 
 /** Close every Pi child (stdin EOF, then kill after 5 s) and wait until all are gone, those already closing included. */
 export async function closeAll(): Promise<void> {
-  const all = [...[...open.values()].map((s) => s.pi), ...starting]
+  const all = [...[...open].map(([key, s]) => [s.pi, key] as const), ...[...starting].map((pi) => [pi, undefined] as const)]
   const keys = [...open.keys()]
   open.clear()
   answered.clear()
   for (const key of keys) sessionHub.emit('closed', key)
   activeNotifier?.clear() // the renderer that could focus these sessions is gone (quit or reset)
   starting.clear()
-  for (const pi of all) void closePi(pi)
+  for (const [pi, key] of all) void closePi(pi, key)
   await Promise.all(closing.values())
 }
 
