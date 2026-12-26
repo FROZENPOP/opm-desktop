@@ -20,6 +20,14 @@ enum Palette {
     static let stopFill = dynamic(dark: 0xebe9e2, light: 0x1f1e1d)
     static let stopGlyph = dynamic(dark: 0x1f1e1d, light: 0xfaf9f5)
 
+    /// Lines that were added and removed.
+    enum Diff {
+        static let add = dynamic(dark: 0x2c4a34, light: 0xdcefdf)
+        static let addText = dynamic(dark: 0xcfeed6, light: 0x1d4a2a)
+        static let del = dynamic(dark: 0x55302c, light: 0xf8dfda)
+        static let delText = dynamic(dark: 0xf6d2cc, light: 0x6e241a)
+    }
+
     /// Behind white text, on the buttons under a row; the same in both themes.
     enum Action {
         static let archive = Color(UIColor(hex: 0x2f6fad))
@@ -76,6 +84,10 @@ struct LineIcon: Shape {
     static let scan = LineIcon(lines: [[.init(x: 4, y: 8), .init(x: 4, y: 4), .init(x: 8, y: 4)], [.init(x: 16, y: 4), .init(x: 20, y: 4), .init(x: 20, y: 8)],
                                        [.init(x: 20, y: 16), .init(x: 20, y: 20), .init(x: 16, y: 20)], [.init(x: 8, y: 20), .init(x: 4, y: 20), .init(x: 4, y: 16)],
                                        [.init(x: 4, y: 12), .init(x: 20, y: 12)]])
+
+    /// Code changes: a page with its corner turned.
+    static let document = LineIcon(lines: [[.init(x: 14, y: 3), .init(x: 7, y: 3), .init(x: 7, y: 21), .init(x: 19, y: 21), .init(x: 19, y: 8), .init(x: 14, y: 3),
+                                            .init(x: 14, y: 8), .init(x: 19, y: 8)]])
 
     /// Subagents: a branch.
     static let branch = LineIcon(lines: [[.init(x: 6, y: 7), .init(x: 6, y: 17)], [.init(x: 6, y: 12), .init(x: 16, y: 12)]],

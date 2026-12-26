@@ -6,3 +6,7 @@ DerivedData/
 build/
 *.xcresult
 .swiftpm/
+
+# Whose team signs the app, and what Xcode makes up by itself
+Signing.local.xcconfig
+OPMRemote.xcodeproj/project.xcworkspace/

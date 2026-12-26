@@ -62,6 +62,49 @@ final class ScreenshotTests: XCTestCase {
         design("dark", extra: ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"], suffix: "-ax")
     }
 
+    func testMediaDark() { media("dark", extra: []) }
+    func testMediaLight() { media("light", extra: []) }
+    func testMediaLargestText() {
+        media("dark", extra: ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"], suffix: "-ax")
+    }
+
+    /// Photos and code changes, in the demo.
+    private func media(_ appearance: String, extra: [String], suffix: String = "") {
+        let tag = "\(appearance)\(suffix)"
+        let app = XCUIApplication.fresh(appearance: appearance, extra: extra)
+        app.launchEnvironment["OPM_CAMERA"] = "works"
+        app.launch()
+        app.buttons["tryDemo"].tap()
+        XCTAssertTrue(app.descendants(matching: .any)["demoBanner"].waitForExistence(timeout: 5))
+        app.openSession("demo-1")
+        XCTAssertTrue(app.buttons["seeChanges"].waitForExistence(timeout: 5))
+        XCTAssertTrue(waitGone(app.buttons["stop"], 20))
+        shot(app, "M-conversation-\(tag)")
+        app.buttons["seeChanges"].tap()
+        XCTAssertTrue(app.buttons["file-0"].waitForExistence(timeout: 5))
+        shot(app, "M-changes-\(tag)")
+        app.navigationBars.buttons.firstMatch.tap()
+        app.navigationBars.buttons.firstMatch.tap()
+        app.openSession("demo-5")
+        XCTAssertTrue(app.buttons["photo"].waitForExistence(timeout: 10))
+        for _ in 0..<2 {
+            app.buttons["addPhoto"].tap()
+            app.buttons["Take a photo"].firstMatch.tap()
+            app.buttons["Use Photo"].tap()
+        }
+        XCTAssertTrue(app.buttons["boxPhoto-1"].waitForExistence(timeout: 5))
+        shot(app, "M-photos-\(tag)")
+        if suffix.isEmpty == false { return } // the photo is out of sight at this size
+        app.buttons["photo"].firstMatch.tap()
+        XCTAssertTrue(app.descendants(matching: .any)["fullPhoto"].firstMatch.waitForExistence(timeout: 5))
+        shot(app, "M-photo-\(tag)")
+        app.buttons["closePhoto"].tap()
+        app.navigationBars.buttons.firstMatch.tap()
+        app.buttons["newSession"].tap()
+        XCTAssertTrue(app.buttons["addPhoto"].waitForExistence(timeout: 5))
+        shot(app, "M-new-\(tag)")
+    }
+
     /// The sixteen screens of the second design, each named as its render.
     private func design(_ appearance: String, extra: [String], suffix: String = "") {
         let tag = "\(appearance)\(suffix)"

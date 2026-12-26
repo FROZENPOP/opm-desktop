@@ -191,6 +191,39 @@ extension AppModelTests {
         (m.conversation?.items ?? []).compactMap { if case let .user(_, _, images) = $0, !images.isEmpty { images } else { nil } }
     }
 
+    /// The computer went on in another conversation and the phone doesn't show it yet: nothing goes there unseen.
+    @Test func aMessageForTheConversationBeforeIsRefusedAndStays() async throws {
+        let m = try await Self.ready()
+        try await Self.add(2, m)
+        m.drafts["s-3"] = "For the old one "
+        let photos = m.photos(in: "s-3").map(\.id), old = m.conversation?.epoch
+        try await Self.control("/goon?session=s-3&ms=1500")
+        await m.send()
+        #expect(m.conversation?.epoch == old, "the page still shows the conversation it was written for")
+        #expect(m.composerError == "The session went on in another conversation before this message reached Pi, so it wasn’t sent.")
+        #expect(m.drafts["s-3"] == "For the old one " && m.photos(in: "s-3").map(\.id) == photos)
+        #expect(try await Self.sent("send").last?["epoch"] as? String == old)
+        try await Self.eventually(5, "the other conversation") { m.conversation?.epoch != old }
+        #expect(m.composerError != nil && m.drafts["s-3"] == "For the old one " && Self.sentImages(m).isEmpty, "said beside what is shown now")
+        // Sent again by the person, it goes to the one on screen, once.
+        #expect(await m.setModel(try #require(try await m.models().models.last)) == nil)
+        try await Self.eventually(3, "the model") { m.conversation?.state?.model?.images == true }
+        await m.send()
+        #expect(m.composerError == nil && m.drafts["s-3"] == "" && m.photos(in: "s-3").isEmpty)
+        try await Self.eventually(5, "sent") { Self.sentImages(m).map(\.count) == [2] }
+    }
+
+    /// A new numbering of the same conversation holds nothing back.
+    @Test func aNewEpochOfTheSameConversationIsNoReason() async throws {
+        let m = try await Self.ready()
+        let old = m.conversation?.epoch
+        try await Self.control("/renumber?session=s-3")
+        try await Self.eventually(8, "again") { m.isConnected && m.conversation?.live == true && m.conversation?.epoch != old }
+        m.drafts["s-3"] = "Go on"
+        await m.send()
+        #expect(m.composerError == nil && m.drafts["s-3"] == "")
+    }
+
     @Test func photosGoWithTheMessageAndComeBackWithTheConversation() async throws {
         let m = try await Self.ready()
         try await Self.add(2, m)

@@ -76,6 +76,15 @@ struct ConversationView: View {
         }
         .background(Palette.bg)
         .pageBar { header }
+        .toolbar {
+            if let store, store.isLoaded, store.ended == nil {
+                ToolbarItem(placement: .topBarTrailing) {
+                    NavigationLink(value: Screen.changes(session: sessionID, item: nil)) { LineIcon.document.drawn(20).foregroundStyle(Palette.text) }
+                        .accessibilityLabel("See code changes")
+                        .accessibilityIdentifier("seeChanges")
+                }
+            }
+        }
         .safeAreaInset(edge: .top, spacing: 0) {
             VStack(spacing: 0) {
                 Rectangle().fill(Palette.border).frame(height: 1)
@@ -317,7 +326,8 @@ struct RowView: View {
             if tool.isGroup {
                 SubagentGroup(session: store.session, tool: tool, began: began, edges: toolEdges)
             } else {
-                ToolRow(tool: tool, edges: toolEdges, began: began)
+                ToolRow(tool: tool, edges: toolEdges, began: began,
+                        opens: tool.change != nil && tool.state == "done" && store.ended == nil ? .changes(session: store.session, item: tool.id) : nil)
             }
         case let .note(_, text, tone):
             Label(text, systemImage: tone == "error" ? "exclamationmark.triangle" : "info.circle")
@@ -440,44 +450,25 @@ struct ToolRow: View {
     var tool: RemoteItem.Tool
     var edges: ToolEdges
     var began: Date
+    /// A page of its own instead of the output below: what an edit changed.
+    var opens: Screen?
     @State private var open = false
     @Environment(\.dynamicTypeSize) private var typeSize
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            Button { if hasOutput { open.toggle() } } label: {
-                // Beside the verb there is no room for the title at the accessibility sizes: a few characters of it.
-                VStack(alignment: .leading, spacing: 2) {
-                    HStack(spacing: 10) {
-                        ToolIcon(name: tool.name)
-                            .foregroundStyle(tool.failed ? Palette.danger : Palette.muted)
-                        Text(ToolIcon.verb(tool.name))
-                            .font(.subheadline.weight(.semibold))
-                            .foregroundStyle(tool.failed ? Palette.danger : tool.wasStopped ? Palette.muted : Palette.text)
-                        if typeSize.isAccessibilitySize {
-                            if hasOutput { OpensMark(open: open) }
-                            Spacer(minLength: 0)
-                        } else {
-                            // The mark comes after the title, so that the numbers stand under each other at the edge.
-                            HStack(spacing: 6) {
-                                title(lines: 1)
-                                if hasOutput { OpensMark(open: open) }
-                            }
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                        }
-                        trailing.font(.footnote)
-                    }
-                    if typeSize.isAccessibilitySize { title(lines: 3).frame(maxWidth: .infinity, alignment: .leading) }
-                }
-                .frame(minHeight: Metrics.target)
-                .contentShape(Rectangle())
-                .accessibilityElement(children: .ignore)
-                .accessibilityLabel(accessibilityText)
+            if let opens {
+                NavigationLink(value: opens) { line }
+                    .buttonStyle(.plain)
+                    .accessibilityHint("Shows what it changed")
+                    .accessibilityIdentifier("edit-\(tool.id)")
+            } else {
+                Button { if hasOutput { open.toggle() } } label: { line }
+                    .buttonStyle(.plain)
+                    .accessibilityValue(!hasOutput ? "" : open ? String(localized: "Shown") : String(localized: "Hidden"))
+                    .accessibilityHint(hasOutput ? String(localized: "Shows or hides the output") : "")
             }
-            .buttonStyle(.plain)
-            .accessibilityValue(!hasOutput ? "" : open ? String(localized: "Shown") : String(localized: "Hidden"))
-            .accessibilityHint(hasOutput ? String(localized: "Shows or hides the output") : "")
-            if open, let output = tool.shownOutput {
+            if open, opens == nil, let output = tool.shownOutput {
                 ScrollView(.horizontal) {
                     Text(output)
                         .font(.code)
@@ -498,6 +489,36 @@ struct ToolRow: View {
 
     private var hairline: some View {
         Rectangle().fill(Palette.border).frame(height: 1)
+    }
+
+    private var line: some View {
+        // Beside the verb there is no room for the title at the accessibility sizes: a few characters of it.
+        VStack(alignment: .leading, spacing: 2) {
+            HStack(spacing: 10) {
+                ToolIcon(name: tool.name)
+                    .foregroundStyle(tool.failed ? Palette.danger : Palette.muted)
+                Text(ToolIcon.verb(tool.name))
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(tool.failed ? Palette.danger : tool.wasStopped ? Palette.muted : Palette.text)
+                if typeSize.isAccessibilitySize {
+                    if hasOutput || opens != nil { OpensMark(open: open && opens == nil) }
+                    Spacer(minLength: 0)
+                } else {
+                    // The mark comes after the title, so that the numbers stand under each other at the edge.
+                    HStack(spacing: 6) {
+                        title(lines: 1)
+                        if hasOutput || opens != nil { OpensMark(open: open && opens == nil) }
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                trailing.font(.footnote)
+            }
+            if typeSize.isAccessibilitySize { title(lines: 3).frame(maxWidth: .infinity, alignment: .leading) }
+        }
+        .frame(minHeight: Metrics.target)
+        .contentShape(Rectangle())
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(accessibilityText)
     }
 
     private func title(lines: Int) -> some View {

@@ -26,6 +26,8 @@
 //   /restart              the computer's app restarted: cuts every connection; session, folder and dialog ids are new
 //                         (s-1 becomes s-1-r1, then s-1-r2) and an old one answers not-found
 //   /renumber?session=ID  the session keeps its id but starts over: a new epoch, new item ids; cuts every connection
+//   /goon?session=ID      the session goes on in another conversation, as after `/new` or Clone; ms=N: the phones get
+//                         its snapshot N ms after that
 //   /remove?session=ID    the session is gone from the computer while the app runs on: no longer listed, not-found
 //   /fail?t=TYPE&code=C&message=M  the next request of that type fails, with `failed` and "Pi stopped responding. Try
 //                         again in a moment." unless told otherwise
@@ -43,6 +45,7 @@
 //   /long?n=N             a finished subagent's result has N paragraphs
 //   /image?id=ID          an image's file from now on: the body, { mimeType, data }, data as base64. Those of sent messages
 //                         are there by themselves
+//   /changes              what every session changed from now on: the body, { files }
 //   /model?session=S&id=M the session's model is changed on the computer
 //   /old                  an OPM Desktop from before sessions could be managed: no `features`, and nothing that came with
 //                         them; cuts every connection
@@ -96,6 +99,8 @@ let asked
 let epochCounter = 0
 let restarts = 0
 let runs // how often each session started over
+let moves // how often each session went on in another conversation
+let conversations // which conversation each epoch showed, also of those that are over
 let failNext
 let images // by id: { mimeType, data }
 let long = 0 // paragraphs in a finished subagent's result
@@ -115,6 +120,8 @@ function reset() {
   asked = {}
   restarts = 0
   runs = {}
+  moves = {}
+  conversations = new Map()
   failNext = new Map()
   loseNext = new Map()
   slow = new Map()
@@ -179,6 +186,8 @@ function renameIds() {
   replies.start.session = next(replies.start.session)
 }
 
+const MOVED = 'The session went on in another conversation before this message reached Pi, so it wasn’t sent.'
+
 function newSim(id) {
   const base = baseId(id)
   const run = restarts + (runs[id] ?? 0)
@@ -208,7 +217,11 @@ function newSim(id) {
     streaming: null,
     started: false
   }
-  if (base === 's-big') {
+  conversations.set(sim.epoch, moves[id] ?? 0)
+  if (moves[id]) {
+    Object.assign(sim, { items: [{ id: `${id}-m${moves[id]}`, kind: 'user', text: 'Another conversation in this session', images: [] }], dialogs: [] })
+    Object.assign(sim.state, { status: 'idle', queue: { steering: [], followUp: [] } })
+  } else if (base === 's-big') {
     for (let i = 0; i < 400; i++) sim.items.push(bigItem(i, run))
   } else if (!snap && !started.includes(id)) {
     sim.items.push({ id: `${id}-u1`, kind: 'user', text: meta.title, images: [] })
@@ -584,6 +597,10 @@ function handle(c, req, ok, fail) {
     }
     case 'send': {
       const s = sim(req.session)
+      if (req.epoch !== undefined) {
+        if (!conversations.has(req.epoch)) return fail('invalid', 'This computer does not know that epoch.')
+        if (conversations.get(req.epoch) !== (moves[req.session] ?? 0)) return fail('failed', MOVED)
+      }
       if (typeof req.text !== 'string' || !['prompt', 'steer', 'followUp'].includes(req.mode)) return fail('invalid', 'That message can’t be sent.')
       if (COMMAND.test(req.text.replace(LEADING, ''))) return fail('invalid', 'Commands can’t be run from the phone.')
       if (req.text.includes('please fail')) return fail('failed', 'Pi stopped responding. Try again in a moment.')
@@ -796,6 +813,9 @@ function command(url, res, text) {
       replies.models.models = models.slice(0, n)
       return done()
     }
+    case '/changes':
+      replies.changes = JSON.parse(text)
+      return done()
     case '/model': {
       const s = target()
       const model = replies.models.models.find((m) => m.id === url.searchParams.get('id'))
@@ -844,6 +864,18 @@ function command(url, res, text) {
       renameIds()
       for (const c of conns) c.ws.terminate()
       return done()
+    case '/goon': {
+      const id = url.searchParams.get('session')
+      stopTimers(sim(id))
+      runs[id] = (runs[id] ?? 0) + 1
+      moves[id] = (moves[id] ?? 0) + 1
+      sims.set(id, newSim(id))
+      at(() => {
+        for (const c of conns) if (c.watching === id) c.send(snapshot(sim(id)))
+        touchSession(sim(id))
+      })
+      return done()
+    }
     case '/renumber': {
       const id = url.searchParams.get('session')
       if (sims.has(id)) stopTimers(sims.get(id))

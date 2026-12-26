@@ -184,7 +184,8 @@ import Testing
             ("accent on page", Palette.accent, Palette.bg), ("accent on raised", Palette.accent, Palette.raised),
             ("on accent", Palette.onAccent, Palette.accent), ("danger on page", Palette.danger, Palette.bg),
             ("attention on page", Palette.attention, Palette.bg), ("attention on raised", Palette.attention, Palette.raised),
-            ("attention on code", Palette.attention, Palette.bgSunken)
+            ("attention on code", Palette.attention, Palette.bgSunken), ("connected on page", Palette.connected, Palette.bg),
+            ("added", Palette.Diff.addText, Palette.Diff.add), ("removed", Palette.Diff.delText, Palette.Diff.del)
         ]
         for (name, front, back) in on {
             #expect(contrast(front, back, style) >= 4.5, "\(name)")

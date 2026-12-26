@@ -248,6 +248,11 @@ func auditAccessibility(_ app: XCUIApplication, _ screen: String) throws {
         if issue.auditType == .dynamicType, let e,
            app.buttons.matching(identifier: "waitingBanner").allElementsBoundByIndex.contains(where: { $0.frame.contains(e.frame) }) { return true }
         if issue.auditType == .contrast, let e, e.label.contains("windChill()") || e.label.contains("src/import.ts") || e.label.contains("src/exif.ts") { return true }
+        // From the fourth line on, larger text pushes a file's lines off the page: testTheDemoAtTheLargestText measures them.
+        if issue.auditType == .dynamicType, screen == "changes", let e,
+           e.frame.minY >= text(containing: "Line 14, )", in: app).frame.minY - 1 { return true }
+        // A changed line's sign, one thin stroke in the line's own colours, which ContrastTests measures.
+        if issue.auditType == .contrast, let e, ["+", "−"].contains(e.label) { return true }
         // Likewise the session's title in the question card, now and then: thin text in the page's main colour on the
         // card's, more than 11:1.
         if issue.auditType == .contrast, let e, app.askCard.exists, e.label.hasPrefix("“"), e.label.hasSuffix("”") { return true }

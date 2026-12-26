@@ -62,11 +62,13 @@ enum Screen: Hashable {
     case session(String)
     case archived
     case subagent(session: String, item: String, index: Int)
+    /// From one edit's row, or for all of them.
+    case changes(session: String, item: String?)
 
     /// The session it shows something of.
     var session: String? {
         switch self {
-        case .session(let id), .subagent(let id, _, _): id
+        case .session(let id), .subagent(let id, _, _), .changes(let id, _): id
         case .archived: nil
         }
     }
@@ -95,6 +97,7 @@ struct MainView: View {
                             case .session(let id): ConversationView(sessionID: id).id(id)
                             case .archived: ArchivedView()
                             case let .subagent(session, item, index): SubagentView(session: session, item: item, index: index)
+                            case let .changes(session, item): ChangesView(session: session, item: item)
                             }
                         }
                 }

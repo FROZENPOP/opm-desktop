@@ -34,6 +34,47 @@ final class ScrollingTests: XCTestCase {
         }
     }
 
+    /// Four open files of 5,000 lines each, with long lines, flung through and pulled sideways.
+    func testThousandsOfChangedLinesScrollSmoothly() throws {
+        FakeRemote.control("/reset")
+        let files: [[String: Any]] = (0..<4).map { f in
+            let lines: [[String: Any]] = (0..<5_000).map { i in
+                ["kind": i % 7 == 3 ? "del" : i % 5 == 0 ? "same" : "add", "n": i + 1,
+                 "text": "    const value\(i) = await compute({ index: \(i), name: 'a longer line than fits', flag: \(i % 2 == 0) })"]
+            }
+            return ["path": "src/feature/file\(f).ts", "added": 4_000, "removed": 700, "edits": [["item": "e\(f)", "lines": lines]]]
+        }
+        FakeRemote.control("/changes", body: ["files": files])
+        let log = NSTemporaryDirectory() + "frames-changes.txt"
+        let app = XCUIApplication.fresh()
+        app.launchEnvironment["OPM_FRAME_LOG"] = log
+        app.launch()
+        app.pair()
+        app.waitForSessions()
+        app.openSession("s-3")
+        XCTAssertTrue(app.buttons["seeChanges"].waitForExistence(timeout: 10))
+        let open = CACurrentMediaTime()
+        app.buttons["seeChanges"].tap()
+        for i in 0..<4 {
+            XCTAssertTrue(app.buttons["file-\(i)"].waitForExistence(timeout: 10))
+            if i < 3 { continue }
+            app.buttons["file-0"].tap()
+        }
+        sleep(1)
+        let opening = try gaps(log, from: open)
+        let page = app.scrollViews["changesPage"]
+        let start = CACurrentMediaTime()
+        for _ in 0..<8 { page.swipeUp(velocity: .fast) }
+        for _ in 0..<2 { page.swipeLeft(); page.swipeRight() }
+        for _ in 0..<4 { page.swipeDown(velocity: .fast) }
+        let scrolling = try gaps(log, from: start)
+        report("opening the changes", opening)
+        report("flinging through the changes", scrolling)
+        XCTAssertLessThan(opening.max() ?? 0, 500)
+        XCTAssertGreaterThan(scrolling.count, 100)
+        XCTAssertLessThan(Double(scrolling.filter { $0 > 34 }.count) / Double(scrolling.count), 0.02)
+    }
+
     private func gaps(_ path: String, from: CFTimeInterval) throws -> [Double] {
         try String(contentsOfFile: path, encoding: .utf8).split(separator: "\n").compactMap { line in
             let f = line.split(separator: " ").compactMap { Double($0) }

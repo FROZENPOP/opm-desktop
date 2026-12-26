@@ -598,6 +598,7 @@ final class AppModel {
         }
         let mode: Requests.Send.Mode = (store.state?.status.isBusy ?? false) ? (busyMode == .steer ? .steer : .followUp) : .prompt
         let sentIn = era
+        let epoch = store.epoch // now, not after the photos are ready: the page can show another conversation by then
         let outgoing = Unconfirmed(draft: draft, text: text, photos: photos.map(\.id), store: store)
         unconfirmed[session] = nil
         photoProblem[session] = nil
@@ -606,7 +607,7 @@ final class AppModel {
         defer { sending = false }
         do {
             let images = await Self.images(photos)
-            _ = try await conn.request(Requests.Send(session: session, text: text, images: images, mode: mode), timeout: Self.patience(photos))
+            _ = try await conn.request(Requests.Send(session: session, epoch: epoch, text: text, images: images, mode: mode), timeout: Self.patience(photos))
             guard era == sentIn else { return }
             composerError = nil
             // Keep anything typed while it was sending.

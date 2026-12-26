@@ -19,7 +19,11 @@ The scheme starts the fake server on ports 47625 and 47626 before the tests and 
 
 `TEST_RUNNER_FAKE_REMOTE_PORT=<port>` uses a fake server you started yourself, with its control port one higher, so suites can run side by side on several simulators.
 
-There is no development team in the project. To run on a phone, pick yours under Signing & Capabilities, and don't commit it.
+There is no development team in the project; the simulator needs none. To run on a phone, write yours into `ios/Signing.local.xcconfig`, which git ignores, and leave Signing & Capabilities as it is:
+
+```
+DEVELOPMENT_TEAM = ABCDE12345
+```
 
 ## Run it against the fake server
 

@@ -19,6 +19,7 @@ enum Remote {
         static let text = 100_000
         static let outputChars = 8_000
         static let snapshotItems = 200
+        static let diffLines = 5_000
         static let messageBytes = 20 * 1024 * 1024
         static let images = 6
         static let imageBytes = 5 * 1024 * 1024
@@ -413,14 +414,18 @@ struct RemoteFileChange: Codable, Equatable, Sendable {
     struct Edit: Codable, Equatable, Sendable {
         var item: String
         var lines: [RemoteDiffLine]
-
-        init(from decoder: Decoder) throws {
-            let c = try decoder.container(keyedBy: CodingKeys.self)
-            item = try c.decode(String.self, forKey: .item)
-            lines = try c.decode(Lossy<RemoteDiffLine>.self, forKey: .lines).elements
-        }
     }
+}
 
+extension RemoteFileChange.Edit {
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        item = try c.decode(String.self, forKey: .item)
+        lines = try c.decode(Lossy<RemoteDiffLine>.self, forKey: .lines).elements
+    }
+}
+
+extension RemoteFileChange {
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         path = try c.decode(String.self, forKey: .path)

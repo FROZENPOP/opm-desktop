@@ -291,6 +291,24 @@ try {
   const stoppedRow = (await rows())['s-2']
   assert.deepEqual([stoppedRow.ended, stoppedRow.waiting, stoppedRow.status], ['stopped', 0, 'idle'])
 
+  // A message written for the conversation before is refused; a new epoch of the same conversation is no reason.
+  const page = async () => {
+    const x = await signIn()
+    await x.request('watch', { session: 's-3' })
+    return { x, epoch: (await x.next((m) => m.t === 'snapshot')).epoch }
+  }
+  await control('/reset')
+  const before = await page()
+  await control('/renumber?session=s-3')
+  const now = await page()
+  assert.notEqual(now.epoch, before.epoch)
+  assert.equal((await now.x.request('send', { session: 's-3', epoch: before.epoch, text: 'One', mode: 'prompt' })).t, 'ok')
+  await control('/goon?session=s-3')
+  const moved = await now.x.request('send', { session: 's-3', epoch: now.epoch, text: 'Two', mode: 'followUp' })
+  assert.deepEqual([moved.code, moved.message.includes('another conversation')], ['failed', true])
+  assert.equal((await now.x.next((m) => m.t === 'snapshot' && m.epoch !== now.epoch)).items.length, 1)
+  assert.equal((await now.x.request('send', { session: 's-3', epoch: 'e-never', text: 'Three', mode: 'prompt' })).code, 'invalid')
+
   // Subagents: a line each with the tool, one in full on request, and what a stop leaves.
   await control('/scene?v=subagents')
   const sub = await signIn()

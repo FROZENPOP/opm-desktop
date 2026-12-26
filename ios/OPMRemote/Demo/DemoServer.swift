@@ -118,6 +118,10 @@ actor DemoServer {
     /// Those of queued messages, by the message's text, until it is taken up.
     private var waiting: [(session: String, text: String, images: [RemoteImageRef])] = []
 
+    struct ChangesOut: Encodable {
+        var files: [RemoteFileChange]
+    }
+
     struct ImageOut: Codable, Sendable {
         var mimeType: String
         var data: String
@@ -176,6 +180,8 @@ actor DemoServer {
                 if head.mode == "steer" { state.queue.steering.append(message) } else { state.queue.followUp.append(message) }
                 await emit(id, [.state(state)])
             }
+        case "changes":
+            await reply(head.id, ChangesOut(files: DemoData.changes(head.session ?? "")))
         case "image":
             if let image = head.image.flatMap({ images[$0] ?? DemoData.image($0) }) { await reply(head.id, image) } else {
                 await fail(head.id, "not-found", "That image is not in this session.")
@@ -566,16 +572,18 @@ enum DemoData {
                             .tool(.init(id: "i-3", name: "read", title: "src/chill.ts", state: "done", seconds: 0.1,
                                         output: "export function windChill(\n  tempC: number,\n  windKmh: number\n): number {")),
                             .tool(.init(id: "i-4", name: "edit", title: "src/chill.ts", state: "done", seconds: 0.1,
-                                        change: .init(path: "src/chill.ts", added: 4, removed: 1)))
+                                        change: .init(path: "src/chill.ts", added: 4, removed: 1))),
+                            .tool(.init(id: "i-4-test", name: "edit", title: "src/chill.test.ts", state: "done", seconds: 0.1,
+                                        change: .init(path: "src/chill.test.ts", added: 11, removed: 0)))
                          ], dialogs: [])
         case "demo-2":
             return .init(epoch: "demo", state: RemoteState(title: title, folder: folder, status: .running, model: model),
                          items: [
                             .user(id: "j-1", text: "Add a five-day forecast command, with tests.", images: []),
                             .tool(.init(id: "j-2", name: "write", title: "src/forecast.ts", state: "done",
-                                        change: .init(path: "src/forecast.ts", added: 62, removed: 0))),
+                                        change: .init(path: "src/forecast.ts", added: DemoData.forecast.count, removed: 0))),
                             .tool(.init(id: "j-3", name: "write", title: "src/forecast.test.ts", state: "done",
-                                        change: .init(path: "src/forecast.test.ts", added: 38, removed: 0))),
+                                        change: .init(path: "src/forecast.test.ts", added: DemoData.forecastTest.count, removed: 0))),
                             .text(id: "j-4", markdown: "The command and its tests are written. I’d like to run them.")
                          ],
                          dialogs: [.select(id: "d-1", title: "Allow bash: npm test -- --run src/forecast.test.ts",
@@ -590,6 +598,7 @@ enum DemoData {
             return .init(epoch: "demo", state: RemoteState(title: title, folder: folder, status: .idle, model: models[1]),
                          items: [
                             .user(id: "k-1", text: "Give code blocks a dark theme.", images: [RemoteImageRef(id: "demo-page", mimeType: "image/png")]),
+                            .tool(.init(id: "k-edit", name: "edit", title: "styles/code.css", state: "done", change: .init(path: "styles/code.css", added: 3, removed: 2))),
                             .text(id: "k-2", markdown: "Done. Code blocks now follow the site’s theme, and the copy button stays visible in both.")
                          ], dialogs: [])
         case endedID:

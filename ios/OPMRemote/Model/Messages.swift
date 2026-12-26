@@ -293,6 +293,8 @@ enum Requests {
             var data: String
         }
         var session: String
+        /// Of the conversation that was on screen when Send was tapped. The computer refuses it in any other.
+        var epoch: String?
         var text: String
         var images: [Image]?
         var mode: Mode

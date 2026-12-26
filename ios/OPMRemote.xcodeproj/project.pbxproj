@@ -27,6 +27,7 @@
 		A1000000000000000000F001 /* OPMRemote.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = OPMRemote.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		A1000000000000000000F002 /* OPMRemoteTests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = OPMRemoteTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
 		A1000000000000000000F003 /* OPMRemoteUITests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = OPMRemoteUITests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
+		A1000000000000000000F004 /* Signing.xcconfig */ = {isa = PBXFileReference; lastKnownFileType = text.xcconfig; path = Signing.xcconfig; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFileSystemSynchronizedRootGroup section */
@@ -78,6 +79,7 @@
 				A1000000000000000000D001 /* OPMRemote */,
 				A1000000000000000000D002 /* OPMRemoteTests */,
 				A1000000000000000000D003 /* OPMRemoteUITests */,
+				A1000000000000000000F004 /* Signing.xcconfig */,
 				A1000000000000000000E002 /* Products */,
 			);
 			sourceTree = "<group>";
@@ -265,6 +267,7 @@
 /* Begin XCBuildConfiguration section */
 		A10000000000000000008001 /* Debug */ = {
 			isa = XCBuildConfiguration;
+			baseConfigurationReference = A1000000000000000000F004 /* Signing.xcconfig */;
 			buildSettings = {
 				ALWAYS_SEARCH_USER_PATHS = NO;
 				CLANG_ANALYZER_NONNULL = YES;
@@ -298,6 +301,7 @@
 		};
 		A10000000000000000008002 /* Release */ = {
 			isa = XCBuildConfiguration;
+			baseConfigurationReference = A1000000000000000000F004 /* Signing.xcconfig */;
 			buildSettings = {
 				ALWAYS_SEARCH_USER_PATHS = NO;
 				CLANG_ANALYZER_NONNULL = YES;
@@ -332,6 +336,7 @@
 				INFOPLIST_KEY_CFBundleDisplayName = "OPM Remote";
 				INFOPLIST_KEY_LSApplicationCategoryType = "public.app-category.developer-tools";
 				INFOPLIST_KEY_NSCameraUsageDescription = "The camera reads the pairing code that OPM Desktop shows, and takes photos you add to a message.";
+				INFOPLIST_KEY_NSMicrophoneUsageDescription = "The microphone hears what you dictate into a message. Your phone turns it into text.";
 				INFOPLIST_KEY_NSLocalNetworkUsageDescription = "OPM Remote connects to OPM Desktop on your own computer.";
 				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
 				INFOPLIST_KEY_UILaunchScreen_Generation = YES;
@@ -362,6 +367,7 @@
 				INFOPLIST_KEY_CFBundleDisplayName = "OPM Remote";
 				INFOPLIST_KEY_LSApplicationCategoryType = "public.app-category.developer-tools";
 				INFOPLIST_KEY_NSCameraUsageDescription = "The camera reads the pairing code that OPM Desktop shows, and takes photos you add to a message.";
+				INFOPLIST_KEY_NSMicrophoneUsageDescription = "The microphone hears what you dictate into a message. Your phone turns it into text.";
 				INFOPLIST_KEY_NSLocalNetworkUsageDescription = "OPM Remote connects to OPM Desktop on your own computer.";
 				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
 				INFOPLIST_KEY_UILaunchScreen_Generation = YES;
