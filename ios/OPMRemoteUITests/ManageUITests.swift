@@ -194,14 +194,15 @@ final class ManageUITests: RemoteTestCase {
         XCTAssertTrue(app.buttons["session-a-1"].waitForExistence(timeout: 5))
     }
 
-    /// An older computer lists no features; out of touch, nothing is offered at all.
+    /// An older computer isn't used at all; out of touch, nothing is offered.
     func testNothingIsOfferedThatTheComputerCantDo() {
         FakeRemote.control("/scene?v=managed")
         FakeRemote.control("/old")
-        var app = XCUIApplication.paired()
-        XCTAssertEqual(app.offered("s-3"), [])
-        XCTAssertTrue(app.buttons["newSession"].exists, "and nothing opens")
-        XCTAssertEqual(app.offered("s-1"), ["Stop"])
+        var app = XCUIApplication.fresh()
+        app.launch()
+        app.pair()
+        XCTAssertTrue(app.staticTexts["Update OPM Desktop"].waitForExistence(timeout: 10))
+        XCTAssertFalse(app.buttons["newSession"].exists)
         app.terminate()
 
         FakeRemote.control("/reset")

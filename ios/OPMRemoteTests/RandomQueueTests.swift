@@ -6,7 +6,7 @@ import UIKit
 /// The queue of a session in random order: sends, steers, stops, lost answers and other people's messages, against a small
 /// computer that follows Pi's rules, through the app's own connection. Afterwards every photo that this phone sent is in
 /// exactly one place: the computer has it, it waits there, or it is back in the box; or the app said that it can't tell.
-/// The computer keeps the account of design v15; in one run of eight it is an older one that doesn't.
+/// The computer keeps the account of design v15, and "can't tell" counts only for a message that it called `unknown`.
 ///
 /// A failure names its seed: `TEST_RUNNER_QUEUE_SEED=123` runs that one alone. `TEST_RUNNER_QUEUE_RUNS=100000` runs more.
 extension AppModelTests {
@@ -19,9 +19,9 @@ extension AppModelTests {
         await withTaskGroup(of: Void.self) { group in
             for _ in 0..<min(48, seeds.count) { group.addTask { await tally.plays() } }
         }
-        print("queue: \(seeds.count) runs, \(tally.photos) photos, \(tally.back) came back, \(tally.said) with a sentence, left out: \(tally.excepted)")
+        print("queue: \(seeds.count) runs, \(tally.photos) photos, \(tally.back) came back, \(tally.said) with a sentence, \(tally.unknown) in messages that the computer called unknown")
         for f in tally.faults { Issue.record("\(f)") }
-        if one == nil { #expect(tally.back > seeds.count / 20 && tally.excepted.values.reduce(0, +) < tally.photos / 10, "it has to test something") }
+        if one == nil { #expect(tally.back > seeds.count / 20 && tally.unknown < tally.photos / 5, "it has to test something") }
     }
 }
 
@@ -31,8 +31,7 @@ private final class Tally {
     private let last: UInt64
     private var next: UInt64
     private(set) var faults: [String] = []
-    private(set) var excepted: [String: Int] = [:]
-    private(set) var photos = 0, back = 0, said = 0
+    private(set) var photos = 0, back = 0, said = 0, unknown = 0
 
     init(_ seeds: ClosedRange<UInt64>) {
         next = seeds.lowerBound
@@ -46,10 +45,10 @@ private final class Tally {
             let play = Play(seed: seed)
             await play.run()
             if let fault = play.fault { faults.append("seed \(seed): \(fault)\n  \(play.trace.joined(separator: " · "))") }
-            for why in play.excepted.values { excepted[why, default: 0] += 1 }
             photos += play.made
             back += play.cameBack
             said += play.said.count
+            unknown += play.unknown.count
         }
     }
 }
@@ -77,7 +76,7 @@ private final class PiModel {
         let text: String
         let photos: [String]
         let mine: Bool
-        /// Its key, if this phone sent it and the computer takes keys.
+        /// Its key, if this phone sent it.
         let key: String?
     }
 
@@ -112,14 +111,13 @@ private final class PiModel {
     /// What became of each message that came with a key, and last words that it can't say yet.
     private(set) var account: [String: Fate] = [:]
     private(set) var late: [String: Fate] = [:]
-    /// Whether it keeps that account at all.
-    let keeps: Bool
+    /// The keys that it called `unknown`, in an answer or a push.
+    private(set) var unknown: Set<String> = []
     private var epoch = 1, seq = 0, ids = 0, log: [(seq: Int, frame: Wire.Frame)] = []
     var dice: Dice
 
-    init(_ dice: Dice, keeps: Bool) {
+    init(_ dice: Dice) {
         self.dice = dice
-        self.keeps = keeps
     }
 
     var waiting: [Message] { steering + followUp }
@@ -140,6 +138,7 @@ private final class PiModel {
     func falls() {
         guard !late.isEmpty else { return }
         account.merge(late) { _, new in new }
+        unknown.formUnion(late.filter { $0.value == .unknown }.keys)
         if let wire { post(frame(["t": "fates", "fates": late.mapValues(\.rawValue)]), over: wire) }
         late = [:]
     }
@@ -242,7 +241,7 @@ private final class PiModel {
             }
         case .stop:
             var data: [String: Any] = waiting.isEmpty ? [:] : ["queued": waiting.map(\.text)]
-            if keeps, !waiting.isEmpty { data["keys"] = waiting.map { $0.key as Any? ?? NSNull() } }
+            if !waiting.isEmpty { data["keys"] = waiting.map { $0.key as Any? ?? NSNull() } }
             if early { answer(id, data, over: wire) }
             let keys = stops(mine: true)
             if !early { answer(id, data, over: wire) }
@@ -283,7 +282,7 @@ private final class PiModel {
               let type = body["t"] as? String, let id = body["id"] as? String else { return }
         switch type {
         case "hello":
-            answer(id, ["protocol": 1, "computer": ["id": "c", "name": "Mac", "platform": "mac", "app": "1", "features": keeps ? ["manage", "messageKeys"] : ["manage"]]], over: w)
+            answer(id, ["protocol": 1, "computer": ["id": "c", "name": "Mac", "platform": "mac", "app": "1", "features": ["manage", "messageKeys"]]], over: w)
         case "sessions":
             func row(_ id: String, _ status: String) -> [String: Any] {
                 ["id": id, "status": status, "title": "t", "folder": "f", "updatedAt": 1, "open": true, "waiting": 0]
@@ -307,8 +306,9 @@ private final class PiModel {
             calls.append((.send(m, mode: body["mode"] as! String), id, w))
         case "fates":
             let keys = body["keys"] as? [String] ?? []
-            let fates = keys.map { ($0, (late[$0] == nil ? account[$0] ?? .unknown : .waiting).rawValue) }
-            answer(id, ["fates": Dictionary(uniqueKeysWithValues: fates)], over: w)
+            let fates = Dictionary(uniqueKeysWithValues: keys.map { ($0, late[$0] == nil ? account[$0] ?? .unknown : .waiting) })
+            unknown.formUnion(fates.filter { $0.value == .unknown }.keys)
+            answer(id, ["fates": fates.mapValues(\.rawValue)], over: w)
         case "stop":
             calls.append((.stop, id, w))
         default:
@@ -395,8 +395,10 @@ private final class ModelTransport: RemoteTransport, TransportFactory, @unchecke
 private final class Play {
     private(set) var trace: [String] = []
     private(set) var fault: String?
-    /// Photos whose place can't be known, with the reason.
-    private(set) var excepted: [String: String] = [:]
+    /// The photos of each message, by its key.
+    private var sent: [String: [String]] = [:]
+    /// Photos in messages that the computer called unknown: only these may be in two places, and the app has to say so.
+    var unknown: Set<String> { Set(pi.unknown.flatMap { sent[$0] ?? [] }) }
     /// Photos that were in the box when the app said that they may have been sent.
     private(set) var said: Set<String> = []
     private(set) var made = 0
@@ -407,8 +409,6 @@ private final class Play {
     private let m: AppModel
     /// Whether the computer's window stops the run now and then in this one.
     private let othersStop: Bool
-    /// An older computer doesn't say whose photos show up: there, nothing is sure once others send some.
-    private let othersHavePhotos: Bool
 
     private static let tokens: TokenStore = {
         let t = MemoryTokens()
@@ -426,12 +426,9 @@ private final class Play {
     init(seed: UInt64) {
         dice = Dice(state: seed)
         othersStop = dice.chance(30)
-        pi = PiModel(Dice(state: seed &+ 7_777_777), keeps: !dice.chance(12))
-        othersHavePhotos = pi.keeps || dice.chance(50)
-        if !pi.keeps { trace.append("an older computer\(othersHavePhotos ? ", and others' photos" : "")") }
+        pi = PiModel(Dice(state: seed &+ 7_777_777))
         var settings = AppModel.Settings()
         settings.backoff = Backoff(base: 0.001, max: 0.002, jitter: 0)
-        settings.confirmGrace = .milliseconds(3)
         settings.returnGrace = .milliseconds(1)
         settings.repeatWithin = dice.chance(80) ? .seconds(60) : .zero
         m = AppModel(factory: ModelTransport(pi), tokens: Self.tokens, defaults: Self.defaults, settings: settings)
@@ -463,7 +460,7 @@ private final class Play {
         }
         pi.falls()
         if !pi.isGone { m.open("s") }
-        await verify("then", running: pi.running)
+        await verify("then")
         guard fault == nil, !pi.isGone else { return m.suspend() }
         while !pi.waiting.isEmpty {
             pi.takes()
@@ -471,7 +468,7 @@ private final class Play {
             await settle()
         }
         pi.ends()
-        await verify("after the run", running: false)
+        await verify("after the run")
         m.suspend()
     }
 
@@ -526,10 +523,9 @@ private final class Play {
         let blank = (m.drafts["s"] ?? "").isEmpty
         if blank || dice.chance(30) { m.drafts["s"] = text }
         let mode: AppModel.BusyMode = dice.chance(50) ? .steer : .queue
-        let words = m.drafts["s"] ?? "", sent = box
-        guard !sent.isEmpty || !words.isEmpty else { return }
-        note("\(mode) \"\(words.replacingOccurrences(of: "\n", with: "/"))\" \(sent)")
-        if !pi.keeps, othersHavePhotos { except(sent, "an older computer, and others' photos") }
+        let words = m.drafts["s"] ?? ""
+        guard !box.isEmpty || !words.isEmpty else { return }
+        note("\(mode) \"\(words.replacingOccurrences(of: "\n", with: "/"))\" \(box)")
         let before = pi.calls.count
         Task { await m.send(mode) }
         await until(40) { self.pi.calls.count > before || (!self.m.sending && self.m.composerError != nil) }
@@ -538,7 +534,7 @@ private final class Play {
 
     /// From the window or another phone.
     private func other() {
-        let msg = pi.message(dice.pick(["", "", "a", "b"]), othersHavePhotos && dice.chance(50) ? ["x"] : [])
+        let msg = pi.message(dice.pick(["", "", "a", "b"]), dice.chance(50) ? ["x"] : [])
         let mode = pi.running ? dice.pick(["steer", "followUp"]) : "prompt"
         note("other's \(mode) \"\(msg.text)\"")
         pi.gets(msg, mode)
@@ -560,37 +556,31 @@ private final class Play {
         if dice.chance(50) { note("done"); pi.works() }
     }
 
-    private func except(_ photos: [String], _ why: String) {
-        for p in photos where excepted[p] == nil { excepted[p] = why }
-    }
-
     // MARK: The rule
 
-    /// `running`: with an older computer the phone holds on to photos until the run ends, and only then can tell.
-    private func wrong(running: Bool) -> String? {
-        let held = running && !pi.keeps ? m.posted.filter { $0.stage == .there }.flatMap { $0.photos.map(Self.label) } : []
+    private func wrong() -> String? {
+        let excused = said.intersection(unknown)
         let there = pi.had.filter(\.mine).flatMap(\.photos), waits = pi.waiting.filter(\.mine).flatMap(\.photos)
         let here = box + cards.flatMap { $0.photos.map(Self.label) }
         for n in 1...max(1, made) where made > 0 {
             let p = "p\(n)"
-            guard excepted[p] == nil else { continue }
             let on = (there + waits).filter { $0 == p }.count, back = here.filter { $0 == p }.count
-            if on > 1, !said.contains(p) { return "\(p) was sent \(on) times" }
-            if on + back == 0, !held.contains(p) { return "\(p) is nowhere" }
+            if on > 1, !excused.contains(p) { return "\(p) was sent \(on) times" }
+            if on + back == 0 { return "\(p) is nowhere" }
             if back > 1 { return "\(p) is in the box \(back) times" }
-            if on > 0, back > 0, !said.contains(p) { return "\(p) is on the computer and in the box, and nothing says so" }
+            if on > 0, back > 0, !excused.contains(p) { return "\(p) is on the computer and in the box, and nothing says so" }
         }
         return nil
     }
 
-    private func verify(_ when: String, running: Bool) async {
+    private func verify(_ when: String) async {
         // Looking for something lost takes a few moments.
         for i in 0..<250 {
             await settle()
             pi.works()
-            if i > 5, !m.sending, m.stopping.isEmpty, wrong(running: running) == nil { break }
+            if i > 5, !m.sending, m.stopping.isEmpty, wrong() == nil { break }
         }
-        fault = wrong(running: running).map { "\(when), \($0). Box \(box), had \(pi.had.map(\.photos)), waits \(pi.waiting.map(\.photos)), says \(m.composerError ?? "nothing"), holds \(m.posted.map { "\($0.photos.map(Self.label)) \($0.stage)" }), sending \(m.sending)" }
+        fault = wrong().map { "\(when), \($0). Box \(box), had \(pi.had.map(\.photos)), waits \(pi.waiting.map(\.photos)), says \(m.composerError ?? "nothing"), holds \(m.posted.map { "\($0.photos.map(Self.label)) \($0.stage)" }), sending \(m.sending)" }
         cameBack += box.count
     }
 
@@ -610,6 +600,7 @@ private final class Play {
     }
 
     private func listen() {
+        for p in m.posted where !p.photos.isEmpty { sent[p.key] = p.photos.map(Self.label) }
         if m.composerError?.contains("Check before you send it again") == true { said.formUnion(box) }
         for c in cards where c.maybeSent { said.formUnion(c.photos.map(Self.label)) }
     }

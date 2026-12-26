@@ -135,6 +135,32 @@ import Testing
         #expect(m.current == nil && m.computers.isEmpty)
     }
 
+    /// One that can't say what became of a message isn't used: nothing is kept from pairing with it.
+    @Test func anOlderComputerIsNotPairedWith() async throws {
+        let h = try await Self.harness()
+        try await Self.control("/old")
+        await h.model.pair(with: Self.code())
+        guard case .failed(let older) = h.model.pairing else { Issue.record("paired"); return }
+        #expect(older.kind == .updateComputer && older.title == "Update OPM Desktop")
+        #expect(older.message == "OPM Desktop on Studio Mac is older than this app. Update OPM Desktop there, then show a new code.")
+        #expect(h.model.computers.isEmpty && h.model.current == nil && !h.model.isConnected)
+        #expect(try h.tokens.token(for: "c-1") == nil)
+    }
+
+    /// A paired one that is older now: said, nothing is sent, the pairing stays, and after an update it works again.
+    @Test func aPairedComputerThatIsOlderSaysToUpdate() async throws {
+        let m = try await Self.paired().model
+        try await Self.control("/old")
+        let said = Link.blocked("OPM Desktop on Studio Mac is older than this app. Update OPM Desktop there.")
+        try await Self.eventually(8, "said") { m.link == said }
+        await m.tryAgain()
+        #expect(m.link == said && !m.isConnected && m.computers.count == 1)
+        try await Self.control("/reset")
+        await m.tryAgain()
+        try await Self.eventually(5, "updated") { m.isConnected }
+        m.suspend()
+    }
+
     @Test func aRemovedPhoneGoesBackToPairingAndSaysWhy() async throws {
         let h = try await Self.paired()
         try await Self.control("/close?code=4002")
@@ -474,6 +500,23 @@ import Testing
         try await Self.eventually(5, "said so") { m.composerError == AppModel.doubt }
         #expect(m.drafts["s-3"]?.hasPrefix("Go on") == true && Self.said("Go on", m) == 0)
         #expect(try await Self.sends().count == 1)
+        m.suspend()
+    }
+
+    /// Sent again by hand and refused: the refusal is said, and that it may have been sent before still is, too.
+    @Test func aRefusalDoesNotCoverTheDoubt() async throws {
+        let m = try await Self.paired(repeats: false).model
+        m.open("s-3")
+        try await Self.eventually(5, "snapshot") { m.conversation?.isLoaded == true }
+        try await Self.control("/lose?t=send&done=0")
+        m.drafts["s-3"] = "Go on"
+        await m.send()
+        try await Self.eventually(8, "said") { m.composerError == AppModel.doubt && m.returning.isEmpty && m.conversation?.live == true }
+        try await Self.control("/fail?t=send&message=Not%20now.")
+        await m.send()
+        #expect(m.composerError == "Not now. " + AppModel.doubt && m.drafts["s-3"] == "Go on")
+        await m.send()
+        #expect(m.composerError == nil && m.drafts["s-3"] == "" && m.doubts.isEmpty)
         m.suspend()
     }
 

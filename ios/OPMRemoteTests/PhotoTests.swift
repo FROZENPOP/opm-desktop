@@ -173,13 +173,8 @@ final class SlowTransport: RemoteTransport {
 /// With test/fake-remote.
 extension AppModelTests {
     /// s-3 open, idle, with a model that takes photos.
-    /// `older`: a computer from before messages had keys.
-    private static func ready(_ session: String = "s-3", repeats: Bool = true, older: Bool = false) async throws -> AppModel {
+    private static func ready(_ session: String = "s-3", repeats: Bool = true) async throws -> AppModel {
         let m = try await paired(repeats: repeats).model
-        if older {
-            try await control("/old")
-            try await eventually(8, "back") { m.isConnected && m.features.isEmpty }
-        }
         m.open(session)
         try await eventually(8, "open") { m.conversation?.isLoaded == true && m.conversation?.live == true }
         #expect(await m.setModel(try #require(try await m.models().models.last)) == nil)
@@ -409,33 +404,6 @@ extension AppModelTests {
         #expect(m.drafts["s-1"] == "Look" && m.posted.isEmpty)
         if !open { m.open("s-1") }
         #expect(m.composerError?.hasPrefix("Pi didn’t get your message") == true)
-        m.suspend()
-    }
-
-    /// A computer from before the keys: whatever isn't certain comes back with a word, and what is shown is forgotten.
-    @Test(arguments: ["taken", "stopped", "stopped elsewhere", "lost"]) func anOlderComputerLosesNoPhotos(_ how: String) async throws {
-        let m = try await Self.ready("s-1", older: true)
-        #expect(!m.keepsAccount)
-        try await Self.control("/hold?session=s-1")
-        try await Self.add(1, m, "s-1")
-        let photos = m.photos(in: "s-1")
-        if how == "lost" { try await Self.control("/lose?t=send&done=1") }
-        await m.send(.queue)
-        #expect(try await Self.sent("send").last?["key"] == nil)
-        switch how {
-        case "taken":
-            #expect(m.photos(in: "s-1").isEmpty)
-            try await Self.control("/take?session=s-1")
-            try await Self.eventually(5, "forgotten") { m.posted.isEmpty && Self.sentImages(m).count == 1 }
-            #expect(m.photos(in: "s-1").isEmpty && m.composerError == nil)
-        case "lost":
-            try await Self.eventually(8, "said") { m.composerError == AppModel.doubt }
-            #expect(m.photos(in: "s-1") == photos)
-        default:
-            if how == "stopped" { await m.stop() } else { try await Self.control("/halt?session=s-1") }
-            try await Self.eventually(8, "given back") { m.photos(in: "s-1") == photos }
-            #expect(m.composerError?.contains("Check before you send it again") == true)
-        }
         m.suspend()
     }
 

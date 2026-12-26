@@ -48,8 +48,7 @@
 //                         are there by themselves
 //   /changes              what every session changed from now on: the body, { files }
 //   /model?session=S&id=M the session's model is changed on the computer
-//   /old                  an OPM Desktop from before sessions could be managed: no `features`, and nothing that came with
-//                         them; cuts every connection
+//   /old                  an OPM Desktop that lists no `features`, which the app refuses; cuts every connection
 //   /put?session=ID       the body, a list of ops, happens in the session. A tool's `startedAgo` (seconds) becomes its
 //                         `startedAt`
 //   /folder?id=ID         the folder's name and path from now on: the body, { name, path }
@@ -576,9 +575,6 @@ function onConnection(ws) {
   })
 }
 
-/** Not a computer from before messages had keys. */
-const keeps = () => replies.hello.computer.features?.includes('messageKeys') === true
-
 function handle(c, req, ok, fail) {
   if (req.t === 'delete' && deleted.has(req.session)) return ok()
   const known = (id) => replies.sessions.sessions.some((s) => s.id === id)
@@ -660,12 +656,12 @@ function handle(c, req, ok, fail) {
       return ok({ items: s.items.slice(from, at), more: from > 0 })
     }
     case 'fates': {
-      if (!keeps() || !Array.isArray(req.keys) || req.keys.length > 100) return fail('invalid', 'That request can’t be read.')
+      if (!Array.isArray(req.keys) || req.keys.length > 100) return fail('invalid', 'That request can’t be read.')
       return ok({ fates: Object.fromEntries(req.keys.map((key) => [key, fates.get(key) ?? 'unknown'])) })
     }
     case 'send': {
       const s = sim(req.session)
-      const key = keeps() ? req.key : undefined
+      const { key } = req
       if (key !== undefined && !KEY.test(key)) return fail('invalid', 'That message can’t be sent.')
       // Again: answered as the first was, and nothing is sent twice.
       if (fates.has(key)) return ok()
@@ -707,7 +703,7 @@ function handle(c, req, ok, fail) {
       const s = sim(req.session)
       const queued = [...s.state.queue.steering, ...s.state.queue.followUp]
       const keys = dropLine(s)
-      ok(queued.length ? { queued, ...(keeps() && { keys }) } : {})
+      ok(queued.length ? { queued, keys } : {})
       became(keys, 'returned') // its own answer names them first
       halt(s)
       return

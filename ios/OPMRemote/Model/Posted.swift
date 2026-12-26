@@ -40,8 +40,8 @@ struct Posted: Equatable, Sendable {
     /// The box's photos that went with it.
     let photos: [Photo]
     let mode: Requests.Send.Mode
-    /// For a computer that keeps no account: the messages with photos that were there before.
-    var before: Set<String> = []
+    /// The box held something that may have been sent before.
+    var wasDoubtful = false
     let at = ContinuousClock.now
     var stage = Stage.sending
     /// May go out by itself once more, under the same key.
@@ -76,9 +76,7 @@ struct ClosedSession: Equatable, Identifiable {
 extension AppModel {
     static let checking = String(localized: "Your computer didn’t confirm your message. Checking whether it arrived…")
     static let doubt = String(localized: "Your message may not have been sent. Check before you send it again.")
-
-    /// The computer keeps an account of what this phone sends.
-    var keepsAccount: Bool { features.contains(RemoteComputer.Feature.messageKeys) }
+    static let unknown = String(localized: "Your computer can’t say whether Pi got your message, so it is back in the message box. It may have been sent. Check before you send it again.")
 
     /// A message is on its way. Nothing else is sent until that is over.
     var sending: Bool { posted.contains { $0.stage == .sending } }
@@ -92,8 +90,10 @@ extension AppModel {
     /// Of the computer in use.
     func posted(in session: String) -> [Posted] { posted.filter { $0.session == session && $0.computer == current?.id } }
 
-    /// Said in the session's page, now or when it is opened next.
+    /// Said in the session's page, now or when it is opened next. That something in the box may have been sent is never
+    /// covered by it.
     func tell(_ session: String, _ sentence: String) {
+        let sentence = isDoubtful(session) && ![Self.doubt, Self.unknown].contains(sentence) ? "\(sentence) \(Self.doubt)" : sentence
         if conversation?.session == session { composerError = sentence } else { notes[session] = sentence }
     }
 
@@ -104,7 +104,11 @@ extension AppModel {
 
     /// It is known now what became of a message without an answer.
     func unsay(_ session: String) {
-        if conversation?.session == session, composerError == Self.checking || composerError == Self.doubt { composerError = nil }
+        guard conversation?.session == session, let said = composerError else { return }
+        if isDoubtful(session) {
+            // Something else in the box is still in doubt.
+            if said == Self.checking { composerError = Self.doubt }
+        } else if said == Self.checking || said == Self.doubt { composerError = nil } else if said.hasSuffix(" " + Self.doubt) { composerError = String(said.dropLast(Self.doubt.count + 1)) }
     }
 
     // MARK: What the computer says
@@ -127,6 +131,7 @@ extension AppModel {
                 if p.stage == .there {
                     back[p.session, default: []].append((p, fate))
                 } else {
+                    if p.wasDoubtful { doubts.insert(p.session) }
                     unsay(p.session) // the box has it still
                 }
             case .unknown:
@@ -144,8 +149,12 @@ extension AppModel {
         let p = posted[i]
         guard p.stage != .there else { return }
         posted[i].stage = .there
+        // While it was on its way, another one may have come back that is in doubt.
+        if p.stage == .unsure {
+            doubts.remove(p.session)
+            for j in posted.indices where posted[j].session == p.session { posted[j].wasDoubtful = false }
+        }
         unsay(p.session)
-        doubts.remove(p.session)
         boxPhotos[p.session]?.removeAll { b in p.photos.contains { $0.id == b.id } }
         guard let now = drafts[p.session] else { return }
         if now == p.draft { drafts[p.session] = "" } else if now.hasSuffix("\n\n" + p.draft) { drafts[p.session] = String(now.dropLast(p.draft.count + 2)) }
@@ -160,7 +169,7 @@ extension AppModel {
         release(session)
         if list.contains(where: { $0.fate == .unknown }) {
             doubts.insert(session)
-            tell(session, String(localized: "Your computer can’t say whether Pi got your message, so it is back in the message box. It may have been sent. Check before you send it again."))
+            tell(session, Self.unknown)
         } else if lostStops.contains(session) {
             tell(session, String(localized: "Your computer didn’t confirm the stop. What you sent and was still waiting is back in the message box."))
         } else {
@@ -181,7 +190,6 @@ extension AppModel {
         }
         giveBack(messages, to: session)
         lostStops.remove(session)
-        if !keepsAccount { stoppedWithoutAccount(session, gaveBack: !texts.isEmpty) }
     }
 
     /// The stop is over: what came back without being in its answer.
@@ -191,15 +199,7 @@ extension AppModel {
 
     /// The stop has no answer: what it took back is asked for when the computer is there again.
     func stopLost(_ session: String) async {
-        if !keepsAccount {
-            hear(unknown(posted.filter { $0.session == session && $0.stage == .there }))
-        } else if isConnected {
-            await look(in: session)
-        }
-    }
-
-    private func unknown(_ messages: [Posted]) -> [String: Fate] {
-        Dictionary(messages.map { ($0.key, .unknown) }, uniquingKeysWith: { a, _ in a })
+        if isConnected { await look(in: session) }
     }
 
     // MARK: Asking
@@ -210,25 +210,23 @@ extension AppModel {
         guard let conn = connection else { return }
         let asked = posted.filter { $0.computer == current?.id && $0.stage != .sending && (session == nil || $0.session == session) }
         guard !asked.isEmpty else { return }
-        if keepsAccount {
-            for start in stride(from: 0, to: asked.count, by: Remote.Limits.keys) {
-                let part = asked[start..<min(start + Remote.Limits.keys, asked.count)]
-                do {
-                    let fates = try await conn.request(Requests.Fates(keys: part.map(\.key))).fates
-                    guard connection === conn else { return }
-                    // Something may have become of it since it was asked.
-                    hear(fates.filter { key, fate in fate != .unknown || part.contains { $0.key == key && $0.stage == stage(of: key) } })
-                } catch RemoteError.disconnected {
-                    return
-                } catch {
-                    guard connection === conn else { return }
-                }
+        for start in stride(from: 0, to: asked.count, by: Remote.Limits.keys) {
+            let part = asked[start..<min(start + Remote.Limits.keys, asked.count)]
+            do {
+                let fates = try await conn.request(Requests.Fates(keys: part.map(\.key))).fates
+                guard connection === conn else { return }
+                // Something may have become of it since it was asked.
+                hear(fates.filter { key, fate in fate != .unknown || part.contains { $0.key == key && $0.stage == stage(of: key) } })
+            } catch RemoteError.disconnected {
+                return
+            } catch {
+                guard connection === conn else { return }
             }
         }
         posted.removeAll { $0.stage == .unsure && !stillIn($0) }
         for p in asked where p.stage == .looking && stage(of: p.key) == .looking {
             guard let i = posted.firstIndex(where: { $0.key == p.key }) else { continue }
-            if keepsAccount, canRepeat(posted[i]) {
+            if canRepeat(posted[i]) {
                 posted[i].stage = .sending
                 posted[i].repeats = false
                 let again = posted[i]
@@ -296,48 +294,5 @@ extension AppModel {
         doubts.remove(session)
         notes[session] = nil
         lostStops.remove(session)
-    }
-
-    // MARK: A computer without the account
-
-    /// An older computer tells only the texts of what waits. Once the conversation has as many new messages with photos as
-    /// this phone sent, all of them were taken. If the run ends without that, they come back, with a word. Texts come back
-    /// with a stop.
-    func followWithoutAccount(_ store: ConversationStore, late: Bool = false) {
-        guard !keepsAccount, store.isLoaded else { return }
-        // One that may have arrived would be taken for another.
-        let sent = posted.filter { $0.session == store.session && !$0.photos.isEmpty }
-        if let first = sent.first, sent.allSatisfy({ $0.stage == .there && $0.epoch == store.epoch }) {
-            let new = store.items.filter { if case let .user(id, _, images) = $0 { !images.isEmpty && !first.before.contains(id) } else { false } }.map(\.id)
-            if new.count >= sent.count {
-                posted.removeAll { p in sent.contains { $0.key == p.key } }
-                for i in posted.indices { posted[i].before.formUnion(new) }
-            }
-        }
-        guard store.state?.queue == .empty, !sending, !stopping.contains(store.session) else { return }
-        posted.removeAll { $0.session == store.session && $0.stage == .there && $0.photos.isEmpty }
-        let lost = posted.filter { $0.session == store.session && $0.stage == .there }
-        guard !lost.isEmpty, store.state?.status.isBusy != true else { return }
-        if late { return hear(unknown(lost)) }
-        // It leaves the queue a moment before it shows.
-        Task {
-            try? await Task.sleep(for: settings.confirmGrace)
-            if conversation === store { followWithoutAccount(store, late: true) }
-        }
-    }
-
-    func followWithoutAccount(_ session: String) {
-        if let store = conversation, store.session == session { followWithoutAccount(store) }
-    }
-
-    private func stoppedWithoutAccount(_ session: String, gaveBack: Bool) {
-        // Nothing waited: the conversation shows whether they were taken.
-        guard gaveBack else { return }
-        let photos = posted(in: session).filter { $0.stage == .there }.sorted(by: Posted.order).flatMap(\.photos)
-        posted.removeAll { $0.session == session && $0.stage == .there }
-        guard !photos.isEmpty else { return }
-        giveBack([("", photos)], to: session)
-        doubts.insert(session)
-        tell(session, String(localized: "The photos of your last messages are back in the message box, but they may have been sent. Check before you send it again."))
     }
 }

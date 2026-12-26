@@ -45,8 +45,6 @@ struct PairingFailure: Equatable, Sendable {
 final class AppModel {
     struct Settings: Sendable {
         var backoff = Backoff()
-        /// How long a message that left the queue may take to show in the conversation.
-        var confirmGrace: Duration = .milliseconds(1500)
         /// How long Send takes no taps after a stop put messages back in the box.
         var returnGrace: Duration = .seconds(1)
         /// A message without an answer goes out once more by itself only so long after Send was tapped.
@@ -270,6 +268,7 @@ final class AppModel {
             connection = conn
             let hello = try await conn.request(Requests.Hello(app: settings.appVersion, token: token), timeout: .seconds(10))
             guard gen == generation else { return }
+            try Self.checkAge(of: hello.computer, sentence: String(localized: "OPM Desktop on \(hello.computer.name) is older than this app. Update OPM Desktop there."))
             connected(hello.computer)
             conn.startHeartbeat(every: settings.heartbeat)
             let before = sessions
@@ -375,7 +374,6 @@ final class AppModel {
             let before = (store.epoch, store.dialogs)
             store.apply(snap)
             rewatching = false
-            followWithoutAccount(store)
             // After a new epoch the same questions have new ids: nothing says they were answered.
             if before.0 == store.epoch { settled(store, before: before.1) }
             if firstMessage == store.session {
@@ -388,7 +386,6 @@ final class AppModel {
             switch store.apply(update) {
             case .applied:
                 rewatching = false
-                followWithoutAccount(store)
                 settled(store, before: before)
             case .ignored:
                 break
@@ -588,9 +585,8 @@ final class AppModel {
         let mode: Requests.Send.Mode = (store.state?.status.isBusy ?? false) ? (busyMode == .steer ? .steer : .followUp) : .prompt
         var message = Posted(key: UUID().uuidString.lowercased(), computer: current?.id, session: session, title: store.state?.title,
                              epoch: store.epoch, draft: draft, text: text, photos: photos, mode: mode)
-        if !keepsAccount {
-            message.before = Set(store.items.compactMap { if case let .user(id, _, images) = $0, !images.isEmpty { id } else { nil } })
-        }
+        // All of the box goes, so the doubt goes with it, and comes back if it is refused.
+        message.wasDoubtful = doubts.remove(session) != nil
         mine.insert(message.key)
         posted.append(message)
         photoProblem[session] = nil
@@ -601,11 +597,10 @@ final class AppModel {
     /// Sends what `posted` holds, the first time or once more.
     func post(_ p: Posted, over conn: RemoteConnection) async {
         let session = p.session, sentIn = era
-        defer { followWithoutAccount(session) }
         do {
             let images = await Self.images(p.photos)
             _ = try await conn.request(Requests.Send(session: session, epoch: p.epoch, text: p.text, images: images, mode: p.mode,
-                                                     key: keepsAccount ? p.key : nil), timeout: Self.patience(p.photos))
+                                                     key: p.key), timeout: Self.patience(p.photos))
             // Whatever is on screen by now. What was typed meanwhile stays.
             hear([p.key: .waiting])
             lostStops.remove(session)
@@ -616,6 +611,7 @@ final class AppModel {
             if case .server(_, let message) = error {
                 posted.remove(at: i)
                 // OPM Desktop started again since the first time, and knows nothing of that.
+                if p.wasDoubtful { doubts.insert(session) }
                 if !p.repeats, case .server(.notFound, _) = error { doubts.insert(session) }
                 guard era == sentIn else { return }
                 if let store = conversation, store.session == session, await closedIfGone(store, error) { return }
@@ -668,7 +664,6 @@ final class AppModel {
                 stopping.remove(session)
                 stopEnded(session)
                 release(session)
-                followWithoutAccount(session)
             }
         }
         // What Pi doesn't have yet is not to reach it after this.
@@ -677,6 +672,11 @@ final class AppModel {
             let reply = try await conn.request(Requests.Stop(session: session))
             guard era == sentIn else { return }
             handBack(reply.queued, reply.keys, to: session)
+            // Until the page shows that the run is over: the second tap of two is not a second stop.
+            let end = ContinuousClock.now + settings.returnGrace
+            while era == sentIn, isConnected, let store = conversation, store.session == session, store.state?.status.isBusy == true, .now < end {
+                try? await Task.sleep(for: .milliseconds(20))
+            }
         } catch {
             if case RemoteError.server = error { throw error }
             lostStops.insert(session)
@@ -734,7 +734,7 @@ final class AppModel {
         }
         if code.v < Remote.protocolVersion {
             pairing = .failed(.init(kind: .updateComputer, title: String(localized: "Update OPM Desktop"),
-                                    message: String(localized: "OPM Desktop on \(code.name) is older than this app. Update OPM Desktop there, then show a new code.")))
+                                    message: Self.olderThanThis(code.name)))
             return
         }
         pairingConnection?.close()
@@ -757,6 +757,7 @@ final class AppModel {
             let reply = try await conn.request(Requests.Pair(app: settings.appVersion, code: code.code, phone: settings.phoneName),
                                                timeout: settings.pairTimeout)
             guard pairingConnection === conn else { conn.close(); return }
+            try Self.checkAge(of: reply.computer, sentence: Self.olderThanThis(code.name))
             try tokens.save(reply.token, for: reply.computer.id)
             pairingConnection = nil
             Log.info("paired")
@@ -770,6 +771,15 @@ final class AppModel {
             pairing = .failed(Self.failure(error, name: code.name))
             Log.info("pairing failed")
         }
+    }
+
+    private static func olderThanThis(_ name: String) -> String {
+        String(localized: "OPM Desktop on \(name) is older than this app. Update OPM Desktop there, then show a new code.")
+    }
+
+    /// One that can't say what became of a message isn't used at all.
+    private static func checkAge(of computer: RemoteComputer, sentence: String) throws {
+        guard computer.features?.contains(RemoteComputer.Feature.messageKeys) == true else { throw RemoteError.server(code: .updateComputer, message: sentence) }
     }
 
     private static func failure(_ error: Error, name: String) -> PairingFailure {
