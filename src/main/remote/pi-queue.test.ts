@@ -169,6 +169,7 @@ class ModelPi {
         this.file++
         this.answer(cmd, { ok: true, data: { cancelled: false } })
       } else if (cmd.type === 'get_state') this.answer(cmd, { ok: true, data: { sessionFile: `f${this.file}`, pendingMessageCount: this.list.steering.length + this.list.followUp.length } })
+      else if (cmd.message === '/ask') this.dialogs.push(cmd)
       else if (m) later.push(() => this.message(cmd, m))
     }
     for (const f of later) f()
@@ -192,6 +193,8 @@ class ModelPi {
     this.answer(cmd, { ok: true, data: { disposition: 'queued' } })
   }
   messages = new Set<Msg>()
+  /** Commands of an extension that wait for the owner's answer to a dialog. */
+  dialogs: Cmd[] = []
   leave(): void {
     for (const m of this.messages) if (m.where === 'queue' || m.where === 'flight') m.where = 'gone'
     this.steering = []
@@ -298,6 +301,9 @@ function play(seed: number, fails = 0): Result {
       })
     })
   }
+  /** What the window does next, at once or in its own time: also after the account stopped waiting for it. */
+  const soon: (() => void)[] = []
+  const next = (f: () => void): void => (rnd() < 0.5 ? f() : void soon.push(f))
   const windowClears = (stop: boolean): void => {
     busy = true
     const clear: Cmd = { type: 'clear_queue' }
@@ -305,31 +311,34 @@ function play(seed: number, fails = 0): Result {
     write(clear, undefined, (r) => {
       const d = (r.ok ? r.data : {}) as { steering: string[]; followUp: string[] }
       if (stop) {
-        const abort: Cmd = { type: 'abort' }
-        queue.fromWindow(abort)
-        return write(abort, undefined, () => (busy = false))
+        return next(() => {
+          const abort: Cmd = { type: 'abort' }
+          queue.fromWindow(abort)
+          write(abort, undefined, () => (busy = false))
+        })
       }
       // As the window's store does it: the first with that text goes, the others are sent again, one after the other.
       const rest = [...d.steering.map((text) => ({ type: 'steer', text })), ...d.followUp.map((text) => ({ type: 'follow_up', text }))]
       const gone = rest.length ? pick(rest) : undefined
       if (gone) rest.splice(rest.findIndex((x) => x.type === gone.type && x.text === gone.text), 1)
-      const next = (): void => {
+      const again = (): void => {
         const x = rest.shift()
         if (!x) return void (busy = false)
         const cmd: Cmd = { type: x.type, message: x.text }
         copied = undefined
         queue.fromWindow(cmd)
         // Whose copy it is, by the account's own word; what became of the copy is the model's.
-        write(cmd, { text: x.text, photos: [], tag: copied, where: 'sent' }, next)
+        write(cmd, { text: x.text, photos: [], tag: copied, where: 'sent' }, () => next(again))
       }
-      next()
+      next(again)
     })
   }
   const deliver = (n: number): void => {
     for (const f of pi.out.splice(0, n)) f()
   }
   const settleAll = (): void => {
-    for (let i = 0; i < 3000 && (line.length || pi.out.length || pi.run); i++) {
+    for (let i = 0; i < 3000 && (line.length || pi.out.length || pi.run || soon.length); i++) {
+      for (const f of soon.splice(0)) f()
       pi.take(line.splice(0))
       pi.step()
       deliver(Infinity)
@@ -349,7 +358,12 @@ function play(seed: number, fails = 0): Result {
     else if (x < 0.95 && !busy && !queue.removing) windowClears(rnd() < 0.5)
     else if (x < 0.952 && !busy && !queue.removing) write({ type: 'fork' })
     else if (x < 0.955) write({ type: 'get_state' })
+    else if (x < 0.965) write({ type: 'prompt', message: '/ask' })
+    else if (x < 0.97) for (const cmd of pi.dialogs.splice(0)) pi.answer(cmd, { ok: true, data: { disposition: 'handled' } })
+    else if (x < 0.985) soon.shift()?.()
+    else vi.advanceTimersByTime(pick([10, 400, 900, 1100]))
   }
+  // A dialog may stay open for ever; every last word comes all the same.
   settleAll()
   const exits = rnd() < 0.3
   if (exits) {
@@ -394,6 +408,79 @@ describe('against a model of Pi', () => {
     expect(twice / keys).toBeLessThan(0.003)
     expect(unknown / keys).toBeLessThan(fails ? 0.02 : 0.006)
   }, 60_000)
+})
+
+describe("the window's removal of one message", () => {
+  beforeEach(() => void vi.useFakeTimers())
+  afterEach(() => void vi.useRealTimers())
+  const ok = (data?: unknown): RpcResult<unknown> => ({ ok: true, data })
+  /** 'one', 'two' and 'three' wait, and the window has cleared them. */
+  const cleared = (): { q: PiQueue<{ n: string }>; words: Record<string, LastWord>; copies: string[]; list(steering: string[]): void; resend(message: string): RpcCommandInput } => {
+    const words: Record<string, LastWord> = {}
+    const copies: string[] = []
+    const q = new PiQueue<{ n: string }>({ ended: ({ n }, w) => (words[n] = w), again: ({ n }) => copies.push(n) })
+    const list = (steering: string[]): void => q.event({ type: 'queue_update', steering, followUp: [] })
+    const texts = ['one', 'two', 'three']
+    for (const [i, message] of texts.entries()) {
+      const cmd = { type: 'steer', message }
+      q.wrote(cmd, { n: message })
+      list(texts.slice(0, i + 1))
+      q.answered(cmd, ok({ disposition: 'queued' }))
+    }
+    const clear = { type: 'clear_queue' }
+    q.fromWindow(clear)
+    q.wrote(clear)
+    vi.advanceTimersByTime(60_000) // Pi is slow, and the window can't go on before it answers
+    expect(q.removing).toBeDefined()
+    list([])
+    q.answered(clear, ok({ steering: texts, followUp: [] }))
+    return {
+      q,
+      words,
+      copies,
+      list,
+      resend(message) {
+        const cmd = { type: 'steer', message }
+        q.fromWindow(cmd)
+        q.wrote(cmd)
+        return cmd
+      }
+    }
+  }
+
+  it("is over a second after Pi's answer, whatever else goes to Pi or waits for an answer", () => {
+    const { q, words } = cleared()
+    q.wrote({ type: 'prompt', message: '/ask' }) // a dialog stays open
+    for (let ms = 0; ms < 900; ms += 300) {
+      vi.advanceTimersByTime(300)
+      const cmd = { type: 'get_available_models' }
+      q.wrote(cmd)
+      q.answered(cmd, ok())
+    }
+    expect([words, q.removing !== undefined]).toEqual([{}, true])
+    vi.advanceTimersByTime(100)
+    expect([words, q.removing]).toEqual([{ one: 'returned', two: 'returned', three: 'returned' }, undefined])
+  })
+
+  it("goes on while Pi takes the window's messages again, for three seconds at most; one sent again later is a new message of the window's", () => {
+    const { q, words, copies, list, resend } = cleared()
+    vi.advanceTimersByTime(900)
+    const two = resend('two')
+    vi.advanceTimersByTime(1900)
+    list(['two'])
+    q.answered(two, ok({ disposition: 'queued' }))
+    // The word on the first copy of 'two'; the other has none yet.
+    expect([copies, words, q.removing !== undefined]).toEqual([['two'], { one: 'returned', two: 'returned' }, true])
+    vi.advanceTimersByTime(200)
+    expect([words, q.removing]).toEqual([{ one: 'returned', two: 'returned', three: 'returned' }, undefined])
+    const three = resend('three')
+    list(['two', 'three'])
+    q.answered(three, ok({ disposition: 'queued' }))
+    q.event({ type: 'message_start', message: { role: 'user', content: 'two' } })
+    q.event({ type: 'message_start', message: { role: 'user', content: 'three' } })
+    expect([copies, words]).toEqual([['two'], { one: 'returned', two: 'taken', three: 'returned' }])
+    expect(q.empty).toBe(true)
+  })
 })
 
 describe('what the model leaves out', () => {
@@ -486,6 +573,17 @@ describe('what the model leaves out', () => {
     expect(words).toEqual({})
     q.answered(abort, { ok: true, data: undefined })
     expect(words).toEqual({ a: 'returned' })
+  })
+
+  it('a run that fails with thousands waiting takes no longer for each of them', () => {
+    const { q, words, put } = start()
+    q.event({ type: 'turn_end' })
+    for (let n = 0; n < 3000; n++) put(`${n}`, 'steer', '')
+    const from = performance.now()
+    q.event({ type: 'message_start', message: { role: 'assistant', content: [] } })
+    expect(performance.now() - from).toBeLessThan(100)
+    expect(words['0']).toBe('unknown')
+    expect(new Set(Object.values(words))).toEqual(new Set(['unknown']))
   })
 
   it('Pi ends: what waits, what is on its way and a prompt it has not shown are returned', () => {

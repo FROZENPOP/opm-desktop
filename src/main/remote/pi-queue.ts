@@ -57,7 +57,10 @@ interface Underway<T> {
 interface Removal<T> {
   cmd: RpcCommandInput
   rest: Message<T>[]
+  /** What the window sent last: the clear, or a message again. It sends the next one when Pi has answered. */
+  own: RpcCommandInput
   timer?: NodeJS.Timeout
+  limit?: NodeJS.Timeout
   over: Promise<void>
   end(): void
 }
@@ -67,7 +70,7 @@ export interface PiQueueDeps<T> {
   ended(tag: T, word: LastWord): void
   /** The window sent this message again: one more copy, which gets a last word of its own. */
   again(tag: T): void
-  /** How long the window may take between a clear_queue, or an answer, and what it sends next. */
+  /** How long the window may take between Pi's answer and what it sends next; three times that for all of it. */
   resendMs?: number
 }
 
@@ -123,7 +126,11 @@ export class PiQueue<T extends object> {
   /** Messages the window sent again, by the command. */
   private copies = new WeakMap<RpcCommandInput, T>()
 
-  constructor(private deps: PiQueueDeps<T>) {}
+  private resendMs: number
+
+  constructor(private deps: PiQueueDeps<T>) {
+    this.resendMs = deps.resendMs ?? RESEND_MS
+  }
 
   /** While the window may be sending messages again that it took out of the queue: one that comes between would lose its
    * place, or be cleared by the Stop this may still turn out to be. */
@@ -144,9 +151,11 @@ export class PiQueue<T extends object> {
       const removal: Removal<T> = {
         cmd,
         rest: [],
+        own: cmd,
         over: new Promise((r) => (over = r)),
         end: () => {
           clearTimeout(removal.timer)
+          clearTimeout(removal.limit)
           if (this.removal === removal) this.removal = undefined
           for (const m of removal.rest) m.resendable = false
           over()
@@ -175,6 +184,7 @@ export class PiQueue<T extends object> {
     for (const x of r.rest.splice(0, at + 1)) x.resendable = false
     if (!r.rest.length) return r.end()
     this.settle()
+    r.own = cmd
     this.waitForWindow(r)
   }
 
@@ -188,7 +198,7 @@ export class PiQueue<T extends object> {
       u.message = { text: typeof cmd.message === 'string' ? cmd.message : '', photos, tag: tag ?? this.copies.get(cmd), kind: kind ?? 'steering', seq: 0, turn: 0 }
     }
     this.underway.push(u)
-    if (this.removal) this.waitForWindow(this.removal)
+    if (this.removal?.own === cmd) this.waitForWindow(this.removal, false)
   }
 
   /** Pi's answer. `ahead`: read before events that came earlier. */
@@ -210,7 +220,10 @@ export class PiQueue<T extends object> {
       this.file = data.sessionFile
     }
     if (!this.underway.some((x) => x.message)) this.strangers = []
-    if (this.removal) this.waitForWindow(this.removal)
+    const removal = this.removal
+    if (removal?.own !== cmd) return
+    removal.limit ??= setTimeout(() => removal.end(), 3 * this.resendMs).unref()
+    this.waitForWindow(removal)
   }
 
   private messageAnswered(u: Underway<T>, m: Message<T>, ok: boolean, disposition: unknown): void {
@@ -349,12 +362,10 @@ export class PiQueue<T extends object> {
     this.settle()
   }
 
-  /** Counts only while the window has nothing to wait for itself. */
-  private waitForWindow(r: Removal<T>): void {
+  /** The window is next, unless it still waits for an answer itself. Nobody else's commands count. */
+  private waitForWindow(r: Removal<T>, isNext = true): void {
     clearTimeout(r.timer)
-    if (this.underway.some((u) => u.message || u.cmd === r.cmd)) return
-    r.timer = setTimeout(() => r.end(), this.deps.resendMs ?? RESEND_MS)
-    r.timer.unref()
+    if (isNext) r.timer = setTimeout(() => r.end(), this.resendMs).unref()
   }
 
   /** What a clear took out can't be on its way into the conversation any more. */
@@ -421,6 +432,11 @@ export class PiQueue<T extends object> {
   /** The run failed between two turns, and with it went what Pi had taken out of its queue by then, if it had: one, or
    * all that waited, as the owner set it. Pi still lists their texts. */
   private failed(): void {
+    const waits = new Set(this.worlds.flatMap((w) => KINDS.flatMap((k) => w.queue[k])))
+    if (waits.size > MAX_WORLDS) {
+      for (const m of waits) this.last(m, 'unknown')
+      return
+    }
     this.worlds = this.worlds.flatMap((w) => {
       // Those that came since the turn ended may have come too late for it.
       const waited = (k: Kind): number => w.queue[k].filter((m) => m.turn < this.turn).length

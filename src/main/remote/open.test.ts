@@ -493,6 +493,18 @@ describe('what ends the run or the session: a waiting message goes to Pi before 
     host.stop()
   })
 
+  it("a message whose time runs out while the window changes what waits is told so", async () => {
+    const { host, c } = remote(FILE, 40)
+    const run = windowOpens(FILE)
+    letPiStart()
+    const { key } = await run
+    await windowSends(key, { type: 'prompt', message: '/opm-permissions ask' })
+    await windowSends(key, { type: 'clear_queue' })
+    await expect(host.handle(c, { t: 'send', id: '1', session: host.remoteIdOf(key)!, text: 'x', mode: 'steer' })).rejects.toMatchObject({ code: 'failed', message: expect.stringMatching(/being changed on the computer.*wasn't sent/) })
+    expect(h.pis[0].log).toEqual(['clear_queue'])
+    host.stop()
+  })
+
   it("a message goes on after a clear_queue of the window's that no Stop follows; when one does after all, it is cleared from Pi's queue too", async () => {
     const { host, c } = remote(FILE, undefined, 10)
     const run = windowOpens(FILE)

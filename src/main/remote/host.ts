@@ -85,6 +85,8 @@ export interface HostDeps {
 interface Job {
   phone: string
   stopped: boolean
+  /** Waits for the window, which is changing what waits in Pi's queue. */
+  behindWindow?: boolean
 }
 
 /** Resolved once the session has taken the computer's permission level; until then nothing from the phone reaches it. */
@@ -588,7 +590,9 @@ export class RemoteHost {
       if (!handled(r)) throw this.unusable(l)
       const removing = this.queues.get(l.key)?.removing
       if (removing) {
+        job.behindWindow = true
         await removing
+        job.behindWindow = false
         check(job)
         continue
       }
@@ -1218,6 +1222,7 @@ export class RemoteHost {
     try {
       return await this.inTime(Promise.race([run(), cancelled]), () => {
         job.stopped = true
+        if (job.behindWindow) return "The messages waiting in this session were just being changed on the computer, so the message wasn't sent. Try again."
         return this.byRemote(id)?.gate.state === 'shut' ? NO_LEVEL_YET : "Pi didn't confirm the computer's permission level in time, so the message wasn't sent. Try again."
       })
     } finally {

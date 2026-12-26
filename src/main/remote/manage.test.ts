@@ -1391,6 +1391,22 @@ describe('a key for each message', () => {
     expect(told()).toEqual(['1 returned', '3 returned', '2 taken', '4 returned'])
   })
 
+  it.each(['a dialog of an extension stays open', 'the other phone goes on asking for models'])("a phone's message waits only briefly for the window's removal of one, also while %s", async (what) => {
+    const { pi, key, send, told, r } = await setUp()
+    await send(1, 'one')
+    const take = pi.take
+    pi.take = (cmd, mark) => (cmd.message === '/ask' ? new Promise(() => {}) : take(cmd, mark))
+    let asked = 0
+    const other = what.startsWith('a dialog') ? void windowSends(key, '/ask') : setInterval(() => void r.ask({ t: 'models' }, 1).then(() => asked++), 100)
+    await sleep(1)
+    await ipc(Channels.send, key, { type: 'clear_queue' })
+    const from = performance.now()
+    expect(await send(2, 'two')).toBe('ok')
+    clearInterval(other)
+    expect(performance.now() - from).toBeLessThan(2000)
+    expect([told(), messagesOf(pi).at(-1), asked > 3]).toEqual([['1 returned'], 'two', other !== undefined])
+  })
+
   it('Pi dies, the session goes on in another conversation, or it is closed: what waits is returned, and stays known when the session is closed', async () => {
     const { pi, key, send, told, fates, r } = await setUp()
     await send(1, 'one')
