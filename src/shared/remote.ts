@@ -220,7 +220,8 @@ export interface RemoteRequests {
     in: { session: string; epoch?: string; text: string; images?: { mimeType: 'image/jpeg' | 'image/png'; data: string }[]; mode: 'prompt' | 'steer' | 'followUp' }
     out: object
   }
-  /** `queued`: the texts Pi still held and now won't get, steering first, for the phone to put back in its box. A message
+  /** `queued`: the texts of the messages Pi still held and now won't get, steering first, for the phone to put back in its
+   * box. One for each message, as in the state's `queue`: '' for one of photos only. Left out when none waited. A message
    * that was answered `failed` because of this stop isn't in it. */
   stop: { in: { session: string }; out: { queued?: string[] } }
   /** The four below work on open and closed sessions, and asking twice does no harm. All but `rename` refuse a session

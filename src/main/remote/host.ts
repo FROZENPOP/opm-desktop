@@ -1175,7 +1175,8 @@ export class RemoteHost {
     try {
       const l = await this.ready(id, job)
       const cleared = await l.pi.send<{ steering?: unknown; followUp?: unknown }>({ type: 'clear_queue' })
-      if (cleared.ok) queued = [cleared.data?.steering, cleared.data?.followUp].flatMap((q) => (Array.isArray(q) ? q.filter((t): t is string => typeof t === 'string' && t.trim() !== '') : []))
+      // One entry for each message: '' is one of photos only, and the phone that sent it puts those back.
+      if (cleared.ok) queued = [cleared.data?.steering, cleared.data?.followUp].flatMap((q) => (Array.isArray(q) ? q.filter((t): t is string => typeof t === 'string') : []))
       check(job)
       this.queued.delete(key)
       const cmd = { type: 'abort' }
@@ -1184,7 +1185,7 @@ export class RemoteHost {
       sent()
     }
     const r = await abort.catch((e: unknown) => ({ ok: false as const, error: e instanceof Error ? e.message : String(e) }))
-    // Only this answer still holds those texts: they go back also when Pi died before it stopped.
+    // Only this answer still tells of those messages: they go back also when Pi died before it stopped.
     if (!r.ok && !queued.length) throw new RemoteError('failed', scrub(r.error, this.deps.home))
     return queued.length ? { queued } : {}
   }

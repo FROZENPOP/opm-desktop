@@ -1169,10 +1169,31 @@ describe('Stop', () => {
   it('gives back what Pi still held, steering first', async () => {
     const { r, id, pi } = await opened()
     pi.queue = { steering: ['one', 'two'], followUp: ['three', '  ', 7] }
-    expect(await r.ask({ t: 'stop', session: id })).toEqual({ queued: ['one', 'two', 'three'] })
+    expect(await r.ask({ t: 'stop', session: id })).toEqual({ queued: ['one', 'two', 'three', '  '] })
     pi.queue = { steering: [], followUp: [] }
     expect(await r.ask({ t: 'stop', session: id })).toEqual({})
     pi.queue = undefined
+    expect(await r.ask({ t: 'stop', session: id })).toEqual({})
+  })
+
+  // '' is a message of photos only.
+  it.each([
+    ['one, steered', [''], []],
+    ['one, queued', [], ['']],
+    ['two', ['', ''], []],
+    ['some among texts', ['', 'now'], ['later', '']]
+  ])('gives back photos without text, %s: one entry for each message, as the state showed them waiting', async (_what, steering, followUp) => {
+    const { r, id } = await opened()
+    await (await r.ask<{ after(): void }>({ t: 'watch', session: id })).after()
+    const photo = { mimeType: 'image/png' as const, data: Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0]).toString('base64') }
+    const send = (mode: 'steer' | 'followUp', text: string): Promise<unknown> => r.ask({ t: 'send', session: id, text, mode, ...(text ? {} : { images: [photo] }) })
+    /** The queue in the state, as the phone was last told. */
+    const shown = (): unknown => r.phones[0].pushes.flatMap((p) => (p.t === 'update' ? p.ops : [])).flatMap((o) => (o.op === 'state' ? [o.state.queue] : [])).at(-1)
+    for (const text of followUp) await send('followUp', text)
+    for (const text of steering) await send('steer', text)
+    expect(shown()).toEqual({ steering, followUp })
+    expect(await r.ask({ t: 'stop', session: id })).toEqual({ queued: [...steering, ...followUp] })
+    expect(shown()).toEqual({ steering: [], followUp: [] })
     expect(await r.ask({ t: 'stop', session: id })).toEqual({})
   })
 
@@ -1181,6 +1202,8 @@ describe('Stop', () => {
     pi.dies = true
     pi.queue = { steering: ['one'], followUp: [] }
     expect(await r.ask({ t: 'stop', session: id })).toEqual({ queued: ['one'] })
+    pi.queue = { steering: [''], followUp: [] } // photos only
+    expect(await r.ask({ t: 'stop', session: id })).toEqual({ queued: [''] })
     pi.queue = { steering: [], followUp: [] }
     expect(await r.code({ t: 'stop', session: id })).toBe('failed')
   })
