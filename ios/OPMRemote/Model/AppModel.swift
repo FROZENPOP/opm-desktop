@@ -553,7 +553,8 @@ final class AppModel {
         let typed = drafts.removeValue(forKey: session) ?? ""
         // Nothing can say any more where these went.
         let sent = posted(in: session), waited = sent.filter { $0.stage == .there }.sorted(by: Posted.order)
-        let maybeSent = doubtful || sent.contains { $0.stage != .unsure }
+        // Some of it was, if the box was left as it is and nobody has read that.
+        let maybeSent = doubtful || sent.contains { $0.stage != .unsure } || notes[session]?.contains(Self.sentAsItWas) == true
         let onCards = closed.flatMap(\.keys)
         for p in sent { toBeRead(p, .unknown) }
         forgetPosted(session)

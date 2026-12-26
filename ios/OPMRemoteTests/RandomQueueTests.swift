@@ -460,6 +460,7 @@ private final class Play {
     private var words: Set<String> = []
     /// What went with each message, by its key.
     private var sent: [String: Set<String>] = [:]
+    private var texts: [String: [String]] = [:]
     /// Things in messages that the computer called unknown: only these may be in two places, and the app has to say so.
     var unknown: Set<String> { pi.unknown.reduce(into: []) { $0.formUnion(sent[$1] ?? []) } }
     /// Things that were in the box when the app said that they may have been sent, or that they were sent before a change.
@@ -755,6 +756,7 @@ private final class Play {
 
     private func wrong() -> String? {
         let excused = said.intersection(unknown).union(changed)
+        let warned = Set(m.closed.filter(\.maybeSent).flatMap { Self.things($0.unsent ?? "") + $0.photos.map(Self.label) })
         let on = (pi.had + pi.waiting).flatMap(Self.things), here = box + cards
         // What the person took out while it was being looked for, and Pi never got.
         if let key = replaced.subtracting(replacedSaid).first(where: { !pi.has($0) && (sent[$0] ?? []).isDisjoint(with: on + here) }) {
@@ -767,7 +769,7 @@ private final class Play {
                 return owed.contains(p) ? "\(p) went with the app, and nothing says so" : "\(p) is nowhere"
             }
             if back > 1, !excused.contains(p), !leftWhole.contains(p) { return "\(p) is in the box \(back) times" }
-            if there > 0, back > 0, !excused.contains(p) { return "\(p) is on the computer and in the box, and nothing says so" }
+            if there > 0, back > 0, !excused.contains(p), !warned.contains(p) { return "\(p) is on the computer and in the box, and nothing says so" }
         }
         return nil
     }
@@ -806,12 +808,17 @@ private final class Play {
         for p in m.posted {
             let all = Self.things(of: p)
             sent[p.key] = Set(all)
+            texts[p.key] = Self.all(p.text)
             words.formUnion(all + Self.all(p.text))
             if p.stage != .unsure { going.formUnion(all) }
         }
         read.subtract(going)
-        // Given back after all.
-        for key in replaced where !(sent[key] ?? []).isDisjoint(with: box + cards) { replaced.remove(key) }
+        // Given back after all; or what is in the box now has half of its words, and passes for it.
+        let now = Set(Self.all(m.drafts["s"] ?? ""))
+        for key in replaced {
+            let its = texts[key] ?? []
+            if !(sent[key] ?? []).isDisjoint(with: box + cards) || !its.isEmpty && its.count(where: now.contains) * 2 >= its.count { replaced.remove(key) }
+        }
         if (m.notes["s"] ?? m.composerError ?? "").contains(AppModel.sentAsItWas) { leftWhole.formUnion(box) }
         if sees {
             m.sawBox()

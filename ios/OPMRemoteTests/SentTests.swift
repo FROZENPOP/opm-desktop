@@ -244,6 +244,24 @@ extension AppModelTests {
         m.suspend()
     }
 
+    /// The session goes before anyone could read that: the list doesn't say that none of it was sent.
+    @Test func aChangedMessageOfASessionThatIsGoneMayHaveBeenSent() async throws {
+        let m = try await Self.paired().model
+        try await Self.opened(m, "s-3")
+        try await Self.control("/slow?t=send&ms=500")
+        m.drafts["s-3"] = "Go on"
+        async let sending: Void = m.send()
+        try await Self.eventually(3, "on its way") { m.sending }
+        m.drafts["s-3"] = "Go on, and test it"
+        m.close("s-3")
+        await sending
+        try await Self.control("/remove?session=s-3")
+        m.open("s-3")
+        try await Self.eventually(5, "a card") { !m.closed.isEmpty }
+        #expect(m.closed.first?.unsent == "Go on, and test it" && m.closed.first?.maybeSent == true)
+        m.suspend()
+    }
+
     @Test func onlyAMessageThatStandsByItselfIsTakenOutOfItsBox() {
         #expect(AppModel.box("Go on", without: "Go on") == "")
         #expect(AppModel.box("Before\n\nGo on", without: "Go on") == "Before")
