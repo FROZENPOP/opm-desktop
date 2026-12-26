@@ -563,18 +563,18 @@ const handlers = {
     const data = { steering: state.steering.map((q) => q.text), followUp: state.followUp.map((q) => q.text) }
     state.steering = []
     state.followUp = []
-    respond(cmd, data)
     emitQueue()
+    respond(cmd, data)
   },
   steer(cmd) {
     state.steering.push({ text: String(cmd.message ?? ''), images: imagesOf(cmd) })
+    emitQueue() // before the answer, like Pi
     respond(cmd, { disposition: 'queued' })
-    emitQueue()
   },
   follow_up(cmd) {
     state.followUp.push({ text: String(cmd.message ?? ''), images: imagesOf(cmd) })
+    emitQueue() // before the answer, like Pi
     respond(cmd, { disposition: 'queued' })
-    emitQueue()
   },
   // Resume: a path containing "missing" fails, one containing "cancel" is cancelled (as an extension would).
   switch_session(cmd) {
