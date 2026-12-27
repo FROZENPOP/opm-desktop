@@ -175,7 +175,8 @@ final class ScrollingTests: RemoteTestCase {
         let s = g.sorted()
         guard !s.isEmpty else { return }
         func p(_ q: Double) -> String { String(format: "%.1f", s[Int(Double(s.count - 1) * q)]) }
-        let late = g.filter { $0 > 34 }
-        print("FRAMES \(what): \(g.count) frames, median \(p(0.5)) ms, 95% \(p(0.95)), 99% \(p(0.99)), longest \(p(1)); \(late.count) over 34 ms")
+        // More than 25 ms is one frame missed at 60 Hz, more than 34 is two.
+        let missed = g.filter { $0 > 25 }, late = g.filter { $0 > 34 }
+        print("FRAMES \(what): \(g.count) frames, median \(p(0.5)) ms, 95% \(p(0.95)), 99% \(p(0.99)), longest \(p(1)); \(missed.count) over 25 ms, \(late.count) over 34 ms")
     }
 }

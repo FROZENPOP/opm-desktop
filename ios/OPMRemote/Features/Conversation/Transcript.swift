@@ -212,8 +212,8 @@ final class TranscriptScroll: UIScrollView, UIScrollViewDelegate {
     /// The first message when older ones were last asked for.
     private var askedBefore: String?
 
-    /// How far beyond the screen rows are drawn, and how far they are kept.
-    private static let ahead: CGFloat = 400, kept: CGFloat = 1000
+    /// How far beyond the screen rows are drawn, and how far they are kept: a fling back that draws them again drops frames.
+    private static let ahead: CGFloat = 400, kept: CGFloat = 3000
 
     var isMoving: Bool { isTracking || isDragging || isDecelerating }
 
