@@ -85,6 +85,8 @@ final class ScreenshotTests: RemoteTestCase {
             XCTAssertTrue(app.staticTexts["changesStale"].waitForExistence(timeout: 5))
             shot(app, "M-marks-\(appearance)")
             if appearance == "largest" {
+                // On the smallest phone the banner and the notice leave the code too little room to aim at.
+                if app.frame.height < 700 { continue }
                 let first = app.scrollViews["changesPage"].scrollViews.firstMatch
                 let at = app.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: 300, dy: first.frame.minY + 20))
                 at.press(forDuration: 0.05, thenDragTo: at.withOffset(CGVector(dx: -180, dy: 0)), withVelocity: .slow, thenHoldForDuration: 0.3)
@@ -133,7 +135,10 @@ final class ScreenshotTests: RemoteTestCase {
         app.buttons["settingsDone"].tap()
         XCTAssertTrue(app.buttons["settingsDone"].waitForNonExistence(timeout: 5))
         app.openSession("demo-5")
-        XCTAssertTrue(app.buttons["photo"].waitForExistence(timeout: 10))
+        XCTAssertTrue(app.transcript.waitForExistence(timeout: 10))
+        let photo = app.buttons["photo"].firstMatch, banner = app.buttons["waitingBanner"].firstMatch
+        for _ in 0..<12 where !photo.waitForExistence(timeout: 2) { app.drag(from: banner.frame.maxY + 20, by: 150) }
+        XCTAssertTrue(photo.exists)
         for _ in 0..<2 {
             app.buttons["addPhoto"].tap()
             app.buttons["Take a photo"].firstMatch.tap()
@@ -147,7 +152,8 @@ final class ScreenshotTests: RemoteTestCase {
         shot(app, "M-dictate-\(tag)")
         app.buttons["dictationCancel"].tap()
         if suffix.isEmpty == false { return } // the photo is out of sight at this size
-        app.buttons["photo"].firstMatch.tap()
+        for _ in 0..<6 where photo.frame.midY < banner.frame.maxY + 12 { app.drag(from: banner.frame.maxY + 20, by: 100) }
+        photo.tap()
         XCTAssertTrue(app.descendants(matching: .any)["fullPhoto"].firstMatch.waitForExistence(timeout: 5))
         shot(app, "M-photo-\(tag)")
         app.buttons["closePhoto"].tap()
@@ -163,12 +169,7 @@ final class ScreenshotTests: RemoteTestCase {
         FakeRemote.control("/scene?v=managed")
         var app = XCUIApplication.paired(appearance: appearance, extra: extra)
         func top() { for _ in 0..<(suffix.isEmpty ? 0 : 3) { app.collectionViews.firstMatch.swipeDown() } }
-        func row(_ id: String) {
-            let r = app.buttons["session-\(id)"], edge = app.buttons["newSession"]
-            for _ in 0..<24 where !(r.exists && r.isHittable && (!edge.exists || r.frame.maxY < edge.frame.minY)) {
-                app.stepDown()
-            }
-        }
+        func row(_ id: String) { app.reach(app.buttons["session-\(id)"]) }
         row("s-3")
         app.swipeRow("s-3"); shot(app, "RowActions-\(tag)")
         app.buttons["session-s-3"].swipeRight(); top()
@@ -196,11 +197,11 @@ final class ScreenshotTests: RemoteTestCase {
         app.swipeRowFully("s-3")
         XCTAssertTrue(app.buttons["undo"].waitForExistence(timeout: 5))
         shot(app, "Archived-\(tag)")
+        XCTAssertTrue(waitGone(app.buttons["undo"], 12)) // on a small phone its bar is over the row that is tapped next
         let archived = app.buttons["archived"]
         for _ in 0..<24 where !(archived.exists && archived.isHittable) { app.stepDown() }
         archived.tap()
         XCTAssertTrue(app.buttons["session-s-3"].waitForExistence(timeout: 5))
-        sleep(7) // the bar with Undo is gone
         app.swipeRow("s-3"); shot(app, "ArchivedList-\(tag)")
         app.terminate()
 

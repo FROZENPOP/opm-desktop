@@ -183,6 +183,19 @@ extension XCUIApplication {
         from.press(forDuration: 0.05, thenDragTo: from.withOffset(CGVector(dx: 0, dy: -130)), withVelocity: .default, thenHoldForDuration: 0.1)
     }
 
+    /// Moves a page with the finger on a part of it that can be seen: `swipeDown()` starts in the middle of the whole
+    /// page, which on a small phone may be under the banner.
+    func drag(from y: CGFloat, by dy: CGFloat) {
+        let from = coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: frame.width / 2, dy: y))
+        from.press(forDuration: 0.05, thenDragTo: from.withOffset(CGVector(dx: 0, dy: dy)), withVelocity: .default, thenHoldForDuration: 0.1)
+    }
+
+    /// Back up it, by less, so that a row that went under the banner isn't passed again.
+    func stepUp() {
+        let from = collectionViews.firstMatch.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.48))
+        from.press(forDuration: 0.05, thenDragTo: from.withOffset(CGVector(dx: 0, dy: 70)), withVelocity: .default, thenHoldForDuration: 0.1)
+    }
+
     /// Down the list with a flick, from the same place.
     func flingDown() {
         let from = collectionViews.firstMatch.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.48))
@@ -203,17 +216,19 @@ extension XCUIApplication {
 
     /// Scrolls the list until a row can be tapped or swiped, and has come to rest.
     func reach(_ row: XCUIElement) {
-        // The middle of the row, where the tap goes, has to be clear of the button over the list's end.
-        let edge = buttons["newSession"]
+        // The middle of the row, where the tap goes, has to be clear of the button over the list's end and of the
+        // banner over its beginning.
+        let edge = buttons["newSession"], banner = buttons["waitingBanner"].firstMatch
         func low() -> Bool { row.exists && edge.exists && row.frame.midY > edge.frame.minY - 24 }
-        func clear() -> Bool { row.exists && row.isHittable && !low() }
+        func high() -> Bool { row.exists && banner.exists && row.frame.midY < banner.frame.maxY + 12 }
+        func clear() -> Bool { row.exists && row.isHittable && !low() && !high() }
         for i in 0..<24 {
             if clear() {
                 rest(row)
                 if clear() { return } // it may have glided on
             }
             // Up to the top first, then down the list.
-            if i < 3, !low() { collectionViews.firstMatch.swipeDown() } else { stepDown() }
+            if high() { stepUp() } else if i < 3, !low() { collectionViews.firstMatch.swipeDown() } else { stepDown() }
         }
     }
 
