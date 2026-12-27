@@ -203,9 +203,7 @@ final class ScreenshotTests: RemoteTestCase {
         XCTAssertTrue(app.buttons["undo"].waitForExistence(timeout: 5))
         shot(app, "Archived-\(tag)")
         XCTAssertTrue(waitGone(app.buttons["undo"], 12)) // on a small phone its bar is over the row that is tapped next
-        let archived = app.buttons["archived"]
-        for _ in 0..<24 where !(archived.exists && archived.isHittable) { app.stepDown() }
-        archived.tap()
+        app.openArchived()
         XCTAssertTrue(app.buttons["session-s-3"].waitForExistence(timeout: 5))
         app.swipeRow("s-3"); shot(app, "ArchivedList-\(tag)")
         app.terminate()

@@ -20,7 +20,12 @@ final class RealHostTests: RemoteTestCase {
         XCTAssertTrue(row.waitForExistence(timeout: 10), "the seeded session")
         row.tap()
         XCTAssertTrue(app.scrollViews["transcript"].waitForExistence(timeout: 20))
-        XCTAssertTrue(text(containing: "Real question 120", in: app).waitForExistence(timeout: 10))
+        let last = text(containing: "Real question 120", in: app)
+        _ = last.waitForExistence(timeout: 10)
+        XCTAssertFalse(app.buttons["jumpToLatest"].exists, "at its end")
+        // Another of these tests may have left an answer under it that fills the page.
+        for _ in 0..<8 where !last.exists { app.transcript.swipeDown() }
+        XCTAssertTrue(last.exists)
 
         // Older history.
         app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.01)).tap()

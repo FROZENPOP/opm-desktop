@@ -27,10 +27,16 @@ enum Copying {
 
 /// Copy under a long press, for words that belong to one message; a check shows over them that it was done.
 struct Copyable: ViewModifier {
-    let text: String
+    /// Asked for when it is copied: what is still being written is longer by then.
+    private let text: () -> String
     /// Whether VoiceOver gets the action here, and not on something this is part of.
-    var spoken = true
+    private let spoken: Bool
     @State private var copied: UUID?
+
+    init(text: @escaping @autoclosure () -> String, spoken: Bool = true) {
+        self.text = text
+        self.spoken = spoken
+    }
 
     func body(content: Content) -> some View {
         content
@@ -60,7 +66,7 @@ struct Copyable: ViewModifier {
     }
 
     private func copy() {
-        Copying.copy(text)
+        Copying.copy(text())
         withAnimation { copied = UUID() }
     }
 }

@@ -156,6 +156,11 @@ enum RemoteItem: Codable, Equatable, Sendable, Identifiable {
         }
     }
 
+    var isTool: Bool {
+        if case .tool = self { return true }
+        return false
+    }
+
     private enum Keys: String, CodingKey { case id, kind, text, images, markdown, seconds, tone }
 
     init(from decoder: Decoder) throws {

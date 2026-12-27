@@ -6,10 +6,7 @@ struct ConversationView: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let sessionID: String
 
-    /// Positioned at the bottom edge, the view holds on to the end as text arrives; any scrolling by the reader lets go.
-    @State private var position = ScrollPosition(edge: .bottom)
-    @State private var atEnd = true
-    @State private var viewHeight: CGFloat = 0
+    @State private var place = TranscriptPlace()
     @State private var height: CGFloat = 0
     @State private var taps = TapGuard()
     /// The computer waits for an answer to something this version can't show.
@@ -21,8 +18,6 @@ struct ConversationView: View {
     @State private var renaming: RemoteSession?
     @State private var deleting: RemoteSession?
     @State private var photoPages = PhotoPages()
-
-    private var following: Bool { position.edge == .bottom }
 
     private var store: ConversationStore? {
         model.conversation?.session == sessionID ? model.conversation : nil
@@ -51,7 +46,7 @@ struct ConversationView: View {
                         AskCard(store: store, dialog: dialog, turn: store.turn, taps: taps, afterPage: photoPages.hasJustClosed)
                             .id(store.turn)
                     } else if store.ended == nil {
-                        ComposerView(store: store, onSend: { position.scrollTo(edge: .bottom) })
+                        ComposerView(store: store, onSend: { place.toEnd() })
                     } else {
                         EndedPanel(store: store)
                     }
@@ -106,7 +101,12 @@ struct ConversationView: View {
         }
         // Over a newer question, the line about the last one would read as if it were about this one.
         .onChange(of: store?.asked?.id) { _, asked in if asked != nil { model.answerNote = nil } }
-        .onAppear { model.open(sessionID) } // `MainView` closes it once it is off the path: a subagent's page may cover it
+        .onAppear {
+            #if DEBUG
+            if let path = ProcessInfo.processInfo.environment["OPM_WORK_LOG"] { WorkMeter.start(path) }
+            #endif
+            model.open(sessionID)
+        } // `MainView` closes it once it is off the path: a subagent's page may cover it
         .modifier(SessionDialogs(renaming: $renaming, deleting: $deleting, onDelete: { dismiss() }))
         .photoPages(photoPages, for: sessionID)
     }
@@ -173,86 +173,22 @@ struct ConversationView: View {
     // MARK: The transcript
 
     private func transcript(_ store: ConversationStore) -> some View {
-        ScrollView {
-            LazyVStack(alignment: .leading, spacing: 14) {
-                Color.clear.frame(height: 4)
-                if store.more, let problem = store.olderProblem {
-                    ProblemView(message: problem) { Task { await loadOlder(store) } }
-                        .padding(.horizontal, 20)
-                } else if store.more {
-                    HStack {
-                        Spacer()
-                        ProgressView().accessibilityLabel("Loading older messages")
-                        Spacer()
-                    }
-                    .frame(minHeight: Metrics.target)
-                    .onAppear { Task { await loadOlder(store) } }
-                    // Still in view after a page arrived: fetch the next one.
-                    .onChange(of: store.rows.first?.id) { Task { await loadOlder(store) } }
-                }
-                let rows = store.rows
-                ForEach(Array(rows.enumerated()), id: \.element.id) { i, row in
-                    RowView(row: row,
-                            store: store,
-                            toolEdges: toolEdges(rows, i),
-                            streaming: isStreaming(store, i, rows.count))
-                        // Full width, so keeping a row in view never moves the transcript sideways.
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .padding(.horizontal, 20)
-                }
-                if askedThere {
-                    Label(SessionWords.waitingThere(model.sessions?.first { $0.id == sessionID }), systemImage: "checkmark.shield")
-                        .font(.subheadline)
-                        .foregroundStyle(Palette.attention)
-                        .frame(maxWidth: .infinity, minHeight: Metrics.target, alignment: .leading)
-                        .padding(.horizontal, 20)
-                        .accessibilityIdentifier("waitingApproval")
-                }
-                Color.clear.frame(height: 4)
-            }
-            // The margins are on the rows and in the stack, not around it: the scroll position lines up with the stack's
-            // own edges, so padding here would show as an offset.
-            .scrollTargetLayout()
-            // At least as tall as the view: held at its end, shorter content would sit a header's height too low.
-            .frame(minHeight: viewHeight, alignment: .top)
-        }
-        // A new epoch is a new conversation, with other ids: a place in the old one means nothing, so start at the end.
-        .id(store.epoch)
-        .onChange(of: store.epoch) { position = ScrollPosition(edge: .bottom) }
-        .scrollPosition($position)
-        .defaultScrollAnchor(.bottom, for: .initialOffset)
-        .scrollDismissesKeyboard(.interactively)
-        .onScrollGeometryChange(for: CGFloat.self) { $0.containerSize.height } action: { _, height in
-            viewHeight = height
-        }
-        .onScrollGeometryChange(for: Bool.self) { g in
-            g.visibleRect.maxY >= g.contentSize.height - 40
-        } action: { _, end in
-            atEnd = end
-        }
-        // Opening, the header's height can arrive after the place at the end: all of it fits, and its start is under the
-        // header with nothing to scroll.
-        .onScrollGeometryChange(for: Bool.self) { g in
-            g.contentSize.height <= g.containerSize.height + 1 && g.contentOffset.y + g.contentInsets.top > 1
-        } action: { _, hidden in
-            if hidden, following { position.scrollTo(edge: .bottom) }
-        }
-        .onScrollPhaseChange { _, phase in
-            // Scrolled back to the end: hold on to it again.
-            if phase == .idle, atEnd, !following { position.scrollTo(edge: .bottom) }
+        GeometryReader { page in
+            Transcript(place: place, model: model, photos: photoPages, store: store, rows: store.rows, writing: isWriting(store),
+                       waiting: askedThere ? SessionWords.waitingThere(model.sessions?.first { $0.id == sessionID }) : nil,
+                       sides: EdgeInsets(top: 0, leading: page.safeAreaInsets.leading, bottom: 0, trailing: page.safeAreaInsets.trailing),
+                       more: store.more, olderProblem: store.olderProblem,
+                       loadOlder: { Task { await model.loadOlder() } })
+                .ignoresSafeArea(.container, edges: .horizontal)
         }
         .onChange(of: store.state?.status) { old, new in
             if old?.isBusy == true, new?.isBusy == false {
                 AccessibilityNotification.Announcement(String(localized: "Reply finished")).post()
             }
         }
-        // Before the overlay: outside it, this would replace the button's own identifier.
-        .accessibilityIdentifier("transcript")
         .overlay(alignment: .bottomTrailing) {
-            if !following && !atEnd {
-                Button {
-                    withAnimation(reduceMotion ? nil : .easeOut(duration: 0.15)) { position.scrollTo(edge: .bottom) }
-                } label: {
+            if !place.following && !place.atEnd {
+                Button { place.toEnd(slide: !reduceMotion) } label: {
                     Label("Jump to latest", systemImage: "arrow.down")
                         .font(.subheadline.weight(.semibold))
                         .padding(.horizontal, 14)
@@ -267,26 +203,9 @@ struct ConversationView: View {
         }
     }
 
-    private func loadOlder(_ store: ConversationStore) async {
-        let keep = store.rows.first?.id
-        await model.loadOlder()
-        if let keep, store.rows.first?.id != keep { position.scrollTo(id: keep, anchor: .top) }
-    }
-
-    private func isStreaming(_ store: ConversationStore, _ i: Int, _ count: Int) -> Bool {
+    private func isWriting(_ store: ConversationStore) -> Bool {
         // While Pi waits for an answer, nothing is being written.
-        i == count - 1 && (store.state?.status.isBusy ?? false) && store.asked == nil && !askedThere
-    }
-
-    /// One line above and one below a run of tools, none between them, as in the design.
-    private func toolEdges(_ rows: [Row], _ i: Int) -> ToolEdges {
-        guard case .tool(let tool) = rows[i].item else { return [] }
-        var edges: ToolEdges = i > 0 && rows[i - 1].isTool ? .joined : []
-        // A group of subagents draws its own lines.
-        if tool.isGroup { return edges }
-        if i == rows.count - 1 || !rows[i + 1].isTool { edges.insert(.bottom) }
-        if i == 0 || !rows[i - 1].isTool { edges.insert(.top) }
-        return edges
+        (store.state?.status.isBusy ?? false) && store.asked == nil && !askedThere
     }
 }
 
@@ -298,11 +217,32 @@ struct ToolEdges: OptionSet {
     static let joined = ToolEdges(rawValue: 4)
 }
 
-extension Row {
-    var isTool: Bool {
-        if case .tool = item { return true }
-        return false
+extension ToolEdges {
+    /// One line above and one below a run of tools, none between them, as in the design.
+    @MainActor
+    init(_ rows: [Row], _ i: Int) {
+        self = []
+        guard case .tool(let tool) = rows[i].item else { return }
+        if i > 0 && rows[i - 1].isTool { insert(.joined) }
+        // A group of subagents draws its own lines.
+        if tool.isGroup { return }
+        if i == rows.count - 1 || !rows[i + 1].isTool { insert(.bottom) }
+        if i == 0 || !rows[i - 1].isTool { insert(.top) }
     }
+}
+
+extension Row {
+    /// Nothing but line breaks or a line across: there is nothing in it to read out.
+    var isSilent: Bool {
+        switch item {
+        case let .user(_, text, images): images.isEmpty && !text.contains { !$0.isWhitespace }
+        case .text(_, let markdown): !markdown.contains { !$0.isWhitespace && !"-*_".contains($0) }
+        case .note(_, let text, _): !text.contains { !$0.isWhitespace }
+        case .thinking, .tool: false
+        }
+    }
+
+    var isTool: Bool { item.isTool }
 }
 
 /// One row; it observes only its own item, so streaming into it redraws nothing else.
@@ -311,6 +251,8 @@ struct RowView: View {
     let store: ConversationStore
     let toolEdges: ToolEdges
     let streaming: Bool
+
+    private var open: Binding<Bool> { Binding { row.open } set: { row.open = $0 } }
 
     var body: some View {
         switch row.item {
@@ -324,13 +266,13 @@ struct RowView: View {
                 .accessibilityAction(named: Text("Copy")) { Copying.copy(markdown) }
                 .accessibilityAddTraits(streaming ? .updatesFrequently : [])
         case let .thinking(_, text, seconds):
-            ThinkingRow(text: text, seconds: seconds, streaming: streaming)
+            ThinkingRow(text: text, seconds: seconds, streaming: streaming, open: open)
         case .tool(let tool):
             let began = store.began(tool) ?? row.seen
             if tool.isGroup {
                 SubagentGroup(session: store.session, tool: tool, began: began, edges: toolEdges)
             } else {
-                ToolRow(tool: tool, edges: toolEdges, began: began,
+                ToolRow(tool: tool, edges: toolEdges, began: began, open: open,
                         opens: tool.change != nil && tool.state == "done" && store.ended == nil ? .changes(session: store.session, item: tool.id) : nil)
             }
         case let .note(_, text, tone):
@@ -417,7 +359,7 @@ struct ThinkingRow: View {
     var text: String
     var seconds: Double?
     var streaming: Bool
-    @State private var open = false
+    @Binding var open: Bool
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
@@ -454,9 +396,9 @@ struct ToolRow: View {
     var tool: RemoteItem.Tool
     var edges: ToolEdges
     var began: Date
+    @Binding var open: Bool
     /// A page of its own instead of the output below: what an edit changed.
     var opens: Screen?
-    @State private var open = false
     @Environment(\.dynamicTypeSize) private var typeSize
 
     var body: some View {
@@ -487,8 +429,6 @@ struct ToolRow: View {
         }
         .overlay(alignment: .top) { if edges.contains(.top) { hairline } }
         .overlay(alignment: .bottom) { if edges.contains(.bottom) { hairline } }
-        // The rows of one run of tools sit together.
-        .padding(.top, edges.contains(.joined) ? -14 : 0)
     }
 
     private var hairline: some View {

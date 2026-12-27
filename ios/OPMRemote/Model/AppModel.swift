@@ -76,6 +76,7 @@ final class AppModel {
     private(set) var sessionsError: String?
     private(set) var conversation: ConversationStore?
     private(set) var loadingOlder = false
+    @ObservationIgnored private var olderAskedAgain = false
     private(set) var pairing: PairingStep = .idle
     /// Said on the Pair screen after the computer forgot this phone.
     var notice: String?
@@ -576,21 +577,37 @@ final class AppModel {
 
     /// Older items, when the top of the conversation comes into view.
     func loadOlder() async {
-        guard let store = conversation, store.more, !loadingOlder, let first = store.rows.first?.id else { return }
+        guard let store = conversation, store.more, let first = store.rows.first?.id else { return }
+        guard !loadingOlder else {
+            olderAskedAgain = true
+            return
+        }
         guard let conn = connection else {
             store.olderProblem = RemoteError.disconnected.message
             return
         }
+        let epoch = store.epoch
+        // Another conversation by the time they come, or a newer copy of this one: they don't fit above it.
+        var fits: Bool { conversation === store && store.epoch == epoch && store.rows.first?.id == first }
         loadingOlder = true
+        olderAskedAgain = false
         store.olderProblem = nil
-        defer { loadingOlder = false }
         do {
             let reply = try await conn.request(Requests.History(session: store.session, before: first))
+            guard fits else { return await olderCameTooLate() }
             store.prepend(reply.items, more: reply.more)
         } catch {
+            guard fits else { return await olderCameTooLate() }
             // Whatever the reason, `not-found` included: only the older messages are missing, the session stays open.
             store.olderProblem = Self.sentence(error)
         }
+        loadingOlder = false
+    }
+
+    /// The conversation that came meanwhile may have asked for its own.
+    private func olderCameTooLate() async {
+        loadingOlder = false
+        if olderAskedAgain { await loadOlder() }
     }
 
     // MARK: Sending

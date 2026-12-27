@@ -16,9 +16,10 @@ import Testing
     }
 
     @discardableResult
-    static func control(_ path: String) async throws -> Data {
+    static func control(_ path: String, _ ops: [[String: Any]]? = nil) async throws -> Data {
         var request = URLRequest(url: URL(string: "http://127.0.0.1:\(port + 1)\(path)")!)
         request.httpMethod = path == "/requests" ? "GET" : "POST"
+        request.httpBody = try ops.map { try JSONSerialization.data(withJSONObject: $0) }
         return try await URLSession.shared.data(for: request).0
     }
 
@@ -296,6 +297,39 @@ import Testing
         await m.loadOlder()
         #expect((m.conversation?.rows.count ?? 0) == before + 100)
         #expect(m.conversation?.rows.first?.id == "b-100")
+        m.suspend()
+    }
+
+    /// Older messages never go above a conversation they aren't of, and that one gets its own.
+    @Test func olderHistoryOfAnotherConversation() async throws {
+        let h = try await Self.paired()
+        let m = h.model
+        try await Self.control("/put?session=s-3", (1...260).map { ["op": "put", "item": ["id": "t\($0)", "kind": "text", "markdown": "Row \($0)"]] })
+        m.open("s-big")
+        try await Self.eventually(5, "snapshot") { m.conversation?.isLoaded == true }
+        try await Self.control("/slow?t=history&ms=1000")
+        let late = Task { await m.loadOlder() }
+        try await Task.sleep(for: .milliseconds(200))
+        m.open("s-3")
+        try await Self.eventually(5, "the other one") { m.conversation?.session == "s-3" && m.conversation?.isLoaded == true }
+        #expect(m.conversation?.more == true)
+        let count = m.conversation?.rows.count ?? 0
+        await m.loadOlder()
+        #expect(m.conversation?.rows.count == count, "one at a time")
+        await late.value
+        #expect((m.conversation?.rows.count ?? 0) > count)
+        #expect(m.conversation?.rows.contains { $0.id.hasPrefix("b-") } == false)
+
+        // The same session in another conversation, over the same connection.
+        m.open("s-big")
+        try await Self.eventually(5, "back") { m.conversation?.session == "s-big" && m.conversation?.isLoaded == true }
+        let old = Task { await m.loadOlder() }
+        try await Task.sleep(for: .milliseconds(200))
+        try await Self.control("/goon?session=s-big")
+        await old.value
+        #expect(m.conversation?.rows.contains { $0.id.hasPrefix("b-") } == false)
+        #expect(m.conversation?.olderProblem == nil)
+        #expect(!m.loadingOlder)
         m.suspend()
     }
 

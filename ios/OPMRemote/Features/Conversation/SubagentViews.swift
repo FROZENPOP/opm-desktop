@@ -72,13 +72,14 @@ enum SubagentWords {
 struct SubagentMark: View {
     var state: String
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.isOffPage) private var isOffPage
 
     var body: some View {
         SwiftUI.Group {
             switch state {
             case "running":
                 // Not an endless animation: the ring stands still for Reduce Motion, and off screen it costs nothing.
-                TimelineView(.animation(minimumInterval: 1.0 / 20, paused: reduceMotion)) { context in
+                TimelineView(.animation(minimumInterval: 1.0 / 20, paused: reduceMotion || isOffPage)) { context in
                     ring.rotationEffect(.degrees(reduceMotion ? 0 : context.date.timeIntervalSinceReferenceDate.truncatingRemainder(dividingBy: 1.2) * 300))
                 }
             case "done": Image(systemName: "checkmark").foregroundStyle(Palette.connected)
@@ -123,7 +124,6 @@ struct SubagentGroup: View {
         .padding(.bottom, tool.subagents == nil ? 0 : 6)
         .overlay(alignment: .top) { Rectangle().fill(Palette.border).frame(height: 1) }
         .overlay(alignment: .bottom) { Rectangle().fill(Palette.border).frame(height: 1) }
-        .padding(.top, edges.contains(.joined) ? -14 : 0)
         .onChange(of: tool.state) { old, new in
             if old == "running", new != "running", !tool.wasStopped {
                 AccessibilityNotification.Announcement(String(localized: "Subagents finished")).post()
