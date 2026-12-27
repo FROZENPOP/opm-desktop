@@ -19,6 +19,7 @@ struct ChangesView: View {
     @State private var place = Place()
     @State private var width: CGFloat = 0
     @ScaledMetric(relativeTo: .footnote) private var scale: CGFloat = 1
+    @Environment(\.dynamicTypeSize) private var typeSize
 
     /// Files past this are closed at first, so that the others can be found.
     static let long = 400
@@ -41,8 +42,27 @@ struct ChangesView: View {
     }
 
     var body: some View {
+        // The notices are above the page, not over it: there VoiceOver would find the lines behind them under a finger.
+        VStack(spacing: 0) {
+            Rectangle().fill(Palette.border).frame(height: 1)
+            WaitingBanner()
+            ConnectionBanner()
+            if changes != nil, model.isConnected, let problem { stale(problem) }
+            page
+        }
+        .background(Palette.bg)
+        .pageBar {
+            PageTitle(title: String(localized: "Changes"), subtitle: subtitle)
+                .accessibilityAddTraits(.isHeader)
+                .accessibilityIdentifier("changesTitle")
+        }
+        .onChange(of: key, initial: true) { ask() }
+    }
+
+    private var page: some View {
         ScrollView {
-            LazyVStack(alignment: .leading, spacing: 0, pinnedViews: .sectionHeaders) {
+            // At the largest sizes a file's name takes the room of its lines, so there it goes away with them.
+            LazyVStack(alignment: .leading, spacing: 0, pinnedViews: typeSize.isAccessibilitySize ? [] : .sectionHeaders) {
                 if let changes {
                     if changes.files.isEmpty { empty }
                     ForEach(changes.files) { file in section(file, changes) }
@@ -59,21 +79,6 @@ struct ChangesView: View {
         .coordinateSpace(.named(Self.space))
         .onGeometryChange(for: CGSize.self) { $0.size } action: { width = $0.width; place.height = $0.height }
         .accessibilityIdentifier("changesPage")
-        .background(Palette.bg)
-        .safeAreaInset(edge: .top, spacing: 0) {
-            VStack(spacing: 0) {
-                Rectangle().fill(Palette.border).frame(height: 1)
-                WaitingBanner()
-                ConnectionBanner()
-                if changes != nil, model.isConnected, let problem { stale(problem) }
-            }
-        }
-        .pageBar {
-            PageTitle(title: String(localized: "Changes"), subtitle: subtitle)
-                .accessibilityAddTraits(.isHeader)
-                .accessibilityIdentifier("changesTitle")
-        }
-        .onChange(of: key, initial: true) { ask() }
         .refreshable { await load() }
     }
 
@@ -87,6 +92,20 @@ struct ChangesView: View {
     }
 
     private func isOpen(_ file: Changes.File) -> Bool { toggled[file.id] ?? (file.lines <= Self.long) }
+
+    /// Closed from among its lines, a file's name stays at the top. Left alone, the page ends up somewhere below it.
+    private func toggle(_ file: Changes.File) {
+        let open = isOpen(file)
+        let among = open && file.pieces.first.map { place.frames[$0.id]?.minY ?? -1 < 0 } == true
+        toggled[file.id] = !open
+        guard among else { return }
+        Task {
+            await Task.yield()
+            position.scrollTo(id: Name(file: file.id), anchor: .top)
+        }
+    }
+
+    private struct Name: Hashable { let file: String }
 
     @ViewBuilder
     private func section(_ file: Changes.File, _ changes: Changes) -> some View {
@@ -104,7 +123,8 @@ struct ChangesView: View {
                 }
             }
         } header: {
-            Button { toggled[file.id] = !open } label: { FileHeader(file: file, open: open) }
+            Button { toggle(file) } label: { FileHeader(file: file, open: open) }
+                .id(Name(file: file.id))
                 .buttonStyle(.plain)
                 .accessibilityAddTraits(.isHeader)
                 .accessibilityValue(open ? String(localized: "Shown") : String(localized: "Hidden"))
@@ -125,25 +145,46 @@ struct ChangesView: View {
 
     /// What is shown stays, and doesn't pass for the latest.
     private func stale(_ problem: String) -> some View {
-        VStack(alignment: .leading, spacing: 0) {
-            Text("Couldn’t refresh, so the latest changes may be missing. \(problem)")
-                .foregroundStyle(Palette.danger)
-                .fixedSize(horizontal: false, vertical: true)
-                .accessibilityIdentifier("changesStale")
-            HStack(spacing: 10) {
-                Button { asked += 1 } label: { Text("Try again").textTarget() }
-                    .disabled(loading)
-                    .accessibilityIdentifier("changesTryAgain")
-                if loading { ProgressView().controlSize(.small) }
+        let all = String(localized: "Couldn’t refresh, so the latest changes may be missing. \(problem)")
+        return Group {
+            if typeSize.isAccessibilitySize {
+                // In few words: the whole sentence would leave no room for the changes.
+                HStack(spacing: 10) {
+                    Text("May be out of date")
+                        .foregroundStyle(Palette.danger)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .accessibilityLabel(all)
+                        .accessibilityIdentifier("changesStale")
+                    tryAgain.fixedSize().opacity(loading ? 0 : 1).overlay { if loading { ProgressView() } }
+                }
+                .padding(.vertical, 4)
+            } else {
+                VStack(alignment: .leading, spacing: 0) {
+                    Text(all)
+                        .foregroundStyle(Palette.danger)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .accessibilityIdentifier("changesStale")
+                    HStack(spacing: 10) {
+                        tryAgain
+                        if loading { ProgressView().controlSize(.small) }
+                    }
+                }
+                .padding(.top, 10)
             }
         }
         .font(.subheadline)
         .dynamicTypeSize(...DynamicTypeSize.accessibility2) // leaves room for the changes
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(.horizontal, 16)
-        .padding(.top, 10)
         .background(Palette.bg)
         .overlay(alignment: .bottom) { Rectangle().fill(Palette.border).frame(height: 1) }
+    }
+
+    private var tryAgain: some View {
+        Button { asked += 1 } label: { Text("Try again").textTarget() }
+            .disabled(loading)
+            .accessibilityIdentifier("changesTryAgain")
     }
 
     private var empty: some View {

@@ -144,6 +144,9 @@ final class ChangesUITests: RemoteTestCase {
         XCTAssertFalse(line(app, "Line 1, added, const").isHittable)
         app.buttons["file-0"].tap()
         XCTAssertTrue(app.buttons["file-1"].waitForExistence(timeout: 5))
+        // Closed from far down, it is still there, with the next one below it.
+        let names = ["file-0", "file-1"].map { app.buttons[$0] }
+        for name in names { XCTAssertTrue(name.isHittable, name.identifier) }
     }
 
     func testWhatIsLeftOutIsSaid() {
@@ -195,6 +198,46 @@ final class ChangesUITests: RemoteTestCase {
         XCTAssertGreaterThan(FakeRemote.requests("changes").count, asked)
         Thread.sleep(forTimeInterval: 0.5)
         XCTAssertEqual(line(app, label).frame.minY, y, accuracy: 2, label)
+    }
+
+    /// Another session waits, a refresh failed and the file's path is long: the code itself can still be read.
+    func testTheCodeIsReadAtTheLargestTextUnderTheNotices() throws {
+        let app = XCUIApplication.paired(extra: ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"])
+        let files = [file("packages/weather-station/src/components/forecast/FiveDayForecastTable.tsx", [("e", lines(40))])]
+        FakeRemote.control("/changes", body: ["files": files])
+        open(app)
+        let banner = app.buttons["waitingBanner"].firstMatch, said = app.staticTexts["changesStale"], again = app.buttons["changesTryAgain"]
+        XCTAssertTrue(banner.waitForExistence(timeout: 5))
+        /// The lines that are whole on screen, below everything that stays at the top.
+        func whole() -> [XCUIElement] {
+            let top = max(banner.frame.maxY, again.exists ? max(again.frame.maxY, said.frame.maxY) : 0)
+            let name = app.buttons["file-0"].exists ? app.buttons["file-0"].frame : .zero
+            return app.descendants(matching: .any).matching(NSPredicate(format: "label BEGINSWITH 'Line '")).allElementsBoundByIndex
+                .filter { $0.frame.minY >= top - 1 && $0.frame.maxY <= app.frame.maxY + 1 && $0.frame.minY >= name.maxY - 1 }
+        }
+        func read(_ when: String) {
+            for _ in 0..<15 where whole().count < 3 { app.drag(from: app.frame.height - 25, by: -110) }
+            let seen = whole()
+            XCTAssertGreaterThanOrEqual(seen.count, 3, "whole lines \(when)")
+            XCTAssertTrue(seen.first?.isHittable ?? false, when)
+        }
+        read("below the banner")
+        FakeRemote.control("/fail?t=changes")
+        FakeRemote.control("/put?session=s-3", body: [["op": "put", "item": ["id": "f", "kind": "tool", "name": "edit", "title": "b.ts", "state": "done",
+                                                                              "change": ["path": "b.ts", "added": 3, "removed": 0]]]])
+        XCTAssertTrue(said.waitForExistence(timeout: 5))
+        XCTAssertEqual(said.label, "Couldn’t refresh, so the latest changes may be missing. Pi stopped responding. Try again in a moment.")
+        // From the top: the audit reads poor contrast into a name of which the notice covers half a line.
+        // Only as far as that: a longer pull asks for the changes again.
+        for _ in 0..<8 where app.buttons["file-0"].frame.minY < again.frame.maxY - 4 { app.drag(from: again.frame.maxY + 30, by: min(200, again.frame.maxY - app.buttons["file-0"].frame.minY + 12)) }
+        try auditAccessibility(app, "changes that may be old")
+        read("below the banner and the notice")
+        // A finger that feels for them finds them, not what scrolled away above.
+        for e in [banner, said, again] { XCTAssertTrue(e.isHittable, e.label) }
+        XCTAssertGreaterThanOrEqual(again.frame.height, 44)
+        again.tap()
+        XCTAssertTrue(waitGone(said, 5))
+        XCTAssertGreaterThanOrEqual(whole().count, 3, "what is read stays in sight")
     }
 
     func testTheDemoAtTheLargestText() {

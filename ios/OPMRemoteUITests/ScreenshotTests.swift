@@ -84,15 +84,20 @@ final class ScreenshotTests: RemoteTestCase {
                                                                                   "change": ["path": "b.ts", "added": 3, "removed": 0]]]])
             XCTAssertTrue(app.staticTexts["changesStale"].waitForExistence(timeout: 5))
             shot(app, "M-marks-\(appearance)")
+            let code = app.scrollViews["changesPage"].scrollViews.firstMatch
             if appearance == "largest" {
-                // On the smallest phone the banner and the notice leave the code too little room to aim at.
-                if app.frame.height < 700 { continue }
-                let first = app.scrollViews["changesPage"].scrollViews.firstMatch
-                let at = app.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: 300, dy: first.frame.minY + 20))
+                let notice = app.buttons["changesTryAgain"]
+                for _ in 0..<12 where code.frame.minY > notice.frame.maxY + 60 { app.drag(from: app.frame.height - 25, by: -60) }
+                let line = app.descendants(matching: .any).matching(NSPredicate(format: "label BEGINSWITH 'Line 2'")).firstMatch
+                XCTAssertTrue(line.isHittable && line.frame.minY > notice.frame.maxY && line.frame.maxY < app.frame.maxY, "\(line.frame)")
+                shot(app, "M-marks-code-largest")
+                let at = app.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: 300, dy: line.frame.midY))
                 at.press(forDuration: 0.05, thenDragTo: at.withOffset(CGVector(dx: -180, dy: 0)), withVelocity: .slow, thenHoldForDuration: 0.3)
                 shot(app, "M-marks-mid-largest")
+                for _ in 0..<25 { at.press(forDuration: 0, thenDragTo: at.withOffset(CGVector(dx: -260, dy: 0)), withVelocity: 8_000, thenHoldForDuration: 0) }
+            } else {
+                for _ in 0..<25 { code.swipeLeft(velocity: 8_000) }
             }
-            for _ in 0..<25 { app.scrollViews["changesPage"].scrollViews.firstMatch.swipeLeft(velocity: 8_000) }
             shot(app, "M-marks-end-\(appearance)")
         }
     }
