@@ -6,8 +6,14 @@ struct ConversationView: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let sessionID: String
 
-    /// Positioned at the bottom edge, the view holds on to the end as text arrives; any scrolling by the reader lets go.
+    /// Positioned at the end, the view holds on to it as text arrives; any scrolling by the reader lets go.
     @State private var position = ScrollPosition(edge: .bottom)
+    /// The row at the end is on screen. The view's own idea of where the end is comes from guesses: a lazy stack takes the
+    /// rows it hasn't drawn to be as high as the others, and after one very long answer that is screens too much or too
+    /// little. Following it opened a conversation in the middle, or showed a blank page.
+    @State private var endShown = false
+    @State private var loaderShown = false
+    @State private var loadingOlder = false
     @State private var atEnd = true
     @State private var viewHeight: CGFloat = 0
     @State private var height: CGFloat = 0
@@ -22,7 +28,14 @@ struct ConversationView: View {
     @State private var deleting: RemoteSession?
     @State private var photoPages = PhotoPages()
 
-    private var following: Bool { position.edge == .bottom }
+    private static let end = "the end of the conversation"
+
+    private var following: Bool {
+        position.edge == .bottom || (!position.isPositionedByUser && position.viewID(type: String.self) == Self.end)
+    }
+
+    /// To the row at the end, not to the edge: the stack has to draw it, wherever it took it to be.
+    private func toEnd() { position.scrollTo(id: Self.end, anchor: .bottom) }
 
     private var store: ConversationStore? {
         model.conversation?.session == sessionID ? model.conversation : nil
@@ -51,7 +64,7 @@ struct ConversationView: View {
                         AskCard(store: store, dialog: dialog, turn: store.turn, taps: taps, afterPage: photoPages.hasJustClosed)
                             .id(store.turn)
                     } else if store.ended == nil {
-                        ComposerView(store: store, onSend: { position.scrollTo(edge: .bottom) })
+                        ComposerView(store: store, onSend: { toEnd() })
                     } else {
                         EndedPanel(store: store)
                     }
@@ -177,7 +190,7 @@ struct ConversationView: View {
             LazyVStack(alignment: .leading, spacing: 14) {
                 Color.clear.frame(height: 4)
                 if store.more, let problem = store.olderProblem {
-                    ProblemView(message: problem) { Task { await loadOlder(store) } }
+                    ProblemView(message: problem) { Task { await loadOlder(store, again: true) } }
                         .padding(.horizontal, 20)
                 } else if store.more {
                     HStack {
@@ -186,9 +199,12 @@ struct ConversationView: View {
                         Spacer()
                     }
                     .frame(minHeight: Metrics.target)
-                    .onAppear { Task { await loadOlder(store) } }
-                    // Still in view after a page arrived: fetch the next one.
-                    .onChange(of: store.rows.first?.id) { Task { await loadOlder(store) } }
+                    // Not when it appears: the stack keeps it for a while after it is out of sight.
+                    .onScrollVisibilityChange(threshold: 0.01) { shown in
+                        loaderShown = shown
+                        if shown { Task { await loadOlder(store) } }
+                    }
+                    .onDisappear { loaderShown = false }
                 }
                 let rows = store.rows
                 ForEach(Array(rows.enumerated()), id: \.element.id) { i, row in
@@ -209,6 +225,9 @@ struct ConversationView: View {
                         .accessibilityIdentifier("waitingApproval")
                 }
                 Color.clear.frame(height: 4)
+                    .onScrollVisibilityChange(threshold: 0.5) { endShown = $0 }
+                    .onDisappear { endShown = false }
+                    .id(Self.end)
             }
             // The margins are on the rows and in the stack, not around it: the scroll position lines up with the stack's
             // own edges, so padding here would show as an offset.
@@ -225,6 +244,14 @@ struct ConversationView: View {
         .onScrollGeometryChange(for: CGFloat.self) { $0.containerSize.height } action: { _, height in
             viewHeight = height
         }
+        // Whatever moved the end out of view, back to it until it is there. Never at once when a height changes: going there
+        // changes the stack's guess at the height, which without a pause between them goes on for ever.
+        .task(id: following && !endShown) {
+            for _ in 0..<40 where following && !endShown {
+                toEnd()
+                guard (try? await Task.sleep(for: .milliseconds(50))) != nil else { return }
+            }
+        }
         .onScrollGeometryChange(for: Bool.self) { g in
             g.visibleRect.maxY >= g.contentSize.height - 40
         } action: { _, end in
@@ -235,11 +262,11 @@ struct ConversationView: View {
         .onScrollGeometryChange(for: Bool.self) { g in
             g.contentSize.height <= g.containerSize.height + 1 && g.contentOffset.y + g.contentInsets.top > 1
         } action: { _, hidden in
-            if hidden, following { position.scrollTo(edge: .bottom) }
+            if hidden, following { toEnd() }
         }
         .onScrollPhaseChange { _, phase in
             // Scrolled back to the end: hold on to it again.
-            if phase == .idle, atEnd, !following { position.scrollTo(edge: .bottom) }
+            if phase == .idle, atEnd, !following { toEnd() }
         }
         .onChange(of: store.state?.status) { old, new in
             if old?.isBusy == true, new?.isBusy == false {
@@ -251,7 +278,7 @@ struct ConversationView: View {
         .overlay(alignment: .bottomTrailing) {
             if !following && !atEnd {
                 Button {
-                    withAnimation(reduceMotion ? nil : .easeOut(duration: 0.15)) { position.scrollTo(edge: .bottom) }
+                    withAnimation(reduceMotion ? nil : .easeOut(duration: 0.15)) { toEnd() }
                 } label: {
                     Label("Jump to latest", systemImage: "arrow.down")
                         .font(.subheadline.weight(.semibold))
@@ -267,10 +294,19 @@ struct ConversationView: View {
         }
     }
 
-    private func loadOlder(_ store: ConversationStore) async {
-        let keep = store.rows.first?.id
-        await model.loadOlder()
-        if let keep, store.rows.first?.id != keep { position.scrollTo(id: keep, anchor: .top) }
+    /// Page after page, for as long as the row that says so is in view.
+    private func loadOlder(_ store: ConversationStore, again: Bool = false) async {
+        guard !loadingOlder else { return }
+        loadingOlder = true
+        defer { loadingOlder = false }
+        var asked = again
+        while asked || (loaderShown && store.olderProblem == nil), store.more, let first = store.rows.first?.id {
+            asked = false
+            await model.loadOlder { loaderShown }
+            if store.rows.first?.id != first, !following { position.scrollTo(id: first, anchor: .top) }
+            // Until it is laid out.
+            guard (try? await Task.sleep(for: .milliseconds(300))) != nil else { return }
+        }
     }
 
     private func isStreaming(_ store: ConversationStore, _ i: Int, _ count: Int) -> Bool {

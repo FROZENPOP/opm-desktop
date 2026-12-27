@@ -574,18 +574,24 @@ final class AppModel {
         closed.removeAll { $0.id == id }
     }
 
-    /// Older items, when the top of the conversation comes into view.
-    func loadOlder() async {
+    /// Older items, when the top of the conversation comes into view. They go above the others once `isWanted`: a reader
+    /// who went on while they were on their way is not moved.
+    func loadOlder(isWanted: () -> Bool = { true }) async {
         guard let store = conversation, store.more, !loadingOlder, let first = store.rows.first?.id else { return }
         guard let conn = connection else {
             store.olderProblem = RemoteError.disconnected.message
             return
         }
+        let epoch = store.epoch
         loadingOlder = true
         store.olderProblem = nil
         defer { loadingOlder = false }
         do {
             let reply = try await conn.request(Requests.History(session: store.session, before: first))
+            // Another conversation by now, or a newer copy of this one: they don't fit above it.
+            var fits: Bool { conversation === store && store.epoch == epoch && store.rows.first?.id == first }
+            while !isWanted(), fits { try await Task.sleep(for: .milliseconds(100)) }
+            guard fits else { return }
             store.prepend(reply.items, more: reply.more)
         } catch {
             // Whatever the reason, `not-found` included: only the older messages are missing, the session stays open.

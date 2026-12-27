@@ -299,6 +299,32 @@ import Testing
         m.suspend()
     }
 
+    /// Fetched ahead, they come in when the reader is there, and never above a conversation they aren't of.
+    @Test func olderHistoryWaitsForTheReader() async throws {
+        let h = try await Self.paired()
+        let m = h.model
+        m.open("s-big")
+        try await Self.eventually(5, "snapshot") { m.conversation?.isLoaded == true }
+        let first = m.conversation?.rows.first?.id
+        var wanted = false
+        let load = Task { await m.loadOlder { wanted } }
+        try await Task.sleep(for: .milliseconds(600))
+        #expect(m.conversation?.rows.first?.id == first)
+        wanted = true
+        await load.value
+        #expect(m.conversation?.rows.first?.id == "b-100")
+
+        let late = Task { await m.loadOlder { false } }
+        try await Task.sleep(for: .milliseconds(300))
+        let epoch = m.conversation?.epoch
+        try await Self.control("/renumber?session=s-big")
+        await late.value
+        try await Self.eventually(5, "the new conversation") { m.conversation?.epoch != epoch && m.conversation?.isLoaded == true }
+        #expect(m.conversation?.rows.contains { $0.id.hasPrefix("b-") } == false)
+        #expect(m.conversation?.more == true)
+        m.suspend()
+    }
+
     @Test func anEndedSessionSaysSo() async throws {
         let h = try await Self.paired()
         let m = h.model
