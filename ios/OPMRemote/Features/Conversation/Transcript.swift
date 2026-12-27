@@ -407,6 +407,11 @@ final class TranscriptScroll: UIScrollView, UIScrollViewDelegate {
         leftSize = bounds.size
         hold(y)
         tell()
+        // A row that got another height while it was being placed.
+        let near = bounds.insetBy(dx: 0, dy: -Self.ahead)
+        if stale.contains(where: { hosts[$0]?.view.frame.intersects(near) ?? false }) {
+            DispatchQueue.main.async { [weak self] in self?.setNeedsLayout() }
+        }
     }
 
     /// Draws that row, if it isn't, and takes its height. Whether that moved the others.

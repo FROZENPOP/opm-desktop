@@ -342,6 +342,58 @@ final class ConversationUITests: RemoteTestCase {
         XCTAssertFalse(questions(app).isEmpty)
     }
 
+    /// Photos in the box, the phone on its side, and both with the keyboard: each takes some of the page.
+    func testTheEndStaysInSightOverPhotosAndOnTheSide() {
+        defer { XCUIDevice.shared.orientation = .portrait }
+        FakeRemote.control("/put?session=s-3", body: (1...60).flatMap { i -> [[String: Any]] in
+            [["op": "put", "item": ["id": "u\(i)", "kind": "user", "text": "Question number \(i):"]],
+             ["op": "put", "item": ["id": "t\(i)", "kind": "text", "markdown": String(repeating: "word ", count: i == 58 ? 500 : 4)]]]
+        })
+        let app = XCUIApplication.fresh()
+        app.launchEnvironment["OPM_CAMERA"] = "works"
+        app.launch()
+        app.pair()
+        app.waitForSessions()
+        app.openSession("s-3")
+        FakeRemote.control("/model?session=s-3&id=m-2")
+        let last = text(containing: "Question number 60:", in: app)
+        XCTAssertTrue(last.waitForExistence(timeout: 10))
+        func atTheEnd(_ when: String) {
+            Thread.sleep(forTimeInterval: 1)
+            XCTAssertEqual(last.frame.midY, app.transcript.frame.maxY - 60, accuracy: 60, when)
+            XCTAssertFalse(app.buttons["jumpToLatest"].exists, when)
+        }
+        atTheEnd("opened")
+        app.buttons["addPhoto"].tap()
+        let camera = app.buttons["Take a photo"].firstMatch
+        XCTAssertTrue(camera.waitForExistence(timeout: 3))
+        camera.tap()
+        XCTAssertTrue(app.buttons["Use Photo"].waitForExistence(timeout: 5))
+        app.buttons["Use Photo"].tap()
+        XCTAssertTrue(app.buttons["boxPhoto-0"].waitForExistence(timeout: 5))
+        atTheEnd("a photo in the box")
+        XCUIDevice.shared.orientation = .landscapeLeft
+        atTheEnd("on its side")
+        XCUIDevice.shared.orientation = .portrait
+        atTheEnd("upright again")
+        app.buttons["removePhoto-0"].tap()
+        XCTAssertTrue(app.buttons["boxPhoto-0"].waitForNonExistence(timeout: 3))
+        atTheEnd("the photo is gone")
+
+        // A reader further up has the same message on the page, on either side.
+        app.transcript.swipeDown()
+        app.transcript.swipeDown()
+        Thread.sleep(forTimeInterval: 1.5)
+        let before = questions(app)
+        guard let n = before.keys.min() else { return XCTFail("no question on the page") }
+        XCUIDevice.shared.orientation = .landscapeLeft
+        Thread.sleep(forTimeInterval: 1.5)
+        XCTAssertNotNil(questions(app)[n], "question \(n) on its side")
+        XCUIDevice.shared.orientation = .portrait
+        Thread.sleep(forTimeInterval: 1.5)
+        XCTAssertNotNil(questions(app)[n], "question \(n) upright again")
+    }
+
     /// What is open stays open when it has been out of sight, and opening it moves nothing above it.
     func testWhatIsOpenStaysOpen() {
         FakeRemote.control("/put?session=s-3", body: [["op": "put", "item": ["id": "tool", "kind": "tool", "name": "bash", "title": "the open one", "state": "done", "output": "line one\nline two"]]]
