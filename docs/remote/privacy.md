@@ -21,7 +21,9 @@ The connection goes through **Tailscale**, which you install and sign in to your
 
 What you send becomes part of your session on your computer, like anything you type there. OPM Desktop also keeps your phone's name, when it was paired and last connected, and a scrambled form (a hash) of its key.
 
-Pi passes your messages to the model you chose. A model that runs on your computer keeps them there. If you set Pi up with a cloud provider, they go from your computer to that provider, under its privacy policy. That is your choice on the computer; the app has no AI service of its own.
+Pi passes your messages to the model you chose. A model that runs on your computer reads them there. If you set Pi up with a cloud provider, they go from your computer to that provider, under its privacy policy. That is your choice on the computer; the app has no AI service of its own.
+
+Whichever model you use, it can also reach the internet from your computer through OPM Desktop's tools. When it searches the web, the search it wrote goes to DuckDuckGo, or to Bing if DuckDuckGo doesn't answer, and a page it reads is fetched from that website. A search can contain something from your conversation. Commands it runs can use the internet too. OPM Desktop asks you before a web search or a page, unless you allowed it for the whole session or set the permissions to Full access.
 
 ## What stays on the iPhone
 
@@ -33,7 +35,7 @@ Conversations, their photos, and what you type are kept only in memory while the
 
 When you leave an app, iOS keeps a picture of its page for the app switcher. OPM Remote covers its page first, so your conversation isn't in that picture.
 
-Text you copy in the app goes to the iPhone's clipboard, as in any app.
+Text and photos you copy in the app go to the iPhone's clipboard, as in any app.
 
 ## What the app asks for
 
@@ -47,7 +49,7 @@ You can refuse each of these, or change your mind in the iPhone's Settings. With
 
 Apple runs the App Store and has its own [privacy policy](https://www.apple.com/legal/privacy/). If you chose in the iPhone's settings to share data with app developers, Apple may show us crash reports and usage figures that don't say who you are.
 
-If you tap a web link in a conversation, it opens in your browser, and that website's own rules apply.
+If you tap a web link in a conversation, or the help and privacy links in Settings, it opens in your browser, and that website's own rules apply.
 
 ## Deleting your data
 
