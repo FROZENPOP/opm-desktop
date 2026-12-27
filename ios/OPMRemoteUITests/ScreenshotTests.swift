@@ -38,6 +38,12 @@ final class ScreenshotTests: RemoteTestCase {
         trouble("dark", extra: ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"], suffix: "-ax")
     }
 
+    func testTailscaleDark() { tailscale("dark", extra: []) }
+    func testTailscaleLight() { tailscale("light", extra: []) }
+    func testTailscaleLargestText() {
+        tailscale("dark", extra: ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"], suffix: "-ax")
+    }
+
     func testQuestionsDark() { questions("dark", extra: []) }
     func testQuestionsLight() { questions("light", extra: []) }
     func testQuestionsLargestText() {
@@ -346,6 +352,34 @@ final class ScreenshotTests: RemoteTestCase {
     }
 
     /// What the screens say when a session won't open, a message may be lost, and the computer's app restarted.
+    /// Tailscale off on this phone: pairing, the list, a session and the Offline screen; and a code with another address.
+    private func tailscale(_ appearance: String, extra: [String], suffix: String = "") {
+        let tag = "\(appearance)\(suffix)", tailscale = TailscaleSwitch()
+        defer { tailscale.turn(off: false) }
+        tailscale.turn(off: true)
+        let app = XCUIApplication.fresh(offlineAfter: 12, appearance: appearance, extra: extra)
+        app.launchEnvironment["OPM_TAILSCALE_OFF"] = tailscale.path
+        app.launch()
+        app.pair(code: FakeRemote.code.replacingOccurrences(of: "127.0.0.1", with: "192.168.1.20"))
+        let title = app.staticTexts["pairFailureTitle"]
+        XCTAssertTrue(title.waitForExistence(timeout: 10))
+        shot(app, "40-another-address-\(tag)")
+        app.buttons["pairBack"].tap()
+        XCTAssertTrue(app.buttons["pasteCode"].waitForExistence(timeout: 5))
+        app.pair()
+        XCTAssertTrue(title.waitForExistence(timeout: 10))
+        shot(app, "41-pairing-tailscale-off-\(tag)")
+        tailscale.turn(off: false)
+        app.buttons["pairTryAgain"].tap()
+        app.waitForSessions()
+        tailscale.turn(off: true)
+        FakeRemote.control("/drop")
+        XCTAssertTrue(text(containing: "Tailscale is off", in: app).waitForExistence(timeout: 5))
+        shot(app, "42-list-tailscale-off-\(tag)")
+        XCTAssertTrue(app.descendants(matching: .any)["offlineTitle"].waitForExistence(timeout: 30))
+        shot(app, "43-offline-tailscale-off-\(tag)")
+    }
+
     private func trouble(_ appearance: String, extra: [String], suffix: String = "") {
         let tag = "\(appearance)\(suffix)"
         let app = XCUIApplication.fresh(appearance: appearance, extra: extra)

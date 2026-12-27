@@ -15,8 +15,13 @@ struct OPMRemoteApp: App {
         if let s = env["OPM_OFFLINE_AFTER"].flatMap(Double.init) { settings.offlineAfter = s }
         if let s = env["OPM_BACKOFF_MAX"].flatMap(Double.init) { settings.backoff.max = s }
         if let kind = StandInSpeech.kind { settings.speech = { StandInSpeech(kind) } }
+        // Tailscale counts as off while this file is there.
+        let off = env["OPM_TAILSCALE_OFF"]
+        let factory = NetworkTransportFactory { off.map(FileManager.default.fileExists(atPath:)) == true ? nil : Tailscale.phoneAddress(for: $0) }
+        #else
+        let factory = NetworkTransportFactory()
         #endif
-        let model = AppModel(settings: settings)
+        let model = AppModel(factory: factory, settings: settings)
         #if DEBUG
         if env["OPM_RESET"] == "1" { model.resetEverything() }
         if let path = env["OPM_FRAME_LOG"] { FrameMeter.shared.start(path) }

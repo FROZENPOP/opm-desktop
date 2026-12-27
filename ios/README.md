@@ -1,6 +1,6 @@
 # OPM Remote
 
-The iPhone app that controls OPM Desktop over the owner's Tailscale network. SwiftUI, iOS 26 and later, iPhone only, no third-party packages. The design is `ARCHITECTURE.md` (v13 to v15); the messages are `src/shared/remote.ts`, mirrored by hand in `OPMRemote/Model/Protocol.swift` and `Messages.swift`.
+The iPhone app that controls OPM Desktop over the owner's Tailscale network. SwiftUI, iOS 26 and later, iPhone only, no third-party packages. The design is `ARCHITECTURE.md` (v13 to v16); the messages are `src/shared/remote.ts`, mirrored by hand in `OPMRemote/Model/Protocol.swift` and `Messages.swift`.
 
 ## Build and test
 
@@ -25,6 +25,8 @@ There is no development team in the project; the simulator needs none. To run on
 ```
 DEVELOPMENT_TEAM = ABCDE12345
 ```
+
+The app connects only to a Tailscale address, and only while Tailscale is on (`Connection/Tailscale.swift`; `NWWebSocket.open` looks before it opens anything and again before anything of ours goes out). A simulator may also use 127.0.0.1; that is compiled for the simulator only, so a build for an iPhone can't be tried against the fake server. To check a build, look in its dSYM with `dwarfdump`: `isSimulatorsOwnComputer` is in a simulator's and must not be in an iPhone's, while `isTailscaleV6` is in both. `OPM_TAILSCALE_OFF=<file>` makes a debug build take Tailscale for off while that file exists.
 
 The simulator has no camera and recognises no speech. Debug builds, and only those, take stand-ins from the environment: `OPM_SCANNER=allowed` (or `refused`, `broken`), `OPM_CAMERA=works` (or `refused`, `large`), `OPM_SPEECH=works` (or `slow`, `taken`, `refused`, `language`, `offline`). On a real phone the words come from Apple's recogniser on the phone itself (`Model/Recogniser.swift`); it needs only the microphone's permission, and iOS downloads a language once.
 

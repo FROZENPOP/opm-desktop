@@ -288,6 +288,69 @@ final class ConnectionUITests: RemoteTestCase {
         XCTAssertTrue(app.buttons["pairTryAgain"].exists)
     }
 
+    func testACodeWithAnotherAddress() {
+        let (app, title) = failure(FakeRemote.code.replacingOccurrences(of: "127.0.0.1", with: "192.168.1.20"))
+        XCTAssertEqual(title, "That isn’t a Tailscale address")
+        XCTAssertTrue(app.staticTexts["pairFailureMessage"].label.contains("only through Tailscale"))
+        app.buttons["pairTryAgain"].tap()
+        XCTAssertTrue(app.buttons["connectCode"].waitForExistence(timeout: 5), "it takes another code")
+    }
+
+    func testPairingWithTailscaleOff() throws {
+        let tailscale = TailscaleSwitch()
+        defer { tailscale.turn(off: false) }
+        tailscale.turn(off: true)
+        let app = XCUIApplication.fresh()
+        app.launchEnvironment["OPM_TAILSCALE_OFF"] = tailscale.path
+        app.launch()
+        app.pair()
+        XCTAssertTrue(app.staticTexts["pairFailureTitle"].waitForExistence(timeout: 5))
+        XCTAssertEqual(app.staticTexts["pairFailureTitle"].label, "Tailscale is off on this phone")
+        XCTAssertEqual(app.staticTexts["pairFailureMessage"].label, "Open the Tailscale app and connect it, then try again.")
+        try auditAccessibility(app, "pairing with Tailscale off")
+        // The code was never sent, so the same one still works.
+        XCTAssertTrue(FakeRemote.requests("pair").isEmpty)
+        tailscale.turn(off: false)
+        app.buttons["pairTryAgain"].tap()
+        app.waitForSessions()
+    }
+
+    func testTailscaleOffIsSaidAndTheAppIsBackAtOnce() throws {
+        let tailscale = TailscaleSwitch()
+        defer { tailscale.turn(off: false) }
+        let app = XCUIApplication.fresh(offlineAfter: 5)
+        app.launchEnvironment["OPM_TAILSCALE_OFF"] = tailscale.path
+        app.launch()
+        app.pair()
+        app.waitForSessions()
+        app.openSession("s-3")
+        XCTAssertTrue(text(containing: "the tests pass", in: app).waitForExistence(timeout: 10))
+        let sentence = "Tailscale is off on this phone. Open the Tailscale app and connect it."
+        tailscale.turn(off: true)
+        FakeRemote.control("/drop")
+        // In a session, while it reconnects and after; on the list the Offline screen.
+        let banner = app.descendants(matching: .any)["connectionBanner"].firstMatch
+        XCTAssertTrue(banner.waitForExistence(timeout: 5))
+        XCTAssertEqual(banner.label, sentence)
+        let strip = app.descendants(matching: .any)["outStrip"].firstMatch
+        XCTAssertTrue(strip.waitForExistence(timeout: 20))
+        XCTAssertTrue(strip.label.contains(sentence), strip.label)
+        app.navigationBars.buttons.firstMatch.tap()
+        XCTAssertTrue(app.descendants(matching: .any)["offlineTitle"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts[sentence].isHittable)
+        try auditAccessibility(app, "offline with Tailscale off")
+        // Over to the Tailscale app and back.
+        let before = hellos()
+        XCUIDevice.shared.press(.home)
+        sleep(2)
+        tailscale.turn(off: false)
+        sleep(1)
+        XCTAssertEqual(hellos(), before)
+        app.activate()
+        XCTAssertTrue(text(containing: "Connected to Studio Mac", in: app).waitForExistence(timeout: 5))
+        XCTAssertFalse(app.staticTexts[sentence].exists)
+    }
+
     /// F8: from each failure there is another try, and a way back to the demo.
     func testEveryFailureHasAnotherTryAndAWayBack() {
         let app = XCUIApplication.fresh()

@@ -269,11 +269,11 @@ final class AppModel {
                  note: String(localized: "This phone can’t read its key to \(computer.name) right now. Unlock the phone; it keeps trying."))
             return
         }
-        Log.info("connecting to", address: "\(computer.host):\(computer.port)")
-        let conn = RemoteConnection(transport: factory.make(host: computer.host, port: computer.port))
-        conn.onPush = { [weak self] in self?.push($0) }
-        conn.onEnd = { [weak self] in self?.lost($0, gen: gen) }
         do {
+            Log.info("connecting to", address: "\(computer.host):\(computer.port)")
+            let conn = RemoteConnection(transport: try factory.make(host: computer.host, port: computer.port))
+            conn.onPush = { [weak self] in self?.push($0) }
+            conn.onEnd = { [weak self] in self?.lost($0, gen: gen) }
             try await conn.open()
             guard gen == generation else { conn.close(); return }
             connection = conn
@@ -350,7 +350,8 @@ final class AppModel {
         generation += 1
         attempting = false
         hangUp()
-        if case .closed(let code) = error {
+        switch error {
+        case .closed(let code):
             Log.info("connection ended, code \(code.map(String.init) ?? "none")")
             if code == Remote.Close.unauthorized || code == Remote.Close.removed, let c = current {
                 forget(c, because: String(localized: "\(c.name) removed this phone. Pair again to use it."))
@@ -359,7 +360,13 @@ final class AppModel {
             linkNote = code == Remote.Close.off
                 ? String(localized: "Remote control is off in OPM Desktop on \(current?.name ?? "your computer").")
                 : note
-        } else {
+        case .tailscaleOff:
+            Log.info("Tailscale is off")
+            linkNote = String(localized: "Tailscale is off on this phone. Open the Tailscale app and connect it.")
+        case .notTailscale:
+            Log.info("not a Tailscale address")
+            linkNote = String(localized: "The address of \(current?.name ?? "your computer") isn’t a Tailscale address, so this app doesn’t connect to it. Pair with it again.")
+        case .unreachable:
             linkNote = note
             Log.info("could not connect")
         }
@@ -787,14 +794,30 @@ final class AppModel {
             return
         }
         pairingConnection?.close()
+        pairingConnection = nil
+        let transport: RemoteTransport
+        do {
+            transport = try realFactory.make(host: code.host, port: code.port)
+        } catch {
+            Log.info("pairing: not a Tailscale address")
+            pairing = .failed(.init(kind: .invalidCode, title: String(localized: "That isn’t a Tailscale address"),
+                                    message: String(localized: "This app connects to a computer only through Tailscale, and this code has another address. Scan the code that OPM Desktop shows under Settings > Remote control.")))
+            return
+        }
         pairing = .connecting(name: code.name)
         Log.info("pairing with", address: "\(code.host):\(code.port)")
-        let conn = RemoteConnection(transport: realFactory.make(host: code.host, port: code.port))
+        let conn = RemoteConnection(transport: transport)
         pairingConnection = conn
         do {
             try await conn.open()
         } catch {
             guard pairingConnection === conn else { return }
+            if error as? TransportError == .tailscaleOff {
+                Log.info("pairing: Tailscale is off")
+                pairing = .failed(.init(kind: .unreachable, title: String(localized: "Tailscale is off on this phone"),
+                                        message: String(localized: "Open the Tailscale app and connect it, then try again.")))
+                return
+            }
             Log.info("pairing: unreachable")
             pairing = .failed(.init(kind: .unreachable, title: String(localized: "Can’t reach \(code.name)"),
                                     message: String(localized: "Check that Tailscale is connected on this phone and on the computer, and that OPM Desktop is open with Remote control on.")))

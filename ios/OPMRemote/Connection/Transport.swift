@@ -8,6 +8,10 @@ enum TransportError: Error, Equatable, Sendable {
     case unreachable(String)
     /// Closed by the computer with a WebSocket close code, or dropped without one (nil).
     case closed(code: Int?)
+    /// Tailscale is off on this phone, or the connection didn't go through it: nothing of ours was sent.
+    case tailscaleOff
+    /// The computer's address isn't one of Tailscale's: it is never contacted.
+    case notTailscale
 }
 
 /// A WebSocket carrying JSON text frames. One reader calls `receive` at a time.
@@ -22,43 +26,67 @@ protocol RemoteTransport: AnyObject, Sendable {
 }
 
 protocol TransportFactory: Sendable {
-    func make(host: String, port: Int) -> RemoteTransport
+    /// Throws `TransportError.notTailscale` for an address the app doesn't talk to.
+    func make(host: String, port: Int) throws -> RemoteTransport
 }
 
 // MARK: - Network.framework
 
 struct NetworkTransportFactory: TransportFactory {
-    func make(host: String, port: Int) -> RemoteTransport { NWWebSocket(host: host, port: port) }
+    /// Tests stand in for the phone's interfaces here.
+    var phoneAddress: NWWebSocket.PhoneAddress = Tailscale.phoneAddress(for:)
+
+    func make(host: String, port: Int) throws -> RemoteTransport { try NWWebSocket(host: host, port: port, phoneAddress: phoneAddress) }
 }
 
 /// A plain `ws://` WebSocket over Network.framework. Tailscale encrypts the traffic between the two devices, so there is
-/// no TLS layer (ARCHITECTURE.md v13). Network.framework is outside App Transport Security.
+/// no TLS layer (ARCHITECTURE.md v13), and `open` lets nothing out that doesn't go through Tailscale (v16).
+/// Network.framework is outside App Transport Security.
 final class NWWebSocket: RemoteTransport, @unchecked Sendable {
+    /// The phone's own address that a connection to a computer has to come from, right now; nil when Tailscale is off.
+    typealias PhoneAddress = @Sendable (_ peer: [UInt8]) -> [UInt8]?
+
+    private let peer: [UInt8]
+    private let phoneAddress: PhoneAddress
     private let connection: NWConnection
     private let queue = DispatchQueue(label: "com.frozenpop.opmremote.socket")
     private let closedCode = Mutex<Int?>(nil)
     static let openTimeout: Duration = .seconds(8)
 
-    init(host: String, port: Int) {
+    init(host: String, port: Int, phoneAddress: @escaping PhoneAddress) throws {
+        guard let peer = Tailscale.peer(host), let url = URL(string: "ws://\(host):\(port)/") else { throw TransportError.notTailscale }
+        self.peer = peer
+        self.phoneAddress = phoneAddress
         let ws = NWProtocolWebSocket.Options()
         ws.autoReplyPing = true
         ws.maximumMessageSize = 20 * 1024 * 1024
         let params = NWParameters.tcp
         params.defaultProtocolStack.applicationProtocols.insert(ws, at: 0)
-        // Bracket an IPv6 literal for the URL.
-        let h = host.contains(":") && !host.hasPrefix("[") ? "[\(host)]" : host
-        let url = URL(string: "ws://\(h):\(port)/") ?? URL(string: "ws://127.0.0.1:\(port)/")!
         connection = NWConnection(to: .url(url), using: params)
     }
 
+    /// Whether the open connection comes from the phone's Tailscale address. What can't be told counts as no.
+    private var isThroughTailscale: Bool {
+        guard case .hostPort(.ipv4(let own), _) = connection.currentPath?.localEndpoint else { return false }
+        return Array(own.rawValue) == phoneAddress(peer)
+    }
+
+    /// Opens nothing while Tailscale is off, and returns only when the connection goes through it. Until then nothing but
+    /// the WebSocket's own greeting is sent.
     func open() async throws {
+        guard phoneAddress(peer) != nil else { throw TransportError.tailscaleOff }
         let once = Once()
         try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { (cont: CheckedContinuation<Void, Error>) in
                 connection.stateUpdateHandler = { [weak self] state in
                     switch state {
                     case .ready:
-                        once.run { cont.resume() }
+                        if self?.isThroughTailscale == true {
+                            once.run { cont.resume() }
+                        } else {
+                            once.run { cont.resume(throwing: TransportError.tailscaleOff) }
+                            self?.connection.forceCancel() // not even a goodbye
+                        }
                     case .waiting(let error), .failed(let error):
                         once.run { cont.resume(throwing: TransportError.unreachable(Self.describe(error))) }
                         if case .failed = state { self?.connection.cancel() }
