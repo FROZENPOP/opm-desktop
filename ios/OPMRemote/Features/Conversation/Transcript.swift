@@ -124,6 +124,11 @@ struct TranscriptRow: View {
     }
 }
 
+extension EnvironmentValues {
+    /// The row is drawn, and the page isn't there yet.
+    @Entry var isOffPage = false
+}
+
 /// A row on screen, or near it.
 final class RowHost: UIHostingController<RowHost.Root> {
     /// What the rows need of the page around them: a host has an environment of its own.
@@ -132,9 +137,10 @@ final class RowHost: UIHostingController<RowHost.Root> {
         let model: AppModel
         let photos: PhotoPages
         let openURL: OpenURLAction?
+        var isOffPage = false
 
         var body: some View {
-            let row = row.environment(model).environment(photos).tint(Palette.accent)
+            let row = row.environment(\.isOffPage, isOffPage).environment(model).environment(photos).tint(Palette.accent)
             if let openURL { row.environment(\.openURL, openURL) } else { row }
         }
     }
@@ -154,6 +160,12 @@ final class RowHost: UIHostingController<RowHost.Root> {
 
     func draw(_ new: TranscriptRow) {
         if !new.isSame(row) { rootView.row = new }
+    }
+
+    /// A subagent's ring turns only where it can be seen.
+    func isOffPage(_ off: Bool) {
+        guard case let .row(row, _, _, _) = row.content, case .tool(let tool) = row.item, tool.isGroup, rootView.isOffPage != off else { return }
+        rootView.isOffPage = off
     }
 
     var height: CGFloat { sizeThatFits(in: CGSize(width: row.width, height: .greatestFiniteMagnitude)).height }
@@ -189,6 +201,14 @@ final class TranscriptScroll: UIScrollView, UIScrollViewDelegate {
     private var leftSize = CGSize.zero
     private var following = true
     private var placing = false
+    /// The rows VoiceOver can go to: those on the page and the next one each way.
+    private var spoken: [TranscriptPart] = []
+    /// Where VoiceOver is.
+    private var reading: TranscriptPart?
+    /// VoiceOver goes there. For the tests, which have none.
+    var goOn: (UIView) -> Void = { UIAccessibility.post(notification: .layoutChanged, argument: $0) }
+    /// There are new rows above the first message.
+    private var olderCame = false
     /// The first message when older ones were last asked for.
     private var askedBefore: String?
 
@@ -220,7 +240,8 @@ final class TranscriptScroll: UIScrollView, UIScrollViewDelegate {
         self.openURL = openURL
         let old = shown
         shown = new
-        if old == nil || old?.store !== new.store || epoch != new.store.epoch {
+        let another = old == nil || old?.store !== new.store || epoch != new.store.epoch
+        if another {
             // Another conversation: a place in the last one means nothing, so start at the end.
             epoch = new.store.epoch
             for part in hosts.keys { retire(part) }
@@ -230,7 +251,23 @@ final class TranscriptScroll: UIScrollView, UIScrollViewDelegate {
             askedBefore = nil
         }
         if new.olderProblem == nil, old?.olderProblem != nil { askedBefore = nil }
+        // Mostly the rows are the same ones, and thousands needn't be looked at. What happens inside a row it tells by itself.
+        if another || !hasSameParts(old, new) { arrange(old, new) }
+        for (part, host) in hosts where places.index(of: part) != nil {
+            let row = content(part)
+            if !row.isSame(host.row) { host.draw(row); stale.insert(part) }
+        }
+        setNeedsLayout()
+    }
+
+    private func hasSameParts(_ a: Transcript?, _ b: Transcript) -> Bool {
+        guard let a, a.more == b.more, (a.waiting == nil) == (b.waiting == nil), a.rows.count == b.rows.count else { return false }
+        return zip(a.rows, b.rows).allSatisfy { $0 === $1 }
+    }
+
+    private func arrange(_ old: Transcript?, _ new: Transcript) {
         let items = parts(new)
+        if let first = old?.rows.first?.id, first != new.rows.first?.id { olderCame = true }
         if !following, let h = held, !items.contains(where: { $0.key == h.part }), let i = places.index(of: h.part) {
             // What was held on to is gone: the next one that isn't.
             let there = Set(items.map(\.key))
@@ -241,11 +278,6 @@ final class TranscriptScroll: UIScrollView, UIScrollViewDelegate {
             }
         }
         places.set(items)
-        for (part, host) in hosts where places.index(of: part) != nil {
-            let row = content(part)
-            if !row.isSame(host.row) { host.draw(row); stale.insert(part) }
-        }
-        setNeedsLayout()
     }
 
     private func parts(_ t: Transcript) -> [RowPlaces<TranscriptPart>.Item] {
@@ -253,17 +285,20 @@ final class TranscriptScroll: UIScrollView, UIScrollViewDelegate {
         out.reserveCapacity(t.rows.count + 2)
         if t.more { out.append(.init(key: .older, gap: 14, guess: Metrics.target)) }
         var tool = false
+        let line = line
         for row in t.rows {
             // The rows of one run of tools sit together.
-            out.append(.init(key: .row(row.id), gap: tool && row.isTool ? 0 : 14, guess: guess(row)))
+            out.append(.init(key: .row(row.id), gap: tool && row.isTool ? 0 : 14, guess: guess(row, line)))
             tool = row.isTool
         }
         if t.waiting != nil { out.append(.init(key: .waiting, gap: 14, guess: Metrics.target)) }
         return out
     }
 
-    private func guess(_ row: Row) -> CGFloat {
-        let line = UIFontMetrics(forTextStyle: .body).scaledValue(for: 26, compatibleWith: traitCollection)
+    /// As high as a line of text with the room around it.
+    private var line: CGFloat { UIFontMetrics(forTextStyle: .body).scaledValue(for: 26, compatibleWith: traitCollection) }
+
+    private func guess(_ row: Row, _ line: CGFloat) -> CGFloat {
         func lines(_ n: Int, _ width: CGFloat) -> CGFloat { (CGFloat(n) / max(4, width / (line * 0.32))).rounded(.up) * line }
         switch row.item {
         case let .user(_, text, images): return 20 + lines(text.utf8.count, bounds.width - 118) + (images.isEmpty ? 0 : 208)
@@ -354,11 +389,16 @@ final class TranscriptScroll: UIScrollView, UIScrollViewDelegate {
             textSize = traitCollection.preferredContentSizeCategory
             if let h = held, h.y < 0, let i = places.index(of: h.part) { held?.above = -h.y / max(1, places.height(i)) }
             let rows = Dictionary((shown?.rows ?? []).map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
-            places.forget { if case .row(let id) = $0, let row = rows[id] { self.guess(row) } else { Metrics.target } }
+            let line = line
+            places.forget { if case .row(let id) = $0, let row = rows[id] { self.guess(row, line) } else { Metrics.target } }
             for (part, host) in hosts { host.draw(content(part)); stale.insert(part) }
         }
 
-        let scrolled = contentOffset.y - left.y
+        // A phone that is turned moves the page by itself: not the reader's doing, unless a finger is on it.
+        let turned = leftSize.width != bounds.width && !isMoving
+        let scrolled = turned ? 0 : contentOffset.y - left.y
+        // Back from beyond the beginning, where there may be older messages by now.
+        let bouncing = isDecelerating && !isTracking && contentOffset.y < 0
         if following, !isMoving, leftSize == bounds.size, abs(scrolled) > 1 { following = false } // VoiceOver, or the keyboard's arrows
         if isTracking && isDragging { following = false }
 
@@ -376,10 +416,15 @@ final class TranscriptScroll: UIScrollView, UIScrollViewDelegate {
         for _ in 0..<200 {
             var changed = false
             if let first = places.first(below: y) {
-                var i = max(0, first - 1)
-                while i < places.count, i <= first || places.top(i) < y + bounds.height { changed = fit(i) || changed; i += 1 }
-                if i < places.count { changed = fit(i) || changed }
-                on = max(0, first - 1)...min(places.count - 1, i)
+                var from = first, to = first
+                changed = fit(first)
+                while from > 0 { from -= 1; changed = fit(from) || changed; if isSpoken(from) { break } }
+                while to < places.count - 1 {
+                    to += 1
+                    changed = fit(to) || changed
+                    if places.top(to) >= y + bounds.height, isSpoken(to) { break }
+                }
+                on = from...to
             }
             let now = wanted()
             if !changed && abs(now - y) < 0.01 { break }
@@ -404,15 +449,31 @@ final class TranscriptScroll: UIScrollView, UIScrollViewDelegate {
             let frame = CGRect(x: 0, y: places.top(i), width: bounds.width, height: places.height(i))
             if frame.maxY < y - Self.kept || frame.minY > y + bounds.height + Self.kept, !on.contains(i) { retire(part); continue }
             if host.view.frame != frame { host.view.frame = frame }
+            host.isOffPage(frame.maxY < y || frame.minY > y + bounds.height)
         }
 
         let size = CGSize(width: bounds.width, height: places.total())
         if contentSize != size { contentSize = size }
-        if abs(contentOffset.y - y) > 0.01 { contentOffset = CGPoint(x: 0, y: y) }
+        if bouncing, y > 0 {
+            // Nothing to come back from any more. Left alone, the bounce would go on as a scroll past what is being read.
+            y = min(y, end)
+            setContentOffset(CGPoint(x: 0, y: y), animated: false)
+            if y >= end - 40 { following = true }
+        } else if abs(contentOffset.y - y) > 0.01 {
+            contentOffset = CGPoint(x: 0, y: y)
+        }
         left = contentOffset
         leftSize = bounds.size
+        let was = held?.part
         hold(y)
+        spoken = places.count == 0 ? [] : on.filter(isSpoken).map { places.items[$0].key }
         tell()
+        if reading == .older, olderCame, let was, let host = hosts[was] {
+            // They came while VoiceOver read that they were coming: on with what the reader was at.
+            reading = was
+            DispatchQueue.main.async { [goOn] in goOn(host.view) }
+        }
+        olderCame = false
         // What there was no time for, or a row that got another height while it was being placed.
         let near = bounds.insetBy(dx: 0, dy: -Self.ahead)
         if later || stale.contains(where: { hosts[$0]?.view.frame.intersects(near) ?? false }) {
@@ -502,12 +563,16 @@ final class TranscriptScroll: UIScrollView, UIScrollViewDelegate {
 
     // MARK: VoiceOver
 
+    /// The computer also sends text of nothing but line breaks: VoiceOver would find nothing there, and leave the page.
+    private func isSpoken(_ i: Int) -> Bool {
+        guard places.height(i) > 0, let shown, case .row = places.items[i].key else { return places.height(i) > 0 }
+        let n = i - (shown.more ? 1 : 0)
+        return shown.rows.indices.contains(n) && !shown.rows[n].isSilent
+    }
+
     /// The rows on the page in their order, and one beyond it each way to go on to: going there draws the next.
     override var accessibilityElements: [Any]? {
-        get {
-            guard let first = places.first(below: left.y), let last = places.first(below: left.y + bounds.height) else { return [] }
-            return places.items[max(0, first - 1)...min(places.count - 1, last + 1)].compactMap { hosts[$0.key]?.view }
-        }
+        get { spoken.compactMap { hosts[$0]?.view } }
         set {}
     }
 
@@ -517,7 +582,8 @@ final class TranscriptScroll: UIScrollView, UIScrollViewDelegate {
         let container = #selector(getter: UIAccessibilityElement.accessibilityContainer)
         var up: Any? = element
         while let e = up as? NSObject, !(e is UIView) { up = e.responds(to: container) ? e.perform(container)?.takeUnretainedValue() : nil }
-        guard let view = up as? UIView, view.isDescendant(of: self) else { return }
+        guard let view = up as? UIView, view.isDescendant(of: self) else { reading = nil; return }
+        reading = hosts.first { view.isDescendant(of: $0.value.view) }?.key
         let place = convert(element.accessibilityFrame, from: nil)
         guard !place.intersects(bounds.insetBy(dx: 0, dy: 1)) else { return }
         // Its beginning, if it is higher than the page.

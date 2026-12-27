@@ -143,6 +143,65 @@ final class ConversationUITests: RemoteTestCase {
         for (n, y) in before { XCTAssertEqual(after[n] ?? -1, y, accuracy: 2, "question \(n) stays") }
     }
 
+    /// 330 short questions, of which the page has the last 200, scrolled up to where question `n` is the first.
+    private func scrolledNear(_ n: Int, pageAfter ms: Int) -> XCUIApplication {
+        FakeRemote.control("/reset")
+        FakeRemote.control("/put?session=s-3", body: (1...330).map { ["op": "put", "item": ["id": "q\($0)", "kind": "text", "markdown": "Question number \($0)"]] })
+        let app = pairedApp()
+        app.openSession("s-3")
+        XCTAssertTrue(text(containing: "Question number 330", in: app).waitForExistence(timeout: 10))
+        for _ in 0..<60 {
+            let first = questions(app).keys.min() ?? 330
+            if first <= n { break }
+            if first > n + 40 { app.transcript.swipeDown(velocity: .fast) } else { app.drag(from: top(app) + 20, by: 250) }
+        }
+        XCTAssertEqual(FakeRemote.requests("history").count, 0)
+        FakeRemote.control("/slow?t=history&ms=\(ms)")
+        return app
+    }
+
+    /// The next page lands while this one still moves, in a hard fling to the beginning or in the bounce there: the first
+    /// message stays where it was, instead of going on with the bounce.
+    func testAnOlderPageInAFling() {
+        for ms in [50, 150, 300] {
+            let app = scrolledNear(180, pageAfter: ms)
+            for _ in 0..<4 where FakeRemote.requests("history").isEmpty { app.transcript.swipeDown(velocity: 6000) }
+            Thread.sleep(forTimeInterval: 2.5)
+            let now = questions(app)
+            // Under the room of "Loading older messages", and as much lower as the bounce had it.
+            let place = app.transcript.frame.minY + 76
+            XCTAssertGreaterThan(now[131] ?? -1, place - 10, "\(ms) ms: \(now)")
+            XCTAssertLessThan(now[131] ?? 999, place + 160, "\(ms) ms: \(now)")
+            XCTAssertNotNil(now[130], "\(ms) ms: the older ones above it")
+            XCTAssertEqual(FakeRemote.requests("history").count, 1)
+            app.terminate()
+        }
+    }
+
+    /// The same with a finger that pulls the page on, and one that holds it.
+    func testAnOlderPageUnderAFinger() {
+        for (ms, holds) in [(300, false), (1200, true)] {
+            let app = scrolledNear(140, pageAfter: ms)
+            let from = questions(app), first = from.keys.min() ?? 0
+            let finger = app.transcript.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: 200, dy: top(app) - app.transcript.frame.minY + 60))
+            let way: CGFloat = first > 131 ? 350 : 250
+            finger.press(forDuration: 0.05, thenDragTo: finger.withOffset(CGVector(dx: 0, dy: way)), withVelocity: 250, thenHoldForDuration: 1.5)
+            Thread.sleep(forTimeInterval: 1)
+            let now = questions(app)
+            XCTAssertEqual(FakeRemote.requests("history").count, 1)
+            let place = app.transcript.frame.minY + 76
+            XCTAssertNotNil(now[130], "\(ms) ms: \(now)")
+            if holds {
+                XCTAssertGreaterThan(now[131] ?? -1, place - 10, "\(now)")
+                XCTAssertLessThan(now[131] ?? 999, place + 160, "\(now)")
+            } else {
+                // As far as the finger went, but for its first points and what the edge held back before.
+                XCTAssertEqual((now[first] ?? -1) - (from[first] ?? 0), way - 30, accuracy: 35, "\(first): \(from) \(now)")
+            }
+            app.terminate()
+        }
+    }
+
     /// From two rows to some hundred, one at a time and many at once, then a new conversation under the same id: always at the end.
     func testShortConversationsGrowAndStartOver() {
         let app = pairedApp()
@@ -247,7 +306,7 @@ final class ConversationUITests: RemoteTestCase {
     }
 
     /// Nothing asks the app for anything in these two seconds, so whatever it does, it does by itself.
-    private func assertAtRest(_ log: String, _ when: String, file: StaticString = #filePath, line: UInt = #line) throws {
+    private func assertAtRest(_ log: String, _ when: String, atMost: Double = 10, file: StaticString = #filePath, line: UInt = #line) throws {
         Thread.sleep(forTimeInterval: 1)
         let from = CACurrentMediaTime()
         Thread.sleep(forTimeInterval: 2)
@@ -259,7 +318,7 @@ final class ConversationUITests: RemoteTestCase {
         guard let a = marks.first, let b = marks.last else { return }
         let share = (b.1 - a.1) / (b.0 - a.0) / 10
         print("REST \(when): \(String(format: "%.1f", share)) % of the time")
-        XCTAssertLessThan(share, 10, "\(when): the main thread should have nothing to do", file: file, line: line)
+        XCTAssertLessThan(share, atMost, "\(when): the main thread should have nothing to do", file: file, line: line)
     }
 
     /// Very uneven rows, the end of them, and an answer that is written: after each, the app has nothing left to do.
@@ -293,6 +352,27 @@ final class ConversationUITests: RemoteTestCase {
         try assertAtRest(log, "an answer has ended")
         app.transcript.swipeDown()
         try assertAtRest(log, "the keyboard has gone")
+    }
+
+    /// A subagent's turning ring: nothing for the phone to do while it is off the page.
+    func testARingOffThePageRests() throws {
+        FakeRemote.control("/put?session=s-3", body: [["op": "put", "item": ["id": "g", "kind": "tool", "name": "subagent", "title": "", "state": "running",
+                                                                               "subagents": ["mode": "parallel", "list": (1...4).map { ["kind": "scout", "task": "Look at part \($0)", "state": "running"] }]] as [String: Any]]])
+        let (app, log) = timedApp()
+        app.openSession("s-3")
+        XCTAssertTrue(app.descendants(matching: .any)["subagent-0"].firstMatch.waitForExistence(timeout: 10))
+        try assertAtRest(log, "a ring on the page")
+        for (n, where_) in [(20, "just off the page"), (10, "further"), (60, "far off")] {
+            FakeRemote.control("/put?session=s-3", body: (0..<n).map { ["op": "put", "item": ["id": "\(where_)\($0)", "kind": "text", "markdown": "A row \($0)"]] })
+            try assertAtRest(log, "a ring \(where_)", atMost: 1)
+        }
+        // It turns again for someone who comes back to it.
+        let ring = app.descendants(matching: .any)["subagent-3"].firstMatch
+        for _ in 0..<12 where !(ring.exists && ring.frame.minY > top(app)) { app.transcript.swipeDown() }
+        app.rest(ring)
+        let one = ring.screenshot().pngRepresentation
+        Thread.sleep(forTimeInterval: 0.25)
+        XCTAssertNotEqual(one, ring.screenshot().pngRepresentation)
     }
 
     // MARK: What a scroll view does by itself

@@ -146,7 +146,8 @@ final class ConversationStore {
         switch op {
         case .put(let item):
             if let i = index[item.id] {
-                rows[i].item = item
+                // The page takes a row to stay what it is: a tool, or none.
+                if rows[i].item.isTool == item.isTool { rows[i].item = item } else { rows[i] = Row(item) }
             } else {
                 index[item.id] = rows.count
                 rows.append(Row(item))

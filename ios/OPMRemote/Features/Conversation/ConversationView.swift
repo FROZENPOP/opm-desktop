@@ -232,10 +232,17 @@ extension ToolEdges {
 }
 
 extension Row {
-    var isTool: Bool {
-        if case .tool = item { return true }
-        return false
+    /// Nothing but line breaks or a line across: there is nothing in it to read out.
+    var isSilent: Bool {
+        switch item {
+        case let .user(_, text, images): images.isEmpty && !text.contains { !$0.isWhitespace }
+        case .text(_, let markdown): !markdown.contains { !$0.isWhitespace && !"-*_".contains($0) }
+        case .note(_, let text, _): !text.contains { !$0.isWhitespace }
+        case .thinking, .tool: false
+        }
     }
+
+    var isTool: Bool { item.isTool }
 }
 
 /// One row; it observes only its own item, so streaming into it redraws nothing else.

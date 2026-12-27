@@ -49,9 +49,13 @@ import UIKit
 
         /// What SwiftUI does after a change, and the layout before the next frame.
         func show() {
-            scroll.show(Transcript(place: place, model: model, photos: photos, store: store, rows: store.rows, writing: writing, waiting: nil,
-                                   sides: EdgeInsets(), more: store.more, olderProblem: store.olderProblem, loadOlder: { [weak self] in self?.older += 1 }))
+            scroll.show(transcript)
             settle()
+        }
+
+        var transcript: Transcript {
+            Transcript(place: place, model: model, photos: photos, store: store, rows: store.rows, writing: writing, waiting: nil,
+                       sides: EdgeInsets(), more: store.more, olderProblem: store.olderProblem, loadOlder: { [weak self] in self?.older += 1 })
         }
 
         /// SwiftUI takes up what changed in a row in the next turn of the run loop, before the next frame.
@@ -159,32 +163,141 @@ import UIKit
         #expect(before.filter { $0.value < 280 }.allSatisfy { abs((p.seen[$0.key] ?? -9999) - $0.value) < 0.5 }, "the keyboard")
     }
 
+    /// What VoiceOver would find in it, in order. SwiftUI makes these only for someone who asks, as test tools do.
+    static func elements(_ x: Any) -> [NSObject] {
+        guard let x = x as? NSObject else { return [] }
+        if x.isAccessibilityElement { return [x] }
+        if let inside = x.accessibilityElements, !inside.isEmpty { return inside.flatMap(elements) }
+        return (x as? UIView)?.subviews.flatMap(elements) ?? []
+    }
+
+    static func speak() {
+        let lib = dlopen((ProcessInfo.processInfo.environment["IPHONE_SIMULATOR_ROOT"] ?? "") + "/usr/lib/libAccessibility.dylib", RTLD_NOW)
+        for name in ["_AXSSetAutomationEnabled", "_AXSApplicationAccessibilitySetEnabled"] {
+            if let f = dlsym(lib, name) { unsafeBitCast(f, to: (@convention(c) (Int32) -> Void).self)(1) }
+        }
+    }
+
     /// VoiceOver goes from one element to the next, and the page follows it: past every row, in order, down and back up.
+    /// Between them are many that have nothing to say, alone and some in a row.
     @Test func voiceOverReachesEveryRow() throws {
+        Self.speak()
         var g = Seeded(7)
-        let n = 400
-        let p = try Page((0..<n).map { Self.item("i\($0)", &g) })
+        let empty: [RemoteItem] = [.text(id: "", markdown: "\n\n"), .text(id: "", markdown: ""), .text(id: "", markdown: "---"), .user(id: "", text: "", images: []), .note(id: "", text: " ", tone: "info")]
+        var items: [RemoteItem] = [], said: [TranscriptPart] = []
+        for i in 0..<300 {
+            for j in 0..<[0, 0, 1, 1, 2, 4, 30].randomElement(using: &g)! {
+                switch empty.randomElement(using: &g)! {
+                case .text(_, let t): items.append(.text(id: "e\(i)-\(j)", markdown: t))
+                case .note: items.append(.note(id: "e\(i)-\(j)", text: " ", tone: "info"))
+                default: items.append(.user(id: "e\(i)-\(j)", text: "", images: []))
+                }
+            }
+            items.append(Self.item("i\(i)", &g))
+            said.append(.row("i\(i)"))
+        }
+        let p = try Page(items)
         defer { p.close() }
-        func focus(_ view: UIView) {
-            let element = UIAccessibilityElement(accessibilityContainer: view)
-            element.accessibilityFrame = view.convert(view.bounds, to: nil)
+        /// The rows there are to go to from here, by their real elements.
+        func reachable() -> [(part: TranscriptPart, element: NSObject)] {
+            let all = p.scroll.accessibilityElements ?? []
+            return all.flatMap { view in
+                let part = p.scroll.drawn.first { $0.host.view === view as? UIView }?.part ?? .older
+                return Self.elements(view).filter { $0.accessibilityLabel?.isEmpty == false }.map { (part, $0) }
+            }
+        }
+        func focus(_ element: NSObject) {
+            NotificationCenter.default.post(name: UIAccessibility.elementFocusedNotification, object: nil, userInfo: [UIAccessibility.focusedElementUserInfoKey: element])
+            p.settle()
+            p.settle()
+        }
+        for order in [Array(said.reversed()), said] {
+            let up = order.first == said.last
+            for (part, next) in zip(order, order.dropFirst()) {
+                let here = reachable()
+                // The last thing in the row, then on to the next.
+                let now = try #require(up ? here.first { $0.part == part } : here.last { $0.part == part }, "\(part) is there")
+                focus(now.element)
+                try #require(p.seen[part] != nil, "\(part) is on the page")
+                let there = reachable()
+                let i = try #require(up ? there.firstIndex { $0.part == part } : there.lastIndex { $0.part == part })
+                let j = i + (up ? -1 : 1)
+                try #require(there.indices.contains(j), "nothing after \(part)")
+                try #require(there[j].part == next, "\(next) after \(part), not \(there[j].part)")
+            }
+        }
+    }
+
+    /// The rows of a run of tools sit together, and no longer when one of them becomes something else.
+    @Test func aToolThatBecomesTextStandsAlone() throws {
+        let p = try Page((0..<3).map { .tool(.init(id: "t\($0)", name: "bash", title: "npm test", state: "done", output: "one")) })
+        defer { p.close() }
+        func gaps() -> [CGFloat] { let d = p.scroll.drawn; return zip(d, d.dropFirst()).map { ($1.frame.minY - $0.frame.maxY).rounded() } }
+        #expect(gaps() == [0, 0])
+        p.happens([.put(Self.text("t1", 4))])
+        p.show()
+        #expect(gaps() == [14, 14])
+        p.check("text between two tools")
+    }
+
+    /// VoiceOver on "Loading older messages" goes on to the message the reader was at when they have come.
+    @Test func voiceOverGoesOnWhenOlderOnesCome() async throws {
+        Self.speak()
+        let p = try Page((0..<60).map { Self.text("i\($0)", 12) }, more: true)
+        defer { p.close() }
+        var went: [UIView] = []
+        p.scroll.goOn = { went.append($0) }
+        func read(_ part: TranscriptPart) throws {
+            let host = try #require(p.scroll.drawn.first { $0.part == part }?.host)
+            let element = try #require(Self.elements(host.view as Any).first)
             NotificationCenter.default.post(name: UIAccessibility.elementFocusedNotification, object: nil, userInfo: [UIAccessibility.focusedElementUserInfoKey: element])
             p.settle()
         }
-        func part(_ view: UIView) -> TranscriptPart? { p.scroll.drawn.first { $0.host.view === view }?.part }
-        for step in [-1, 1] {
-            var at = step < 0 ? n - 1 : 0
-            var view = try #require(p.scroll.drawn.first { $0.part == .row("i\(at)") }?.host.view)
-            focus(view)
-            while (0..<n).contains(at + step) {
-                let all = (p.scroll.accessibilityElements ?? []).compactMap { $0 as? UIView }
-                let i = try #require(all.firstIndex(of: view)), next = i + step
-                guard all.indices.contains(next) else { Issue.record("nothing after row \(at)"); return }
-                view = all[next]
-                at += step
-                try #require(part(view) == .row("i\(at)"))
-                focus(view)
-                try #require(p.seen[.row("i\(at)")] != nil, "row \(at) is on the page")
+        p.scrolls(by: -99999)
+        for (i, more) in [true, false].enumerated() {
+            p.scrolls(by: -99999)
+            try read(.older)
+            p.store.prepend((0..<40).map { Self.text("o\(i)-\($0)", 9) }, more: more)
+            p.show()
+            try await Task.sleep(for: .milliseconds(20))
+            #expect(went.count == i + 1)
+            #expect(p.scroll.drawn.first { d in d.host.view === went.last }?.part == .row(i == 0 ? "i0" : "o0-0"))
+            p.check("page \(i)")
+        }
+        // Not when it is somewhere else.
+        p.store.prepend([Self.text("x", 3)], more: true)
+        p.show()
+        p.scrolls(by: -99999)
+        try read(.row("o1-0"))
+        p.store.prepend([Self.text("y", 3)], more: true)
+        p.show()
+        try await Task.sleep(for: .milliseconds(20))
+        #expect(went.count == 2)
+    }
+
+    /// The phone is turned, near the end and further up: what was being read stays on the page.
+    @Test func turningKeepsThePlace() throws {
+        var g = Seeded(21)
+        let up = CGSize(width: 393, height: 650), side = CGSize(width: 852, height: 280)
+        for (from, to) in [(up, side), (side, up)] {
+            for back in [60.0, 200, 700, 6000] {
+                let p = try Page((0..<200).map { Self.item("i\($0)", &g) }, size: from)
+                defer { p.close() }
+                p.scrolls(by: -back)
+                #expect(!p.scroll.isFollowing)
+                for turn in 0..<4 {
+                    let first = try #require(p.seen.min { $0.value < $1.value })
+                    let wasHigh = p.scroll.drawn.first { $0.part == first.key }!.frame.height
+                    p.window.frame.size = turn % 2 == 0 ? to : from
+                    p.settle()
+                    p.check("turned \(turn), \(back) from the end")
+                    #expect(!p.scroll.isFollowing || p.scroll.isAtEnd)
+                    let y = try #require(p.seen[first.key], "still there, turned \(turn), \(back) from the end")
+                    let high = p.scroll.drawn.first { $0.part == first.key }!.frame.height
+                    // As much of it above the page as before, unless that would leave room under the last row.
+                    let expected = first.value < 0 ? first.value / wasHigh * high : first.value
+                    #expect(abs(y - expected) < 1 || abs(p.offset - p.end) < 1, "\(first.key) at \(y), not \(expected)")
+                }
             }
         }
     }
