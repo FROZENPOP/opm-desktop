@@ -49,7 +49,7 @@ Closing the window keeps the app in the menu bar so Pi can keep working; click i
 The phone connects straight to your computer over your own [Tailscale](https://tailscale.com) network. We run no server, there is no account to make with us, and the app collects nothing about you for us: see its [privacy policy](docs/remote/privacy.md).
 
 <!-- App Store link: replace the next paragraph when the app is out. -->
-**It isn't out yet.** The App Store link will be here once it is. It also needs the next release of OPM Desktop: the version you can download today can't be controlled from a phone. The [setup guide](docs/remote/setup.md) shows how it will work. To try the app's demo now, [build it](ios/README.md) and run it in the iOS simulator.
+**It isn't out yet.** The App Store link will be here once it is. It needs OPM Desktop 0.9.8 or later. The [setup guide](docs/remote/setup.md) shows how it will work. To try the app's demo now, [build it](ios/README.md) and run it in the iOS simulator.
 
 <br clear="right">
 
