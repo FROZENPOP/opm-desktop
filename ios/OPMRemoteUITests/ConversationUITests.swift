@@ -153,7 +153,9 @@ final class ConversationUITests: RemoteTestCase {
         for _ in 0..<60 {
             let first = questions(app).keys.min() ?? 330
             if first <= n { break }
-            if first > n + 40 { app.transcript.swipeDown(velocity: .fast) } else { app.drag(from: top(app) + 20, by: 250) }
+            // Never by more than is left: beyond the first one the older page would be asked for already.
+            let left = CGFloat(first - n) * 34
+            if left > 3000 { app.transcript.swipeDown(velocity: .fast) } else { app.drag(from: top(app) + 20, by: min(max(50, left), app.transcript.frame.height * 0.4)) }
         }
         XCTAssertEqual(FakeRemote.requests("history").count, 0)
         FakeRemote.control("/slow?t=history&ms=\(ms)")
@@ -190,10 +192,13 @@ final class ConversationUITests: RemoteTestCase {
             let now = questions(app)
             XCTAssertEqual(FakeRemote.requests("history").count, 1)
             let place = app.transcript.frame.minY + 76
+            print("FINGER \(ms) ms: \(first) at \(from[first] ?? 0), pulled \(way), 131 at \(now[131] ?? -1), the beginning \(place)")
             XCTAssertNotNil(now[130], "\(ms) ms: \(now)")
             if holds {
-                XCTAssertGreaterThan(now[131] ?? -1, place - 10, "\(now)")
-                XCTAssertLessThan(now[131] ?? 999, place + 160, "\(now)")
+                // Where the finger brought it, unless the edge held it back.
+                let pulled = (from[first] ?? 0) - CGFloat(first - 131) * 34.3 + way - 10
+                XCTAssertGreaterThan(now[131] ?? -1, min(place, pulled) - 10, "\(first): \(from) \(now)")
+                XCTAssertLessThan(now[131] ?? 999, pulled + 10, "\(first): \(from) \(now)")
             } else {
                 // As far as the finger went, but for its first points and what the edge held back before.
                 XCTAssertEqual((now[first] ?? -1) - (from[first] ?? 0), way - 30, accuracy: 35, "\(first): \(from) \(now)")
