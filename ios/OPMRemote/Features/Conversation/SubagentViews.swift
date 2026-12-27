@@ -123,7 +123,6 @@ struct SubagentGroup: View {
         .padding(.bottom, tool.subagents == nil ? 0 : 6)
         .overlay(alignment: .top) { Rectangle().fill(Palette.border).frame(height: 1) }
         .overlay(alignment: .bottom) { Rectangle().fill(Palette.border).frame(height: 1) }
-        .padding(.top, edges.contains(.joined) ? -14 : 0)
         .onChange(of: tool.state) { old, new in
             if old == "running", new != "running", !tool.wasStopped {
                 AccessibilityNotification.Announcement(String(localized: "Subagents finished")).post()

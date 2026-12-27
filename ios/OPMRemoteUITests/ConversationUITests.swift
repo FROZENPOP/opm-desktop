@@ -222,6 +222,171 @@ final class ConversationUITests: RemoteTestCase {
         XCTAssertEqual(end.frame.maxY, app.transcript.frame.maxY, accuracy: 60, "at the end again")
     }
 
+    // MARK: Coming to rest
+
+    /// An app that writes down how long its main thread works.
+    private func timedApp() -> (XCUIApplication, String) {
+        let log = NSTemporaryDirectory() + "work-\(UUID().uuidString).txt"
+        let app = XCUIApplication.fresh()
+        app.launchEnvironment["OPM_WORK_LOG"] = log
+        app.launch()
+        app.pair()
+        app.waitForSessions()
+        return (app, log)
+    }
+
+    /// Nothing asks the app for anything in these two seconds, so whatever it does, it does by itself.
+    private func assertAtRest(_ log: String, _ when: String, file: StaticString = #filePath, line: UInt = #line) throws {
+        Thread.sleep(forTimeInterval: 1)
+        let from = CACurrentMediaTime()
+        Thread.sleep(forTimeInterval: 2)
+        let marks = try String(contentsOfFile: log, encoding: .utf8).split(separator: "\n").compactMap { l -> (Double, Double)? in
+            let f = l.split(separator: " ").compactMap { Double($0) }
+            return f.count == 2 && f[0] >= from ? (f[0], f[1]) : nil
+        }
+        XCTAssertGreaterThan(marks.count, 5, when, file: file, line: line)
+        guard let a = marks.first, let b = marks.last else { return }
+        let share = (b.1 - a.1) / (b.0 - a.0) / 10
+        print("REST \(when): \(String(format: "%.1f", share)) % of the time")
+        XCTAssertLessThan(share, 10, "\(when): the main thread should have nothing to do", file: file, line: line)
+    }
+
+    /// Very uneven rows, the end of them, and an answer that is written: after each, the app has nothing left to do.
+    func testComesToRest() throws {
+        FakeRemote.control("/put?session=s-3", body: (1...120).flatMap { i -> [[String: Any]] in
+            [["op": "put", "item": ["id": "u\(i)", "kind": "user", "text": "Question number \(i):"]],
+             ["op": "put", "item": ["id": "t\(i)", "kind": "text", "markdown": String(repeating: "word ", count: i % 7 == 0 ? 400 : 4)]]]
+        })
+        let (app, log) = timedApp()
+        app.openSession("s-3")
+        XCTAssertTrue(text(containing: "Question number 120:", in: app).waitForExistence(timeout: 10))
+        try assertAtRest(log, "opened")
+        for i in 1...2 {
+            for _ in 0..<4 { app.transcript.swipeDown(velocity: .fast) }
+            try assertAtRest(log, "scrolled up, \(i)")
+            // Much of it is new to the page when it goes there.
+            FakeRemote.control("/put?session=s-3", body: (0..<60).map { ["op": "put", "item": ["id": "m\(i)-\($0)", "kind": "text", "markdown": String(repeating: "more words ", count: $0 % 9 == 3 ? 200 : 1)]] })
+            try assertAtRest(log, "rows added at the end, \(i)")
+            app.buttons["jumpToLatest"].tap()
+            try assertAtRest(log, "Jump to latest, \(i)")
+            XCTAssertFalse(app.buttons["jumpToLatest"].exists)
+        }
+        app.messageField.tap()
+        XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 5))
+        // The cursor blinks, which is next to nothing.
+        try assertAtRest(log, "with the keyboard")
+        app.messageField.typeText("One more")
+        app.buttons["send"].tap()
+        XCTAssertTrue(text(containing: "You said", in: app).waitForExistence(timeout: 10))
+        XCTAssertTrue(text(containing: "Ready", in: app).waitForExistence(timeout: 15))
+        try assertAtRest(log, "an answer has ended")
+        app.transcript.swipeDown()
+        try assertAtRest(log, "the keyboard has gone")
+    }
+
+    // MARK: Length, and room
+
+    /// Some thousand rows, all at once: the end of them, their beginning, and the end again.
+    func testSomeThousandRows() {
+        let app = pairedApp()
+        app.openSession("s-3")
+        XCTAssertTrue(text(containing: "Everything it asked for", in: app).waitForExistence(timeout: 10))
+        FakeRemote.control("/put?session=s-3", body: (1...3000).map { i -> [String: Any] in
+            ["op": "put", "item": ["id": "r\(i)", "kind": "text", "markdown": "Question number \(i): that was it." + String(repeating: " and some words", count: i % 11 == 4 ? 60 : 0)]]
+        })
+        XCTAssertTrue(text(containing: "Question number 3000:", in: app).waitForExistence(timeout: 20))
+        app.rest(text(containing: "Question number 3000:", in: app))
+        XCTAssertTrue(text(containing: "Question number 3000:", in: app).isHittable)
+        for _ in 0..<3 { app.transcript.swipeDown(velocity: .fast) }
+        XCTAssertGreaterThan(questions(app).keys.min() ?? 0, 2000)
+        app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.01)).tap()
+        let first = text(containing: "Question number 1:", in: app)
+        XCTAssertTrue(first.waitForExistence(timeout: 5), "the beginning")
+        app.rest(first)
+        XCTAssertGreaterThan(first.frame.minY, top(app) - 20)
+        app.buttons["jumpToLatest"].tap()
+        let last = text(containing: "Question number 3000:", in: app)
+        XCTAssertTrue(last.waitForExistence(timeout: 5), "and the end")
+        app.rest(last)
+        XCTAssertEqual(last.frame.maxY, app.transcript.frame.maxY, accuracy: 60)
+    }
+
+    /// A question takes the room of the conversation, and gives it back.
+    func testTheEndStaysInSightOverAQuestion() {
+        FakeRemote.control("/put?session=s-3", body: (1...60).flatMap { i -> [[String: Any]] in
+            [["op": "put", "item": ["id": "u\(i)", "kind": "user", "text": "Question number \(i):"]],
+             ["op": "put", "item": ["id": "t\(i)", "kind": "text", "markdown": String(repeating: "word ", count: i == 58 ? 500 : 4)]]]
+        })
+        let app = pairedApp()
+        app.openSession("s-3")
+        let last = text(containing: "Question number 60:", in: app)
+        XCTAssertTrue(last.waitForExistence(timeout: 10))
+        for i in 1...3 {
+            FakeRemote.control("/ask?session=s-3", body: FakeRemote.approval("room-\(i)", "npm run build-\(i)"))
+            app.waitForQuestion("npm run build-\(i)")
+            XCTAssertEqual(last.frame.midY, app.transcript.frame.maxY - 60, accuracy: 60, "over the question, \(i)")
+            FakeRemote.control("/settle?session=s-3")
+            XCTAssertTrue(app.messageField.waitForExistence(timeout: 5))
+            Thread.sleep(forTimeInterval: 0.5)
+            XCTAssertTrue(last.isHittable, "without it, \(i)")
+        }
+        // Someone who reads further up is left alone by it.
+        app.transcript.swipeDown()
+        app.transcript.swipeDown()
+        Thread.sleep(forTimeInterval: 1)
+        let before = questions(app)
+        FakeRemote.control("/ask?session=s-3", body: FakeRemote.approval("room-9", "npm run last"))
+        app.waitForQuestion("npm run last")
+        let page = app.transcript.frame
+        for (n, y) in questions(app) where before[n] != nil && y > page.minY { XCTAssertEqual(before[n]!, y, accuracy: 2, "question \(n)") }
+        XCTAssertFalse(questions(app).isEmpty)
+    }
+
+    /// What is open stays open when it has been out of sight, and opening it moves nothing above it.
+    func testWhatIsOpenStaysOpen() {
+        FakeRemote.control("/put?session=s-3", body: [["op": "put", "item": ["id": "tool", "kind": "tool", "name": "bash", "title": "the open one", "state": "done", "output": "line one\nline two"]]]
+            + (1...60).map { ["op": "put", "item": ["id": "t\($0)", "kind": "text", "markdown": "Question number \($0): " + String(repeating: "word ", count: $0 % 5 == 0 ? 60 : 3)]] })
+        let app = pairedApp()
+        app.openSession("s-3")
+        XCTAssertTrue(text(containing: "Question number 60:", in: app).waitForExistence(timeout: 10))
+        let tool = app.buttons.matching(NSPredicate(format: "label CONTAINS 'the open one'")).firstMatch
+        for _ in 0..<30 where !(tool.exists && tool.isHittable) { app.transcript.swipeDown() }
+        Thread.sleep(forTimeInterval: 1.5)
+        let y = tool.frame.minY
+        tool.tap()
+        XCTAssertEqual(tool.value as? String, "Shown")
+        XCTAssertEqual(tool.frame.minY, y, accuracy: 1)
+        app.buttons["jumpToLatest"].tap()
+        XCTAssertTrue(waitGone(tool, 5), "far out of sight")
+        for _ in 0..<30 where !(tool.exists && tool.isHittable) { app.transcript.swipeDown() }
+        XCTAssertEqual(tool.value as? String, "Shown")
+        tool.tap()
+        XCTAssertEqual(tool.value as? String, "Hidden")
+    }
+
+    /// Text that streams without end below, and someone who reads: what is on screen stays to the point.
+    func testAReaderStaysWhileTextStreams() {
+        let app = pairedApp()
+        app.openSession("s-big")
+        XCTAssertTrue(app.transcript.waitForExistence(timeout: 10))
+        sleep(1)
+        app.transcript.swipeDown()
+        app.transcript.swipeDown()
+        Thread.sleep(forTimeInterval: 1.5)
+        func steps() -> [String: CGFloat] {
+            let page = app.transcript.frame
+            let all = app.transcript.descendants(matching: .any).matching(NSPredicate(format: "label BEGINSWITH 'Step '")).allElementsBoundByIndex
+            return Dictionary(all.filter { page.contains($0.frame) }.map { ($0.label, $0.frame.minY) }, uniquingKeysWith: { a, _ in a })
+        }
+        let before = steps()
+        XCTAssertFalse(before.isEmpty)
+        for i in 1...6 {
+            Thread.sleep(forTimeInterval: 0.7)
+            let now = steps()
+            for (step, y) in before { XCTAssertEqual(now[step] ?? -1, y, accuracy: 0.5, "\(step), \(i)") }
+        }
+    }
+
     func testOlderHistoryLoadsOnScrollingUp() {
         let app = pairedApp()
         app.openSession("s-big")

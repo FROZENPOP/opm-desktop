@@ -69,6 +69,47 @@ final class ScrollingTests: RemoteTestCase {
         }
     }
 
+    /// One answer of 20,000 words that is still being written, among others: followed, and flung through.
+    func testAVeryLongAnswerScrollsSmoothlyWhileItIsWritten() throws {
+        let (app, log) = streaming("frames-20000.txt")
+        let words = (0..<200).map { p in "Part \(p) of it. " + String(repeating: "words of an answer that goes on ", count: 14) }.joined(separator: "\n\n")
+        FakeRemote.control("/put?session=s-big", body: [["op": "put", "item": ["id": "very-long", "kind": "text", "markdown": words]]])
+        sleep(3)
+        var g: [(String, [Double])] = []
+        // Words that go on at its end, thirty times a second.
+        let done = expectation(description: "written")
+        let start = CACurrentMediaTime()
+        Task.detached {
+            for i in 0..<120 {
+                FakeRemote.append("s-big", "very-long", " more\(i)")
+                try? await Task.sleep(for: .milliseconds(33))
+            }
+            done.fulfill()
+        }
+        wait(for: [done], timeout: 60)
+        g.append(("20,000 words, written", try gaps(log, from: start)))
+        let scrollStart = CACurrentMediaTime()
+        for _ in 0..<6 { app.transcript.swipeDown(velocity: .fast) }
+        for _ in 0..<6 { app.transcript.swipeUp(velocity: .fast) }
+        g.append(("20,000 words, flinging", try gaps(log, from: scrollStart)))
+        for (what, gaps) in g { report(what, gaps) }
+        for (what, gaps) in g { XCTAssertLessThan(Double(gaps.filter { $0 > 34 }.count) / Double(gaps.count), 0.02, what) }
+    }
+
+    /// The long session, streaming, with the meter on.
+    private func streaming(_ name: String) -> (XCUIApplication, String) {
+        let log = NSTemporaryDirectory() + name
+        let app = XCUIApplication.fresh()
+        app.launchEnvironment["OPM_FRAME_LOG"] = log
+        app.launch()
+        app.pair()
+        app.waitForSessions()
+        app.openSession("s-big")
+        XCTAssertTrue(app.transcript.waitForExistence(timeout: 10))
+        sleep(1)
+        return (app, log)
+    }
+
     /// Four open files of 5,000 lines each, with long lines, flung through and pulled sideways.
     func testThousandsOfChangedLinesScrollSmoothly() throws {
         FakeRemote.control("/reset")

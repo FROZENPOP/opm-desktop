@@ -8,6 +8,8 @@ final class Row: Identifiable {
     var item: RemoteItem
     /// For a running tool when the computer doesn't say when it began.
     let seen = Date()
+    /// Its output, or what was thought, is shown. Kept here, as the row is drawn only near the screen.
+    var open = false
 
     init(_ item: RemoteItem) {
         id = item.id
@@ -85,11 +87,13 @@ final class ConversationStore {
     /// A snapshot replaces everything, whatever came before.
     func apply(_ snap: Snapshot) {
         guard snap.session == session else { return }
+        let open = snap.epoch == epoch ? Set(rows.filter(\.open).map(\.id)) : []
         epoch = snap.epoch
         seq = snap.seq
         clock = snap.now.map { $0 / 1000 - Date().timeIntervalSince1970 } ?? 0
         state = snap.state
         rows = snap.items.map(Row.init)
+        for row in rows where open.contains(row.id) { row.open = true }
         more = snap.more
         dialogs = snap.dialogs
         turn = Self.nextTurn()

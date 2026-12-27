@@ -27,6 +27,15 @@ enum FakeRemote {
         return out
     }
 
+    /// More words at the end of an item, as they stream in. It doesn't wait, and may be called from anywhere.
+    nonisolated static func append(_ session: String, _ id: String, _ text: String) {
+        let port = (ProcessInfo.processInfo.environment["FAKE_REMOTE_PORT"].flatMap(Int.init) ?? 47625) + 1
+        var request = URLRequest(url: URL(string: "http://127.0.0.1:\(port)/put?session=\(session)")!)
+        request.httpMethod = "POST"
+        request.httpBody = try? JSONSerialization.data(withJSONObject: [["op": "append", "id": id, "text": text]])
+        URLSession.shared.dataTask(with: request).resume()
+    }
+
     /// Every request the server got, newest last.
     static func requests() -> [[String: Any]] {
         guard let data = control("/requests"), let list = try? JSONSerialization.jsonObject(with: data) as? [[String: Any]] else { return [] }

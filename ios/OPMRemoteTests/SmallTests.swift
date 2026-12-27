@@ -217,7 +217,7 @@ import Testing
 
     @MainActor @Test func theThinkingRowGrowsWithTheText() {
         let widths = DynamicTypeSize.allCases.map {
-            UIHostingController(rootView: ThinkingRow(text: "x", seconds: 6, streaming: false).dynamicTypeSize($0)).sizeThatFits(in: CGSize(width: 1000, height: 500)).width
+            UIHostingController(rootView: ThinkingRow(text: "x", seconds: 6, streaming: false, open: .constant(false)).dynamicTypeSize($0)).sizeThatFits(in: CGSize(width: 1000, height: 500)).width
         }
         #expect(zip(widths, widths.dropFirst()).allSatisfy { $0 < $1 }, "\(widths)")
     }
