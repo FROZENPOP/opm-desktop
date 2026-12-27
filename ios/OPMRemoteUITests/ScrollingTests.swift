@@ -34,6 +34,41 @@ final class ScrollingTests: RemoteTestCase {
         }
     }
 
+    /// Long answers and long code blocks among the last rows, and text that arrives under them.
+    func testLongAnswersScrollSmoothlyWhileStreaming() throws {
+        let log = NSTemporaryDirectory() + "frames-last.txt"
+        let app = XCUIApplication.fresh()
+        app.launchEnvironment["OPM_FRAME_LOG"] = log
+        app.launch()
+        app.pair()
+        app.waitForSessions()
+        app.openSession("s-big")
+        let transcript = app.scrollViews["transcript"]
+        XCTAssertTrue(transcript.waitForExistence(timeout: 10))
+        sleep(1)
+        let code = "```ts\n" + (0..<40).map { "export const line\($0) = await compute({ index: \($0), name: 'a longer line than fits on a phone' })" }.joined(separator: "\n") + "\n```"
+        for part in 0..<4 {
+            FakeRemote.control("/put?session=s-big", body: (0..<20).map { i -> [String: Any] in
+                let words = String(repeating: "Words of a **long** answer with `code` in it. ", count: i % 5 == 0 ? 60 : 3)
+                return ["op": "put", "item": ["id": "last\(part)-\(i)", "kind": "text", "markdown": i % 5 == 2 ? words + "\n\n" + code : words]]
+            })
+        }
+        sleep(2)
+        let start = CACurrentMediaTime()
+        sleep(4)
+        let following = try gaps(log, from: start)
+        let scrollStart = CACurrentMediaTime()
+        for _ in 0..<6 { transcript.swipeDown(velocity: .fast) }
+        for _ in 0..<6 { transcript.swipeUp(velocity: .fast) }
+        let scrolling = try gaps(log, from: scrollStart)
+        report("long answers, following", following)
+        report("long answers, flinging", scrolling)
+        for g in [following, scrolling] {
+            XCTAssertGreaterThan(g.count, 100)
+            XCTAssertLessThan(Double(g.filter { $0 > 34 }.count) / Double(g.count), 0.02)
+        }
+    }
+
     /// Four open files of 5,000 lines each, with long lines, flung through and pulled sideways.
     func testThousandsOfChangedLinesScrollSmoothly() throws {
         FakeRemote.control("/reset")
