@@ -114,10 +114,13 @@ struct UnsentPhotos: View {
 }
 
 /// Which of the pages that add photos is open. The page with the box shows them, not the box itself: an approval that
-/// comes in meanwhile takes the box away, and with it the photo that is being taken or chosen.
+/// comes in meanwhile takes the box away, and with it the photo that is being taken or chosen. The same for a sent photo
+/// at full size: the conversation drops a row that is out of sight, and what it had opened closed by itself.
 @MainActor @Observable
 final class PhotoPages {
-    /// From the first tap until the page has slid away.
+    /// A sent photo, at full size.
+    var viewing: PhotoViewing?
+    /// Adding photos, from the first tap until the page has slid away.
     private(set) var isOpen = false
     @ObservationIgnored private var closed: ContinuousClock.Instant?
     var hasJustClosed: Bool { closed.map { .now - $0 < .seconds(1) } ?? false }
@@ -201,6 +204,7 @@ private struct PhotoPagesShown: ViewModifier {
                     }
                 }, to: box)
             }
+            .fullScreenCover(item: $pages.viewing) { PhotoViewer(viewing: $0) }
             .fullScreenCover(isPresented: $pages.camera) {
                 Camera.view { photo in
                     pages.camera = false

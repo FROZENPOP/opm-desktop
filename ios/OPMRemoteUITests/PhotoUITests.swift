@@ -75,6 +75,26 @@ final class PhotoUITests: RemoteTestCase {
         XCTAssertTrue(app.messageField.waitForExistence(timeout: 5))
     }
 
+    /// While one is open the conversation goes on under it, until the row the photo is in is far out of sight.
+    func testAnOpenPhotoStaysOpen() {
+        let app = paired()
+        let file = UIGraphicsImageRenderer(size: CGSize(width: 40, height: 30)).pngData { UIColor.systemTeal.setFill(); $0.fill(CGRect(x: 0, y: 0, width: 40, height: 30)) }
+        FakeRemote.control("/image?id=chill-chart", body: ["mimeType": "image/png", "data": file.base64EncodedString()])
+        FakeRemote.control("/put?session=s-3", body: [["op": "put", "item": ["id": "mine", "kind": "user", "text": "Look", "images": [["id": "chill-chart", "mimeType": "image/png"]]]]])
+        open(app)
+        // Not scrolled by hand: the conversation follows its end, away from the photo.
+        XCTAssertTrue(photos(app).firstMatch.waitForExistence(timeout: 5))
+        app.rest(photos(app).firstMatch)
+        photos(app).firstMatch.tap()
+        let photo = app.descendants(matching: .any)["fullPhoto"].firstMatch
+        XCTAssertTrue(photo.waitForExistence(timeout: 5))
+        FakeRemote.control("/put?session=s-3", body: (0..<60).map { ["op": "put", "item": ["id": "n\($0)", "kind": "text", "markdown": String(repeating: "more words ", count: 60)]] })
+        Thread.sleep(forTimeInterval: 5)
+        XCTAssertTrue(photo.exists, "still open")
+        app.buttons["closePhoto"].tap()
+        XCTAssertTrue(app.messageField.waitForExistence(timeout: 5))
+    }
+
     /// iOS's own picker, which asks for nothing.
     func testTheLibraryNeedsNoPermission() {
         let app = paired(camera: nil)

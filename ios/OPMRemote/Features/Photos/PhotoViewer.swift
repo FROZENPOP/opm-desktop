@@ -157,7 +157,7 @@ private struct Zoomable: UIViewRepresentable {
 struct MessagePhotos: View {
     let images: [RemoteImageRef]
     let session: String
-    @State private var viewing: PhotoViewing?
+    @Environment(PhotoPages.self) private var pages
 
     var body: some View {
         let rows = stride(from: 0, to: images.count, by: 3).map { Array($0..<min($0 + 3, images.count)) }
@@ -167,13 +167,12 @@ struct MessagePhotos: View {
                     ForEach(row, id: \.self) { i in
                         ConversationPhoto(image: images[i], session: session, side: images.count == 1 ? 200 : 84,
                                           label: images.count == 1 ? String(localized: "Your photo") : String(localized: "Your photo \(i + 1) of \(images.count)")) {
-                            viewing = PhotoViewing(images.map { .sent($0, session: session) }, at: i)
+                            pages.viewing = PhotoViewing(images.map { .sent($0, session: session) }, at: i)
                         }
                     }
                 }
             }
         }
-        .fullScreenCover(item: $viewing) { PhotoViewer(viewing: $0) }
     }
 }
 
