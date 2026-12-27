@@ -628,6 +628,16 @@ Owner's wishes 2026-12-24: swipe out of and back into sessions; swipe a session 
 
 The v13 rules stay: `send` carries the `epoch` of the page that is shown, main compares the conversation behind it, and a message for another conversation is refused.
 
+## v16: the phone talks only through Tailscale (ios-tailscale-only)
+
+**Why.** The computer listens only on its Tailscale address, but the phone connected to whatever answered at the address in the pairing code, over plain `ws://`. With Tailscale off, a hostile network could answer at that address and be handed the phone's key. The key alone opens nothing from outside the owner's Tailscale network, but it must never leave the phone unprotected.
+
+- **The address.** The phone connects only to an IPv4 address in 100.64.0.0/10. A pairing code with any other host (a name, another address) is refused with a sentence; a saved computer with one is never contacted.
+- **Tailscale is on** when one `utun` interface of the phone has both a 100.64.0.0/10 address and one in `fd7a:115c:a1e0::/48`, the same test the computer makes. Without it nothing is opened. Neither address counts on another kind of interface: a mobile carrier or a Wi-Fi network can hand out both.
+- **The connection itself is checked too.** Once it is open and before anything of ours is sent on it, its local address must be the one of that interface. The key and the pairing code go out only after that. Anything that can't be told counts as no.
+- **It closes the door, not the app.** The page says that Tailscale is off on this phone and what to do; the app tries again as it does for any lost connection, and at once when it comes back to the front.
+- **Simulators** may also use 127.0.0.1, for `test/fake-remote` and an unpackaged computer. That is compiled for the simulator only; no build for an iPhone has it, a debug build included.
+
 ## Versions
 
 Owner decision 2026-12-10: releases stay below 1.0, titled "OPM Desktop 0.x.y (beta)" (every release is on the 0.9 line: on 2026-12-10 the first four, 0.1.0, 0.2.0, 0.2.1 and 0.3.0, were renumbered 0.9.0 to 0.9.3; the first three installers still report their old numbers), until the app has had user feedback and has no known functional bugs. Only the owner decides when it becomes 1.0. Releases are never marked as GitHub pre-releases, because that would break the `releases/latest/download/OPM-Desktop-Setup.exe` link.
