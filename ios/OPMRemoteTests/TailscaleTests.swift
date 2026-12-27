@@ -94,6 +94,7 @@ import Testing
         var settings = AppModel.Settings()
         settings.backoff = Backoff(base: 0.05, max: 0.1, jitter: 0)
         settings.offlineAfter = 0.5
+        settings.pairTimeout = .seconds(3)
         return AppModel(factory: NetworkTransportFactory(phoneAddress: phoneAddress), tokens: tokens, defaults: defaults, settings: settings)
     }
 
