@@ -32,6 +32,196 @@ final class ConversationUITests: RemoteTestCase {
         XCTAssertTrue(waitGone(jump, 5), "following again")
     }
 
+    /// One answer of several screens after many short ones: what the page guesses about the height of rows it hasn't drawn
+    /// is far off then. The end stays on screen when the keyboard comes and goes, and after sending.
+    func testTheEndStaysInSightAfterAVeryLongAnswer() {
+        var items: [[String: Any]] = (1...100).flatMap { i -> [[String: Any]] in
+            [["id": "u\(i)", "kind": "user", "text": "Short question \(i)"], ["id": "t\(i)", "kind": "text", "markdown": "Answer \(i)."]]
+        }
+        items.append(["id": "u-long", "kind": "user", "text": "Count"])
+        items.append(["id": "t-long", "kind": "text", "markdown": (1...375).map { "word\($0)" }.joined(separator: " ")])
+        items.append(["id": "u-last", "kind": "user", "text": "And now?"])
+        items.append(["id": "t-last", "kind": "text", "markdown": "This is the end."])
+        FakeRemote.control("/put?session=s-3", body: items.map { ["op": "put", "item": $0] })
+        let app = pairedApp()
+        app.openSession("s-3")
+        let end = text(containing: "This is the end.", in: app)
+        XCTAssertTrue(end.waitForExistence(timeout: 10))
+        for i in 1...4 {
+            app.messageField.tap()
+            XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 5))
+            Thread.sleep(forTimeInterval: 1.5)
+            XCTAssertTrue(end.exists && end.isHittable, "with the keyboard, \(i)")
+            app.transcript.swipeDown()
+            Thread.sleep(forTimeInterval: 1)
+            app.transcript.swipeUp(velocity: .fast)
+            app.transcript.swipeUp(velocity: .fast)
+            Thread.sleep(forTimeInterval: 1.5)
+            XCTAssertTrue(end.exists && end.isHittable, "scrolled back, \(i)")
+        }
+        app.messageField.tap()
+        app.messageField.typeText("One more")
+        app.buttons["send"].tap()
+        let mine = text(containing: "One more", in: app)
+        XCTAssertTrue(mine.waitForExistence(timeout: 10))
+        let answer = text(containing: "You said", in: app)
+        XCTAssertTrue(answer.waitForExistence(timeout: 10), "the answer to it")
+        XCTAssertTrue(text(containing: "Ready", in: app).waitForExistence(timeout: 15))
+        Thread.sleep(forTimeInterval: 1)
+        XCTAssertTrue(answer.isHittable, "the answer, once it is all there")
+        XCTAssertLessThanOrEqual(answer.frame.maxY, app.messageField.frame.minY, "its last line above the message box")
+    }
+
+    /// The questions on screen by their number, and where they are.
+    private func questions(_ app: XCUIApplication) -> [Int: CGFloat] {
+        var out: [Int: CGFloat] = [:]
+        let page = app.transcript.frame
+        for e in app.transcript.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS 'Question number'")).allElementsBoundByIndex where page.contains(e.frame) {
+            if let n = Int(e.label.drop { !$0.isNumber }.prefix { $0.isNumber }) { out[n] = e.frame.minY }
+        }
+        return out
+    }
+
+    /// Where a finger can take hold of the conversation: under the banner, which on a small phone covers its beginning.
+    private func top(_ app: XCUIApplication) -> CGFloat {
+        let banner = app.buttons["waitingBanner"].firstMatch
+        return max(app.transcript.frame.minY, banner.exists ? banner.frame.maxY : 0) + 20
+    }
+
+    /// 160 questions, of which the page has the last 100, scrolled up until the next page is asked for, which takes a while.
+    private func scrolledToTheTop(pageAfter ms: Int) -> XCUIApplication {
+        FakeRemote.control("/put?session=s-3", body: (1...160).flatMap { i -> [[String: Any]] in
+            [["op": "put", "item": ["id": "u\(i)", "kind": "user", "text": "Question number \(i):"]],
+             ["op": "put", "item": ["id": "t\(i)", "kind": "text", "markdown": String(repeating: "word ", count: i % 7 == 0 ? 90 : 4)]]]
+        })
+        let app = pairedApp()
+        app.openSession("s-3")
+        XCTAssertTrue(text(containing: "Question number 160:", in: app).waitForExistence(timeout: 10))
+        XCTAssertNotNil(questions(app)[160], "opens at its end")
+        FakeRemote.control("/slow?t=history&ms=\(ms)")
+        for _ in 0..<60 where FakeRemote.requests("history").isEmpty { app.transcript.swipeDown() }
+        XCTAssertEqual(FakeRemote.requests("history").count, 1)
+        return app
+    }
+
+    /// Older messages come in above what is being read, and it stays where it is.
+    func testOlderPagesKeepThePlace() {
+        let app = scrolledToTheTop(pageAfter: 8000)
+        XCTAssertNotNil(questions(app)[61], "the first of the page")
+        Thread.sleep(forTimeInterval: 8)
+        let now = questions(app)
+        XCTAssertNotNil(now[61], "\(now)")
+        XCTAssertLessThan((now[61] ?? 999) - top(app), 100, "still at the beginning of the page")
+        var least = 61
+        for _ in 0..<4 { app.drag(from: top(app), by: 120); Thread.sleep(forTimeInterval: 0.5); least = min(least, questions(app).keys.min() ?? 61) }
+        XCTAssertTrue((50...60).contains(least), "the older ones right above it: \(least)")
+        // Nobody has come to the next page yet.
+        XCTAssertEqual(FakeRemote.requests("history").count, 1)
+    }
+
+    /// The same for a reader who went on meanwhile.
+    func testAnOlderPageLeavesAReaderAlone() {
+        let app = scrolledToTheTop(pageAfter: 10000)
+        app.transcript.swipeUp()
+        app.transcript.swipeUp()
+        Thread.sleep(forTimeInterval: 1)
+        let before = questions(app)
+        XCTAssertGreaterThan(before.keys.min() ?? 0, 62)
+        Thread.sleep(forTimeInterval: 10)
+        let after = questions(app)
+        for (n, y) in before { XCTAssertEqual(after[n] ?? -1, y, accuracy: 2, "question \(n) stays") }
+    }
+
+    /// From two rows to some hundred, one at a time and many at once, then a new conversation under the same id: always at the end.
+    func testShortConversationsGrowAndStartOver() {
+        let app = pairedApp()
+        app.openSession("s-3")
+        XCTAssertTrue(text(containing: "Everything it asked for", in: app).waitForExistence(timeout: 10))
+        func grow(_ name: String, _ sizes: [Int]) {
+            var n = 0
+            for size in sizes {
+                FakeRemote.control("/put?session=s-3", body: (0..<size).map { ["op": "put", "item": ["id": "\(name)-\(n + $0)", "kind": "text", "markdown": String(repeating: "some words ", count: (n + $0) % 9 == 4 ? 150 : 0) + "\(name) row \(n + $0) ends."]] })
+                n += size
+                let last = text(containing: "\(name) row \(n - 1) ends.", in: app)
+                XCTAssertTrue(last.waitForExistence(timeout: 5), "\(name), \(n)")
+                for _ in 0..<15 where !last.isHittable { Thread.sleep(forTimeInterval: 0.2) }
+                app.rest(last)
+                XCTAssertTrue(last.isHittable, "\(name), \(n)")
+                XCTAssertFalse(app.buttons["jumpToLatest"].exists)
+            }
+        }
+        grow("first", [1, 4, 22, 1, 1, 1, 1, 40, 60, 30, 5])
+        grow("next", [20, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1])
+        FakeRemote.control("/goon?session=s-3")
+        XCTAssertTrue(text(containing: "Another conversation in this session", in: app).waitForExistence(timeout: 10))
+        XCTAssertFalse(text(containing: "first row", in: app).exists)
+        grow("second", [1, 28, 1, 1, 100, 1, 9, 200, 1])
+    }
+
+    /// A long run of tools is one run, and is read in its order.
+    func testARunOfToolsIsOneRunAllTheWayUp() {
+        FakeRemote.control("/put?session=s-3", body: (1...60).map { ["op": "put", "item": ["id": "tool\($0)", "kind": "tool", "name": "bash", "title": "step \($0) of it", "state": "done", "output": "ok"]] })
+        let app = pairedApp()
+        app.openSession("s-3")
+        XCTAssertTrue(text(containing: "step 60 of it", in: app).waitForExistence(timeout: 10))
+        var reached = 60
+        for _ in 0..<12 {
+            let rows = app.transcript.buttons.matching(NSPredicate(format: "label CONTAINS ' of it'")).allElementsBoundByIndex
+                .map { (n: Int($0.label.components(separatedBy: "step ")[1].prefix { $0.isNumber })!, frame: $0.frame) }
+            for (a, b) in zip(rows, rows.dropFirst()) {
+                XCTAssertEqual(b.n, a.n + 1, "read in order")
+                XCTAssertEqual(b.frame.minY, a.frame.maxY, accuracy: 0.7, "nothing between \(a.n) and \(b.n)")
+            }
+            reached = min(reached, rows.first?.n ?? 60)
+            app.transcript.swipeDown()
+        }
+        XCTAssertLessThan(reached, 25)
+    }
+
+    /// Up through the whole of it, a drag at a time: each one moves the conversation by about as much as the finger. Then
+    /// text arrives at the end, and nothing moves.
+    func testScrollingUpNeverJumps() {
+        let items: [[String: Any]] = (1...90).flatMap { i -> [[String: Any]] in
+            [["id": "u\(i)", "kind": "user", "text": "Question number \(i):"],
+             ["id": "t\(i)", "kind": "text", "markdown": (0..<(i % 7 == 0 ? 90 : 4)).map { "word\($0)" }.joined(separator: " ")]]
+        }
+        FakeRemote.control("/put?session=s-3", body: items.map { ["op": "put", "item": $0] })
+        let app = pairedApp()
+        app.openSession("s-3")
+        XCTAssertTrue(text(containing: "Question number 90:", in: app).waitForExistence(timeout: 10))
+        func seen() -> [Int: CGFloat] { questions(app) }
+        var before = seen()
+        XCTAssertGreaterThan(before.count, 2)
+        for _ in 0..<25 {
+            // Held still at its end, so that it doesn't glide on.
+            let from = app.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: app.frame.width / 2, dy: top(app)))
+            from.press(forDuration: 0.05, thenDragTo: from.withOffset(CGVector(dx: 0, dy: 180)), withVelocity: .slow, thenHoldForDuration: 0.5)
+            Thread.sleep(forTimeInterval: 0.3)
+            let now = seen()
+            for (n, y) in now { if let old = before[n] { XCTAssertEqual(y - old, 180, accuracy: 40, "question \(n)") } }
+            if let a = before.keys.min(), let b = now.keys.min() { XCTAssertLessThanOrEqual(b, a, "never back down") }
+            if !now.isEmpty { before = now }
+        }
+        XCTAssertLessThan(before.keys.min() ?? 90, 74)
+        FakeRemote.control("/put?session=s-3", body: [["op": "put", "item": ["id": "new", "kind": "text", "markdown": String(repeating: "more words ", count: 80)]]])
+        Thread.sleep(forTimeInterval: 1)
+        let after = seen()
+        for (n, y) in before { XCTAssertEqual(after[n] ?? -1, y, accuracy: 2, "question \(n) stays") }
+        // A lot of it, a few rows at a time.
+        for k in 0..<13 {
+            FakeRemote.control("/put?session=s-3", body: (0..<10).map { ["op": "put", "item": ["id": "m\(k)-\($0)", "kind": "text", "markdown": $0 == 3 ? String(repeating: "more words ", count: 80) : "more words"]] })
+        }
+        Thread.sleep(forTimeInterval: 1)
+        let still = seen()
+        for (n, y) in before { XCTAssertEqual(still[n] ?? -1, y, accuracy: 2, "question \(n) still stays") }
+        FakeRemote.control("/put?session=s-3", body: [["op": "put", "item": ["id": "very-last", "kind": "text", "markdown": "The very last."]]])
+        app.buttons["jumpToLatest"].tap()
+        let end = text(containing: "The very last.", in: app)
+        XCTAssertTrue(end.waitForExistence(timeout: 5))
+        Thread.sleep(forTimeInterval: 1)
+        XCTAssertEqual(end.frame.maxY, app.transcript.frame.maxY, accuracy: 60, "at the end again")
+    }
+
     func testOlderHistoryLoadsOnScrollingUp() {
         let app = pairedApp()
         app.openSession("s-big")
