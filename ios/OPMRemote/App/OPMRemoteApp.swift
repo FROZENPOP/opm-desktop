@@ -7,21 +7,21 @@ struct OPMRemoteApp: App {
     @Environment(\.scenePhase) private var phase
 
     init() {
-        let env = ProcessInfo.processInfo.environment
         var settings = AppModel.Settings()
         settings.phoneName = UIDevice.current.name
-        // Hooks for the UI tests; a normal launch sets none of these.
+        // Hooks for the UI tests, in debug builds only.
+        #if DEBUG
+        let env = ProcessInfo.processInfo.environment
         if let s = env["OPM_OFFLINE_AFTER"].flatMap(Double.init) { settings.offlineAfter = s }
         if let s = env["OPM_BACKOFF_MAX"].flatMap(Double.init) { settings.backoff.max = s }
-        #if DEBUG
         if let kind = StandInSpeech.kind { settings.speech = { StandInSpeech(kind) } }
         #endif
         let model = AppModel(settings: settings)
-        if env["OPM_RESET"] == "1" { model.resetEverything() }
         #if DEBUG
+        if env["OPM_RESET"] == "1" { model.resetEverything() }
         if let path = env["OPM_FRAME_LOG"] { FrameMeter.shared.start(path) }
-        #endif
         if let theme = env["OPM_APPEARANCE"].flatMap(Theme.init) { model.theme = theme }
+        #endif
         _model = State(initialValue: model)
         cover = PageCover { model.theme.style }
     }

@@ -1,6 +1,6 @@
 # Privacy policy for OPM Remote
 
-*In effect since 26 December 2026. This policy covers the iPhone app OPM Remote, made by the developer of OPM Desktop ("we").*
+*In effect since 27 December 2026. This policy covers the iPhone app OPM Remote, made by the developer of OPM Desktop ("we").*
 
 **In short: the app collects nothing about you for us.** OPM Remote connects your iPhone to OPM Desktop on your own computer. We run no server, there is no account with us, and the app has no advertising, no analytics and no tracking. Nothing you do in it is sent to us.
 
@@ -10,8 +10,8 @@ Everything goes to one place: the computer you paired it with.
 
 - **When you pair:** the one-time code from the computer's screen, the name iOS gives the app for your phone (usually just "iPhone"), and the app's version. The computer answers with a key for this phone.
 - **Each time it connects after that:** that key, so that the computer knows your phone, and the app's version.
-- **When you use it:** your messages, your answers to approvals, and what you ask for, such as opening, starting, renaming, archiving or deleting a session.
-- **Photos you add to a message.** The app makes them smaller and removes the location and other details stored in the file before it sends them. It gets only the photos you pick or take. <!-- after ios-changes-media -->
+- **When you use it:** your messages, your answers to approvals, and what you ask for, such as opening, starting, renaming, archiving or deleting a session. Each message carries a random key of its own, so that the computer can say what became of it.
+- **Photos you add to a message.** The app makes them smaller and removes the location and other details stored in the file before it sends them. It gets only the photos you pick or take.
 
 The computer sends back what the app shows: your sessions and their folders, the models you can choose, the conversations, and the commands, files and code changes in them.
 
@@ -26,21 +26,22 @@ Pi passes your messages to the model you chose. A model that runs on your comput
 ## What stays on the iPhone
 
 - **The key for each paired computer**, in the iPhone's Keychain, for this device only. It isn't synced to iCloud and doesn't move to another phone with a backup.
-- **A few settings:** the name and address of each paired computer, when you last connected, and small choices such as the theme. These are part of the iPhone's backup, also in iCloud if you back up there. <!-- the theme: after ios-changes-media -->
+- **A few settings:** the name and address of each paired computer, when you last connected, and small choices such as the theme. These are part of the iPhone's backup, also in iCloud if you back up there.
+- **A list of messages on their way**, so that the app can tell you if one didn't arrive, even when iOS closed the app in between. For each message it holds a random key, which computer and which session it was for, how many photos it had, and when you sent it. It holds no text and no photos. An entry goes when Pi has the message, or when the app has shown you what else became of it. It also goes when you remove the computer, and after a week, the next time you open the app or it connects. This list is part of the iPhone's backup too.
 
-Conversations are kept only in memory while the app runs. It doesn't save them on the phone.
+Conversations, their photos, and what you type are kept only in memory while the app runs. It doesn't save them on the phone.
 
-When you leave an app, iOS keeps a picture of its page for the app switcher. OPM Remote covers its page first, so your conversation isn't in that picture. <!-- after ios-changes-media -->
+When you leave an app, iOS keeps a picture of its page for the app switcher. OPM Remote covers its page first, so your conversation isn't in that picture.
 
 Text you copy in the app goes to the iPhone's clipboard, as in any app.
 
 ## What the app asks for
 
-- **Camera:** to read the pairing code, and to take a photo when you want to add one to a message. Reading the code saves no picture. <!-- the photo: after ios-changes-media -->
-- **Microphone:** only while you dictate. Your speech is turned into text with Apple's speech recognition on the iPhone. The app doesn't save the recording or send it to anyone, and [Apple says](https://developer.apple.com/documentation/speech/asking-permission-to-use-speech-recognition) that this kind of recognition doesn't send your voice to its servers. The first time you use a language, the iPhone may download its speech model from Apple. <!-- after ios-changes-media -->
+- **Camera:** to read the pairing code, and to take a photo when you want to add one to a message. Reading the code saves no picture.
+- **Microphone:** only while you dictate. Your speech is turned into text with Apple's speech recognition on the iPhone. The app doesn't save the recording or send it to anyone, and [Apple says](https://developer.apple.com/documentation/speech/asking-permission-to-use-speech-recognition) that this kind of recognition doesn't send your voice to its servers. The first time you use a language, the iPhone may download its speech model from Apple.
 - **Local network:** to connect to your computer. The app connects only to the computers you pair.
 
-You can refuse each of these, or change your mind in the iPhone's Settings. Without the camera you can paste the pairing code. Without the microphone you can type. <!-- the microphone: after ios-changes-media -->
+You can refuse each of these, or change your mind in the iPhone's Settings. Without the camera you can paste the pairing code. Without the microphone you can type.
 
 ## Apple
 
@@ -52,7 +53,7 @@ If you tap a web link in a conversation, it opens in your browser, and that webs
 
 We have no data about you, so there is nothing for us to delete. To remove what is on your devices:
 
-1. **On the phone:** open the app's Settings and choose **Remove** beside each computer. That deletes its key, name and address. Then delete the app. If you delete the app first, the key can stay in the iPhone's Keychain; step 2 makes it useless.
+1. **On the phone:** open the app's Settings and choose **Remove** beside each computer. That deletes its key, its name and address, and the list of messages on their way to it. Then delete the app. If you delete the app first, the key can stay in the iPhone's Keychain; step 2 makes it useless.
 2. **On the computer:** open OPM Desktop's **Settings**, **Remote control**, and choose **Remove** beside the phone. Its key stops working at once.
 3. **Your sessions** are on your computer. Delete them there or from the phone; they go to the Trash or Recycle Bin.
 

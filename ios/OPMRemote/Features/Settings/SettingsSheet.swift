@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// Paired computers (switch, remove), pairing another, and the app's version.
+/// Paired computers (switch, remove), pairing another, the theme, and about the app.
 struct SettingsSheet: View {
     @Environment(AppModel.self) private var model
     @Environment(\.dismiss) private var dismiss
@@ -31,9 +31,10 @@ struct SettingsSheet: View {
                     }
                     .accessibilityIdentifier("pairAnother")
                 } header: {
-                    Text("Computers")
+                    Text("Computers").foregroundStyle(Palette.muted)
                 } footer: {
                     Text("A paired phone can do what the person at the computer can do, including approving commands.")
+                        .foregroundStyle(Palette.muted)
                 }
                 .listRowBackground(Palette.raised)
 
@@ -47,15 +48,17 @@ struct SettingsSheet: View {
                     .frame(minHeight: Metrics.target)
                     .accessibilityIdentifier("theme")
                 } header: {
-                    Text("Appearance")
+                    Text("Appearance").foregroundStyle(Palette.muted)
                 }
                 .listRowBackground(Palette.raised)
 
                 Section {
-                    LabeledContent("OPM Remote", value: "\(model.settings.appVersion) (\(model.settings.build))")
-                    LabeledContent("Protocol", value: "\(Remote.protocolVersion)")
+                    fact("OPM Remote", "\(model.settings.appVersion) (\(model.settings.build))")
+                    fact("Protocol", "\(Remote.protocolVersion)")
+                    page("Privacy policy", "privacy")
+                    page("Help", "support")
                 } header: {
-                    Text("About")
+                    Text("About").foregroundStyle(Palette.muted)
                 }
                 .listRowBackground(Palette.raised)
             }
@@ -79,6 +82,25 @@ struct SettingsSheet: View {
                 Text("This phone forgets the computer. To use it again, pair with a new code.")
             }
         }
+    }
+
+    private func fact(_ name: LocalizedStringKey, _ value: String) -> some View {
+        LabeledContent { Text(value).foregroundStyle(Palette.muted) } label: { Text(name) }
+    }
+
+    /// A page about the app, in the browser.
+    private func page(_ title: LocalizedStringKey, _ file: String) -> some View {
+        SwiftUI.Link(destination: URL(string: "https://github.com/FROZENPOP/opm-desktop/blob/main/docs/remote/\(file).md")!) {
+            HStack(spacing: 12) {
+                Text(title).foregroundStyle(Palette.text).multilineTextAlignment(.leading)
+                Spacer(minLength: 0)
+                Image(systemName: "arrow.up.right").foregroundStyle(Palette.muted).accessibilityHidden(true)
+            }
+            .frame(minHeight: Metrics.target)
+            .contentShape(Rectangle())
+        }
+        .accessibilityHint("Opens in your browser")
+        .accessibilityIdentifier("about-\(file)")
     }
 
     private func row(_ computer: PairedComputer) -> some View {

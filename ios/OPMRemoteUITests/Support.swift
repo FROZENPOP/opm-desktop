@@ -270,7 +270,7 @@ func auditAccessibility(_ app: XCUIApplication, _ screen: String) throws {
         // On a small phone it sometimes doesn't say which line it means.
         if issue.auditType == .textClipped, !fits, e == nil, app.descendants(matching: .any)["subagents"].firstMatch.exists { return true }
         // The app's blue on iOS's own glass button, measured through the glass. ContrastTests has it on the page and on white.
-        if issue.auditType == .contrast, e?.label == "Cancel", let e, app.navigationBars.firstMatch.frame.contains(e.frame) { return true }
+        if issue.auditType == .contrast, let e, ["Cancel", "Done"].contains(e.label), app.navigationBars.firstMatch.frame.contains(e.frame) { return true }
         // It takes a word with a full stop for something no person wrote. The note under a stopped run says just that.
         if issue.auditType == .sufficientElementDescription, e?.label == "Stopped." { return true }
         // Behind a question, larger text moves the conversation out of what the audit can measure; the same rows are
@@ -292,6 +292,8 @@ func auditAccessibility(_ app: XCUIApplication, _ screen: String) throws {
         // From the fourth line on, larger text pushes a file's lines off the page: testTheDemoAtTheLargestText measures them.
         if issue.auditType == .dynamicType, screen == "changes", let e,
            e.frame.minY >= text(containing: "Line 14, )", in: app).frame.minY - 1 { return true }
+        // The last section of Settings likewise: AboutUITests.testNothingIsCutAtTheLargestText measures its rows.
+        if issue.auditType == .dynamicType, screen == "settings", let e, e.frame.minY >= app.staticTexts["About"].frame.minY { return true }
         // The same for all of them, below the note that a refresh failed; and that stops growing two sizes early.
         if issue.auditType == .dynamicType, screen == "changes that may be old" { return true }
         // A page's title is one line between two buttons, shortened where it must be; held, or read out, it is whole.
