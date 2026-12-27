@@ -8,10 +8,13 @@ final class Row: Identifiable {
     var item: RemoteItem
     /// For a running tool when the computer doesn't say when it began.
     let seen = Date()
+    /// Which rows it is drawn with. It keeps that place, whatever comes before or after.
+    let block: Int
 
-    init(_ item: RemoteItem) {
+    init(_ item: RemoteItem, block: Int = 0) {
         id = item.id
         self.item = item
+        self.block = block
     }
 }
 
@@ -22,7 +25,9 @@ final class ConversationStore {
     private(set) var epoch: String?
     private(set) var seq = 0
     private(set) var state: RemoteState?
-    private(set) var rows: [Row] = []
+    private(set) var rows: [Row] = [] { didSet { blocks = Self.blocks(rows) } }
+    /// The same rows, some at a time.
+    private(set) var blocks: [Block] = []
     /// Older items exist (`history`).
     private(set) var more = false
     private(set) var dialogs: [RemoteDialog] = []
@@ -45,6 +50,22 @@ final class ConversationStore {
     private(set) var revision = 0
 
     @ObservationIgnored private var index: [String: Int] = [:]
+
+    struct Block: Identifiable, Equatable {
+        static let size = 20
+        let id: Int
+        var rows: [Row]
+
+        static func == (a: Block, b: Block) -> Bool { a.id == b.id && a.rows.elementsEqual(b.rows, by: ===) }
+    }
+
+    private static func blocks(_ rows: [Row]) -> [Block] {
+        var out: [Block] = []
+        for row in rows {
+            if out.last?.id == row.block { out[out.count - 1].rows.append(row) } else { out.append(Block(id: row.block, rows: [row])) }
+        }
+        return out
+    }
 
     enum Outcome: Equatable {
         case applied
@@ -89,7 +110,7 @@ final class ConversationStore {
         seq = snap.seq
         clock = snap.now.map { $0 / 1000 - Date().timeIntervalSince1970 } ?? 0
         state = snap.state
-        rows = snap.items.map(Row.init)
+        rows = snap.items.enumerated().map { Row($1, block: $0 / Block.size) }
         more = snap.more
         dialogs = snap.dialogs
         turn = Self.nextTurn()
@@ -133,7 +154,8 @@ final class ConversationStore {
     /// Older items from `history`, oldest first, go before what we have.
     func prepend(_ items: [RemoteItem], more: Bool) {
         let fresh = items.filter { index[$0.id] == nil }
-        rows.insert(contentsOf: fresh.map(Row.init), at: 0)
+        let first = rows.first?.block ?? 0
+        rows.insert(contentsOf: fresh.enumerated().map { Row($1, block: first - 1 - (fresh.count - 1 - $0) / Block.size) }, at: 0)
         self.more = more
         reindex()
     }
@@ -145,7 +167,8 @@ final class ConversationStore {
                 rows[i].item = item
             } else {
                 index[item.id] = rows.count
-                rows.append(Row(item))
+                let last = blocks.last
+                rows.append(Row(item, block: last.map { $0.rows.count < Block.size ? $0.id : $0.id + 1 } ?? 0))
             }
         case let .append(id, text):
             guard let i = index[id] else { return }

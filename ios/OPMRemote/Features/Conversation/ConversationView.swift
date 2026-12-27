@@ -8,10 +8,6 @@ struct ConversationView: View {
 
     /// Positioned at the end, the view holds on to it as text arrives; any scrolling by the reader lets go.
     @State private var position = ScrollPosition(edge: .bottom)
-    /// The row at the end is on screen. The view's own idea of where the end is comes from guesses: a lazy stack takes the
-    /// rows it hasn't drawn to be as high as the others, and after one very long answer that is screens too much or too
-    /// little. Following it opened a conversation in the middle, or showed a blank page.
-    @State private var endShown = false
     @State private var loaderShown = false
     @State private var loadingOlder = false
     @State private var atEnd = true
@@ -28,14 +24,7 @@ struct ConversationView: View {
     @State private var deleting: RemoteSession?
     @State private var photoPages = PhotoPages()
 
-    private static let end = "the end of the conversation"
-
-    private var following: Bool {
-        position.edge == .bottom || (!position.isPositionedByUser && position.viewID(type: String.self) == Self.end)
-    }
-
-    /// To the row at the end, not to the edge: the stack has to draw it, wherever it took it to be.
-    private func toEnd() { position.scrollTo(id: Self.end, anchor: .bottom) }
+    private var following: Bool { position.edge == .bottom }
 
     private var store: ConversationStore? {
         model.conversation?.session == sessionID ? model.conversation : nil
@@ -64,7 +53,7 @@ struct ConversationView: View {
                         AskCard(store: store, dialog: dialog, turn: store.turn, taps: taps, afterPage: photoPages.hasJustClosed)
                             .id(store.turn)
                     } else if store.ended == nil {
-                        ComposerView(store: store, onSend: { toEnd() })
+                        ComposerView(store: store, onSend: { position.scrollTo(edge: .bottom) })
                     } else {
                         EndedPanel(store: store)
                     }
@@ -187,7 +176,9 @@ struct ConversationView: View {
 
     private func transcript(_ store: ConversationStore) -> some View {
         ScrollView {
-            LazyVStack(alignment: .leading, spacing: 14) {
+            // Not a lazy stack: that one guesses the heights of what it hasn't drawn, and after a very long answer the end
+            // was not where it took it to be. The conversation opened in the middle, or went blank.
+            VStack(alignment: .leading, spacing: 14) {
                 Color.clear.frame(height: 4)
                 if store.more, let problem = store.olderProblem {
                     ProblemView(message: problem) { Task { await loadOlder(store, again: true) } }
@@ -199,22 +190,18 @@ struct ConversationView: View {
                         Spacer()
                     }
                     .frame(minHeight: Metrics.target)
-                    // Not when it appears: the stack keeps it for a while after it is out of sight.
                     .onScrollVisibilityChange(threshold: 0.01) { shown in
                         loaderShown = shown
                         if shown { Task { await loadOlder(store) } }
                     }
                     .onDisappear { loaderShown = false }
                 }
-                let rows = store.rows
-                ForEach(Array(rows.enumerated()), id: \.element.id) { i, row in
-                    RowView(row: row,
-                            store: store,
-                            toolEdges: toolEdges(rows, i),
-                            streaming: isStreaming(store, i, rows.count))
-                        // Full width, so keeping a row in view never moves the transcript sideways.
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .padding(.horizontal, 20)
+                let blocks = store.blocks
+                ForEach(Array(blocks.enumerated()), id: \.element.id) { i, block in
+                    BlockView(block: block, before: i > 0 ? blocks[i - 1].rows.last : nil,
+                              after: i + 1 < blocks.count ? blocks[i + 1].rows.first : nil,
+                              store: store, writing: i == blocks.count - 1 && isStreaming(store))
+                        .equatable()
                 }
                 if askedThere {
                     Label(SessionWords.waitingThere(model.sessions?.first { $0.id == sessionID }), systemImage: "checkmark.shield")
@@ -225,9 +212,6 @@ struct ConversationView: View {
                         .accessibilityIdentifier("waitingApproval")
                 }
                 Color.clear.frame(height: 4)
-                    .onScrollVisibilityChange(threshold: 0.5) { endShown = $0 }
-                    .onDisappear { endShown = false }
-                    .id(Self.end)
             }
             // The margins are on the rows and in the stack, not around it: the scroll position lines up with the stack's
             // own edges, so padding here would show as an offset.
@@ -244,13 +228,9 @@ struct ConversationView: View {
         .onScrollGeometryChange(for: CGFloat.self) { $0.containerSize.height } action: { _, height in
             viewHeight = height
         }
-        // Whatever moved the end out of view, back to it until it is there. Never at once when a height changes: going there
-        // changes the stack's guess at the height, which without a pause between them goes on for ever.
-        .task(id: following && !endShown) {
-            for _ in 0..<40 where following && !endShown {
-                toEnd()
-                guard (try? await Task.sleep(for: .milliseconds(50))) != nil else { return }
-            }
+        // At the end it stays there: as text arrives, and as the keyboard takes room.
+        .onScrollGeometryChange(for: [CGFloat].self) { [$0.contentSize.height, $0.containerSize.height] } action: { _, _ in
+            if following { position.scrollTo(edge: .bottom) }
         }
         .onScrollGeometryChange(for: Bool.self) { g in
             g.visibleRect.maxY >= g.contentSize.height - 40
@@ -262,11 +242,11 @@ struct ConversationView: View {
         .onScrollGeometryChange(for: Bool.self) { g in
             g.contentSize.height <= g.containerSize.height + 1 && g.contentOffset.y + g.contentInsets.top > 1
         } action: { _, hidden in
-            if hidden, following { toEnd() }
+            if hidden, following { position.scrollTo(edge: .bottom) }
         }
         .onScrollPhaseChange { _, phase in
             // Scrolled back to the end: hold on to it again.
-            if phase == .idle, atEnd, !following { toEnd() }
+            if phase == .idle, atEnd, !following { position.scrollTo(edge: .bottom) }
         }
         .onChange(of: store.state?.status) { old, new in
             if old?.isBusy == true, new?.isBusy == false {
@@ -278,7 +258,7 @@ struct ConversationView: View {
         .overlay(alignment: .bottomTrailing) {
             if !following && !atEnd {
                 Button {
-                    withAnimation(reduceMotion ? nil : .easeOut(duration: 0.15)) { toEnd() }
+                    withAnimation(reduceMotion ? nil : .easeOut(duration: 0.15)) { position.scrollTo(edge: .bottom) }
                 } label: {
                     Label("Jump to latest", systemImage: "arrow.down")
                         .font(.subheadline.weight(.semibold))
@@ -309,19 +289,49 @@ struct ConversationView: View {
         }
     }
 
-    private func isStreaming(_ store: ConversationStore, _ i: Int, _ count: Int) -> Bool {
+    private func isStreaming(_ store: ConversationStore) -> Bool {
         // While Pi waits for an answer, nothing is being written.
-        i == count - 1 && (store.state?.status.isBusy ?? false) && store.asked == nil && !askedThere
+        (store.state?.status.isBusy ?? false) && store.asked == nil && !askedThere
+    }
+}
+
+/// Some rows of the conversation. All of them are laid out, so what arrives may only touch its own block: a new word
+/// would otherwise go through every row there is.
+private struct BlockView: View, @MainActor Equatable {
+    let block: ConversationStore.Block
+    let before: Row?
+    let after: Row?
+    let store: ConversationStore
+    /// The last row is being written.
+    let writing: Bool
+
+    static func == (a: Self, b: Self) -> Bool {
+        a.block == b.block && a.before === b.before && a.after === b.after && a.store === b.store && a.writing == b.writing
+    }
+
+    var body: some View {
+        let rows = block.rows
+        VStack(alignment: .leading, spacing: 14) {
+            ForEach(Array(rows.enumerated()), id: \.element.id) { i, row in
+                RowView(row: row, store: store,
+                        toolEdges: toolEdges(row, i > 0 ? rows[i - 1] : before, i + 1 < rows.count ? rows[i + 1] : after),
+                        streaming: writing && i == rows.count - 1)
+                    // Full width, so keeping a row in view never moves the transcript sideways.
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal, 20)
+            }
+        }
     }
 
     /// One line above and one below a run of tools, none between them, as in the design.
-    private func toolEdges(_ rows: [Row], _ i: Int) -> ToolEdges {
-        guard case .tool(let tool) = rows[i].item else { return [] }
-        var edges: ToolEdges = i > 0 && rows[i - 1].isTool ? .joined : []
+    private func toolEdges(_ row: Row, _ before: Row?, _ after: Row?) -> ToolEdges {
+        guard case .tool(let tool) = row.item else { return [] }
+        let above = before?.isTool == true, below = after?.isTool == true
+        var edges: ToolEdges = above ? .joined : []
         // A group of subagents draws its own lines.
         if tool.isGroup { return edges }
-        if i == rows.count - 1 || !rows[i + 1].isTool { edges.insert(.bottom) }
-        if i == 0 || !rows[i - 1].isTool { edges.insert(.top) }
+        if !below { edges.insert(.bottom) }
+        if !above { edges.insert(.top) }
         return edges
     }
 }
