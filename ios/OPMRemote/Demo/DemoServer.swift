@@ -1,4 +1,5 @@
 import Foundation
+import UIKit
 
 // The demo: a canned computer that lives inside the app, so "Try the demo" works with no network (App Review needs a
 // way in). It speaks the same protocol as OPM Desktop, so the demo runs the app's real code from the transport up.
@@ -98,11 +99,42 @@ actor DemoServer {
         var name: String?
         var item: String?
         var index: Int?
+        var images: [Image]?
+        var image: String?
+        var key: String?
+        var keys: [String]?
+
+        struct Image: Decodable {
+            var mimeType: String
+            var data: String
+        }
 
         struct Answer: Decodable {
             var value: String?
             var confirmed: Bool?
         }
+    }
+
+    /// Photos of the demo, its own and those sent to it, by id.
+    private var images: [String: ImageOut] = [:]
+    /// What waits, beside the texts in the session's queue.
+    private struct Waiting {
+        var session: String
+        var steers: Bool
+        var key: String?
+        var images: [RemoteImageRef]
+    }
+    private var waiting: [Waiting] = []
+    /// What became of each message, by its key.
+    private var fates: [String: Fate] = [:]
+
+    struct ChangesOut: Encodable {
+        var files: [RemoteFileChange]
+    }
+
+    struct ImageOut: Codable, Sendable {
+        var mimeType: String
+        var data: String
     }
 
     /// Sessions started in the demo: the first is demo-new-1.
@@ -141,15 +173,29 @@ actor DemoServer {
         case "send":
             guard let id = head.session, let message = head.text else { return await fail(head.id, "invalid", "That message can’t be sent.") }
             let busy = sim(id).state.status.isBusy
+            if !(head.images ?? []).isEmpty, sim(id).state.model?.images != true { return await fail(head.id, "invalid", "This model doesn’t take images.") }
             if head.mode == "prompt" && busy { return await fail(head.id, "invalid", "It’s working on something: steer or queue instead.") }
             await reply(head.id, Empty())
             await change(id) { $0.archived = nil } // a message brings it back to the list
+            let refs = (head.images ?? []).map { image in
+                let ref = RemoteImageRef(id: "sent-\(images.count)", mimeType: image.mimeType)
+                images[ref.id] = ImageOut(mimeType: image.mimeType, data: image.data)
+                return ref
+            }
             if head.mode == "prompt" {
-                answer(id, message)
+                answer(id, message, refs, key: head.key)
             } else {
+                waiting.append(Waiting(session: id, steers: head.mode == "steer", key: head.key, images: refs))
                 var state = sim(id).state
                 if head.mode == "steer" { state.queue.steering.append(message) } else { state.queue.followUp.append(message) }
                 await emit(id, [.state(state)])
+                if let key = head.key { fates[key] = .waiting }
+            }
+        case "changes":
+            await reply(head.id, ChangesOut(files: DemoData.changes(head.session ?? "")))
+        case "image":
+            if let image = head.image.flatMap({ images[$0] ?? DemoData.image($0) }) { await reply(head.id, image) } else {
+                await fail(head.id, "not-found", "That image is not in this session.")
             }
         case "stop":
             guard let id = head.session, sessions.contains(where: { $0.id == id }) else { return await fail(head.id, "not-found", "That session is gone.") }
@@ -158,6 +204,9 @@ actor DemoServer {
             tasks[id] = nil
             var state = sim(id).state
             let queued = state.queue.steering + state.queue.followUp
+            let back = waiting.filter { $0.session == id }
+            let keys = back.filter(\.steers).map(\.key) + back.filter { !$0.steers }.map(\.key)
+            waiting.removeAll { $0.session == id }
             state.status = .idle
             state.queue = .empty
             let ops = sim(id).items.compactMap { item -> RemoteOp? in
@@ -166,8 +215,12 @@ actor DemoServer {
             }
             await emit(id, sim(id).dialogs.map { .dialogGone(id: $0.id) } + ops
                        + [.put(.note(id: "stop-\(sim(id).seq)", text: "Stopped.", tone: "info")), .state(state)])
+            for case let key? in keys { fates[key] = .returned }
             await change(id) { $0.ended = "stopped" }
-            await reply(head.id, ["queued": queued])
+            await reply(head.id, StopOut(queued: queued, keys: keys))
+        case "fates":
+            let asked = (head.keys ?? []).map { ($0, (fates[$0] ?? .unknown).rawValue) }
+            await reply(head.id, ["fates": Dictionary(asked, uniquingKeysWith: { a, _ in a })])
         case "rename":
             guard let id = await quiet(head, evenBusy: true) else { return }
             let name = (head.name ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
@@ -286,16 +339,17 @@ actor DemoServer {
         }
     }
 
-    private func answer(_ id: String, _ message: String) {
+    private func answer(_ id: String, _ message: String, _ images: [RemoteImageRef], key: String?) {
         tasks[id] = Task { [weak self] in
             guard let self else { return }
             let seq = await self.sim(id).seq
             var state = await self.sim(id).state
             state.status = .running
             let reply = "reply-\(seq)"
-            await self.emit(id, [.put(.user(id: "user-\(seq)", text: message, images: [])), .state(state),
+            await self.emit(id, [.put(.user(id: "user-\(seq)", text: message, images: images)), .state(state),
                                  .put(.text(id: reply, markdown: ""))])
-            for word in DemoData.answer(to: message).split(separator: " ", omittingEmptySubsequences: false) {
+            if let key { await self.taken(key) }
+            for word in DemoData.answer(to: message.isEmpty ? String(localized: "your photo") : message).split(separator: " ", omittingEmptySubsequences: false) {
                 try? await Task.sleep(for: .milliseconds(45))
                 if Task.isCancelled { return }
                 await self.emit(id, [.append(id: reply, text: word + " ")])
@@ -304,13 +358,20 @@ actor DemoServer {
         }
     }
 
+    private func taken(_ key: String) async {
+        fates[key] = .taken
+        await emitFrame(FatesOut(fates: [key: Fate.taken.rawValue]))
+    }
+
     /// The run ends: a queued message starts the next, otherwise it goes idle.
     private func settle(_ id: String) async {
         var state = sim(id).state
         if let next = state.queue.steering.first ?? state.queue.followUp.first {
+            let steers = !state.queue.steering.isEmpty
             if !state.queue.steering.isEmpty { state.queue.steering.removeFirst() } else { state.queue.followUp.removeFirst() }
             await emit(id, [.state(state)])
-            answer(id, next)
+            let first = waiting.firstIndex { $0.session == id && $0.steers == steers }.map { waiting.remove(at: $0) }
+            answer(id, next, first?.images ?? [], key: first?.key)
             return
         }
         state.status = .idle
@@ -400,6 +461,16 @@ actor DemoServer {
         var ops: [RemoteOp]
     }
 
+    private struct FatesOut: Encodable {
+        var t = "fates"
+        var fates: [String: String]
+    }
+
+    private struct StopOut: Encodable {
+        var queued: [String]
+        var keys: [String?]
+    }
+
     private struct ModelsOut: Encodable {
         var models: [RemoteModel]
         var current: String
@@ -427,6 +498,28 @@ actor DemoServer {
 /// What the demo shows: the same weather-cli sessions as the approved screens.
 enum DemoData {
     static let liveID = "demo-1"
+    static let photoID = "demo-5"
+
+    /// The demo's own picture: a page of the notes site, with a code block that is still light.
+    static func image(_ id: String) -> DemoServer.ImageOut? {
+        guard id == "demo-page" else { return nil }
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        let page = UIGraphicsImageRenderer(size: CGSize(width: 900, height: 900), format: format).image { c in
+            func fill(_ hex: UInt32, _ x: CGFloat, _ y: CGFloat, _ w: CGFloat, _ h: CGFloat, _ r: CGFloat = 8) {
+                UIColor(hex: hex).setFill()
+                UIBezierPath(roundedRect: CGRect(x: x, y: y, width: w, height: h), cornerRadius: r).fill()
+            }
+            fill(0x191817, 0, 0, 900, 900, 0)
+            fill(0xa9a69d, 90, 100, 420, 44)
+            for (i, w) in [720, 690, 540].enumerated() { fill(0x3a3835, 90, 190 + CGFloat(i) * 44, CGFloat(w), 22) }
+            fill(0xf0eee6, 90, 350, 720, 330, 24)
+            for (i, w) in [380, 520, 460, 240].enumerated() { fill(i == 1 ? 0x2f6fad : 0xb9b5a8, 130 + (i == 0 || i == 3 ? 0 : 40), 395 + CGFloat(i) * 66, CGFloat(w), 26) }
+            for (i, w) in [700, 610].enumerated() { fill(0x3a3835, 90, 730 + CGFloat(i) * 44, CGFloat(w), 22) }
+        }
+        return page.pngData().map { .init(mimeType: "image/png", data: $0.base64EncodedString()) }
+    }
+
     static let model = RemoteModel(id: "m-1", name: "qwen3:8b", provider: "Ollama", images: false)
     static let models = [model, RemoteModel(id: "m-2", name: "Glimmer 1.5", provider: "llama.cpp", images: true)]
 
@@ -464,7 +557,7 @@ enum DemoData {
     static var hello: HelloOut {
         HelloOut(protocolVersion: Remote.protocolVersion,
                  computer: RemoteComputer(id: "demo", name: String(localized: "Demo computer"), platform: "demo", app: "demo",
-                                          features: [RemoteComputer.Feature.manage, RemoteComputer.Feature.subagents]))
+                                          features: [RemoteComputer.Feature.manage, RemoteComputer.Feature.subagents, RemoteComputer.Feature.messageKeys]))
     }
 
     struct HelloOut: Encodable {
@@ -494,7 +587,7 @@ enum DemoData {
                           open: false, status: .idle, waiting: 0, archived: true),
             RemoteSession(id: "demo-4", title: "Group photos by month", folder: "photo-sorter", updatedAt: now - 86_400_000,
                           open: false, status: .idle, waiting: 0),
-            RemoteSession(id: "demo-5", title: "Dark theme for code blocks", folder: "notes-site", updatedAt: now - 300_000_000,
+            RemoteSession(id: photoID, title: "Dark theme for code blocks", folder: "notes-site", updatedAt: now - 300_000_000,
                           open: false, status: .idle, waiting: 0)
         ]
     }
@@ -513,16 +606,18 @@ enum DemoData {
                             .tool(.init(id: "i-3", name: "read", title: "src/chill.ts", state: "done", seconds: 0.1,
                                         output: "export function windChill(\n  tempC: number,\n  windKmh: number\n): number {")),
                             .tool(.init(id: "i-4", name: "edit", title: "src/chill.ts", state: "done", seconds: 0.1,
-                                        change: .init(path: "src/chill.ts", added: 4, removed: 1)))
+                                        change: .init(path: "src/chill.ts", added: 4, removed: 1))),
+                            .tool(.init(id: "i-4-test", name: "edit", title: "src/chill.test.ts", state: "done", seconds: 0.1,
+                                        change: .init(path: "src/chill.test.ts", added: 11, removed: 0)))
                          ], dialogs: [])
         case "demo-2":
             return .init(epoch: "demo", state: RemoteState(title: title, folder: folder, status: .running, model: model),
                          items: [
                             .user(id: "j-1", text: "Add a five-day forecast command, with tests.", images: []),
                             .tool(.init(id: "j-2", name: "write", title: "src/forecast.ts", state: "done",
-                                        change: .init(path: "src/forecast.ts", added: 62, removed: 0))),
+                                        change: .init(path: "src/forecast.ts", added: DemoData.forecast.count, removed: 0))),
                             .tool(.init(id: "j-3", name: "write", title: "src/forecast.test.ts", state: "done",
-                                        change: .init(path: "src/forecast.test.ts", added: 38, removed: 0))),
+                                        change: .init(path: "src/forecast.test.ts", added: DemoData.forecastTest.count, removed: 0))),
                             .text(id: "j-4", markdown: "The command and its tests are written. I’d like to run them.")
                          ],
                          dialogs: [.select(id: "d-1", title: "Allow bash: npm test -- --run src/forecast.test.ts",
@@ -533,6 +628,13 @@ enum DemoData {
         case chainID:
             return .init(epoch: "demo", state: RemoteState(title: title, folder: folder, status: .running, model: model, tokensPerSecond: 41),
                          items: chainItems, dialogs: [])
+        case photoID:
+            return .init(epoch: "demo", state: RemoteState(title: title, folder: folder, status: .idle, model: models[1]),
+                         items: [
+                            .user(id: "k-1", text: "Give code blocks a dark theme.", images: [RemoteImageRef(id: "demo-page", mimeType: "image/png")]),
+                            .tool(.init(id: "k-edit", name: "edit", title: "styles/code.css", state: "done", change: .init(path: "styles/code.css", added: 3, removed: 2))),
+                            .text(id: "k-2", markdown: "Done. Code blocks now follow the site’s theme, and the copy button stays visible in both.")
+                         ], dialogs: [])
         case endedID:
             return .init(epoch: "demo", state: RemoteState(title: title, folder: folder, status: .idle, model: model),
                          items: endedItems, dialogs: [])

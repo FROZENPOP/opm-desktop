@@ -74,6 +74,7 @@ struct SessionsView: View {
             }
             content
         }
+        .onChange(of: isFront ? model.closed.map(\.id) : [], initial: true) { if isFront { model.sawCards() } }
         // The card is at the top: a list left scrolled down starts there again.
         .id(model.closed.first?.id)
         .listStyle(.plain)
@@ -286,10 +287,21 @@ struct ClosedSessionCard: View {
                 .accessibilityLabel("Dismiss")
                 .accessibilityIdentifier("dismissClosed")
             }
-            if let unsent = closed.unsent {
+            if closed.hasMessage {
                 Text(closed.maybeSent ? "This message may not have been sent:" : "This message wasn’t sent:")
                     .font(.subheadline)
                     .foregroundStyle(Palette.muted)
+            }
+            if !closed.photos.isEmpty { UnsentPhotos(photos: closed.photos) }
+            if closed.unready > 0 {
+                Text(closed.unready == 1 ? String(localized: "One photo wasn’t ready yet, so it isn’t here. Add it again.")
+                    : String(localized: "\(closed.unready) photos weren’t ready yet, so they aren’t here. Add them again."))
+                    .font(.subheadline)
+                    .foregroundStyle(Palette.muted)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier("unreadyPhotos")
+            }
+            if let unsent = closed.unsent {
                 Text(unsent)
                     .font(.body)
                     .foregroundStyle(Palette.text)
@@ -299,11 +311,15 @@ struct ClosedSessionCard: View {
                     Label(copied ? String(localized: "Copied") : String(localized: "Copy message"), systemImage: copied ? "checkmark" : "doc.on.doc").textTarget()
                 }
                     .accessibilityIdentifier("copyUnsent")
+            } else if closed.hasMessage {
+                Color.clear.frame(height: 4)
             } else if closed.said == nil {
                 Text("If it’s still in the list, open it again to go on.")
                     .font(.subheadline)
                     .foregroundStyle(Palette.muted)
                     .padding(.bottom, 12)
+            } else {
+                Color.clear.frame(height: 4)
             }
         }
         .buttonStyle(.borderless) // in a list row, each button takes only its own taps
@@ -384,8 +400,8 @@ struct SessionRow: View {
                 time
             }
         }
-        .padding(.vertical, 11)
         .frame(minHeight: Metrics.target)
+        .padding(.vertical, 11)
         .accessibilityElement(children: .combine)
     }
 

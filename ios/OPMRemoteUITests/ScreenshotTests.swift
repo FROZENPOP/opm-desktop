@@ -3,17 +3,17 @@ import XCTest
 /// Every screen in dark and light, and at the largest accessibility text size, for the PR. Runs only when SHOTS_DIR is
 /// set (`TEST_RUNNER_SHOTS_DIR=… xcodebuild test …`); the files go there.
 @MainActor
-final class ScreenshotTests: XCTestCase {
+final class ScreenshotTests: RemoteTestCase {
     private var dir: URL?
 
     override func setUp() async throws {
+        try await super.setUp()
         continueAfterFailure = true
         guard let path = ProcessInfo.processInfo.environment["SHOTS_DIR"], !path.isEmpty else {
             throw XCTSkip("SHOTS_DIR isn't set")
         }
         dir = URL(fileURLWithPath: path)
         try FileManager.default.createDirectory(at: dir!, withIntermediateDirectories: true)
-        FakeRemote.control("/reset")
     }
 
     private func shot(_ app: XCUIApplication, _ name: String) {
@@ -62,18 +62,119 @@ final class ScreenshotTests: XCTestCase {
         design("dark", extra: ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"], suffix: "-ax")
     }
 
+    func testMediaDark() { media("dark", extra: []) }
+    func testMediaLight() { media("light", extra: []) }
+    func testMediaLargestText() {
+        media("dark", extra: ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"], suffix: "-ax")
+    }
+
+    /// The app's own marks in a line beside a file that imitates them, and a refresh that failed.
+    func testMediaMarksAndOldChanges() {
+        let texts = ["let a = \"safe\u{202E}gnihton\"", "let b = \"safe⟨U+202E⟩ or U+202E as text\"", "tab\tand end\r", String(repeating: "x", count: 2_500), "… 500 more characters"]
+        let lines = texts.enumerated().map { ["kind": $0 == 2 ? "del" : $0 == 4 ? "same" : "add", "n": $0 + 1, "text": $1] as [String: Any] }
+        for appearance in ["dark", "light", "largest"] {
+            FakeRemote.control("/reset")
+            let app = appearance == "largest" ? XCUIApplication.paired(extra: ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"]) : .paired(appearance: appearance)
+            FakeRemote.control("/changes", body: ["files": [["path": "src/names.ts", "added": 3, "removed": 1, "cut": false, "edits": [["item": "a", "lines": lines]]]]])
+            app.openSession("s-3")
+            app.buttons["seeChanges"].tap()
+            XCTAssertTrue(app.buttons["file-0"].waitForExistence(timeout: 5))
+            FakeRemote.control("/fail?t=changes")
+            FakeRemote.control("/put?session=s-3", body: [["op": "put", "item": ["id": "f", "kind": "tool", "name": "edit", "title": "b.ts", "state": "done",
+                                                                                  "change": ["path": "b.ts", "added": 3, "removed": 0]]]])
+            XCTAssertTrue(app.staticTexts["changesStale"].waitForExistence(timeout: 5))
+            shot(app, "M-marks-\(appearance)")
+            let code = app.scrollViews["changesPage"].scrollViews.firstMatch
+            if appearance == "largest" {
+                let notice = app.buttons["changesTryAgain"]
+                for _ in 0..<12 where code.frame.minY > notice.frame.maxY + 60 { app.drag(from: app.frame.height - 25, by: -60) }
+                let line = app.descendants(matching: .any).matching(NSPredicate(format: "label BEGINSWITH 'Line 2'")).firstMatch
+                XCTAssertTrue(line.isHittable && line.frame.minY > notice.frame.maxY && line.frame.maxY < app.frame.maxY, "\(line.frame)")
+                shot(app, "M-marks-code-largest")
+                let at = app.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: 300, dy: line.frame.midY))
+                at.press(forDuration: 0.05, thenDragTo: at.withOffset(CGVector(dx: -180, dy: 0)), withVelocity: .slow, thenHoldForDuration: 0.3)
+                shot(app, "M-marks-mid-largest")
+                for _ in 0..<25 { at.press(forDuration: 0, thenDragTo: at.withOffset(CGVector(dx: -260, dy: 0)), withVelocity: 8_000, thenHoldForDuration: 0) }
+            } else {
+                for _ in 0..<25 { code.swipeLeft(velocity: 8_000) }
+            }
+            shot(app, "M-marks-end-\(appearance)")
+        }
+    }
+
+    /// Photos and code changes, in the demo.
+    private func media(_ appearance: String, extra: [String], suffix: String = "") {
+        let tag = "\(appearance)\(suffix)"
+        let app = XCUIApplication.fresh(appearance: appearance, extra: extra)
+        app.launchEnvironment["OPM_CAMERA"] = "works"
+        app.launchEnvironment["OPM_SPEECH"] = "works"
+        app.launchEnvironment["OPM_SCANNER"] = "refused"
+        app.launch()
+        app.buttons["scanCode"].tap()
+        XCTAssertTrue(app.buttons["openSettings"].waitForExistence(timeout: 5))
+        shot(app, "M-camera-off-\(tag)")
+        app.navigationBars.buttons["Cancel"].tap()
+        XCTAssertTrue(waitGone(app.buttons["openSettings"], 5))
+        app.buttons["tryDemo"].tap()
+        XCTAssertTrue(app.descendants(matching: .any)["demoBanner"].waitForExistence(timeout: 5))
+        app.openSession("demo-1")
+        XCTAssertTrue(app.buttons["seeChanges"].waitForExistence(timeout: 5))
+        XCTAssertTrue(waitGone(app.buttons["stop"], 20))
+        shot(app, "M-conversation-\(tag)")
+        app.buttons["seeChanges"].tap()
+        XCTAssertTrue(app.buttons["file-0"].waitForExistence(timeout: 5))
+        shot(app, "M-changes-\(tag)")
+        app.navigationBars.buttons.firstMatch.tap()
+        app.navigationBars.buttons.firstMatch.tap()
+        for _ in 0..<4 where !app.buttons["settings"].firstMatch.exists { app.collectionViews.firstMatch.swipeDown() }
+        app.buttons["settings"].firstMatch.tap()
+        let theme = app.descendants(matching: .any)["theme"].firstMatch
+        XCTAssertTrue(app.buttons["settingsDone"].waitForExistence(timeout: 5))
+        for _ in 0..<8 where !theme.exists || theme.frame.maxY > app.frame.maxY - 20 { app.swipeUp(velocity: .slow) }
+        XCTAssertTrue(theme.isHittable)
+        shot(app, "M-theme-\(tag)")
+        theme.tap()
+        XCTAssertTrue(app.buttons["Light"].firstMatch.waitForExistence(timeout: 3))
+        shot(app, "M-theme-open-\(tag)")
+        app.buttons[appearance.capitalized].firstMatch.tap()
+        app.buttons["settingsDone"].tap()
+        XCTAssertTrue(app.buttons["settingsDone"].waitForNonExistence(timeout: 5))
+        app.openSession("demo-5")
+        XCTAssertTrue(app.transcript.waitForExistence(timeout: 10))
+        let photo = app.buttons["photo"].firstMatch, banner = app.buttons["waitingBanner"].firstMatch
+        for _ in 0..<12 where !photo.waitForExistence(timeout: 2) { app.drag(from: banner.frame.maxY + 20, by: 150) }
+        XCTAssertTrue(photo.exists)
+        for _ in 0..<2 {
+            app.buttons["addPhoto"].tap()
+            app.buttons["Take a photo"].firstMatch.tap()
+            app.buttons["Use Photo"].tap()
+        }
+        XCTAssertTrue(app.buttons["boxPhoto-1"].waitForExistence(timeout: 5))
+        shot(app, "M-photos-\(tag)")
+        app.buttons["removePhoto-1"].tap()
+        app.buttons["dictate"].tap()
+        XCTAssertTrue(text(containing: "match it to the", in: app).waitForExistence(timeout: 10))
+        shot(app, "M-dictate-\(tag)")
+        app.buttons["dictationCancel"].tap()
+        if suffix.isEmpty == false { return } // the photo is out of sight at this size
+        for _ in 0..<6 where photo.frame.midY < banner.frame.maxY + 12 { app.drag(from: banner.frame.maxY + 20, by: 100) }
+        photo.tap()
+        XCTAssertTrue(app.descendants(matching: .any)["fullPhoto"].firstMatch.waitForExistence(timeout: 5))
+        shot(app, "M-photo-\(tag)")
+        app.buttons["closePhoto"].tap()
+        app.navigationBars.buttons.firstMatch.tap()
+        app.buttons["newSession"].tap()
+        XCTAssertTrue(app.buttons["addPhoto"].waitForExistence(timeout: 5))
+        shot(app, "M-new-\(tag)")
+    }
+
     /// The sixteen screens of the second design, each named as its render.
     private func design(_ appearance: String, extra: [String], suffix: String = "") {
         let tag = "\(appearance)\(suffix)"
         FakeRemote.control("/scene?v=managed")
         var app = XCUIApplication.paired(appearance: appearance, extra: extra)
         func top() { for _ in 0..<(suffix.isEmpty ? 0 : 3) { app.collectionViews.firstMatch.swipeDown() } }
-        func row(_ id: String) {
-            let r = app.buttons["session-\(id)"], edge = app.buttons["newSession"]
-            for _ in 0..<24 where !(r.exists && r.isHittable && (!edge.exists || r.frame.maxY < edge.frame.minY)) {
-                app.stepDown()
-            }
-        }
+        func row(_ id: String) { app.reach(app.buttons["session-\(id)"]) }
         row("s-3")
         app.swipeRow("s-3"); shot(app, "RowActions-\(tag)")
         app.buttons["session-s-3"].swipeRight(); top()
@@ -101,11 +202,11 @@ final class ScreenshotTests: XCTestCase {
         app.swipeRowFully("s-3")
         XCTAssertTrue(app.buttons["undo"].waitForExistence(timeout: 5))
         shot(app, "Archived-\(tag)")
+        XCTAssertTrue(waitGone(app.buttons["undo"], 12)) // on a small phone its bar is over the row that is tapped next
         let archived = app.buttons["archived"]
         for _ in 0..<24 where !(archived.exists && archived.isHittable) { app.stepDown() }
         archived.tap()
         XCTAssertTrue(app.buttons["session-s-3"].waitForExistence(timeout: 5))
-        sleep(7) // the bar with Undo is gone
         app.swipeRow("s-3"); shot(app, "ArchivedList-\(tag)")
         app.terminate()
 
@@ -262,7 +363,7 @@ final class ScreenshotTests: XCTestCase {
 
         let field = app.descendants(matching: .any)["messageField"].firstMatch
         XCTAssertTrue(field.waitForExistence(timeout: 10))
-        FakeRemote.control("/lose?t=send&done=0")
+        FakeRemote.control("/lose?t=send&done=0&times=2") // it goes out once more by itself
         field.tap()
         field.typeText("Add an install section")
         app.buttons["send"].tap()
@@ -273,6 +374,40 @@ final class ScreenshotTests: XCTestCase {
         XCTAssertTrue(app.staticTexts["closedSession"].waitForExistence(timeout: 15))
         shot(app, "10-session-closed-\(tag)")
         app.terminate()
+
+        // What waited when Pi ended, and what was lost with the app.
+        FakeRemote.control("/reset")
+        FakeRemote.control("/scene?v=subagents")
+        app.launch()
+        app.pair()
+        app.waitForSessions()
+        for end in [true, false] {
+            FakeRemote.control("/hold?session=g-chain")
+            app.openSession("g-chain")
+            XCTAssertTrue(field.waitForExistence(timeout: 10))
+            field.tap()
+            field.typeText("Use metres")
+            app.buttons["send"].tap()
+            XCTAssertTrue(text(containing: "Use metres", in: app).waitForExistence(timeout: 10))
+            app.launchEnvironment["OPM_RESET"] = nil
+            if end {
+                FakeRemote.control("/end?session=g-chain")
+                XCTAssertTrue(app.descendants(matching: .any)["composerError"].firstMatch.waitForExistence(timeout: 5))
+                shot(app, "11-ended-with-a-message-\(tag)")
+                app.terminate()
+                FakeRemote.control("/reset")
+                FakeRemote.control("/scene?v=subagents")
+                app.launch()
+                app.waitForSessions()
+            } else {
+                app.terminate()
+                FakeRemote.control("/restart")
+                app.launch()
+                XCTAssertTrue(app.staticTexts["closedSession"].waitForExistence(timeout: 15))
+                shot(app, "12-lost-with-the-app-\(tag)")
+                app.terminate()
+            }
+        }
     }
 
     private func walk(_ appearance: String, extra: [String], suffix: String = "") {

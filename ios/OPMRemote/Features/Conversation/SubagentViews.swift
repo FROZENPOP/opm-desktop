@@ -304,7 +304,7 @@ struct SubagentView: View {
         Text(d.task).withoutHyphens()
             .font(.body)
             .foregroundStyle(Palette.text)
-            .lineSpacing(3)
+            .prose()
             .modifier(Copyable(text: d.task))
             .accessibilityIdentifier("subagentTask")
         if !d.steps.isEmpty {
@@ -338,7 +338,7 @@ struct SubagentView: View {
                 .accessibilityIdentifier("subagentReason")
         }
         if let result = d.result, !result.isEmpty {
-            MarkdownView(markdown: result, copies: true).equatable()
+            MarkdownView(markdown: result, copies: true, lazy: true).equatable()
                 .accessibilityElement(children: .contain)
                 .accessibilityIdentifier("subagentResult")
         } else if (d.reason ?? "").isEmpty || d.state == "running" || d.state == "waiting" {

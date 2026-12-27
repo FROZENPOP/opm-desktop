@@ -2,12 +2,7 @@ import XCTest
 
 /// Answering Pi's questions with real taps, against test/fake-remote. Session s-2 starts with one waiting (d-1).
 @MainActor
-final class ApprovalUITests: XCTestCase {
-    override func setUp() {
-        continueAfterFailure = false
-        FakeRemote.control("/reset")
-    }
-
+final class ApprovalUITests: RemoteTestCase {
     private func openApproval(offlineAfter: Double = 30, extra: [String] = []) -> XCUIApplication {
         let app = XCUIApplication.paired(offlineAfter: offlineAfter, extra: extra)
         app.openSession("s-2")
@@ -135,7 +130,7 @@ final class ApprovalUITests: XCTestCase {
             field.tap()
             let keyboard = app.keyboards.firstMatch
             XCTAssertTrue(keyboard.waitForExistence(timeout: 5))
-            field.typeText("feature/wind")
+            app.type("feature/wind", into: field)
             sleep(1)
             let shown = sideways ? "sideways" : "largest text"
             XCTAssertTrue(field.isHittable && field.frame.midY < keyboard.frame.minY, "\(shown): the field, while typing")
@@ -237,6 +232,32 @@ final class ApprovalUITests: XCTestCase {
         XCTAssertGreaterThanOrEqual(answered - (asked["q-c"] ?? 0), 600)
     }
 
+    /// Long enough to scroll, with the keyboard up: who scrolls back up to read stays there.
+    func testReadingUpWhileTypingStaysInPlace() {
+        let app = openApproval()
+        let title = (1...60).map { "Line \($0) of what is asked." }.joined(separator: "\n")
+        FakeRemote.control("/swap?session=s-2", body: ["kind": "input", "id": "k-long", "title": title, "placeholder": "Answer"])
+        app.waitForQuestion("Line 60", "askTitle")
+        let field = app.descendants(matching: .any)["askField"].firstMatch
+        for _ in 0..<20 where !field.isHittable { app.askCard.swipeUp() }
+        field.tap()
+        let keyboard = app.keyboards.firstMatch
+        XCTAssertTrue(keyboard.waitForExistence(timeout: 5))
+        app.type("feature/wind", into: field)
+        let send = app.buttons["askSubmit"].firstMatch
+        XCTAssertTrue(send.isHittable && send.frame.maxY <= keyboard.frame.minY, "Send, with its field")
+        let there = field.frame.minY
+        // On the words right above the field.
+        let from = app.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: field.frame.midX, dy: there - 60))
+        from.press(forDuration: 0.05, thenDragTo: from.withOffset(CGVector(dx: 0, dy: 70)), withVelocity: .slow, thenHoldForDuration: 0.3)
+        let moved = field.exists ? field.frame.minY : .infinity
+        XCTAssertGreaterThan(moved, there + 30, "scrolled")
+        Thread.sleep(forTimeInterval: 1)
+        XCTAssertEqual(field.exists ? field.frame.minY : .infinity, moved, accuracy: 1, "and stays")
+        XCTAssertTrue(keyboard.exists)
+        XCTAssertTrue(FakeRemote.answers().isEmpty)
+    }
+
     func testAnAnswerWithALostReplyIsNotSentAgain() {
         let app = openApproval()
         FakeRemote.control("/lose?t=answer&done=0")
@@ -290,7 +311,7 @@ final class ApprovalUITests: XCTestCase {
         app.waitForQuestion("Branch name", "askTitle")
         let field = app.descendants(matching: .any)["askField"].firstMatch
         field.tap()
-        field.typeText("feature/wind")
+        app.type("feature/wind", into: field)
         app.scrollCard(to: "askSubmit").tap()
         app.waitForQuestion("Commit message", "askTitle")
         XCTAssertEqual(app.descendants(matching: .any)["askField"].firstMatch.value as? String, "Add it", "the editor starts with the computer's text")
@@ -541,7 +562,8 @@ final class ApprovalUITests: XCTestCase {
         app.waitForQuestion("Name of the branch", "askTitle")
         let field = app.descendants(matching: .any)["askField"].firstMatch
         field.tap()
-        field.typeText("feature/forecast")
+        app.type("feature/forecast", into: field)
+        XCTAssertTrue(field.isHittable && app.buttons["askSubmit"].isHittable, "both in sight above the keyboard, without a swipe")
         app.scrollCard(to: "askSubmit").tap()
         app.waitForQuestion("Edit the commit message", "askTitle")
         app.scrollCard(to: "askSubmit").tap()

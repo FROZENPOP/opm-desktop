@@ -6,6 +6,7 @@ struct Starting: Equatable {
     var folder: String
     /// The first message, sent once the session is open.
     var message: String
+    var photos: [Photo] = []
     /// Why it didn't start, as the computer said it. Nil while it is still starting.
     var problem: String?
     /// The folders or models have changed on the computer: ask for them again.
@@ -22,9 +23,9 @@ extension AppModel {
     var isStarting: Bool { starting != nil && starting?.problem == nil }
 
     /// Starts a session, once however often it is called, and shows it when it's ready.
-    func start(folder: RemoteFolder, model: RemoteModel?, message: String) async {
+    func start(folder: RemoteFolder, model: RemoteModel?, message: String, photos: [Photo] = []) async {
         guard !isStarting else { return }
-        let mine = Starting(folder: folder.name, message: message)
+        let mine = Starting(folder: folder.name, message: message, photos: photos)
         starting = mine
         guard message.trimmingCharacters(in: .whitespacesAndNewlines).count <= Remote.Limits.text else {
             starting?.problem = String(localized: "That message is too long to send.")
@@ -39,10 +40,11 @@ extension AppModel {
             let session = try await conn.request(Requests.Start(folder: folder.id, model: model?.id), timeout: settings.startTimeout).session
             guard era == sentIn else { return }
             if !message.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { drafts[session] = message }
+            putBack(photos, in: session)
             // Left meanwhile: it waits in the list, with the message in its box.
             guard starting?.id == mine.id else { return }
             starting = nil
-            firstMessage = drafts[session] == nil ? nil : session
+            firstMessage = drafts[session] == nil && photos.isEmpty ? nil : session
             show(session)
         } catch {
             guard era == sentIn else { return }
@@ -56,7 +58,7 @@ extension AppModel {
                 starting?.problem = problem
                 starting?.stale = stale
             } else {
-                addNotStarted(String(localized: "The session in \(folder.name): \(problem)"), message: message)
+                addNotStarted(String(localized: "The session in \(folder.name): \(problem)"), message: message, photos: photos)
             }
         }
     }

@@ -1,0 +1,2 @@
+// Whose team signs the app on a real phone stays out of the repository: see README.md, "Build and test".
+#include? "Signing.local.xcconfig"

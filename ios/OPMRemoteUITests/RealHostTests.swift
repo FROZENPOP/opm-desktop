@@ -3,7 +3,7 @@ import XCTest
 /// The app against OPM Desktop's own server instead of the fake one. Skipped unless `TEST_RUNNER_REMOTE_CODE_FILE` names
 /// the file it writes its pairing code to; ios/README.md says how to start it and what session it needs.
 @MainActor
-final class RealHostTests: XCTestCase {
+final class RealHostTests: RemoteTestCase {
     func testPairListOpenStreamSendSteerStopAndApprove() throws {
         guard let path = ProcessInfo.processInfo.environment["REMOTE_CODE_FILE"] else {
             throw XCTSkip("Set TEST_RUNNER_REMOTE_CODE_FILE to run against OPM Desktop")
@@ -105,6 +105,102 @@ final class RealHostTests: XCTestCase {
         XCTAssertFalse(text(containing: "You: first of two", in: app).exists, "and not sent")
     }
 
+    /// What an edit changed, in a file with Windows' line ends; a photo sent and shown; and one far over the limit, which
+    /// goes in the size the computer takes. Needs a README.md that holds "Hello" in the seeded session's folder.
+    func testWhatAnEditChangedAndPhotos() throws {
+        guard let path = ProcessInfo.processInfo.environment["REMOTE_CODE_FILE"] else {
+            throw XCTSkip("Set TEST_RUNNER_REMOTE_CODE_FILE to run against OPM Desktop")
+        }
+        continueAfterFailure = false
+        let app = XCUIApplication.fresh()
+        app.launchEnvironment["OPM_CAMERA"] = "large"
+        app.launch()
+        app.pair(code: try freshCode(path))
+        app.waitForSessions()
+        let row = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'session-' AND label CONTAINS 'Real question'")).firstMatch
+        XCTAssertTrue(row.waitForExistence(timeout: 10), "the seeded session")
+        row.tap()
+        XCTAssertTrue(app.messageField.waitForExistence(timeout: 20))
+        say("edit: x", app)
+        XCTAssertTrue(text(containing: "Both files are updated", in: app).waitForExistence(timeout: 20))
+        let edit = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'edit-' AND label CONTAINS 'README.md'")).firstMatch
+        XCTAssertTrue(edit.waitForExistence(timeout: 5))
+        edit.tap()
+        XCTAssertTrue(app.buttons["file-0"].waitForExistence(timeout: 10))
+        for label in ["Line 3, removed, Hello", "Line 3, added, Hello, world", "Line 5, More text."] {
+            XCTAssertTrue(app.descendants(matching: .any).matching(NSPredicate(format: "label == %@", label)).firstMatch.waitForExistence(timeout: 3), label)
+        }
+        XCTAssertTrue(app.buttons["file-1"].label.contains("notes.txt"))
+        app.navigationBars.buttons.firstMatch.tap()
+
+        for (i, use) in ["Use Photo", "Use large photo"].enumerated() {
+            app.buttons["addPhoto"].tap()
+            app.buttons["Take a photo"].firstMatch.tap()
+            app.buttons[use].tap()
+            XCTAssertTrue(app.buttons["boxPhoto-0"].waitForExistence(timeout: 10))
+            let ready = NSPredicate(format: "enabled == true")
+            XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: ready, object: app.buttons["boxPhoto-0"])], timeout: 60), .completed)
+            say("photo number \(i + 1)", app)
+            XCTAssertTrue(app.buttons["boxPhoto-0"].waitForNonExistence(timeout: 30), "it went")
+            let got = app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS 'I received 1 image (image/jpeg'"))
+            XCTAssertTrue(got.element(boundBy: i).waitForExistence(timeout: 20), "what Pi got")
+            print("PI GOT \(got.element(boundBy: i).label)")
+            XCTAssertTrue(text(containing: "Ready", in: app).waitForExistence(timeout: 10))
+        }
+        let photo = app.buttons.matching(identifier: "photo").allElementsBoundByIndex.last!
+        XCTAssertTrue(photo.waitForExistence(timeout: 10), "loaded from the computer")
+        photo.tap()
+        XCTAssertTrue(app.descendants(matching: .any)["fullPhoto"].firstMatch.waitForExistence(timeout: 10))
+        app.buttons["closePhoto"].tap()
+    }
+
+    /// Photos without a word that wait: a stop hands back their empty texts, and the phone puts the photos in the box.
+    /// Named to run last: its long answer pushes the seeded messages out of sight.
+    func testWithoutWordsPhotosComeBackAfterAStop() throws {
+        guard let path = ProcessInfo.processInfo.environment["REMOTE_CODE_FILE"] else {
+            throw XCTSkip("Set TEST_RUNNER_REMOTE_CODE_FILE to run against OPM Desktop")
+        }
+        continueAfterFailure = false
+        let app = XCUIApplication.fresh()
+        app.launchEnvironment["OPM_CAMERA"] = "works"
+        app.launch()
+        app.pair(code: try freshCode(path))
+        app.waitForSessions()
+        let row = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'session-' AND label CONTAINS 'Real question'")).firstMatch
+        XCTAssertTrue(row.waitForExistence(timeout: 10), "the seeded session")
+        row.tap()
+        XCTAssertTrue(app.messageField.waitForExistence(timeout: 20))
+        // The saved session names a model without eyes, until Pi runs with its own.
+        say("hello there", app)
+        XCTAssertTrue(app.buttons.matching(NSPredicate(format: "label CONTAINS 'Fake Model'")).firstMatch.waitForExistence(timeout: 20))
+        XCTAssertTrue(text(containing: "Ready", in: app).waitForExistence(timeout: 20))
+        say("slow: count", app)
+        XCTAssertTrue(app.buttons["stop"].waitForExistence(timeout: 10))
+        for mode in ["Steer", "Queue"] {
+            app.buttons["addPhoto"].tap()
+            app.buttons["Take a photo"].firstMatch.tap()
+            app.buttons["Use Photo"].tap()
+            let photo = app.buttons["boxPhoto-0"]
+            XCTAssertTrue(photo.waitForExistence(timeout: 10))
+            XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: NSPredicate(format: "enabled == true"), object: photo)], timeout: 10), .completed)
+            if mode == "Queue" {
+                app.buttons.matching(NSPredicate(format: "label CONTAINS 'When to send' OR label == 'Steer'")).firstMatch.tap()
+                app.buttons["Queue"].firstMatch.tap()
+            }
+            app.buttons["send"].tap()
+            XCTAssertTrue(photo.waitForNonExistence(timeout: 10), "it waits on the computer")
+        }
+        Thread.sleep(forTimeInterval: 1)
+        XCTAssertTrue(app.buttons["stop"].exists, "still at work")
+        app.buttons["stop"].tap()
+        XCTAssertTrue(app.buttons["boxPhoto-1"].waitForExistence(timeout: 15), "both are back")
+        XCTAssertFalse(app.buttons["boxPhoto-2"].exists)
+        XCTAssertTrue(waitGone(app.buttons["stop"], 10), "it did stop")
+        Thread.sleep(forTimeInterval: 3)
+        XCTAssertTrue(app.buttons["boxPhoto-1"].exists, "and stay")
+        XCTAssertFalse(text(containing: "I received", in: app).exists, "and Pi never got them")
+    }
+
     /// Renames, archives, brings back and deletes a saved session of its own, and looks at a subagent.
     func testManageASessionAndSeeASubagent() throws {
         guard let path = ProcessInfo.processInfo.environment["REMOTE_CODE_FILE"] else {
@@ -168,7 +264,11 @@ final class RealHostTests: XCTestCase {
     }
 
     /// A code pairs one phone. The next one comes within a minute.
-    private static var used = ""
+    /// Kept on the simulator: after a failure the next test can run in a new process.
+    private static var used: String? {
+        get { UserDefaults.standard.string(forKey: "used-code") }
+        set { UserDefaults.standard.set(newValue, forKey: "used-code") }
+    }
 
     private func freshCode(_ path: String) throws -> String {
         for _ in 0..<90 {

@@ -4,6 +4,7 @@ import SwiftUI
 struct NewSessionView: View {
     @Environment(AppModel.self) private var model
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.dynamicTypeSize) private var typeSize
 
     @State private var folders: [RemoteFolder]?
     @State private var models: [RemoteModel] = []
@@ -13,6 +14,7 @@ struct NewSessionView: View {
     @State private var allFolders = false
     @State private var message = ""
     @State private var picking = false
+    @State private var photoPages = PhotoPages()
     @FocusState private var typing: Bool
 
     /// More than this and the rest is behind one more tap.
@@ -52,6 +54,7 @@ struct NewSessionView: View {
                 .safeAreaInset(edge: .top, spacing: 0) { WaitingBanner() }
             }
         }
+        .photoPages(photoPages, for: AppModel.newBox)
         // After a break too: a restarted computer has new ids for everything.
         .task(id: model.isConnected) { await load() }
         .onChange(of: model.starting) { _, now in
@@ -59,7 +62,12 @@ struct NewSessionView: View {
             AccessibilityNotification.Announcement(said).post()
             if now?.stale == true { Task { await load() } }
         }
-        .onDisappear { model.leaveStart() }
+        .onDisappear {
+            model.leaveStart()
+            model.boxPhotos[AppModel.newBox] = nil
+            model.photoProblem[AppModel.newBox] = nil
+            model.dictationProblem = nil
+        }
     }
 
     // MARK: Choosing
@@ -188,22 +196,54 @@ struct NewSessionView: View {
 
     // MARK: Starting
 
-    private var canStart: Bool { folder != nil && model.isConnected && !model.isStarting }
+    private var canStart: Bool {
+        folder != nil && model.isConnected && !model.isStarting && !model.isPreparing(AppModel.newBox)
+            && model.photosBlocked(AppModel.newBox, model: chosen) == nil
+    }
 
     private var composer: some View {
         VStack(alignment: .trailing, spacing: 4) {
-            TextField("What should we work on?", text: $message, prompt: Text("What should we work on?").foregroundStyle(Palette.muted), axis: .vertical)
-                .font(.body)
-                .foregroundStyle(Palette.text)
-                .lineLimit(1...4)
-                .focused($typing)
-                .padding(.top, 2)
-                .accessibilityLabel("First message, optional")
-                .accessibilityIdentifier("firstMessage")
+            if !(model.dictation?.box == AppModel.newBox && typeSize.isAccessibilitySize) {
+                PhotoStrip(box: AppModel.newBox, to: chosen).frame(maxWidth: .infinity, alignment: .leading)
+            }
+            if let dictation = model.dictation, dictation.box == AppModel.newBox {
+                DictationBox(dictation: dictation, text: message, placeholder: String(localized: "What should we work on?")).padding(.top, 2)
+            } else {
+                writing
+            }
+        }
+        .modifier(MicrophoneAlert(box: AppModel.newBox))
+        .padding(.leading, 16)
+        .padding(.trailing, 8)
+        .padding(.top, 12)
+        .padding(.bottom, 6)
+        .background(Palette.raised, in: RoundedRectangle(cornerRadius: Metrics.composerRadius))
+        .overlay(RoundedRectangle(cornerRadius: Metrics.composerRadius).strokeBorder(Palette.border))
+        .padding(.horizontal, 12)
+        .padding(.bottom, 8)
+        .padding(.top, 4)
+        .background(Palette.bg)
+    }
+
+    @ViewBuilder
+    private var writing: some View {
+        TextField("What should we work on?", text: $message, prompt: Text("What should we work on?").foregroundStyle(Palette.muted), axis: .vertical)
+            .font(.body)
+            .foregroundStyle(Palette.text)
+            .lineLimit(1...4)
+            .focused($typing)
+            .padding(.top, 2)
+            .accessibilityLabel("First message, optional")
+            .accessibilityIdentifier("firstMessage")
+        DictationNote(box: AppModel.newBox).frame(maxWidth: .infinity, alignment: .leading)
+        HStack(spacing: 2) {
+            PhotoButton(box: AppModel.newBox, to: chosen).padding(.leading, -12)
+            DictateButton(box: AppModel.newBox, text: $message) { typing = false }
+            Spacer(minLength: 4)
             Button {
                 guard canStart, let folder else { return }
                 typing = false
-                Task { await model.start(folder: folder, model: chosen, message: message) }
+                Task { await model.start(folder: folder, model: chosen, message: message, photos: model.photos(in: AppModel.newBox)) }
             } label: {
                 SendArrow()
                     .frame(width: Metrics.target, height: Metrics.target)
@@ -215,16 +255,6 @@ struct NewSessionView: View {
             .accessibilityHint(folder == nil ? String(localized: "Choose a folder first") : "")
             .accessibilityIdentifier("startSession")
         }
-        .padding(.leading, 16)
-        .padding(.trailing, 8)
-        .padding(.top, 12)
-        .padding(.bottom, 6)
-        .background(Palette.raised, in: RoundedRectangle(cornerRadius: Metrics.composerRadius))
-        .overlay(RoundedRectangle(cornerRadius: Metrics.composerRadius).strokeBorder(Palette.border))
-        .padding(.horizontal, 12)
-        .padding(.bottom, 8)
-        .padding(.top, 4)
-        .background(Palette.bg)
     }
 
     private func progress(_ starting: Starting) -> some View {

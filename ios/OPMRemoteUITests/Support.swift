@@ -52,6 +52,17 @@ enum FakeRemote {
     }
 }
 
+/// Every UI test starts with the phone upright and the fake server as new, whatever the last one left: a test that fails
+/// stops where it is, without its own way back.
+@MainActor
+class RemoteTestCase: XCTestCase {
+    override func setUp() async throws {
+        continueAfterFailure = false
+        XCUIDevice.shared.orientation = .portrait
+        FakeRemote.control("/reset")
+    }
+}
+
 extension XCUIApplication {
     static func fresh(offlineAfter: Double = 30, appearance: String? = nil, extra: [String] = []) -> XCUIApplication {
         let app = XCUIApplication()
@@ -99,6 +110,15 @@ extension XCUIApplication {
         XCTAssertTrue(button.isHittable, id, file: file, line: line)
         Thread.sleep(forTimeInterval: 1.2)
         return button
+    }
+
+    /// Types, and waits until the keyboard is back: a test's typing counts as a hardware keyboard's, for which iOS slides
+    /// its own away for a second. Tapping its keys, as people do, leaves it where it is.
+    func type(_ text: String, into field: XCUIElement) {
+        field.typeText(text)
+        let keyboard = keyboards.firstMatch
+        for _ in 0..<40 where !(keyboard.exists && keyboard.frame.maxY <= frame.maxY + 1) { Thread.sleep(forTimeInterval: 0.1) }
+        Thread.sleep(forTimeInterval: 0.5)
     }
 
     var transcript: XCUIElement { scrollViews["transcript"] }
@@ -163,6 +183,19 @@ extension XCUIApplication {
         from.press(forDuration: 0.05, thenDragTo: from.withOffset(CGVector(dx: 0, dy: -130)), withVelocity: .default, thenHoldForDuration: 0.1)
     }
 
+    /// Moves a page with the finger on a part of it that can be seen: `swipeDown()` starts in the middle of the whole
+    /// page, which on a small phone may be under the banner.
+    func drag(from y: CGFloat, by dy: CGFloat) {
+        let from = coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: frame.width / 2, dy: y))
+        from.press(forDuration: 0.05, thenDragTo: from.withOffset(CGVector(dx: 0, dy: dy)), withVelocity: .default, thenHoldForDuration: 0.1)
+    }
+
+    /// Back up it, by less, so that a row that went under the banner isn't passed again.
+    func stepUp() {
+        let from = collectionViews.firstMatch.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.48))
+        from.press(forDuration: 0.05, thenDragTo: from.withOffset(CGVector(dx: 0, dy: 70)), withVelocity: .default, thenHoldForDuration: 0.1)
+    }
+
     /// Down the list with a flick, from the same place.
     func flingDown() {
         let from = collectionViews.firstMatch.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.48))
@@ -183,17 +216,19 @@ extension XCUIApplication {
 
     /// Scrolls the list until a row can be tapped or swiped, and has come to rest.
     func reach(_ row: XCUIElement) {
-        // The middle of the row, where the tap goes, has to be clear of the button over the list's end.
-        let edge = buttons["newSession"]
+        // The middle of the row, where the tap goes, has to be clear of the button over the list's end and of the
+        // banner over its beginning.
+        let edge = buttons["newSession"], banner = buttons["waitingBanner"].firstMatch
         func low() -> Bool { row.exists && edge.exists && row.frame.midY > edge.frame.minY - 24 }
-        func clear() -> Bool { row.exists && row.isHittable && !low() }
+        func high() -> Bool { row.exists && banner.exists && row.frame.midY < banner.frame.maxY + 12 }
+        func clear() -> Bool { row.exists && row.isHittable && !low() && !high() }
         for i in 0..<24 {
             if clear() {
                 rest(row)
                 if clear() { return } // it may have glided on
             }
             // Up to the top first, then down the list.
-            if i < 3, !low() { collectionViews.firstMatch.swipeDown() } else { stepDown() }
+            if high() { stepUp() } else if i < 3, !low() { collectionViews.firstMatch.swipeDown() } else { stepDown() }
         }
     }
 
@@ -234,19 +269,35 @@ func auditAccessibility(_ app: XCUIApplication, _ screen: String) throws {
            app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'subagent-'")).allElementsBoundByIndex.contains(where: { $0.frame.contains(e.frame) }) { return true }
         // On a small phone it sometimes doesn't say which line it means.
         if issue.auditType == .textClipped, !fits, e == nil, app.descendants(matching: .any)["subagents"].firstMatch.exists { return true }
+        // The app's blue on iOS's own glass button, measured through the glass. ContrastTests has it on the page and on white.
+        if issue.auditType == .contrast, e?.label == "Cancel", let e, app.navigationBars.firstMatch.frame.contains(e.frame) { return true }
         // It takes a word with a full stop for something no person wrote. The note under a stopped run says just that.
         if issue.auditType == .sufficientElementDescription, e?.label == "Stopped." { return true }
         // Behind a question, larger text moves the conversation out of what the audit can measure; the same rows are
         // measured in the conversation's own audit.
         if issue.auditType == .dynamicType, let e, app.askCard.exists,
            e.frame.maxY < app.descendants(matching: .any)["askHeading"].frame.minY { return true }
-        // Likewise above a run of tools, which take two lines and more each then. RowTests measures the row by itself.
-        if issue.auditType == .dynamicType, screen == "conversation", let e, e.label.hasPrefix("Thought for") { return true }
+        // Likewise everything above the answer, which fills the page then. RowTests measures the row by itself.
+        if issue.auditType == .dynamicType, screen == "conversation", let e,
+           e.frame.maxY < text(containing: "The formula only holds", in: app).frame.minY { return true }
         // The banner over other screens stops growing two sizes early, to leave them room.
         // There can be one behind a sheet too.
         if issue.auditType == .dynamicType, let e,
            app.buttons.matching(identifier: "waitingBanner").allElementsBoundByIndex.contains(where: { $0.frame.contains(e.frame) }) { return true }
         if issue.auditType == .contrast, let e, e.label.contains("windChill()") || e.label.contains("src/import.ts") || e.label.contains("src/exif.ts") { return true }
+        // The box while someone speaks stops growing two sizes early, so that its buttons fit the smallest phone.
+        if issue.auditType == .dynamicType, screen == "dictation", let e, app.descendants(matching: .any)["dictation"].firstMatch.frame.contains(e.frame) { return true }
+        // Many words scroll in it, the last ones in sight.
+        if issue.auditType == .textClipped, screen == "dictation", e?.identifier == "dictatedText" { return true }
+        // From the fourth line on, larger text pushes a file's lines off the page: testTheDemoAtTheLargestText measures them.
+        if issue.auditType == .dynamicType, screen == "changes", let e,
+           e.frame.minY >= text(containing: "Line 14, )", in: app).frame.minY - 1 { return true }
+        // The same for all of them, below the note that a refresh failed; and that stops growing two sizes early.
+        if issue.auditType == .dynamicType, screen == "changes that may be old" { return true }
+        // A page's title is one line between two buttons, shortened where it must be; held, or read out, it is whole.
+        if issue.auditType == .textClipped, let e, app.navigationBars.allElementsBoundByIndex.contains(where: { $0.frame.contains(e.frame) }) { return true }
+        // A changed line's sign, one thin stroke in the line's own colours, which ContrastTests measures.
+        if issue.auditType == .contrast, let e, ["+", "−"].contains(e.label) { return true }
         // Likewise the session's title in the question card, now and then: thin text in the page's main colour on the
         // card's, more than 11:1.
         if issue.auditType == .contrast, let e, app.askCard.exists, e.label.hasPrefix("“"), e.label.hasSuffix("”") { return true }

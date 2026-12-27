@@ -3,12 +3,7 @@ import XCTest
 /// Criteria 5, 7 and 8: following the end, older history, the demo, accessibility. Against test/fake-remote, whose
 /// session s-big has 400 items and streams without end.
 @MainActor
-final class ConversationUITests: XCTestCase {
-    override func setUp() {
-        continueAfterFailure = false
-        FakeRemote.control("/reset")
-    }
-
+final class ConversationUITests: RemoteTestCase {
     private func pairedApp(_ extra: [String] = []) -> XCUIApplication {
         let app = XCUIApplication.fresh(extra: extra)
         app.launch()
@@ -188,6 +183,22 @@ final class ConversationUITests: XCTestCase {
         XCTAssertEqual(app.buttons["stop"].label, "Stop")
         for b in app.buttons.allElementsBoundByIndex where b.isHittable {
             XCTAssertFalse(b.label.isEmpty, "a button without a label: \(b.identifier)")
+        }
+    }
+
+    /// At every size, the title keeps clear of the buttons beside it.
+    func testALongTitleStaysBetweenTheButtons() {
+        for size in ["UICTContentSizeCategoryL", "UICTContentSizeCategoryAccessibilityXXXL"] {
+            let app = XCUIApplication.paired(extra: ["-UIPreferredContentSizeCategoryName", size])
+            FakeRemote.control("/title?session=s-3", body: ["title": "Dark theme for code blocks and for everything else too"])
+            app.openSession("s-3")
+            let title = app.descendants(matching: .any)["sessionMenu"].firstMatch
+            XCTAssertTrue(title.waitForExistence(timeout: 10))
+            XCTAssertTrue(app.buttons["seeChanges"].waitForExistence(timeout: 5))
+            // Round, 44 points wide, whatever iOS reports of the icon in them.
+            let back = app.navigationBars.buttons.firstMatch.frame.midX + 22, changes = app.buttons["seeChanges"].frame.midX - 22
+            XCTAssertGreaterThanOrEqual(title.frame.minX, back, size)
+            XCTAssertLessThanOrEqual(title.frame.maxX, changes, size)
         }
     }
 }

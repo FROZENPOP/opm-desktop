@@ -71,6 +71,8 @@ enum Incoming: Equatable, Sendable {
     case sessions([RemoteSession])
     case snapshot(Snapshot)
     case update(Update)
+    /// The last word on messages of this phone, in whatever session. In no fixed order with the updates.
+    case fates([String: Fate])
     case ended(session: String, message: String?)
     case unknown(type: String)
 
@@ -113,6 +115,9 @@ enum Incoming: Equatable, Sendable {
         case "update":
             guard let u = try? decoder.decode(Update.self, from: frame) else { return nil }
             return .update(u)
+        case "fates":
+            guard let f = try? decoder.decode(Fates.self, from: frame) else { return nil }
+            return .fates(f.fates)
         case "ended":
             guard let e = try? decoder.decode(Ended.self, from: frame) else { return nil }
             return .ended(session: e.session, message: e.message)
@@ -178,10 +183,23 @@ struct StartReply: Decodable, Equatable, Sendable {
 struct StopReply: Decodable, Equatable, Sendable {
     /// What Pi still held and now won't get, steering first.
     var queued: [String]
+    /// Beside each of them its key, if this phone sent it.
+    var keys: [String?]
     init(from decoder: Decoder) throws {
-        queued = (try? decoder.container(keyedBy: CodingKeys.self).decode([String].self, forKey: .queued)) ?? []
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        queued = (try? c.decode([String].self, forKey: .queued)) ?? []
+        keys = (try? c.decode([String?].self, forKey: .keys)) ?? []
     }
-    private enum CodingKeys: String, CodingKey { case queued }
+    private enum CodingKeys: String, CodingKey { case queued, keys }
+}
+
+/// What became of messages, by their keys. A word that this version doesn't know is none.
+struct Fates: Decodable, Equatable, Sendable {
+    var fates: [String: Fate]
+    init(from decoder: Decoder) throws {
+        fates = try decoder.container(keyedBy: CodingKeys.self).decode([String: String].self, forKey: .fates).compactMapValues(Fate.init)
+    }
+    private enum CodingKeys: String, CodingKey { case fates }
 }
 
 struct HistoryReply: Decodable, Equatable, Sendable {
@@ -214,6 +232,12 @@ struct ImageReply: Decodable, Equatable, Sendable {
 protocol RemoteRequest: Encodable, Sendable {
     associatedtype Reply: Decodable & Sendable
     static var type: String { get }
+    /// So much to send that it takes a while.
+    var isLarge: Bool { get }
+}
+
+extension RemoteRequest {
+    var isLarge: Bool { false }
 }
 
 enum Requests {
@@ -287,15 +311,27 @@ enum Requests {
             var data: String
         }
         var session: String
+        /// Of the conversation that was on screen when Send was tapped. The computer refuses it in any other.
+        var epoch: String?
         var text: String
         var images: [Image]?
         var mode: Mode
+        /// Made here, one for each message: the computer sends none twice, and says by it what became of the message.
+        var key: String?
+        var isLarge: Bool { images != nil }
     }
 
     struct Stop: RemoteRequest {
         typealias Reply = StopReply
         static let type = "stop"
         var session: String
+    }
+
+    /// What became of these messages, in whatever session.
+    struct Fates: RemoteRequest {
+        typealias Reply = OPMRemote.Fates
+        static let type = "fates"
+        var keys: [String]
     }
 
     struct Rename: RemoteRequest {

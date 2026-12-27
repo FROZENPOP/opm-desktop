@@ -3,13 +3,7 @@ import XCTest
 /// Sections A to D of the second design: swiping out and back in, and what a row, its menu and the title offer. Against
 /// test/fake-remote's scenes.
 @MainActor
-final class ManageUITests: XCTestCase {
-    override func setUp() async throws {
-        continueAfterFailure = false
-        XCUIDevice.shared.orientation = .portrait
-        FakeRemote.control("/reset")
-    }
-
+final class ManageUITests: RemoteTestCase {
     override func tearDown() async throws { FakeRemote.control("/up") }
 
     private func managed(extra: [String] = [], offlineAfter: Double = 30) -> XCUIApplication {
@@ -200,14 +194,15 @@ final class ManageUITests: XCTestCase {
         XCTAssertTrue(app.buttons["session-a-1"].waitForExistence(timeout: 5))
     }
 
-    /// An older computer lists no features; out of touch, nothing is offered at all.
+    /// An older computer isn't used at all; out of touch, nothing is offered.
     func testNothingIsOfferedThatTheComputerCantDo() {
         FakeRemote.control("/scene?v=managed")
         FakeRemote.control("/old")
-        var app = XCUIApplication.paired()
-        XCTAssertEqual(app.offered("s-3"), [])
-        XCTAssertTrue(app.buttons["newSession"].exists, "and nothing opens")
-        XCTAssertEqual(app.offered("s-1"), ["Stop"])
+        var app = XCUIApplication.fresh()
+        app.launch()
+        app.pair()
+        XCTAssertTrue(app.staticTexts["Update OPM Desktop"].waitForExistence(timeout: 10))
+        XCTAssertFalse(app.buttons["newSession"].exists)
         app.terminate()
 
         FakeRemote.control("/reset")
@@ -398,6 +393,27 @@ final class ManageUITests: XCTestCase {
     }
 
     // MARK: D. Archived
+
+    /// Deleted on the computer while a finger is swiping its page away: one page goes, whichever of the two took it.
+    func testDeletedInTheMiddleOfASwipeOutLandsOnArchived() {
+        let app = managed()
+        app.collectionViews.firstMatch.swipeUp()
+        app.openArchived()
+        for (id, across) in [("a-1", 260.0), ("a-2", 60.0)] {
+            app.buttons["session-\(id)"].tap()
+            XCTAssertTrue(app.messageField.waitForExistence(timeout: 10))
+            // The phone hears of it as it comes back from a dropped link.
+            FakeRemote.control("/remove?session=\(id)")
+            FakeRemote.control("/drop?ms=1000")
+            let edge = app.windows.firstMatch.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: 1, dy: 400))
+            edge.press(forDuration: 0.05, thenDragTo: edge.withOffset(CGVector(dx: across, dy: 0)), withVelocity: 300, thenHoldForDuration: 5)
+            XCTAssertTrue(app.buttons["session-\(id)"].waitForNonExistence(timeout: 5), "gone from the list")
+            Thread.sleep(forTimeInterval: 1)
+            XCTAssertTrue(app.buttons["session-a-3"].isHittable, "on Archived, \(across) points across")
+            XCTAssertFalse(app.buttons["newSession"].exists)
+            XCTAssertFalse(app.messageField.exists)
+        }
+    }
 
     func testArchivedSessions() {
         let app = managed()

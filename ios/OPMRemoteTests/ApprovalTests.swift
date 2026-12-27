@@ -240,6 +240,29 @@ import UIKit
         #expect(!g.allows(1))
     }
 
+    /// The card scrolls by itself as the keyboard comes, and a tap that was meant for what was there doesn't count.
+    @Test func aTapRightAfterTheCardScrolledItselfDoesntCount() {
+        var t = 100.0
+        let g = TapGuard(now: { t }), finger = NSObject()
+        var room = RoomForKeyboard()
+        g.shows(1)
+        t += 5
+        #expect(!room.scrolls(true, g) && g.allows(1), "smaller for another reason")
+        room.comes()
+        #expect(!room.scrolls(false, g) && g.allows(1))
+        #expect(room.scrolls(true, g))
+        t += 0.2
+        g.down(ObjectIdentifier(finger), at: t)
+        g.up(ObjectIdentifier(finger))
+        #expect(!g.allows(1))
+        t += TapGuard.quiet
+        g.down(ObjectIdentifier(finger), at: t)
+        g.up(ObjectIdentifier(finger))
+        #expect(g.allows(1))
+        room.ends()
+        #expect(!room.scrolls(true, g))
+    }
+
     @Test func buttonsThatMoveIgnoreTapsForAMomentToo() {
         let g = taps()
         g.shows(1)

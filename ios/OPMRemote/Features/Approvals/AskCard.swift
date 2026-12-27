@@ -10,11 +10,19 @@ struct AskCard: View {
     let dialog: RemoteDialog
     let turn: Int
     let taps: TapGuard
+    /// It waited behind a page that has just closed.
+    var afterPage = false
 
     @State private var height: CGFloat = 0
+    /// The field and its buttons together.
+    @State private var writingHeight: CGFloat = 0
     @State private var more = false
     @State private var answersInSight = false
+    /// What there is for the part that scrolls.
+    @State private var space: CGFloat = 0
+    @State private var making = RoomForKeyboard()
     @FocusState private var typing: Bool
+    @AccessibilityFocusState private var heard: Bool
 
     private var approval: ToolApproval? { ToolApproval(dialog) }
     private var ask: AskState { model.asks[dialog.id] ?? AskState() }
@@ -49,8 +57,19 @@ struct AskCard: View {
                 .scrollBounceBehavior(typing ? .always : .basedOnSize)
                 .scrollDismissesKeyboard(.interactively)
                 .onScrollGeometryChange(for: Bool.self) { $0.contentSize.height - $0.visibleRect.maxY > 24 } action: { _, below in more = below }
-                .onScrollGeometryChange(for: CGFloat.self) { $0.containerSize.height } action: { _, _ in
-                    if oneLine { reader.scrollTo(Self.writing, anchor: .center) }
+                // Never when the card gets smaller by itself, under someone who scrolls up to read.
+                .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillShowNotification)) { _ in
+                    making.comes()
+                    showWriting(reader)
+                }
+                .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardDidShowNotification)) { _ in
+                    showWriting(reader)
+                    making.ends()
+                }
+                .onScrollPhaseChange { _, phase in if phase == .interacting { making.ends() } }
+                .onScrollGeometryChange(for: CGFloat.self) { $0.containerSize.height } action: { _, now in
+                    space = now
+                    showWriting(reader)
                 }
                 .frame(maxHeight: max(height, 1)) // or the room there is, if that is less
                 .overlay(alignment: .bottom) { if more && !answersInSight && !typing { moreBelow } } // never over a button
@@ -84,7 +103,19 @@ struct AskCard: View {
             taps.shows(turn)
             AccessibilityNotification.Announcement(String(localized: "Needs approval")).post()
         }
+        // VoiceOver starts at the top of the page as another closes: here it goes on to what is asked, never to an answer.
+        .task {
+            guard afterPage else { return }
+            try? await Task.sleep(for: .milliseconds(900))
+            if !Task.isCancelled { heard = true }
+        }
         .onDisappear { taps.hides(turn) }
+    }
+
+    /// The keyboard takes room: the field with its Send in sight, not the field alone above Cancel.
+    private func showWriting(_ reader: ScrollViewProxy) {
+        guard making.scrolls(typing && (oneLine || writingHeight <= space), taps) else { return }
+        reader.scrollTo(Self.writing, anchor: oneLine ? .center : .bottom)
     }
 
     // MARK: What is asked
@@ -92,7 +123,7 @@ struct AskCard: View {
     @ViewBuilder
     private func tool(_ approval: ToolApproval) -> some View {
         let subject = VisibleText(approval.subject, crlf: approval.tool == "powershell") // in any other tool a CR may be part of it
-        heading(Self.heading(approval.tool))
+        heading(Self.heading(approval.tool)).accessibilityFocused($heard)
         VStack(alignment: .leading, spacing: 6) {
             Text(VisibleText(approval.tool).plain)
                 .font(.system(.footnote, design: .monospaced).weight(.semibold))
@@ -111,7 +142,7 @@ struct AskCard: View {
 
     @ViewBuilder
     private var question: some View {
-        heading(kindHeading)
+        heading(kindHeading).accessibilityFocused($heard)
         let title = VisibleText(dialog.title, crlf: true)
         ExactText(text: title, code: false)
             .accessibilityIdentifier("askTitle")
@@ -302,6 +333,7 @@ struct AskCard: View {
                 if typing { hideKeyboard }
             }
         }
+        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { writingHeight = $0 }
         .id(Self.writing)
         let typed = VisibleText(draft.wrappedValue, crlf: true)
         if typed.hasHidden {
@@ -455,5 +487,23 @@ struct WaitingBanner: View {
         if let activity = first.activity, !activity.isEmpty { said += " · " + VisibleText(activity).plain }
         let others = model.waitingElsewhere.count - 1
         return others > 0 ? String(localized: "\(said), and \(others) more") : said
+    }
+}
+
+/// When the card scrolls by itself: only as the keyboard comes in, and not once the reader has a finger on it.
+@MainActor
+struct RoomForKeyboard {
+    private var due = false
+
+    /// The card can be smaller already, or get smaller in a moment.
+    mutating func comes() { due = true }
+    mutating func ends() { due = false }
+
+    /// Whether it scrolls to its field now, if it `should`; Send can come up where something else was, so a
+    /// tap has to be a new one.
+    func scrolls(_ should: Bool, _ taps: TapGuard) -> Bool {
+        guard due, should else { return false }
+        taps.moved()
+        return true
     }
 }

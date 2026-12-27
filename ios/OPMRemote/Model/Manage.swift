@@ -126,11 +126,14 @@ extension AppModel {
         guard deleting.insert(session.id).inserted else { return }
         dismissListNote()
         let draft = drafts[session.id]
+        let photos = boxPhotos[session.id]
         let problem = await ask(session, .delete) { conn in
             _ = try await conn.request(Requests.Delete(session: session.id), timeout: self.settings.startTimeout)
             // Gone because this phone asked: nothing typed in it is missed.
             if self.drafts[session.id] == draft { self.drafts[session.id] = nil }
-            self.forgetHeld(session.id)
+            if self.boxPhotos[session.id] == photos { self.boxPhotos[session.id] = nil }
+            self.forgetPosted(session.id)
+            self.remembered.removeAll { $0.sent.session == session.id }
         }
         guard let problem else { return }
         deleting.remove(session.id)
@@ -184,7 +187,9 @@ extension AppModel {
 
     static func refusal(_ error: Error, _ action: SessionActions.Action, _ title: String, platform: String?) -> String {
         guard case RemoteError.server(let code, let sentence) = error else {
-            return String(localized: "Not sure that worked. The list will show it when you’re connected again.")
+            let unsure = String(localized: "Not sure that worked. The list will show it when you’re connected again.")
+            // Only the answer holds what a stop took out of the queue.
+            return action == .stop ? unsure + " " + String(localized: "Messages that were waiting may be lost.") : unsure
         }
         switch code {
         case .busy: return String(localized: "“\(title)” is working again. Stop it first.")

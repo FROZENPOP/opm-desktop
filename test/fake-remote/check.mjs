@@ -286,10 +286,60 @@ try {
   await m.request('watch', { session: 's-2' })
   await m.request('send', { session: 's-2', text: 'later', mode: 'followUp' })
   await m.request('send', { session: 's-2', text: 'first', mode: 'steer' })
-  assert.deepEqual((await m.request('stop', { session: 's-2' })).data, { queued: ['first', 'later'] })
+  assert.deepEqual((await m.request('stop', { session: 's-2' })).data, { queued: ['first', 'later'], keys: [null, null] })
   await m.next(has('dialogGone', (o) => o.id === 'd-1'))
   const stoppedRow = (await rows())['s-2']
   assert.deepEqual([stoppedRow.ended, stoppedRow.waiting, stoppedRow.status], ['stopped', 0, 'idle'])
+
+  // A message written for the conversation before is refused; a new epoch of the same conversation is no reason.
+  const page = async () => {
+    const x = await signIn()
+    await x.request('watch', { session: 's-3' })
+    return { x, epoch: (await x.next((m) => m.t === 'snapshot')).epoch }
+  }
+  await control('/reset')
+  const before = await page()
+  await control('/renumber?session=s-3')
+  const now = await page()
+  assert.notEqual(now.epoch, before.epoch)
+  assert.equal((await now.x.request('send', { session: 's-3', epoch: before.epoch, text: 'One', mode: 'prompt' })).t, 'ok')
+  await control('/goon?session=s-3')
+  const moved = await now.x.request('send', { session: 's-3', epoch: now.epoch, text: 'Two', mode: 'followUp' })
+  assert.deepEqual([moved.code, moved.message.includes('another conversation')], ['failed', true])
+  assert.equal((await now.x.next((m) => m.t === 'snapshot' && m.epoch !== now.epoch)).items.length, 1)
+  assert.equal((await now.x.request('send', { session: 's-3', epoch: 'e-never', text: 'Three', mode: 'prompt' })).code, 'invalid')
+
+  // Keys: sent once, and what became of each. The window's messages have none.
+  {
+    await control('/reset')
+    const m = await signIn()
+    const key = (n) => `key-of-message-${n}`
+    const fatesOf = async (...n) => (await m.request('fates', { keys: n.map(key) })).data.fates
+    const say = (n, mode, text = '') => m.request('send', { session: 's-3', text, mode, key: key(n) })
+    assert.equal((await say(1, 'prompt', 'a long one')).t, 'ok')
+    await m.next((x) => x.t === 'fates' && x.fates[key(1)] === 'taken')
+    await control('/hold?session=s-3')
+    for (const [n, mode] of [[2, 'followUp'], [3, 'steer'], [4, 'steer'], [4, 'steer']]) assert.equal((await say(n, mode)).t, 'ok')
+    await control('/queue?session=s-3')
+    assert.equal((await m.request('send', { session: 's-3', text: 'x', mode: 'steer', key: 'short' })).code, 'invalid')
+    assert.deepEqual(await fatesOf(1, 2, 3, 4, 5), { [key(1)]: 'taken', [key(2)]: 'waiting', [key(3)]: 'waiting', [key(4)]: 'waiting', [key(5)]: 'unknown' })
+    await control('/take?session=s-3')
+    await m.next((x) => x.t === 'fates' && x.fates[key(3)] === 'taken')
+    assert.deepEqual((await m.request('stop', { session: 's-3' })).data, { queued: ['', '', ''], keys: [key(4), key(2), null] })
+    assert.deepEqual(await fatesOf(2, 3, 4), { [key(2)]: 'returned', [key(3)]: 'taken', [key(4)]: 'returned' })
+    assert.ok(m.inbox.findIndex((x) => x.data?.keys) < m.inbox.findIndex((x) => x.t === 'fates' && key(4) in x.fates))
+    // Paired again, the phone is another one.
+    assert.equal((await say(8, 'prompt', 'a long one')).t, 'ok')
+    assert.equal((await say(9, 'followUp', 'still there')).t, 'ok')
+    await control('/newphone')
+    assert.deepEqual(await fatesOf(1, 9), { [key(1)]: 'unknown', [key(9)]: 'unknown' })
+    assert.deepEqual((await m.request('stop', { session: 's-3' })).data, { queued: ['still there'], keys: [null] })
+    // Stopped in the window: told by a push.
+    assert.equal((await say(6, 'prompt', 'a long one')).t, 'ok')
+    assert.equal((await say(7, 'followUp')).t, 'ok')
+    await control('/halt?session=s-3')
+    await m.next((x) => x.t === 'fates' && x.fates[key(7)] === 'returned')
+  }
 
   // Subagents: a line each with the tool, one in full on request, and what a stop leaves.
   await control('/scene?v=subagents')

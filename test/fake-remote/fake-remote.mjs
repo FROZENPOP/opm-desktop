@@ -25,11 +25,15 @@
 //   /end?session=ID       the session ends (an `ended` push)
 //   /restart              the computer's app restarted: cuts every connection; session, folder and dialog ids are new
 //                         (s-1 becomes s-1-r1, then s-1-r2) and an old one answers not-found
+//   /newphone             whoever pairs or connects from now on is another phone to it: it knows none of the keys from before
 //   /renumber?session=ID  the session keeps its id but starts over: a new epoch, new item ids; cuts every connection
+//   /goon?session=ID      the session goes on in another conversation, as after `/new` or Clone; ms=N: the phones get
+//                         its snapshot N ms after that
 //   /remove?session=ID    the session is gone from the computer while the app runs on: no longer listed, not-found
 //   /fail?t=TYPE&code=C&message=M  the next request of that type fails, with `failed` and "Pi stopped responding. Try
 //                         again in a moment." unless told otherwise
 //   /lose?t=TYPE&done=1   cuts the connection instead of answering the next request of that type, after doing it
+//                         (times=2: the next two)
 //                         (done=1) or without doing it (done=0)
 //   /ask?session=ID       Pi asks something: the body is a RemoteDialog as JSON. The session runs meanwhile
 //   /settle?session=ID&dialog=ID  the question was answered on the computer; without `dialog`, the oldest one
@@ -40,13 +44,20 @@
 //                         same ids; cuts every connection. Until /reset
 //   /scene?v=NAME         another computer until /reset: `managed` (archived sessions), `shop` (Windows), `subagents`
 //                         (scenes.mjs); cuts every connection
-//   /old                  an OPM Desktop from before sessions could be managed: no `features`, and nothing that came with
-//                         them; cuts every connection
+//   /long?n=N             a finished subagent's result has N paragraphs
+//   /image?id=ID          an image's file from now on: the body, { mimeType, data }, data as base64. Those of sent messages
+//                         are there by themselves
+//   /changes              what every session changed from now on: the body, { files }
+//   /model?session=S&id=M the session's model is changed on the computer
+//   /old                  an OPM Desktop that lists no `features`, which the app refuses; cuts every connection
 //   /put?session=ID       the body, a list of ops, happens in the session. A tool's `startedAgo` (seconds) becomes its
 //                         `startedAt`
 //   /folder?id=ID         the folder's name and path from now on: the body, { name, path }
 //   /title?session=ID     the session's title from now on, as it is: the body, { title }
 //   /hold?session=ID      its queued messages wait until it is stopped
+//   /queue?session=ID&text=T  another phone queues a message; without T one of photos only
+//   /halt?session=ID      the computer's window stops the session
+//   /take?session=ID      the first of its queued messages is taken up now, without an answer
 //   /pulse?session=ID&ms=N  its state changes every N ms until /reset: the model's speed, as in a real run
 //   /clock?ms=N           the computer's clock is N ms ahead
 //   /models?n=N           the computer has N models
@@ -77,7 +88,8 @@ const COMMAND = /^\/[^\s/]+(\s|$)/
 // Every kind of leading white space and invisible character, as main trims them.
 const LEADING = /^[\s\p{Cc}\p{Cf}]+/u
 
-const FEATURES = ['manage', 'subagents']
+const FEATURES = ['manage', 'subagents', 'messageKeys']
+const KEY = /^[A-Za-z0-9_-]{16,64}$/
 /** The list goes out a moment after a change, as main's does. */
 const LIST_MS = 250
 
@@ -92,13 +104,18 @@ let asked
 let epochCounter = 0
 let restarts = 0
 let runs // how often each session started over
+let moves // how often each session went on in another conversation
+let conversations // which conversation each epoch showed, also of those that are over
 let failNext
+let images // by id: { mimeType, data }
+let long = 0 // paragraphs in a finished subagent's result
 let loseNext
 let slow
 let started // sessions started from the phone
 let scene
 let clock // how far the computer's clock is ahead, in ms
 let deleted // sessions a phone deleted: asking again answers ok
+let fates // what became of each message that came with a key
 const pendingControls = new Set()
 
 function reset() {
@@ -109,13 +126,18 @@ function reset() {
   asked = {}
   restarts = 0
   runs = {}
+  moves = {}
+  conversations = new Map()
   failNext = new Map()
   loseNext = new Map()
   slow = new Map()
+  long = 0
+  images = new Map()
   started = []
   scene = {}
   clock = 0
   deleted = new Set()
+  fates = new Map()
   replies.hello.computer.features = replies.pair.computer.features = FEATURES
   Object.assign(replies.sessions.sessions[0], { waitingFor: 'approval' })
   for (const t of pendingControls) clearTimeout(t)
@@ -171,6 +193,8 @@ function renameIds() {
   replies.start.session = next(replies.start.session)
 }
 
+const MOVED = 'The session went on in another conversation before this message reached Pi, so it wasn’t sent.'
+
 function newSim(id) {
   const base = baseId(id)
   const run = restarts + (runs[id] ?? 0)
@@ -198,9 +222,15 @@ function newSim(id) {
     buffer: [],
     timers: new Set(),
     streaming: null,
-    started: false
+    started: false,
+    /** What waits, beside the texts of `state.queue`: the message's key, if the phone sent it, and its photos. */
+    line: { steering: [], followUp: [] }
   }
-  if (base === 's-big') {
+  conversations.set(sim.epoch, moves[id] ?? 0)
+  if (moves[id]) {
+    Object.assign(sim, { items: [{ id: `${id}-m${moves[id]}`, kind: 'user', text: 'Another conversation in this session', images: [] }], dialogs: [] })
+    Object.assign(sim.state, { status: 'idle', queue: { steering: [], followUp: [] } })
+  } else if (base === 's-big') {
     for (let i = 0; i < 400; i++) sim.items.push(bigItem(i, run))
   } else if (!snap && !started.includes(id)) {
     sim.items.push({ id: `${id}-u1`, kind: 'user', text: meta.title, images: [] })
@@ -297,8 +327,7 @@ function waitingLine(d) {
 const rowOf = (id) => replies.sessions.sessions.find((s) => s.id === id)
 /** The session's Pi goes, and whoever watches hears why. */
 function close(id, message) {
-  if (sims.has(id)) stopTimers(sims.get(id))
-  sims.delete(id)
+  forget(id)
   runs[id] = (runs[id] ?? 0) + 1
   for (const c of conns) {
     if (c.watching !== id) continue
@@ -355,14 +384,92 @@ function bigStream(s, n) {
   schedule(s, 16, () => bigStream(s, n + 1))
 }
 
+/** The computer's own rules for photos (src/main/remote/requests.ts and host.ts), in its words. */
+function photosProblem(s, list) {
+  if (list === undefined) return null
+  if (list.length > 6) return 'At most 6 photos can be sent at once.'
+  for (const { mimeType, data } of list) {
+    if (mimeType !== 'image/jpeg' && mimeType !== 'image/png') return 'Photos must be JPEG or PNG.'
+    const file = Buffer.from(data, 'base64')
+    if (file.length > 5 * 1024 * 1024) return 'A photo is over 5 MB.'
+    if (!file.subarray(0, 3).equals(mimeType === 'image/jpeg' ? Buffer.from([0xff, 0xd8, 0xff]) : Buffer.from([0x89, 0x50, 0x4e]))) return `A photo isn't the ${mimeType === 'image/png' ? 'PNG' : 'JPEG'} it says it is.`
+  }
+  return list.length && s.state.model?.images === false ? "This model doesn't take images." : null
+}
+
+// ---- What became of each message (design v15). Every connection here is the same phone, whichever it is.
+
+/** The last word on messages, told to every connection. */
+function became(keys, fate) {
+  const named = keys.filter(Boolean)
+  for (const key of named) fates.set(key, fate)
+  if (named.length) for (const c of conns) if (c.authed) c.send({ t: 'fates', fates: Object.fromEntries(named.map((key) => [key, fate])) })
+}
+
+const NONE = { steering: [], followUp: [] }
+
+/** A message joins the queue. `key` only for the phone's own. */
+function enqueue(s, kind, text, { key, refs = [] } = {}) {
+  s.line = { ...s.line, [kind]: [...s.line[kind], { key, refs }] }
+  if (key) fates.set(key, 'waiting')
+  emit(s, [{ op: 'state', state: { ...s.state, queue: { ...s.state.queue, [kind]: [...s.state.queue[kind], text] } } }])
+}
+
+/** Pi takes the first one up: it leaves the queue now, and `show` puts it into the conversation. */
+function takeUp(s, show) {
+  const kind = s.state.queue.steering.length ? 'steering' : 'followUp'
+  if (!s.state.queue[kind].length) return false
+  const [text, ...texts] = s.state.queue[kind]
+  const [{ key, refs }, ...line] = s.line[kind]
+  s.line = { ...s.line, [kind]: line }
+  emit(s, [{ op: 'state', state: { ...s.state, queue: { ...s.state.queue, [kind]: texts } } }])
+  show(text, refs)
+  became([key], 'taken')
+  return true
+}
+
+/** Pi's queue is empty from now on, and nothing in it was taken up. */
+function dropLine(s) {
+  const keys = [...s.line.steering, ...s.line.followUp].map((m) => m.key ?? null)
+  s.line = NONE
+  return keys
+}
+
+/** The session's Pi is gone, with what waited. */
+function forget(id) {
+  const s = sims.get(id)
+  if (!s) return
+  stopTimers(s)
+  became(dropLine(s), 'returned')
+  sims.delete(id)
+}
+
+/** The run is stopped, by the phone or in the window. */
+function halt(s) {
+  if (s.state.status !== 'running') return
+  stopTimers(s)
+  rowOf(s.id).ended = 'stopped'
+  const cut = { waiting: 'notRun', running: 'stopped' }
+  emit(s, [
+    ...s.dialogs.map((d) => ({ op: 'dialogGone', id: d.id })),
+    ...s.items.filter((i) => i.kind === 'tool' && i.state === 'running').map((i) => {
+      const list = i.subagents?.list.map((a) => ({ ...a, state: cut[a.state] ?? a.state }))
+      const seconds = i.startedAt === undefined ? undefined : Math.round((now() - i.startedAt) / 1000)
+      return { op: 'put', item: { ...i, state: 'error', stopped: true, output: `${i.output ? `${i.output}\n` : ''}Stopped.`, ...(seconds !== undefined && { seconds }), ...(list && { subagents: { ...i.subagents, list } }) } }
+    }),
+    { op: 'put', item: { id: `n-${s.seq + 1}`, kind: 'note', text: 'Stopped.', tone: 'info' } },
+    { op: 'state', state: { ...s.state, status: 'idle', queue: { steering: [], followUp: [] } } }
+  ])
+}
+
 /** A canned answer for a prompt, streamed in small pieces like a model. */
-function answer(s, text) {
+function answer(s, text, photos = []) {
   let reply = `You said “${text.slice(0, 60)}”. Here is what I would do:\n\n1. Read \`src/chill.ts\`\n2. Change the check\n3. Run the tests`
   // A message that asks for a long answer gets one, so there is time to stop it.
   if (/\blong\b/i.test(text)) reply += '\n\n' + Array.from({ length: 150 }, (_, i) => `word${i}`).join(' ')
   const id = `a-${s.seq + 1}`
   emit(s, [
-    { op: 'put', item: { id: `u-${s.seq + 1}`, kind: 'user', text, images: [] } },
+    { op: 'put', item: { id: `u-${s.seq + 1}`, kind: 'user', text, images: photos } },
     { op: 'state', state: { ...s.state, status: 'running' } },
     { op: 'put', item: { id, kind: 'text', markdown: '' } }
   ])
@@ -376,14 +483,7 @@ function answer(s, text) {
       return
     }
     s.streaming = null
-    const { steering, followUp } = s.state.queue
-    const queued = steering[0] ?? followUp[0]
-    if (queued !== undefined) {
-      const queue = steering.length ? { steering: steering.slice(1), followUp } : { steering, followUp: followUp.slice(1) }
-      emit(s, [{ op: 'state', state: { ...s.state, queue } }])
-      answer(s, queued)
-      return
-    }
+    if (takeUp(s, (queued, refs) => answer(s, queued, refs))) return
     emit(s, [{ op: 'state', state: { ...s.state, status: 'idle' } }])
   }
   schedule(s, 200, next)
@@ -465,8 +565,9 @@ function onConnection(ws) {
       return fail(code, message)
     }
     if (loseNext.has(req.t)) {
-      const done = loseNext.get(req.t)
-      loseNext.delete(req.t)
+      const { done, times } = loseNext.get(req.t)
+      if (times > 1) loseNext.set(req.t, { done, times: times - 1 })
+      else loseNext.delete(req.t)
       if (!done) return ws.terminate()
       ok = () => ws.terminate()
     }
@@ -520,6 +621,8 @@ function handle(c, req, ok, fail) {
       if (!one) return fail('not-found', 'That subagent is gone.')
       const kept = scene.details?.[req.item]?.[req.index]
       const { line, ...facts } = one
+      if (long && one.state === 'done')
+        return ok({ ...facts, steps: [], result: Array.from({ length: long }, (_, i) => `Paragraph ${i + 1} says what \`step${i}()\` does with **every** photo it is given, and why.`).join('\n\n') })
       const more = one.state === 'done' ? { result: line } : one.state === 'failed' ? { reason: line } : {}
       return ok(kept?.state === one.state ? kept : { ...facts, steps: kept?.steps ?? [], ...more, model: kept?.model })
     }
@@ -553,28 +656,45 @@ function handle(c, req, ok, fail) {
       const from = Math.max(0, at - 100)
       return ok({ items: s.items.slice(from, at), more: from > 0 })
     }
+    case 'fates': {
+      if (!Array.isArray(req.keys) || req.keys.length > 100) return fail('invalid', 'That request can’t be read.')
+      return ok({ fates: Object.fromEntries(req.keys.map((key) => [key, fates.get(key) ?? 'unknown'])) })
+    }
     case 'send': {
       const s = sim(req.session)
+      const { key } = req
+      if (key !== undefined && !KEY.test(key)) return fail('invalid', 'That message can’t be sent.')
+      // Again: answered as the first was, and nothing is sent twice.
+      if (fates.has(key)) return ok()
+      if (req.epoch !== undefined) {
+        if (!conversations.has(req.epoch)) return fail('invalid', 'This computer does not know that epoch.')
+        if (conversations.get(req.epoch) !== (moves[req.session] ?? 0)) return fail('failed', MOVED)
+      }
       if (typeof req.text !== 'string' || !['prompt', 'steer', 'followUp'].includes(req.mode)) return fail('invalid', 'That message can’t be sent.')
       if (COMMAND.test(req.text.replace(LEADING, ''))) return fail('invalid', 'Commands can’t be run from the phone.')
       if (req.text.includes('please fail')) return fail('failed', 'Pi stopped responding. Try again in a moment.')
       const running = s.state.status === 'running'
       if (req.mode === 'prompt' && running) return fail('invalid', 'It’s working on something: steer or queue instead.')
       if (req.mode !== 'prompt' && !running) return fail('invalid', 'It has already finished: send it as a new message.')
+      const wrong = photosProblem(s, req.images)
+      if (wrong) return fail('invalid', wrong)
+      const refs = (req.images ?? []).map((i) => {
+        const id = `img-${images.size + 1}`
+        images.set(id, i)
+        return { id, mimeType: i.mimeType }
+      })
       ok()
       delete row.archived
-      if (req.mode === 'prompt') answer(s, req.text)
-      else {
-        const queue = { ...s.state.queue }
-        queue[req.mode === 'steer' ? 'steering' : 'followUp'] = [...queue[req.mode === 'steer' ? 'steering' : 'followUp'], req.text]
-        emit(s, [{ op: 'state', state: { ...s.state, queue } }])
-        // A run that isn't streaming one of our answers (s-1's script) settles its queue after a moment.
+      if (req.mode === 'prompt') {
+        answer(s, req.text, refs)
+        became([key], 'taken')
+      } else {
+        enqueue(s, req.mode === 'steer' ? 'steering' : 'followUp', req.text, { key, refs })
+        // A run that isn't streaming one of our answers (s-1's script) goes on with its queue after a moment.
         if (!s.streaming && !s.hold) {
           schedule(s, 1500, () => {
             if (s.streaming || s.state.status !== 'running') return
-            emit(s, [{ op: 'state', state: { ...s.state, status: 'idle', queue: { steering: [], followUp: [] } } }])
-            const text = queue.steering[0] ?? queue.followUp[0]
-            if (text) answer(s, text)
+            takeUp(s, (text, refs) => answer(s, text, refs))
           })
         }
       }
@@ -583,21 +703,10 @@ function handle(c, req, ok, fail) {
     case 'stop': {
       const s = sim(req.session)
       const queued = [...s.state.queue.steering, ...s.state.queue.followUp]
-      ok(queued.length ? { queued } : {})
-      if (s.state.status !== 'running') return
-      stopTimers(s)
-      row.ended = 'stopped'
-      const cut = { waiting: 'notRun', running: 'stopped' }
-      emit(s, [
-        ...s.dialogs.map((d) => ({ op: 'dialogGone', id: d.id })),
-        ...s.items.filter((i) => i.kind === 'tool' && i.state === 'running').map((i) => {
-          const list = i.subagents?.list.map((a) => ({ ...a, state: cut[a.state] ?? a.state }))
-          const seconds = i.startedAt === undefined ? undefined : Math.round((now() - i.startedAt) / 1000)
-          return { op: 'put', item: { ...i, state: 'error', stopped: true, output: `${i.output ? `${i.output}\n` : ''}Stopped.`, ...(seconds !== undefined && { seconds }), ...(list && { subagents: { ...i.subagents, list } }) } }
-        }),
-        { op: 'put', item: { id: `n-${s.seq + 1}`, kind: 'note', text: 'Stopped.', tone: 'info' } },
-        { op: 'state', state: { ...s.state, status: 'idle', queue: { steering: [], followUp: [] } } }
-      ])
+      const keys = dropLine(s)
+      ok(queued.length ? { queued, keys } : {})
+      became(keys, 'returned') // its own answer names them first
+      halt(s)
       return
     }
     case 'answer': {
@@ -635,7 +744,7 @@ function handle(c, req, ok, fail) {
     case 'changes':
       return ok(replies.changes)
     case 'image':
-      return fail('not-found', 'That image is gone.')
+      return images.has(req.image) ? ok(images.get(req.image)) : fail('not-found', 'That image is not in this session.')
     default:
       // A request this computer doesn't know: still one reply.
       return fail('invalid', 'This computer doesn’t know that request.')
@@ -742,6 +851,22 @@ function command(url, res, text) {
     case '/hold':
       at(() => (target().hold = true))
       return done()
+    case '/queue':
+      at(() => enqueue(target(), 'followUp', url.searchParams.get('text') ?? ''))
+      return done()
+    case '/halt':
+      at(() => {
+        const s = target()
+        became(dropLine(s), 'returned')
+        halt(s)
+      })
+      return done()
+    case '/take':
+      at(() => {
+        const s = target()
+        takeUp(s, (text, images) => emit(s, [{ op: 'put', item: { id: `u-${s.seq + 1}`, kind: 'user', text, images } }]))
+      })
+      return done()
     case '/pulse': {
       const s = target()
       clearInterval(pulse)
@@ -758,6 +883,21 @@ function command(url, res, text) {
       replies.models.models = models.slice(0, n)
       return done()
     }
+    case '/changes':
+      replies.changes = JSON.parse(text)
+      return done()
+    case '/model': {
+      const s = target()
+      const model = replies.models.models.find((m) => m.id === url.searchParams.get('id'))
+      emit(s, [{ op: 'state', state: { ...s.state, model } }])
+      return done()
+    }
+    case '/long':
+      long = Number(url.searchParams.get('n') ?? 0)
+      return done()
+    case '/image':
+      images.set(url.searchParams.get('id'), JSON.parse(text))
+      return done()
     case '/slow':
       slow.set(url.searchParams.get('t'), Number(url.searchParams.get('ms') ?? 0))
       return done()
@@ -783,21 +923,41 @@ function command(url, res, text) {
     case '/end': {
       const id = url.searchParams.get('session')
       const s = sims.get(id)
-      if (s) stopTimers(s)
+      if (s) {
+        stopTimers(s)
+        s.state = { ...s.state, queue: { steering: [], followUp: [] } }
+        became(dropLine(s), 'returned')
+      }
       for (const c of conns) if (c.watching === id) c.send({ t: 'ended', session: id, message: 'The session was closed on the computer.' })
       return done()
     }
     case '/restart':
       for (const s of sims.values()) stopTimers(s)
       sims = new Map()
+      fates = new Map()
       restarts++
       renameIds()
       for (const c of conns) c.ws.terminate()
       return done()
+    case '/newphone':
+      fates = new Map()
+      for (const s of sims.values()) for (const m of [...s.line.steering, ...s.line.followUp]) delete m.key
+      return done()
+    case '/goon': {
+      const id = url.searchParams.get('session')
+      forget(id)
+      runs[id] = (runs[id] ?? 0) + 1
+      moves[id] = (moves[id] ?? 0) + 1
+      sims.set(id, newSim(id))
+      at(() => {
+        for (const c of conns) if (c.watching === id) c.send(snapshot(sim(id)))
+        touchSession(sim(id))
+      })
+      return done()
+    }
     case '/renumber': {
       const id = url.searchParams.get('session')
-      if (sims.has(id)) stopTimers(sims.get(id))
-      sims.delete(id)
+      forget(id)
       runs[id] = (runs[id] ?? 0) + 1
       for (const c of conns) c.ws.terminate()
       return done()
@@ -810,13 +970,12 @@ function command(url, res, text) {
       return done()
     case '/remove': {
       const id = url.searchParams.get('session')
-      if (sims.has(id)) stopTimers(sims.get(id))
-      sims.delete(id)
+      forget(id)
       replies.sessions.sessions = replies.sessions.sessions.filter((s) => s.id !== id)
       return done()
     }
     case '/lose':
-      loseNext.set(url.searchParams.get('t'), url.searchParams.get('done') === '1')
+      loseNext.set(url.searchParams.get('t'), { done: url.searchParams.get('done') === '1', times: Number(url.searchParams.get('times') ?? 1) })
       return done()
     case '/reset':
       clearInterval(pulse)

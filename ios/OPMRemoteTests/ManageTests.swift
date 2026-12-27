@@ -234,7 +234,7 @@ import Testing
         m.drafts["g-chain"] = "on its way"
         let send = Task { await m.send(.steer) }
         try await Task.sleep(for: .milliseconds(100))
-        m.giveBack(["Use metres"], to: "g-chain")
+        m.giveBack([("Use metres", [])], to: "g-chain")
         await send.value
         #expect(m.drafts["g-chain"] == "Use metres")
         m.suspend()
@@ -329,7 +329,7 @@ import Testing
         let m = h.model
         m.startDemo()
         try await Self.eventually(5, "the demo") { m.sessions != nil && m.isConnected }
-        #expect(m.features == ["manage", "subagents"] && m.current?.name == "Demo computer")
+        #expect(m.features == ["manage", "subagents", "messageKeys"] && m.current?.name == "Demo computer")
         #expect(m.sessions?.contains { $0.isArchived } == true)
         m.archive(try Self.one(h, "demo-3"))
         try await Self.eventually(3, "archived") { m.moving.isEmpty && m.archiving.isEmpty }

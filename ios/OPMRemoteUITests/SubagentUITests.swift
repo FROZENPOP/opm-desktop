@@ -2,11 +2,9 @@ import XCTest
 
 /// Section E of the second design, and the repairs that show in a conversation. Against test/fake-remote's scenes.
 @MainActor
-final class SubagentUITests: XCTestCase {
+final class SubagentUITests: RemoteTestCase {
     override func setUp() async throws {
-        continueAfterFailure = false
-        XCUIDevice.shared.orientation = .portrait
-        FakeRemote.control("/reset")
+        try await super.setUp()
         FakeRemote.control("/scene?v=subagents")
     }
 
@@ -103,6 +101,30 @@ final class SubagentUITests: XCTestCase {
         app.navigationBars.buttons.firstMatch.tap()
         XCTAssertTrue(app.buttons["newSession"].waitForExistence(timeout: 5))
         XCTAssertGreaterThan(FakeRemote.requests("unwatch").count, 0)
+    }
+
+    /// Drawn where the reader is, however long: the page answers at once, and scrolls without a stop.
+    func testAVeryLongResultOpensAtOnce() throws {
+        FakeRemote.control("/long?n=6000")
+        let log = NSTemporaryDirectory() + "long-result.txt"
+        let app = XCUIApplication.fresh()
+        app.launchEnvironment["OPM_FRAME_LOG"] = log
+        app.launch()
+        app.pair()
+        app.waitForSessions()
+        open(app, "g-four")
+        let start = CACurrentMediaTime()
+        app.buttons["subagent-0"].tap()
+        XCTAssertTrue(text(containing: "Paragraph 1 says", in: app).waitForExistence(timeout: 10))
+        for _ in 0..<4 { app.scrollViews["subagentPage"].swipeUp(velocity: .fast) }
+        Thread.sleep(forTimeInterval: 1)
+        XCTAssertFalse(text(containing: "Paragraph 1 says", in: app).isHittable)
+        let gaps = try String(contentsOfFile: log, encoding: .utf8).split(separator: "\n").compactMap { line -> Double? in
+            let f = line.split(separator: " ").compactMap { Double($0) }
+            return f.count == 2 && f[0] >= start ? f[1] : nil
+        }
+        print("FRAMES a result of 6,000 paragraphs: \(gaps.count) frames, longest \(Int(gaps.max() ?? 0)) ms, \(gaps.filter { $0 > 34 }.count) over 34 ms")
+        XCTAssertLessThan(gaps.max() ?? 0, 500)
     }
 
     /// A conversation that fits on the page opens at its start, not pushed up under the header.

@@ -20,6 +20,7 @@ struct ConversationView: View {
     @Environment(\.dismiss) private var dismiss
     @State private var renaming: RemoteSession?
     @State private var deleting: RemoteSession?
+    @State private var photoPages = PhotoPages()
 
     private var following: Bool { position.edge == .bottom }
 
@@ -32,20 +33,22 @@ struct ConversationView: View {
             if let store, store.isLoaded {
                 // The composer sits below the transcript, not in its safe area: a scroll view that holds on to its end
                 // overshoots by the height of a bottom inset.
+                // A question waits while a photo is being taken or chosen.
+                let asked = photoPages.isOpen ? nil : store.asked
                 VStack(spacing: 0) {
                     // The card takes the room it needs and scrolls when that isn't enough; the transcript gets the rest.
                     transcript(store)
-                        .frame(minHeight: store.asked == nil ? nil : leastTranscript)
-                        .layoutPriority(store.asked == nil ? 0 : -1)
+                        .frame(minHeight: asked == nil ? nil : leastTranscript)
+                        .layoutPriority(asked == nil ? 0 : -1)
                     if store.ended == nil, let problem = store.problem {
                         ProblemView(message: problem) { model.watchAgain() }
                             .padding(.horizontal, 20)
                             .background(Palette.bg)
                     }
-                    if store.asked == nil, let note = model.answerNote, note.session == sessionID { AnswerNoteView(note: note) }
-                    if let dialog = store.asked {
+                    if asked == nil, let note = model.answerNote, note.session == sessionID { AnswerNoteView(note: note) }
+                    if let dialog = asked {
                         // Another turn is another card: nothing of the last one, a finger on it included, carries over.
-                        AskCard(store: store, dialog: dialog, turn: store.turn, taps: taps)
+                        AskCard(store: store, dialog: dialog, turn: store.turn, taps: taps, afterPage: photoPages.hasJustClosed)
                             .id(store.turn)
                     } else if store.ended == nil {
                         ComposerView(store: store, onSend: { position.scrollTo(edge: .bottom) })
@@ -76,6 +79,15 @@ struct ConversationView: View {
         }
         .background(Palette.bg)
         .pageBar { header }
+        .toolbar {
+            if let store, store.isLoaded, store.ended == nil {
+                ToolbarItem(placement: .topBarTrailing) {
+                    NavigationLink(value: Screen.changes(session: sessionID, item: nil)) { LineIcon.document.drawn(20).foregroundStyle(Palette.text) }
+                        .accessibilityLabel("See code changes")
+                        .accessibilityIdentifier("seeChanges")
+                }
+            }
+        }
         .safeAreaInset(edge: .top, spacing: 0) {
             VStack(spacing: 0) {
                 Rectangle().fill(Palette.border).frame(height: 1)
@@ -96,6 +108,7 @@ struct ConversationView: View {
         .onChange(of: store?.asked?.id) { _, asked in if asked != nil { model.answerNote = nil } }
         .onAppear { model.open(sessionID) } // `MainView` closes it once it is off the path: a subagent's page may cover it
         .modifier(SessionDialogs(renaming: $renaming, deleting: $deleting, onDelete: { dismiss() }))
+        .photoPages(photoPages, for: sessionID)
     }
 
     /// The session as the list has it, with what the open conversation knows better.
@@ -302,7 +315,7 @@ struct RowView: View {
     var body: some View {
         switch row.item {
         case let .user(_, text, images):
-            UserBubble(text: text, images: images.count)
+            UserMessage(text: text, images: images, session: store.session)
         case .text(_, let markdown):
             MarkdownView(markdown: markdown, cursor: streaming, copies: true)
                 .equatable()
@@ -317,7 +330,8 @@ struct RowView: View {
             if tool.isGroup {
                 SubagentGroup(session: store.session, tool: tool, began: began, edges: toolEdges)
             } else {
-                ToolRow(tool: tool, edges: toolEdges, began: began)
+                ToolRow(tool: tool, edges: toolEdges, began: began,
+                        opens: tool.change != nil && tool.state == "done" && store.ended == nil ? .changes(session: store.session, item: tool.id) : nil)
             }
         case let .note(_, text, tone):
             Label(text, systemImage: tone == "error" ? "exclamationmark.triangle" : "info.circle")
@@ -361,23 +375,31 @@ struct ProblemView: View {
     }
 }
 
+/// What you sent: the photos, and the words below them.
+struct UserMessage: View {
+    var text: String
+    var images: [RemoteImageRef]
+    var session: String
+
+    var body: some View {
+        VStack(alignment: .trailing, spacing: 8) {
+            if !images.isEmpty { MessagePhotos(images: images, session: session) }
+            if !text.isEmpty { UserBubble(text: text) }
+        }
+        .frame(maxWidth: .infinity, alignment: .trailing)
+    }
+}
+
 struct UserBubble: View {
     var text: String
-    var images: Int
 
     var body: some View {
         HStack {
             Spacer(minLength: 48)
-            VStack(alignment: .leading, spacing: 4) {
-                if images > 0 {
-                    Label(images == 1 ? String(localized: "1 photo") : String(localized: "\(images) photos"), systemImage: "photo")
-                        .font(.footnote)
-                        .foregroundStyle(Palette.muted)
-                }
-                Text(text).withoutHyphens()
-                    .font(.body)
-                    .foregroundStyle(Palette.text)
-            }
+            Text(text).withoutHyphens()
+                .font(.body)
+                .foregroundStyle(Palette.text)
+                .prose(2.5)
             .padding(.horizontal, 15)
             .padding(.vertical, 10)
             .background(Palette.raised, in: RoundedRectangle(cornerRadius: Metrics.bubbleRadius))
@@ -432,44 +454,25 @@ struct ToolRow: View {
     var tool: RemoteItem.Tool
     var edges: ToolEdges
     var began: Date
+    /// A page of its own instead of the output below: what an edit changed.
+    var opens: Screen?
     @State private var open = false
     @Environment(\.dynamicTypeSize) private var typeSize
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            Button { if hasOutput { open.toggle() } } label: {
-                // Beside the verb there is no room for the title at the accessibility sizes: a few characters of it.
-                VStack(alignment: .leading, spacing: 2) {
-                    HStack(spacing: 10) {
-                        ToolIcon(name: tool.name)
-                            .foregroundStyle(tool.failed ? Palette.danger : Palette.muted)
-                        Text(ToolIcon.verb(tool.name))
-                            .font(.subheadline.weight(.semibold))
-                            .foregroundStyle(tool.failed ? Palette.danger : tool.wasStopped ? Palette.muted : Palette.text)
-                        if typeSize.isAccessibilitySize {
-                            if hasOutput { OpensMark(open: open) }
-                            Spacer(minLength: 0)
-                        } else {
-                            // The mark comes after the title, so that the numbers stand under each other at the edge.
-                            HStack(spacing: 6) {
-                                title(lines: 1)
-                                if hasOutput { OpensMark(open: open) }
-                            }
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                        }
-                        trailing.font(.footnote)
-                    }
-                    if typeSize.isAccessibilitySize { title(lines: 3).frame(maxWidth: .infinity, alignment: .leading) }
-                }
-                .frame(minHeight: Metrics.target)
-                .contentShape(Rectangle())
-                .accessibilityElement(children: .ignore)
-                .accessibilityLabel(accessibilityText)
+            if let opens {
+                NavigationLink(value: opens) { line }
+                    .buttonStyle(.plain)
+                    .accessibilityHint("Shows what it changed")
+                    .accessibilityIdentifier("edit-\(tool.id)")
+            } else {
+                Button { if hasOutput { open.toggle() } } label: { line }
+                    .buttonStyle(.plain)
+                    .accessibilityValue(!hasOutput ? "" : open ? String(localized: "Shown") : String(localized: "Hidden"))
+                    .accessibilityHint(hasOutput ? String(localized: "Shows or hides the output") : "")
             }
-            .buttonStyle(.plain)
-            .accessibilityValue(!hasOutput ? "" : open ? String(localized: "Shown") : String(localized: "Hidden"))
-            .accessibilityHint(hasOutput ? String(localized: "Shows or hides the output") : "")
-            if open, let output = tool.shownOutput {
+            if open, opens == nil, let output = tool.shownOutput {
                 ScrollView(.horizontal) {
                     Text(output)
                         .font(.code)
@@ -490,6 +493,36 @@ struct ToolRow: View {
 
     private var hairline: some View {
         Rectangle().fill(Palette.border).frame(height: 1)
+    }
+
+    private var line: some View {
+        // Beside the verb there is no room for the title at the accessibility sizes: a few characters of it.
+        VStack(alignment: .leading, spacing: 2) {
+            HStack(spacing: 10) {
+                ToolIcon(name: tool.name)
+                    .foregroundStyle(tool.failed ? Palette.danger : Palette.muted)
+                Text(ToolIcon.verb(tool.name))
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(tool.failed ? Palette.danger : tool.wasStopped ? Palette.muted : Palette.text)
+                if typeSize.isAccessibilitySize {
+                    if hasOutput || opens != nil { OpensMark(open: open && opens == nil) }
+                    Spacer(minLength: 0)
+                } else {
+                    // The mark comes after the title, so that the numbers stand under each other at the edge.
+                    HStack(spacing: 6) {
+                        title(lines: 1)
+                        if hasOutput || opens != nil { OpensMark(open: open && opens == nil) }
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                trailing.font(.footnote)
+            }
+            if typeSize.isAccessibilitySize { title(lines: 3).frame(maxWidth: .infinity, alignment: .leading) }
+        }
+        .frame(minHeight: Metrics.target)
+        .contentShape(Rectangle())
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(accessibilityText)
     }
 
     private func title(lines: Int) -> some View {
@@ -598,21 +631,15 @@ struct ToolIcon: View {
 struct EndedPanel: View {
     @Environment(AppModel.self) private var model
     let store: ConversationStore
+    /// Of the words.
+    @State private var height: CGFloat = 20
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            Text(store.ended ?? String(localized: "This session ended."))
-                .font(.subheadline)
-                .foregroundStyle(Palette.muted)
-                .fixedSize(horizontal: false, vertical: true)
-                .accessibilityIdentifier("sessionEnded")
-            if let problem = store.problem {
-                Label(problem, systemImage: "exclamationmark.circle")
-                    .font(.subheadline)
-                    .foregroundStyle(Palette.danger)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .accessibilityIdentifier("problem")
-            }
+            // In very large text on a small phone it scrolls, and the button keeps its room.
+            ScrollView { words.onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height = $0 } }
+                .scrollBounceBehavior(.basedOnSize)
+                .frame(maxHeight: height)
             Button { model.openAgain() } label: {
                 HStack(spacing: 10) {
                     if store.reopening { ProgressView().controlSize(.small) }
@@ -620,6 +647,7 @@ struct EndedPanel: View {
                 }
             }
             .buttonStyle(WideButtonStyle(primary: false))
+            .fixedSize(horizontal: false, vertical: true)
             .disabled(store.reopening || !model.isConnected)
             .opacity(model.isConnected ? 1 : 0.45)
             .accessibilityIdentifier("openAgain")
@@ -629,6 +657,26 @@ struct EndedPanel: View {
         .padding(.vertical, 12)
         .background(Palette.bg)
         .overlay(alignment: .top) { Rectangle().fill(Palette.border).frame(height: 1) }
+        .layoutPriority(1) // over the transcript
+    }
+
+    private var words: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text(store.ended ?? String(localized: "This session ended."))
+                .font(.subheadline)
+                .foregroundStyle(Palette.muted)
+                .fixedSize(horizontal: false, vertical: true)
+                .accessibilityIdentifier("sessionEnded")
+            PageSentence()
+            if let problem = store.problem {
+                Label(problem, systemImage: "exclamationmark.circle")
+                    .font(.subheadline)
+                    .foregroundStyle(Palette.danger)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier("problem")
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 }
 

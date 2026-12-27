@@ -28,13 +28,16 @@ import Testing
         let defaults: UserDefaults
     }
 
-    static func harness(offlineAfter: Double = 30, tokens: TokenStore = MemoryTokens(), defaults: UserDefaults? = nil) async throws -> Harness {
+    static func harness(offlineAfter: Double = 30, repeats: Bool = true, tokens: TokenStore = MemoryTokens(), defaults: UserDefaults? = nil,
+                        speech: (@MainActor @Sendable () -> any SpeechSource)? = nil) async throws -> Harness {
         try await control("/reset")
         var settings = AppModel.Settings()
         settings.backoff = Backoff(base: 0.1, max: 0.4, jitter: 0)
         settings.offlineAfter = offlineAfter
+        if !repeats { settings.repeatWithin = .zero }
         settings.pairTimeout = .seconds(10)
         settings.phoneName = "Test iPhone"
+        if let speech { settings.speech = speech }
         let defaults = defaults ?? UserDefaults(suiteName: "opm-test-\(UUID().uuidString)")!
         return Harness(model: AppModel(tokens: tokens, defaults: defaults, settings: settings), tokens: tokens, defaults: defaults)
     }
@@ -51,8 +54,8 @@ import Testing
         }
     }
 
-    static func paired(_ offlineAfter: Double = 30) async throws -> Harness {
-        let h = try await harness(offlineAfter: offlineAfter)
+    static func paired(_ offlineAfter: Double = 30, repeats: Bool = true, speech: (@MainActor @Sendable () -> any SpeechSource)? = nil) async throws -> Harness {
+        let h = try await harness(offlineAfter: offlineAfter, repeats: repeats, speech: speech)
         await h.model.pair(with: code())
         try await eventually(5, "sessions") { h.model.sessions != nil }
         return h
@@ -130,6 +133,32 @@ import Testing
         guard case .failed(let junk) = m.pairing else { Issue.record("junk"); return }
         #expect(junk.kind == .invalidCode)
         #expect(m.current == nil && m.computers.isEmpty)
+    }
+
+    /// One that can't say what became of a message isn't used: nothing is kept from pairing with it.
+    @Test func anOlderComputerIsNotPairedWith() async throws {
+        let h = try await Self.harness()
+        try await Self.control("/old")
+        await h.model.pair(with: Self.code())
+        guard case .failed(let older) = h.model.pairing else { Issue.record("paired"); return }
+        #expect(older.kind == .updateComputer && older.title == "Update OPM Desktop")
+        #expect(older.message == "OPM Desktop on Studio Mac is older than this app. Update OPM Desktop there, then show a new code.")
+        #expect(h.model.computers.isEmpty && h.model.current == nil && !h.model.isConnected)
+        #expect(try h.tokens.token(for: "c-1") == nil)
+    }
+
+    /// A paired one that is older now: said, nothing is sent, the pairing stays, and after an update it works again.
+    @Test func aPairedComputerThatIsOlderSaysToUpdate() async throws {
+        let m = try await Self.paired().model
+        try await Self.control("/old")
+        let said = Link.blocked("OPM Desktop on Studio Mac is older than this app. Update OPM Desktop there.")
+        try await Self.eventually(8, "said") { m.link == said }
+        await m.tryAgain()
+        #expect(m.link == said && !m.isConnected && m.computers.count == 1)
+        try await Self.control("/reset")
+        await m.tryAgain()
+        try await Self.eventually(5, "updated") { m.isConnected }
+        m.suspend()
     }
 
     @Test func aRemovedPhoneGoesBackToPairingAndSaysWhy() async throws {
@@ -420,7 +449,8 @@ import Testing
         #expect(m.confirming || m.drafts["s-3"] == "")
         // Pressing Send while it isn't known does nothing.
         await m.send()
-        try await Self.eventually(10, "found in the conversation") { m.drafts["s-3"] == "" }
+        // The computer's word on it and the page's news of it come in no fixed order.
+        try await Self.eventually(10, "found in the conversation") { m.drafts["s-3"] == "" && Self.said("Add an install section", m) == 1 }
         #expect(m.composerError == nil && !m.confirming)
         #expect(Self.said("Add an install section", m) == 1)
         #expect(try await Self.sends().count == 1)
@@ -441,8 +471,58 @@ import Testing
         m.suspend()
     }
 
-    @Test func aMessageThatDidNotArriveStaysAndIsNotSentAgainByItself() async throws {
-        let h = try await Self.paired()
+    /// The computer never had it: it goes out once more by itself, as the same message.
+    @Test func aMessageThatDidNotArriveIsSentOnceMore() async throws {
+        let m = try await Self.paired().model
+        m.open("s-3")
+        try await Self.eventually(5, "snapshot") { m.conversation?.isLoaded == true }
+        try await Self.control("/lose?t=send&done=0")
+        m.drafts["s-3"] = "Go on"
+        await m.send()
+        try await Self.eventually(10, "sent") { m.drafts["s-3"] == "" && Self.said("Go on", m) == 1 }
+        #expect(m.composerError == nil && !m.sending)
+        let keys = try await Self.sends().map { $0["key"] as? String }
+        #expect(keys.count == 2 && keys[0] != nil && keys[0] == keys[1])
+        try await Self.eventually(5, "and forgotten") { m.posted.isEmpty }
+        m.suspend()
+    }
+
+    /// Changed meanwhile, or its page closed, it isn't what the person sent any more.
+    @Test(arguments: ["changed", "closed"]) func aMessageThatIsNoLongerInItsBoxIsNotSentAgain(_ how: String) async throws {
+        let m = try await Self.paired().model
+        m.open("s-3")
+        try await Self.eventually(5, "snapshot") { m.conversation?.isLoaded == true }
+        try await Self.control("/lose?t=send&done=0")
+        m.drafts["s-3"] = "Go on"
+        await m.send()
+        if how == "changed" { m.drafts["s-3"] = "Go on, but slowly" } else { m.close("s-3") }
+        try await Self.eventually(10, "asked") { m.isDoubtful("s-3") }
+        if how == "closed" { m.open("s-3") }
+        try await Self.eventually(5, "said so") { m.composerError == AppModel.doubt }
+        #expect(m.drafts["s-3"]?.hasPrefix("Go on") == true && Self.said("Go on", m) == 0)
+        #expect(try await Self.sends().count == 1)
+        m.suspend()
+    }
+
+    /// Sent again by hand and refused: the refusal is said, and that it may have been sent before still is, too.
+    @Test func aRefusalDoesNotCoverTheDoubt() async throws {
+        let m = try await Self.paired(repeats: false).model
+        m.open("s-3")
+        try await Self.eventually(5, "snapshot") { m.conversation?.isLoaded == true }
+        try await Self.control("/lose?t=send&done=0")
+        m.drafts["s-3"] = "Go on"
+        await m.send()
+        try await Self.eventually(8, "said") { m.composerError == AppModel.doubt && m.returning.isEmpty && m.conversation?.live == true }
+        try await Self.control("/fail?t=send&message=Not%20now.")
+        await m.send()
+        #expect(m.composerError == "Not now. " + AppModel.doubt && m.drafts["s-3"] == "Go on")
+        await m.send()
+        #expect(m.composerError == nil && m.drafts["s-3"] == "" && m.doubts.isEmpty)
+        m.suspend()
+    }
+
+    @Test func aMessageThatDidNotArriveStaysAfterAWhile() async throws {
+        let h = try await Self.paired(repeats: false)
         let m = h.model
         m.open("s-3")
         try await Self.eventually(5, "snapshot") { m.conversation?.isLoaded == true }
@@ -456,8 +536,9 @@ import Testing
         try await Self.eventually(10, "said so") { m.composerError?.contains("may not have been sent") == true }
         #expect(m.drafts["s-3"] == "Go on")
         #expect(try await Self.sends().count == 2)
-        // Sending it again is the person's choice, and works.
-        #expect(!m.confirming)
+        // Sending it again is the person's choice, and works, but not with a tap from before this was said.
+        #expect(!m.confirming && m.returning == ["s-3"])
+        try await Self.eventually(3, "read") { m.returning.isEmpty }
         await m.send()
         #expect(m.drafts["s-3"] == "" && m.composerError == nil)
         try await Self.eventually(5, "there") { Self.said("Go on", m) == 2 }

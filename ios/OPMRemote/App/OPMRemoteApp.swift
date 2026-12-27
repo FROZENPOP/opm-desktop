@@ -3,8 +3,8 @@ import SwiftUI
 @main
 struct OPMRemoteApp: App {
     @State private var model: AppModel
+    private let cover: PageCover
     @Environment(\.scenePhase) private var phase
-    private let scheme: ColorScheme?
 
     init() {
         let env = ProcessInfo.processInfo.environment
@@ -13,24 +13,24 @@ struct OPMRemoteApp: App {
         // Hooks for the UI tests; a normal launch sets none of these.
         if let s = env["OPM_OFFLINE_AFTER"].flatMap(Double.init) { settings.offlineAfter = s }
         if let s = env["OPM_BACKOFF_MAX"].flatMap(Double.init) { settings.backoff.max = s }
+        #if DEBUG
+        if let kind = StandInSpeech.kind { settings.speech = { StandInSpeech(kind) } }
+        #endif
         let model = AppModel(settings: settings)
         if env["OPM_RESET"] == "1" { model.resetEverything() }
         #if DEBUG
         if let path = env["OPM_FRAME_LOG"] { FrameMeter.shared.start(path) }
         #endif
+        if let theme = env["OPM_APPEARANCE"].flatMap(Theme.init) { model.theme = theme }
         _model = State(initialValue: model)
-        scheme = switch env["OPM_APPEARANCE"] {
-        case "dark": .dark
-        case "light": .light
-        default: nil
-        }
+        cover = PageCover { model.theme.style }
     }
 
     var body: some Scene {
         WindowGroup {
             RootView()
                 .environment(model)
-                .preferredColorScheme(scheme)
+                .background(Themed(theme: model.theme))
                 .onChange(of: phase, initial: true) { _, phase in
                     switch phase {
                     case .active: model.reconnectNow()
@@ -67,11 +67,13 @@ enum Screen: Hashable {
     case session(String)
     case archived
     case subagent(session: String, item: String, index: Int)
+    /// From one edit's row, or for all of them.
+    case changes(session: String, item: String?)
 
     /// The session it shows something of.
     var session: String? {
         switch self {
-        case .session(let id), .subagent(let id, _, _): id
+        case .session(let id), .subagent(let id, _, _), .changes(let id, _): id
         case .archived: nil
         }
     }
@@ -84,20 +86,23 @@ struct MainView: View {
     @State private var showSettings = false
     @State private var showPairing = false
     @State private var showNew = false
+    @State private var pages = PageStack()
 
     var body: some View {
         VStack(spacing: 0) {
             if model.isDemo { DemoBanner() }
             ZStack {
-                NavigationStack(path: $path) {
+                NavigationStack(path: opening) {
                     SessionsView(showSettings: $showSettings, showNew: $showNew, isFront: path.isEmpty && !covered,
                                  covered: covered, open: { if path.isEmpty { path = [$0] } })
+                        .background(PageStackProbe(stack: pages))
                         .navigationDestination(for: Screen.self) { screen in
                             switch screen {
                             // Going from one session straight to another is a new screen.
                             case .session(let id): ConversationView(sessionID: id).id(id)
                             case .archived: ArchivedView()
                             case let .subagent(session, item, index): SubagentView(session: session, item: item, index: index)
+                            case let .changes(session, item): ChangesView(session: session, item: item)
                             }
                         }
                 }
@@ -143,7 +148,8 @@ struct MainView: View {
         }
         .onChange(of: model.closed) { old, new in
             guard let latest = new.first, !old.contains(latest) else { return }
-            path.removeAll { $0.session == latest.session }
+            // One page for one action: when the reader is swiping it away just now, that is the action.
+            pages.whenStill { path.removeAll { $0.session == latest.session } }
             AccessibilityNotification.Announcement(ClosedSessionCard.title(latest)).post()
         }
         .onChange(of: model.link) { old, new in
@@ -153,6 +159,17 @@ struct MainView: View {
             } else if new == .connected, old != .connected, old != .idle {
                 AccessibilityNotification.Announcement(String(localized: "Connected to \(name)")).post()
             }
+        }
+    }
+
+    /// The path, with the keyboard put away before a page opens over the one being typed in. Coming back, iOS shows the
+    /// keyboard again but not the room for it: it would cover the box.
+    private var opening: Binding<[Screen]> {
+        Binding { path } set: { new in
+            if new.count > path.count {
+                UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
+            }
+            path = new
         }
     }
 

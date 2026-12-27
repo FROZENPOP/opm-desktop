@@ -2,12 +2,7 @@ import XCTest
 
 /// Starting a session and changing its model, against test/fake-remote.
 @MainActor
-final class NewSessionUITests: XCTestCase {
-    override func setUp() {
-        continueAfterFailure = false
-        FakeRemote.control("/reset")
-    }
-
+final class NewSessionUITests: RemoteTestCase {
     private func openNew(_ app: XCUIApplication) {
         app.buttons["newSession"].tap()
         XCTAssertTrue(app.buttons["folder-f-1"].waitForExistence(timeout: 10))

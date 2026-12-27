@@ -38,6 +38,20 @@ struct SettingsSheet: View {
                 .listRowBackground(Palette.raised)
 
                 Section {
+                    @Bindable var model = model
+                    Picker("Theme", selection: $model.theme) {
+                        ForEach(Theme.allCases, id: \.self) { Text($0.name).tag($0) }
+                    }
+                    .pickerStyle(.menu)
+                    .tint(Palette.muted)
+                    .frame(minHeight: Metrics.target)
+                    .accessibilityIdentifier("theme")
+                } header: {
+                    Text("Appearance")
+                }
+                .listRowBackground(Palette.raised)
+
+                Section {
                     LabeledContent("OPM Remote", value: "\(model.settings.appVersion) (\(model.settings.build))")
                     LabeledContent("Protocol", value: "\(Remote.protocolVersion)")
                 } header: {

@@ -45,12 +45,10 @@ struct PairingFailure: Equatable, Sendable {
 final class AppModel {
     struct Settings: Sendable {
         var backoff = Backoff()
-        /// After catching up, how long a message whose reply was lost may take to show.
-        var confirmGrace: Duration = .milliseconds(1500)
         /// How long Send takes no taps after a stop put messages back in the box.
         var returnGrace: Duration = .seconds(1)
-        /// After catching up, how long a stop whose answer was lost may still take to empty the queue.
-        var lateStop: Duration = .seconds(30)
+        /// A message without an answer goes out once more by itself only so long after Send was tapped.
+        var repeatWithin: Duration = .seconds(60)
         /// Unreachable this long: the Offline screen.
         var offlineAfter: Double = 30
         var heartbeat: Duration = .seconds(15)
@@ -60,6 +58,8 @@ final class AppModel {
         var appVersion = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0"
         var build = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "0"
         var phoneName = "iPhone"
+        /// Where a dictation's words come from.
+        var speech: @MainActor @Sendable () -> any SpeechSource = { LiveSpeech() }
     }
 
     // MARK: State the screens show
@@ -81,11 +81,38 @@ final class AppModel {
     var notice: String?
     /// What's typed in each session's box, kept until the computer accepts it.
     var drafts: [String: String] = [:]
-    var composerError: String?
-    private(set) var sending = false
+    /// The photos in each box, kept and sent with what is typed there.
+    var boxPhotos: [String: [BoxPhoto]] = [:]
+    /// What went wrong with a box's photos.
+    var photoProblem: [String: String] = [:]
+    /// Someone is speaking into a box.
+    var dictation: Dictation?
+    var dictationProblem: BoxProblem?
+    /// What this phone sent, until the computer says that Pi took it.
+    var posted: [Posted] = [] { didSet { keepSent() } }
+    /// The rest of the list of messages on their way: sent before the app was closed, or with a last word that nobody has
+    /// read yet.
+    @ObservationIgnored var remembered: [Remembered] = [] { didSet { keepSent() } }
+    @ObservationIgnored var keptSent: [Sent] = []
+    /// The keys of everything sent since the app started.
+    @ObservationIgnored var mine: Set<String> = []
+    /// What may have been sent after all, by the session whose box had it last.
+    @ObservationIgnored var doubts: [String: [Doubt]] = [:]
+    /// What to say in a session's page when it is opened next.
+    @ObservationIgnored var notes: [String: String] = [:]
+    @ObservationIgnored var lookingElsewhere = false
+    /// Sessions whose last stop from this phone had no answer.
+    @ObservationIgnored var lostStops: Set<String> = []
+    @ObservationIgnored let images = ImageStore()
+    /// What the open session's page says about its message box.
+    var composerError: String? { didSet { if composerError != oldValue { sentenceSeen = false } } }
+    /// Whether the page has shown that.
+    @ObservationIgnored var sentenceSeen = false
     /// Sessions with a stop on its way, or whose box a stop has just put messages back into. Nothing is sent from them:
     /// a tap meant for Stop, or for what was typed, must not send what came back.
-    private(set) var returning: Set<String> = []
+    var returning: Set<String> = []
+    /// Sessions whose stop the computer hasn't answered yet: another tap on Stop would do nothing.
+    private(set) var stopping: Set<String> = []
     /// What the computer in use can do beyond the first version, from its last hello.
     private(set) var features: Set<String> = []
     /// Try again was tapped and hasn't come to anything yet.
@@ -114,6 +141,9 @@ final class AppModel {
     /// A session just started here: what was typed for it goes out as soon as it is open.
     var firstMessage: String?
 
+    /// Light, dark or the phone's own, kept on this phone.
+    var theme: Theme { didSet { theme.keep(in: defaults) } }
+
     // MARK: Parts
 
     let settings: Settings
@@ -126,9 +156,7 @@ final class AppModel {
     private var generation = 0
     /// Goes up when the phone turns to another computer: what was asked of, or shown for, the last one no longer counts.
     private(set) var era = 0
-    private var unconfirmed: [String: Unconfirmed] = [:]
-    /// By session: what waited when a stop went out, until its answer is in or the conversation shows where it went.
-    private var held: [String: HeldQueue] = [:]
+    @ObservationIgnored private var releases: [String: Task<Void, Never>] = [:]
     private var attempt = 0
     private var firstFailure: Date?
     private var retryTask: Task<Void, Never>?
@@ -143,11 +171,15 @@ final class AppModel {
         self.realFactory = factory
         self.tokens = tokens
         self.defaults = defaults
+        theme = Theme(in: defaults)
         self.paired = PairedComputers(defaults: defaults)
         self.settings = settings
         computers = paired.load()
         current = computers.first { $0.id == paired.currentID } ?? computers.first
         lastConnected = current?.lastConnected
+        keptSent = SentMessages(defaults: defaults).load()
+        remembered = keptSent.filter { !$0.isOld }.map { Remembered(sent: $0) }
+        keepSent()
     }
 
     var isConnected: Bool { link == .connected }
@@ -207,6 +239,7 @@ final class AppModel {
 
     /// Into the background: iOS would close the connection anyway.
     func suspend() {
+        dictation?.stop() // the microphone is for the screen that shows it; the words stay
         retryTask?.cancel()
         retryTask = nil
         generation += 1
@@ -245,16 +278,13 @@ final class AppModel {
             connection = conn
             let hello = try await conn.request(Requests.Hello(app: settings.appVersion, token: token), timeout: .seconds(10))
             guard gen == generation else { return }
+            try Self.checkAge(of: hello.computer, sentence: String(localized: "OPM Desktop on \(hello.computer.name) is older than this app. Update OPM Desktop there."))
             connected(hello.computer)
             conn.startHeartbeat(every: settings.heartbeat)
-            let before = sessions
-            await loadSessions()
+            await catchUp(gen: gen)
             guard gen == generation else { return }
-            keepDrafts(of: before)
             // One that ended is opened again only when asked.
-            if let store = conversation {
-                if store.ended == nil { await watch(store) } else { Task { await recover(store) } }
-            }
+            if let store = conversation, store.ended == nil { await watch(store) }
         } catch let error as RemoteError {
             guard gen == generation else { return }
             helloFailed(error, computer: computer, gen: gen)
@@ -263,6 +293,17 @@ final class AppModel {
         } catch {
             lost(.closed(code: nil), gen: gen)
         }
+    }
+
+    /// Connected: the list, and what became of everything sent before.
+    private func catchUp(gen: Int) async {
+        let before = sessions ?? []
+        if remembered.contains(where: \.sent.isOld) { remembered.removeAll(where: \.sent.isOld) }
+        await loadSessions()
+        guard gen == generation else { return }
+        await look()
+        guard gen == generation else { return }
+        closeGone(before.map(\.id) + sentSessions, titles: Dictionary(before.map { ($0.id, $0.title) }, uniquingKeysWith: { a, _ in a }))
     }
 
     private func connected(_ computer: RemoteComputer) {
@@ -343,14 +384,12 @@ final class AppModel {
         switch message {
         case .sessions(let list):
             sessions = list
-            keepHeld()
+            lookElsewhere()
         case .snapshot(let snap):
             guard let store = conversation, store.session == snap.session else { return }
             let before = (store.epoch, store.dialogs)
             store.apply(snap)
             rewatching = false
-            noteHeld(store)
-            checkUnconfirmed(store)
             // After a new epoch the same questions have new ids: nothing says they were answered.
             if before.0 == store.epoch { settled(store, before: before.1) }
             if firstMessage == store.session {
@@ -363,8 +402,6 @@ final class AppModel {
             switch store.apply(update) {
             case .applied:
                 rewatching = false
-                noteHeld(store)
-                checkUnconfirmed(store)
                 settled(store, before: before)
             case .ignored:
                 break
@@ -378,6 +415,8 @@ final class AppModel {
             }
         case let .ended(session, message):
             if conversation?.session == session { conversation?.markEnded(message) }
+        case .fates(let fates):
+            hear(fates)
         default:
             break
         }
@@ -394,7 +433,7 @@ final class AppModel {
             guard connection === conn else { return false }
             sessions = list
             sessionsError = nil
-            keepHeld()
+            lookElsewhere()
             return true
         } catch {
             // A lost connection says so itself, and loads the list when it's back.
@@ -404,13 +443,15 @@ final class AppModel {
     }
 
     func open(_ session: String) {
-        if let shown = conversation?.session {
-            if shown == session { return }
-            lastLeft = shown
+        if let conversation {
+            if conversation.session == session { return }
+            keepUnseen()
+            lastLeft = conversation.session
         }
         let store = ConversationStore(session: session)
         conversation = store
-        composerError = nil
+        composerError = notes.removeValue(forKey: session) ?? (isDoubtful(session) ? Self.doubt : nil)
+        sentenceSeen = false
         answerNote = nil
         if firstMessage != session { firstMessage = nil }
         rewatching = false
@@ -418,11 +459,16 @@ final class AppModel {
     }
 
     func close(_ session: String) {
-        guard conversation?.session == session else { return }
+        guard let conversation, conversation.session == session else { return }
         lastLeft = session
-        conversation = nil
-        let conn = connection
+        keepUnseen()
+        self.conversation = nil
+        let conn = connection, title = conversation.state?.title
         Task { _ = try? await conn?.request(Requests.Unwatch()) }
+        // Closed just before the computer could say that it has it no more: the list does.
+        if let sessions, !sessions.contains(where: { $0.id == session }) {
+            Task { if await loadSessions() { closeGone([session], titles: title.map { [session: $0] } ?? [:]) } }
+        }
     }
 
     private func watch(_ store: ConversationStore) async {
@@ -437,8 +483,7 @@ final class AppModel {
             store.problem = nil
             store.olderProblem = nil
             store.setLive(true)
-            Task { await recover(store) }
-            await confirm(store)
+            await look(in: store.session)
         } catch {
             guard connection === conn, conversation === store else { return }
             let closed = await closedIfGone(store, error)
@@ -482,6 +527,10 @@ final class AppModel {
         let session = store.session
         let title = store.state?.title ?? sessions?.first { $0.id == session }?.title
         guard await loadSessions(), conversation === store, sessions?.contains(where: { $0.id == session }) == false else { return false }
+        let conn = connection
+        await look(in: session)
+        guard conversation === store, connection === conn else { return false }
+        keepUnseen()
         addClosed(session, title: title)
         conversation = nil
         composerError = nil
@@ -489,38 +538,36 @@ final class AppModel {
     }
 
     /// A session that couldn't be started, after the person went on to something else: said on the list, with its message.
-    func addNotStarted(_ said: String, message: String) {
+    func addNotStarted(_ said: String, message: String, photos: [Photo]) {
         let blank = message.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-        closed.insert(ClosedSession(session: "start-\(UUID().uuidString)", said: said, unsent: blank ? nil : message), at: 0)
+        closed.insert(ClosedSession(session: "start-\(UUID().uuidString)", said: said, unsent: blank ? nil : message, photos: photos), at: 0)
     }
 
-    private func addClosed(_ session: String, title: String?) {
+    func addCard(_ card: ClosedSession) { closed.insert(card, at: 0) }
+
+    func addClosed(_ session: String, title: String?) {
+        loseReplaced(session)
+        listLost(session)
+        if dictation?.box == session { dictation?.stop() }
+        let doubtful = isDoubtful(session)
         let typed = drafts.removeValue(forKey: session) ?? ""
         // Nothing can say any more where these went.
-        let waited = held.removeValue(forKey: session)?.texts ?? []
-        let draft = Self.box(waited, typed)
-        let maybeSent = unconfirmed.removeValue(forKey: session)?.draft == typed || !waited.isEmpty
+        let sent = posted(in: session), waited = sent.filter { $0.stage == .there }.sorted(by: Posted.order)
+        // Some of it was, if the box was left as it is and nobody has read that.
+        let maybeSent = doubtful || sent.contains { $0.stage != .unsure } || notes[session]?.contains(Self.sentAsItWas) == true
+        let onCards = closed.flatMap(\.keys)
+        for p in sent { toBeRead(p, .unknown) }
+        forgetPosted(session)
+        let draft = Self.box(waited.map(\.text), typed)
+        putBack(waited.flatMap(\.photos), in: session)
+        let photos = photos(in: session), unready = (boxPhotos[session] ?? []).count - photos.count
+        boxPhotos[session] = nil
         let blank = draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         closed.removeAll { $0.session == session }
-        closed.insert(ClosedSession(session: session, title: title, unsent: blank ? nil : draft, maybeSent: !blank && maybeSent), at: 0)
-    }
-
-    /// Messages typed in sessions that `before` listed and the computer no longer has.
-    private func keepDrafts(of before: [RemoteSession]?) {
-        guard let before, let sessions else { return }
-        let there = Set(sessions.map(\.id))
-        for s in before where !there.contains(s.id) && s.id != conversation?.session {
-            guard !(drafts[s.id] ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { continue }
-            addClosed(s.id, title: s.title)
-        }
-    }
-
-    /// The same for what a lost stop took out of the queue of a session that is gone since.
-    private func keepHeld() {
-        guard let sessions else { return }
-        for (id, h) in held where h.lost && h.computer == current?.id && id != conversation?.session && !sessions.contains(where: { $0.id == id }) {
-            addClosed(id, title: h.title)
-        }
+        var card = ClosedSession(session: session, title: title, unsent: blank ? nil : draft, photos: photos, unready: unready)
+        card.maybeSent = card.hasMessage && maybeSent
+        card.keys = remembered.filter { $0.sent.session == session && $0.last != nil && !onCards.contains($0.sent.key) }.map(\.sent.key)
+        closed.insert(card, at: 0)
     }
 
     func dismissClosed(_ id: ClosedSession.ID) {
@@ -539,8 +586,6 @@ final class AppModel {
         defer { loadingOlder = false }
         do {
             let reply = try await conn.request(Requests.History(session: store.session, before: first))
-            unconfirmed[store.session]?.ignore(reply.items)
-            held[store.session]?.ignore(reply.items)
             store.prepend(reply.items, more: reply.more)
         } catch {
             // Whatever the reason, `not-found` included: only the older messages are missing, the session stays open.
@@ -558,7 +603,9 @@ final class AppModel {
         let session = store.session
         let draft = drafts[session] ?? ""
         let text = draft.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !text.isEmpty, !sending, !confirming, !returning.contains(session) else { return }
+        let photos = photos(in: session)
+        guard !text.isEmpty || !photos.isEmpty, !isPreparing(session), photosBlocked(session, model: store.state?.model) == nil,
+              !sending, !confirming, !returning.contains(session), dictation?.box != session else { return }
         guard text.count <= Remote.Limits.text else {
             composerError = String(localized: "That message is too long to send.")
             return
@@ -568,63 +615,63 @@ final class AppModel {
             return
         }
         let mode: Requests.Send.Mode = (store.state?.status.isBusy ?? false) ? (busyMode == .steer ? .steer : .followUp) : .prompt
-        let sentIn = era
-        let outgoing = Unconfirmed(draft: draft, text: text, store: store)
-        unconfirmed[session] = nil
-        sending = true
-        defer { sending = false }
+        var message = Posted(key: UUID().uuidString.lowercased(), computer: current?.id, session: session, title: store.state?.title,
+                             epoch: store.epoch, draft: draft, text: text, photos: photos, mode: mode)
+        // All of the box goes, so the doubt goes with it, and comes back if it is refused.
+        message.doubts = doubts(in: session)
+        doubts[session] = nil
+        mine.insert(message.key)
+        posted.append(message)
+        photoProblem[session] = nil
+        clearSentence(session)
+        await post(message, over: conn)
+    }
+
+    /// Sends what `posted` holds, the first time or once more.
+    func post(_ p: Posted, over conn: RemoteConnection) async {
+        let session = p.session, sentIn = era
         do {
-            _ = try await conn.request(Requests.Send(session: session, text: text, mode: mode))
-            guard era == sentIn else { return }
-            composerError = nil
-            // Keep anything typed while it was sending.
-            took(draft, from: session)
+            let images = await Self.images(p.photos)
+            _ = try await conn.request(Requests.Send(session: session, epoch: p.epoch, text: p.text, images: images, mode: p.mode,
+                                                     key: p.key), timeout: Self.patience(p.photos))
+            // Whatever is on screen by now. What was typed meanwhile stays.
+            hear([p.key: .waiting])
+            lostStops.remove(session)
+            // The answer to a repeated one is that of the first, which may be over by now.
+            if !p.repeats { await look(in: session) }
         } catch let error as RemoteError {
-            guard era == sentIn else { return }
+            guard let i = posted.firstIndex(where: { $0.key == p.key && $0.stage == .sending }) else { return }
             if case .server(_, let message) = error {
-                if await !closedIfGone(store, error), era == sentIn, conversation?.session == session { composerError = message }
+                toBeRead(p, .returned)
+                posted.remove(at: i)
+                // OPM Desktop started again since the first time, and knows nothing of that.
+                doubt(p.doubts, in: session)
+                if !p.repeats, case .server(.notFound, _) = error { doubt([Doubt(p)], in: session) }
+                guard era == sentIn else { return }
+                if let store = conversation, store.session == session, await closedIfGone(store, error) { return }
+                if era == sentIn { tell(session, message) }
                 return
             }
-            // No answer: it may have arrived. Look once caught up, and never send it a second time unasked.
-            unconfirmed[session] = outgoing
-            guard let shown = conversation, shown.session == session else { return }
-            composerError = String(localized: "Your computer didn’t confirm your message. Checking whether it arrived…")
-            checkUnconfirmed(shown)
-            if connection === conn { await confirm(store) }
+            // No answer: it may have arrived.
+            posted[i].stage = .looking
+            guard era == sentIn else { return }
+            if conversation?.session == session, sentenceSeen || composerError == nil { composerError = Self.checking }
+            // On whatever connection there is: a new one may have asked before this one was given up.
+            if isConnected { await look(in: session) }
         } catch {
+            posted.removeAll { $0.key == p.key }
             composerError = RemoteError.disconnected.message
         }
     }
 
-    /// Whether this session's last message is still being looked for; sending waits for that.
-    var confirming: Bool {
-        guard let session = conversation?.session, let u = unconfirmed[session] else { return false }
-        return !u.settled
+    @concurrent
+    private static func images(_ photos: [Photo]) async -> [Requests.Send.Image]? {
+        photos.isEmpty ? nil : photos.map { .init(mimeType: "image/jpeg", data: $0.jpeg.base64EncodedString()) }
     }
 
-    /// The message turned up in the conversation or the queue: it was sent after all.
-    private func checkUnconfirmed(_ store: ConversationStore) {
-        guard let u = unconfirmed[store.session], u.arrived(in: store) else { return }
-        unconfirmed[store.session] = nil
-        took(u.draft, from: store.session)
-        composerError = nil
-    }
-
-    /// After watching again: everything missed comes before the answer to one more request. Then a moment for the
-    /// message to show, and if it hasn't, say so. It is still looked for after that, in case it's late.
-    private func confirm(_ store: ConversationStore) async {
-        guard unconfirmed[store.session]?.settled == false, let conn = connection else { return }
-        do {
-            _ = try await conn.request(Requests.Sessions())
-        } catch RemoteError.disconnected {
-            return
-        } catch {}
-        try? await Task.sleep(for: settings.confirmGrace)
-        guard connection === conn, conversation === store, store.isLoaded else { return }
-        checkUnconfirmed(store)
-        guard unconfirmed[store.session] != nil else { return }
-        unconfirmed[store.session]?.settled = true
-        composerError = String(localized: "Your message may not have been sent. Check before you send it again.")
+    /// Longer than for a text alone, by what the photos take on a slow line.
+    private static func patience(_ photos: [Photo]) -> Duration {
+        .seconds(30 + photos.reduce(0) { $0 + $1.jpeg.count } / 40_000)
     }
 
     func stop() async {
@@ -634,104 +681,73 @@ final class AppModel {
             try await halt(store.session, title: store.state?.title, on: conn)
         } catch {
             guard era == sentIn else { return }
-            if await !closedIfGone(store, error), conversation === store { composerError = Self.sentence(error) }
+            // What came back unsure says more than that the link is down.
+            if await !closedIfGone(store, error), conversation === store, !isDoubtful(store.session) { tell(store.session, Self.sentence(error)) }
         }
     }
 
     /// Stops a session, open or not, and puts what the computer still had waiting back into its box.
     func halt(_ session: String, title: String?, on conn: RemoteConnection) async throws {
-        guard returning.insert(session).inserted else { return }
+        guard stopping.insert(session).inserted else { return }
+        returning.insert(session)
         let sentIn = era
-        defer { if era == sentIn { release(session) } }
-        // An earlier stop may have been lost, and what it took not found yet.
-        let earlier = held[session]
-        held[session] = earlier ?? HeldQueue(computer: current?.id, title: title)
-        held[session]?.lost = false
-        if let store = conversation, store.session == session { noteHeld(store) }
-        do {
-            let queued = try await conn.request(Requests.Stop(session: session)).queued
-            guard era == sentIn else { return }
-            held[session]?.remove(queued)
-            if earlier == nil { held[session] = nil } else { lose(session) }
-            giveBack(queued, to: session)
-        } catch {
-            if era == sentIn { lose(session) }
-            throw error
-        }
-    }
-
-    func forgetHeld(_ session: String) { held[session] = nil }
-
-    private func noteHeld(_ store: ConversationStore) {
-        if held[store.session]?.lost == false { held[store.session]?.note(store) }
-    }
-
-    /// No answer will say what waited in this session: look for it, now or when it is watched again.
-    private func lose(_ session: String) {
-        held[session]?.lost = true
-        if held[session]?.texts.isEmpty == true { held[session] = nil }
-        if let store = conversation, store.session == session, isConnected { Task { await recover(store) } }
-    }
-
-    /// After a stop whose answer was lost: what the computer no longer has goes back into the box, once, and is never
-    /// sent from here. What it still has stays there; the stop may only be late, so that is watched for a while.
-    private func recover(_ store: ConversationStore) async {
-        let session = store.session
-        guard held[session]?.lost == true, let conn = connection else { return }
-        // Everything missed comes before this answer.
-        _ = try? await conn.request(Requests.Sessions())
-        let end = ContinuousClock.now + settings.lateStop
-        var last: [String] = []
-        while connection === conn, conversation === store, store.isLoaded, let h = held[session], h.lost {
-            let missing = h.missing(in: store)
-            // Twice in a row: a message leaves the queue a moment before it shows in the conversation.
-            if !missing.isEmpty, missing == last {
-                let sure = h.isSure(in: store) && unconfirmed[session] == nil
-                held[session]?.remove(missing)
-                returning.insert(session)
-                giveBack(missing, to: session)
+        defer {
+            if era == sentIn {
+                stopping.remove(session)
+                stopEnded(session)
                 release(session)
-                composerError = sure
-                    ? String(localized: "Your computer didn’t confirm the stop. What was still waiting is back in the message box.")
-                    : String(localized: "Your computer didn’t confirm the stop. What was waiting is back in the message box, but it may have been sent. Check before you send it again.")
-            } else if missing.isEmpty, !h.isWaiting(in: store) || ContinuousClock.now > end {
-                held[session] = nil
             }
-            last = missing
-            try? await Task.sleep(for: settings.confirmGrace)
+        }
+        // What Pi doesn't have yet is not to reach it after this.
+        for i in posted.indices where posted[i].session == session { posted[i].repeats = false }
+        do {
+            let reply = try await conn.request(Requests.Stop(session: session))
+            guard era == sentIn else { return }
+            handBack(reply.queued, reply.keys, to: session)
+            // Until the page shows that the run is over: the second tap of two is not a second stop.
+            let end = ContinuousClock.now + settings.returnGrace
+            while era == sentIn, isConnected, let store = conversation, store.session == session, store.state?.status.isBusy == true, .now < end {
+                try? await Task.sleep(for: .milliseconds(20))
+            }
+        } catch {
+            if case RemoteError.server = error { throw error }
+            lostStops.insert(session)
+            if era == sentIn { await stopLost(session) }
+            throw error
         }
     }
 
     /// The box with these before what is typed in it, a blank line between.
     private static func box(_ queued: [String], _ draft: String) -> String {
+        // One with photos alone has no words.
+        let queued = queued.filter { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
         guard !queued.isEmpty else { return draft }
         let blank = draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         return (queued + (blank ? [] : [draft])).joined(separator: "\n\n")
     }
 
-    /// Messages a stop took out of the queue go back into the session's box, before what is typed there.
-    func giveBack(_ queued: [String], to session: String) {
-        guard !queued.isEmpty else { return }
-        drafts[session] = Self.box(queued, drafts[session] ?? "")
+    /// Messages that waited go back into the session's box, before what is typed there.
+    func giveBack(_ messages: [(text: String, photos: [Photo])], to session: String) {
+        // Of photos alone that came from elsewhere nothing is here.
+        let messages = messages.filter { !$0.photos.isEmpty || !$0.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+        guard !messages.isEmpty else { return }
+        drafts[session] = Self.box(messages.map(\.text), drafts[session] ?? "")
+        putBack(messages.flatMap(\.photos), in: session)
         if conversation?.session == session {
-            AccessibilityNotification.Announcement(queued.count == 1 ? String(localized: "A message that was waiting is back in the message box")
-                : String(localized: "\(queued.count) messages that were waiting are back in the message box")).post()
+            AccessibilityNotification.Announcement(messages.count == 1 ? String(localized: "A message that was waiting is back in the message box")
+                : String(localized: "\(messages.count) messages that were waiting are back in the message box")).post()
         }
     }
 
     /// Send comes where Stop was, so a second tap on Stop lands on it: it takes no taps for a moment after.
-    private func release(_ session: String) {
-        guard !(drafts[session] ?? "").isEmpty else { returning.remove(session); return }
-        Task { [era] in
+    func release(_ session: String) {
+        releases[session]?.cancel()
+        guard !(drafts[session] ?? "").isEmpty || !(boxPhotos[session] ?? []).isEmpty else { returning.remove(session); return }
+        releases[session] = Task { [era] in
             try? await Task.sleep(for: settings.returnGrace)
-            if self.era == era { returning.remove(session) }
+            // Another stop may be on its way by now: that one lets go.
+            if !Task.isCancelled, self.era == era, !stopping.contains(session) { returning.remove(session) }
         }
-    }
-
-    /// The message was sent: it leaves the box, and what a stop put before it meanwhile stays.
-    private func took(_ draft: String, from session: String) {
-        guard let now = drafts[session] else { return }
-        if now == draft { drafts[session] = "" } else if now.hasSuffix("\n\n" + draft) { drafts[session] = String(now.dropLast(draft.count + 2)) }
     }
 
     // MARK: Pairing
@@ -750,7 +766,7 @@ final class AppModel {
         }
         if code.v < Remote.protocolVersion {
             pairing = .failed(.init(kind: .updateComputer, title: String(localized: "Update OPM Desktop"),
-                                    message: String(localized: "OPM Desktop on \(code.name) is older than this app. Update OPM Desktop there, then show a new code.")))
+                                    message: Self.olderThanThis(code.name)))
             return
         }
         pairingConnection?.close()
@@ -773,6 +789,7 @@ final class AppModel {
             let reply = try await conn.request(Requests.Pair(app: settings.appVersion, code: code.code, phone: settings.phoneName),
                                                timeout: settings.pairTimeout)
             guard pairingConnection === conn else { conn.close(); return }
+            try Self.checkAge(of: reply.computer, sentence: Self.olderThanThis(code.name))
             try tokens.save(reply.token, for: reply.computer.id)
             pairingConnection = nil
             Log.info("paired")
@@ -786,6 +803,15 @@ final class AppModel {
             pairing = .failed(Self.failure(error, name: code.name))
             Log.info("pairing failed")
         }
+    }
+
+    private static func olderThanThis(_ name: String) -> String {
+        String(localized: "OPM Desktop on \(name) is older than this app. Update OPM Desktop there, then show a new code.")
+    }
+
+    /// One that can't say what became of a message isn't used at all.
+    private static func checkAge(of computer: RemoteComputer, sentence: String) throws {
+        guard computer.features?.contains(RemoteComputer.Feature.messageKeys) == true else { throw RemoteError.server(code: .updateComputer, message: sentence) }
     }
 
     private static func failure(_ error: Error, name: String) -> PairingFailure {
@@ -818,6 +844,9 @@ final class AppModel {
     private func adopt(_ conn: RemoteConnection, computer: PairedComputer, remote: RemoteComputer) {
         leaveComputer()
         update(computer)
+        // The computer knows this phone by a new id now, and nothing of what the old one sent: the same key would not keep
+        // a message from being sent twice.
+        for i in posted.indices where posted[i].computer == computer.id { posted[i].repeats = false }
         current = computer
         paired.currentID = computer.id
         notice = nil
@@ -829,7 +858,7 @@ final class AppModel {
         connection = conn
         connected(remote)
         conn.startHeartbeat(every: settings.heartbeat)
-        Task { await loadSessions() }
+        Task { await catchUp(gen: gen) }
     }
 
     func cancelPairing() {
@@ -848,6 +877,7 @@ final class AppModel {
         if let i = computers.firstIndex(where: { $0.id == computer.id }) { computers[i] = computer } else { computers.append(computer) }
         if current?.id == computer.id { current = computer }
         paired.save(computers)
+        keepSent()
     }
 
     func switchTo(_ id: String) {
@@ -865,6 +895,8 @@ final class AppModel {
         tokens.remove(for: id)
         computers.removeAll { $0.id == id }
         paired.save(computers)
+        remembered.removeAll { $0.sent.computer == id }
+        keepSent()
         guard current?.id == id else { return }
         leaveComputer()
         current = computers.first
@@ -880,19 +912,31 @@ final class AppModel {
 
     /// Drops the connection and what came from it. Out of the demo, that is all of it, whatever was typed included.
     private func leaveComputer() {
+        dictation?.stop() // a late word must not land in another computer's box
+        dictationProblem = nil
+        keepUnseen()
         if isDemo {
             isDemo = false
             savedBeforeDemo = nil
             drafts = [:]
-            held = held.filter { $0.value.computer != current?.id }
+            boxPhotos = [:]
+            photoProblem = [:]
+            posted.removeAll { $0.computer == current?.id }
+            askAgain { _ in true }
+            doubts = [:]
+            notes = [:]
+            lostStops = []
             lastConnected = nil
         }
         era += 1
-        // No answer comes from there any more. What waited is kept like what was typed, for when it is in use again.
+        images.forget()
+        // No answer comes from there any more. What was sent is kept, to be asked for when it is in use again.
+        for i in posted.indices where posted[i].stage == .sending { posted[i].stage = .looking }
+        for i in posted.indices { posted[i].isBack = false }
         returning = []
-        for session in held.keys { held[session]?.lost = true }
-        held = held.filter { !$0.value.texts.isEmpty }
-        unconfirmed = [:]
+        stopping = []
+        let cards = Set(closed.flatMap(\.keys))
+        askAgain { cards.contains($0.sent.key) }
         closed = []
         asks = [:]
         answerNote = nil
@@ -947,7 +991,10 @@ final class AppModel {
         leaveComputer()
         tokens.removeAll()
         paired.clear()
+        remembered = []
+        theme = .system
         computers = []
         current = nil
+        keepSent()
     }
 }

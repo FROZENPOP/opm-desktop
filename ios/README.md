@@ -19,7 +19,13 @@ The scheme starts the fake server on ports 47625 and 47626 before the tests and 
 
 `TEST_RUNNER_FAKE_REMOTE_PORT=<port>` uses a fake server you started yourself, with its control port one higher, so suites can run side by side on several simulators.
 
-There is no development team in the project. To run on a phone, pick yours under Signing & Capabilities, and don't commit it.
+There is no development team in the project; the simulator needs none. To run on a phone, write yours into `ios/Signing.local.xcconfig`, which git ignores, and leave Signing & Capabilities as it is:
+
+```
+DEVELOPMENT_TEAM = ABCDE12345
+```
+
+The simulator has no camera and recognises no speech. Debug builds take stand-ins from the environment: `OPM_SCANNER=allowed` (or `refused`, `broken`), `OPM_CAMERA=works` (or `refused`, `large`), `OPM_SPEECH=works` (or `slow`, `taken`, `refused`, `language`, `offline`). On a real phone the words come from Apple's recogniser on the phone itself (`Model/Recogniser.swift`); it needs only the microphone's permission, and iOS downloads a language once.
 
 ## Run it against the fake server
 
@@ -27,7 +33,7 @@ There is no development team in the project. To run on a phone, pick yours under
 node test/fake-remote/fake-remote.mjs
 ```
 
-It prints a pairing code. In the simulator choose **Paste a code** and paste it. The header of `fake-remote.mjs` lists its switches: cutting the network, losing or delaying the answer to a request, refusing a code, ending a session, naming a folder or a session anything, asking any kind of question and answering or replacing it "on the computer", being a Windows computer (`/platform?v=windows`), restarting the computer's app (new ids for everything), another computer with archived sessions or subagents (`/scene?v=managed`, `shop`, `subagents`), an older OPM Desktop that can't manage sessions (`/old`), a 400-item session that streams without end. `node test/fake-remote/check.mjs` checks the server itself.
+It prints a pairing code. In the simulator choose **Paste a code** and paste it. The header of `fake-remote.mjs` lists its switches: cutting the network, losing or delaying the answer to a request, refusing a code, ending a session, naming a folder or a session anything, asking any kind of question and answering or replacing it "on the computer", being a Windows computer (`/platform?v=windows`), restarting the computer's app (new ids for everything), another computer with archived sessions or subagents (`/scene?v=managed`, `shop`, `subagents`), an older OPM Desktop that can't manage sessions (`/old`), going on in another conversation (`/goon`), code changes and images of your own (`/changes`, `/image`), a 400-item session that streams without end. `node test/fake-remote/check.mjs` checks the server itself.
 
 ## Run it against OPM Desktop
 
@@ -37,7 +43,7 @@ From the repository, with a build (`npx electron-vite build`) and a folder `$DIR
 OPM_HEADLESS=1 OPM_REMOTE=1 OPM_REMOTE_ALLOW=1 OPM_REMOTE_HOST=127.0.0.1 OPM_REMOTE_CODE_FILE=$DIR/code.json OPM_PI_BIN="node $PWD/test/fake-pi/fake-pi.mjs" PI_CODING_AGENT_SESSION_DIR=$DIR/sessions npx electron out/main/index.js --user-data-dir=$DIR/profile
 ```
 
-`code.json` then holds a pairing code, renewed every minute. `RealHostTests` also answers an approval and starts a session. It expects a saved session of 240 messages, in turn "Real question 1" to "Real question 120" and an answer to each, and a second one of four messages that starts with "Spare question 1". It adds to the first, and renames, archives and deletes the second, so restart OPM Desktop with fresh ones before each run. What it deletes goes to the Trash of the disk that `sessions/` is on: put the folder on a disk image to keep it out of your own.
+`code.json` then holds a pairing code, renewed every minute. `RealHostTests` also answers an approval and starts a session. It expects a saved session of 240 messages, in turn "Real question 1" to "Real question 120" and an answer to each, and a second one of four messages that starts with "Spare question 1". The first one's folder holds a `README.md` with the line "Hello". It adds to the first, and renames, archives and deletes the second, so restart OPM Desktop with fresh ones before each run. What it deletes goes to the Trash of the disk that `sessions/` is on: put the folder on a disk image to keep it out of your own.
 
 One of them loses the answer to a stop. It skips unless a small proxy runs between the two, which cuts the phone off at its first stop (47615 is OPM Desktop's port):
 
@@ -54,7 +60,7 @@ and `TEST_RUNNER_LOST_STOP_PORT=47617` tells the test.
 | `OPMRemote/Connection` | The WebSocket (Network.framework), reconnecting, the Keychain, paired computers |
 | `OPMRemote/Model` | The protocol's types, the conversation built from snapshots and updates, the app's state |
 | `OPMRemote/Demo` | The demo: a pretend computer inside the app, no network |
-| `OPMRemote/Features` | The screens: `Pairing`, `Sessions` (the list, archived ones, what a row offers, swiping back in), `Conversation` (with subagents), `Approvals` (the question card and the guard on its taps), `NewSession` (starting one, choosing a model), `Settings` |
+| `OPMRemote/Features` | The screens: `Pairing`, `Sessions` (the list, archived ones, what a row offers, swiping back in), `Conversation` (with subagents), `Approvals` (the question card and the guard on its taps), `Changes` (what a session changed, file by file), `Photos` (adding, sending and looking at them), `Dictation`, `NewSession` (starting one, choosing a model), `Settings` |
 | `OPMRemote/Design` | Colours, sizes, shared styles |
 
 ## Approving
