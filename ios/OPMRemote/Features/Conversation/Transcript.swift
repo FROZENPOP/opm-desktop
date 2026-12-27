@@ -18,9 +18,6 @@ final class TranscriptPlace {
     fileprivate(set) var atEnd = true
     @ObservationIgnored fileprivate weak var scroll: TranscriptScroll?
 
-    /// The row that says older messages are coming is in view, with no finger on the page, and it doesn't glide.
-    var wantsOlder: Bool { scroll.map { $0.isOlderShown && !$0.isMoving } ?? false }
-
     func toEnd(slide: Bool = false) { scroll?.toEnd(slide: slide) }
 }
 

@@ -82,6 +82,17 @@ final class ConversationUITests: RemoteTestCase {
         return out
     }
 
+    /// Up from the end, to where there are questions on the page: a small phone's may be full of one long answer.
+    private func readFurtherUp(_ app: XCUIApplication) {
+        app.transcript.swipeDown()
+        app.transcript.swipeDown()
+        Thread.sleep(forTimeInterval: 1.5)
+        for _ in 0..<6 where questions(app).isEmpty {
+            app.transcript.swipeDown()
+            Thread.sleep(forTimeInterval: 1.5)
+        }
+    }
+
     /// Where a finger can take hold of the conversation: under the banner, which on a small phone covers its beginning.
     private func top(_ app: XCUIApplication) -> CGFloat {
         let banner = app.buttons["waitingBanner"].firstMatch
@@ -325,18 +336,19 @@ final class ConversationUITests: RemoteTestCase {
         FakeRemote.control("/put?session=s-3", body: (1...60).map { ["op": "put", "item": ["id": "t\($0)", "kind": "text", "markdown": "Question number \($0): " + String(repeating: "word ", count: $0 % 5 == 0 ? 60 : 3)]] })
         let app = pairedApp()
         app.openSession("s-3")
-        XCTAssertTrue(text(containing: "Question number 60:", in: app).waitForExistence(timeout: 10))
+        let last = text(containing: "Question number 60:", in: app)
+        XCTAssertTrue(last.waitForExistence(timeout: 10))
         for i in 1...2 {
             app.messageField.tap()
             XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 5))
             Thread.sleep(forTimeInterval: 0.7)
-            XCTAssertNotNil(questions(app)[60], "over the keyboard, \(i)")
+            XCTAssertEqual(last.frame.maxY, app.transcript.frame.maxY - 18, accuracy: 3, "over the keyboard, \(i)")
             let y = app.transcript.frame.minY + 40
             app.drag(from: y, by: app.frame.height - y - 30)
             XCTAssertTrue(app.keyboards.firstMatch.waitForNonExistence(timeout: 3), "\(i)")
             if app.buttons["jumpToLatest"].waitForExistence(timeout: 2) { app.buttons["jumpToLatest"].tap() }
             Thread.sleep(forTimeInterval: 0.7)
-            XCTAssertNotNil(questions(app)[60], "at the end again, \(i)")
+            XCTAssertEqual(last.frame.maxY, app.transcript.frame.maxY - 18, accuracy: 3, "at the end again, \(i)")
         }
     }
 
@@ -412,9 +424,7 @@ final class ConversationUITests: RemoteTestCase {
             XCTAssertTrue(last.isHittable, "without it, \(i)")
         }
         // Someone who reads further up is left alone by it.
-        app.transcript.swipeDown()
-        app.transcript.swipeDown()
-        Thread.sleep(forTimeInterval: 1)
+        readFurtherUp(app)
         let before = questions(app)
         FakeRemote.control("/ask?session=s-3", body: FakeRemote.approval("room-9", "npm run last"))
         app.waitForQuestion("npm run last")
@@ -462,9 +472,7 @@ final class ConversationUITests: RemoteTestCase {
         atTheEnd("the photo is gone")
 
         // A reader further up has the same message on the page, on either side.
-        app.transcript.swipeDown()
-        app.transcript.swipeDown()
-        Thread.sleep(forTimeInterval: 1.5)
+        readFurtherUp(app)
         let before = questions(app)
         guard let n = before.keys.min() else { return XCTFail("no question on the page") }
         XCUIDevice.shared.orientation = .landscapeLeft

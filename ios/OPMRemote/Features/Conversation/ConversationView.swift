@@ -178,7 +178,7 @@ struct ConversationView: View {
                        waiting: askedThere ? SessionWords.waitingThere(model.sessions?.first { $0.id == sessionID }) : nil,
                        sides: EdgeInsets(top: 0, leading: page.safeAreaInsets.leading, bottom: 0, trailing: page.safeAreaInsets.trailing),
                        more: store.more, olderProblem: store.olderProblem,
-                       loadOlder: { Task { await model.loadOlder { place.wantsOlder } } })
+                       loadOlder: { Task { await model.loadOlder() } })
                 .ignoresSafeArea(.container, edges: .horizontal)
         }
         .onChange(of: store.state?.status) { old, new in
