@@ -292,6 +292,8 @@ func auditAccessibility(_ app: XCUIApplication, _ screen: String) throws {
         // From the fourth line on, larger text pushes a file's lines off the page: testTheDemoAtTheLargestText measures them.
         if issue.auditType == .dynamicType, screen == "changes", let e,
            e.frame.minY >= text(containing: "Line 14, )", in: app).frame.minY - 1 { return true }
+        // The last section of Settings likewise: AboutUITests.testNothingIsCutAtTheLargestText measures its rows.
+        if issue.auditType == .dynamicType, screen == "settings", let e, e.frame.minY >= app.staticTexts["About"].frame.minY { return true }
         // The same for all of them, below the note that a refresh failed; and that stops growing two sizes early.
         if issue.auditType == .dynamicType, screen == "changes that may be old" { return true }
         // A page's title is one line between two buttons, shortened where it must be; held, or read out, it is whole.

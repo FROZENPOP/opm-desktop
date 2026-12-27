@@ -31,9 +31,10 @@ struct SettingsSheet: View {
                     }
                     .accessibilityIdentifier("pairAnother")
                 } header: {
-                    Text("Computers")
+                    Text("Computers").foregroundStyle(Palette.muted)
                 } footer: {
                     Text("A paired phone can do what the person at the computer can do, including approving commands.")
+                        .foregroundStyle(Palette.muted)
                 }
                 .listRowBackground(Palette.raised)
 
@@ -47,17 +48,17 @@ struct SettingsSheet: View {
                     .frame(minHeight: Metrics.target)
                     .accessibilityIdentifier("theme")
                 } header: {
-                    Text("Appearance")
+                    Text("Appearance").foregroundStyle(Palette.muted)
                 }
                 .listRowBackground(Palette.raised)
 
                 Section {
-                    LabeledContent("OPM Remote", value: "\(model.settings.appVersion) (\(model.settings.build))")
-                    LabeledContent("Protocol", value: "\(Remote.protocolVersion)")
+                    fact("OPM Remote", "\(model.settings.appVersion) (\(model.settings.build))")
+                    fact("Protocol", "\(Remote.protocolVersion)")
                     page("Privacy policy", "privacy")
                     page("Help", "support")
                 } header: {
-                    Text("About")
+                    Text("About").foregroundStyle(Palette.muted)
                 }
                 .listRowBackground(Palette.raised)
             }
@@ -81,6 +82,10 @@ struct SettingsSheet: View {
                 Text("This phone forgets the computer. To use it again, pair with a new code.")
             }
         }
+    }
+
+    private func fact(_ name: LocalizedStringKey, _ value: String) -> some View {
+        LabeledContent { Text(value).foregroundStyle(Palette.muted) } label: { Text(name) }
     }
 
     /// A page about the app, in the browser.

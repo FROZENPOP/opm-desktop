@@ -40,12 +40,17 @@ final class AboutUITests: RemoteTestCase {
     }
 
     func testNothingIsCutAtTheLargestText() {
+        let usual = settings()
+        let ids = ["OPM Remote", "Protocol", "about-privacy", "about-support"]
+        let before = ids.map { row($0, in: usual).frame.height }
+        usual.terminate()
         let app = settings(["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"])
-        for id in ["about-privacy", "about-support"] {
+        for (id, height) in zip(ids, before) {
             let row = row(id, in: app)
             XCTAssertTrue(row.isHittable, id)
-            XCTAssertGreaterThanOrEqual(row.frame.minX, 0)
-            XCTAssertLessThanOrEqual(row.frame.maxX, app.frame.maxX)
+            XCTAssertGreaterThanOrEqual(row.frame.minX, 0, id)
+            XCTAssertLessThanOrEqual(row.frame.maxX, app.frame.maxX, id)
+            XCTAssertGreaterThan(row.frame.height, height + 15, "\(id) doesn’t grow with the text")
         }
     }
 }
