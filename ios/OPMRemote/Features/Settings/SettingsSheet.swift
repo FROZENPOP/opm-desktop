@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// Paired computers (switch, remove), pairing another, and the app's version.
+/// Paired computers (switch, remove), pairing another, the theme, and about the app.
 struct SettingsSheet: View {
     @Environment(AppModel.self) private var model
     @Environment(\.dismiss) private var dismiss
@@ -54,6 +54,8 @@ struct SettingsSheet: View {
                 Section {
                     LabeledContent("OPM Remote", value: "\(model.settings.appVersion) (\(model.settings.build))")
                     LabeledContent("Protocol", value: "\(Remote.protocolVersion)")
+                    page("Privacy policy", "privacy")
+                    page("Help", "support")
                 } header: {
                     Text("About")
                 }
@@ -79,6 +81,21 @@ struct SettingsSheet: View {
                 Text("This phone forgets the computer. To use it again, pair with a new code.")
             }
         }
+    }
+
+    /// A page about the app, in the browser.
+    private func page(_ title: LocalizedStringKey, _ file: String) -> some View {
+        SwiftUI.Link(destination: URL(string: "https://github.com/FROZENPOP/opm-desktop/blob/main/docs/remote/\(file).md")!) {
+            HStack(spacing: 12) {
+                Text(title).foregroundStyle(Palette.text).multilineTextAlignment(.leading)
+                Spacer(minLength: 0)
+                Image(systemName: "arrow.up.right").foregroundStyle(Palette.muted).accessibilityHidden(true)
+            }
+            .frame(minHeight: Metrics.target)
+            .contentShape(Rectangle())
+        }
+        .accessibilityHint("Opens in your browser")
+        .accessibilityIdentifier("about-\(file)")
     }
 
     private func row(_ computer: PairedComputer) -> some View {
