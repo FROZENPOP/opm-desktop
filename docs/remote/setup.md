@@ -81,13 +81,13 @@ A code works once, for two minutes; OPM Desktop shows a new one before it runs o
 
 - **Follow.** Tap a session to open it. Replies, commands and edits appear as they happen. What you do on one side shows on the other.
 - **Send.** While Pi is working, your message steers the run: it arrives between Pi's steps. To send it when Pi has finished instead, tap **Steer** and choose **Queue**. The square button stops the run.
-- **Approve.** A session that waits for you says **Needs approval**. For a command, the card shows all of it. For a file, it shows which file Pi wants to edit or write; you can read the changed lines once that is done. <!-- the lines: after ios-changes-media --> **Allow once** allows only that. The button below it, such as **Allow commands for this session**, also allows the ones like it that come later in the session.
+- **Approve.** A session that waits for you says **Needs approval**. For a command, the card shows all of it. For a file, it shows which file Pi wants to edit or write; you can read the changed lines once that is done. **Allow once** allows only that. The button below it, such as **Allow commands for this session**, also allows the ones like it that come later in the session.
 - **Start.** **New session** offers the folders you have used in OPM Desktop, and your models. Add a new folder on the computer.
 - **Tidy up.** Swipe a session that isn't running to the left to archive or delete it. Hold any session to rename it. Archived sessions stay on the computer. Deleted ones go to its Trash or Recycle Bin.
-- **See the code changes.** A session's changes open file by file, with the lines added and removed. <!-- after ios-changes-media -->
-- **Add photos** from your library or the camera, when the model takes images. <!-- after ios-changes-media -->
-- **Dictate.** The microphone button turns speech into text in the message box. It never sends by itself. The first time you use a language, the iPhone may have to download its speech model from Apple. <!-- after ios-changes-media -->
-- **Light or dark.** The app follows the iPhone, or choose under **Theme** in its Settings. <!-- after ios-changes-media -->
+- **See the code changes.** Tap the page button at the top right of a session, or one edit in it. The changes open file by file, with the lines added and removed. What commands changed isn't listed.
+- **Add photos.** The picture button takes them from your library or the camera, up to six in a message, when the model takes images.
+- **Dictate.** The microphone button turns speech into text in the message box. It never sends by itself. The first time you use a language, the iPhone may have to download its speech model from Apple.
+- **Light or dark.** The app follows the iPhone, or choose under **Theme** in its Settings.
 
 A few things stay on the computer: the permission level, commands that begin with `/`, and folders you haven't used yet.
 

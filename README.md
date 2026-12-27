@@ -43,7 +43,7 @@ Closing the window keeps the app in the menu bar so Pi can keep working; click i
 - follow a session live, send messages, steer or stop a run
 - allow or deny what Pi asks for: you see the whole command, or which file it wants to change
 - start a session in a folder you have used, with the model you choose
-- read the code changes, add photos, and dictate a message <!-- after ios-changes-media -->
+- read the code changes, add photos, and dictate a message
 - follow subagents, and rename, archive or delete sessions
 
 The phone connects straight to your computer over your own [Tailscale](https://tailscale.com) network. We run no server, there is no account to make with us, and the app collects nothing about you for us: see its [privacy policy](docs/remote/privacy.md).

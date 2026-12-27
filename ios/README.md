@@ -1,6 +1,6 @@
 # OPM Remote
 
-The iPhone app that controls OPM Desktop over the owner's Tailscale network. SwiftUI, iOS 26 and later, iPhone only, no third-party packages. The design is `ARCHITECTURE.md` (v13); the messages are `src/shared/remote.ts`, mirrored by hand in `OPMRemote/Model/Protocol.swift` and `Messages.swift`.
+The iPhone app that controls OPM Desktop over the owner's Tailscale network. SwiftUI, iOS 26 and later, iPhone only, no third-party packages. The design is `ARCHITECTURE.md` (v13 to v15); the messages are `src/shared/remote.ts`, mirrored by hand in `OPMRemote/Model/Protocol.swift` and `Messages.swift`.
 
 ## Build and test
 
@@ -12,9 +12,10 @@ cd ios && xcodebuild test -project OPMRemote.xcodeproj -scheme OPMRemote -destin
 
 If `xcode-select -p` points at the command line tools, put `DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer` in front.
 
-The scheme starts the fake server on ports 47625 and 47626 before the tests and stops it after them. Two kinds of tests skip unless you ask for them (`TEST_RUNNER_` hands a variable to the tests):
+The scheme starts the fake server on ports 47625 and 47626 before the tests and stops it after them. Three kinds of tests skip unless you ask for them (`TEST_RUNNER_` hands a variable to the tests):
 
 - `ScreenshotTests`: `TEST_RUNNER_SHOTS_DIR=<folder>` writes a picture of every screen, light, dark and at the largest text size.
+- `StorePictureTests`: `TEST_RUNNER_STORE_DIR=<folder>` takes the App Store's and the guide's pictures from the demo, light and dark, in the simulator's own size (iPhone 17: 1206 × 2622, iPhone 17 Pro Max: 1320 × 2868).
 - `RealHostTests`: `TEST_RUNNER_REMOTE_CODE_FILE=<file>` runs the app against OPM Desktop itself (below).
 
 `TEST_RUNNER_FAKE_REMOTE_PORT=<port>` uses a fake server you started yourself, with its control port one higher, so suites can run side by side on several simulators.
@@ -25,7 +26,7 @@ There is no development team in the project; the simulator needs none. To run on
 DEVELOPMENT_TEAM = ABCDE12345
 ```
 
-The simulator has no camera and recognises no speech. Debug builds take stand-ins from the environment: `OPM_SCANNER=allowed` (or `refused`, `broken`), `OPM_CAMERA=works` (or `refused`, `large`), `OPM_SPEECH=works` (or `slow`, `taken`, `refused`, `language`, `offline`). On a real phone the words come from Apple's recogniser on the phone itself (`Model/Recogniser.swift`); it needs only the microphone's permission, and iOS downloads a language once.
+The simulator has no camera and recognises no speech. Debug builds, and only those, take stand-ins from the environment: `OPM_SCANNER=allowed` (or `refused`, `broken`), `OPM_CAMERA=works` (or `refused`, `large`), `OPM_SPEECH=works` (or `slow`, `taken`, `refused`, `language`, `offline`). On a real phone the words come from Apple's recogniser on the phone itself (`Model/Recogniser.swift`); it needs only the microphone's permission, and iOS downloads a language once.
 
 ## Run it against the fake server
 
@@ -62,6 +63,14 @@ and `TEST_RUNNER_LOST_STOP_PORT=47617` tells the test.
 | `OPMRemote/Demo` | The demo: a pretend computer inside the app, no network |
 | `OPMRemote/Features` | The screens: `Pairing`, `Sessions` (the list, archived ones, what a row offers, swiping back in), `Conversation` (with subagents), `Approvals` (the question card and the guard on its taps), `Changes` (what a session changed, file by file), `Photos` (adding, sending and looking at them), `Dictation`, `NewSession` (starting one, choosing a model), `Settings` |
 | `OPMRemote/Design` | Colours, sizes, shared styles |
+
+## For the App Store
+
+- The icon is `OPMRemote/AppIcon.icon`, made for Icon Composer; Xcode draws the light, dark, tinted and clear ones from it.
+- `PrivacyInfo.xcprivacy` names each API that Apple wants a reason for. If you start using one (file dates, free space, the active keyboards, the time since the phone started, `UserDefaults`), add it there, and to `StoreTests`.
+- What the app stores or sends is in `docs/remote/privacy.md`. A change to either belongs in the same pull request.
+- The app has no encryption of its own, so `ITSAppUsesNonExemptEncryption` is NO. That has to be looked at again if it ever gets some.
+- Settings links to the privacy policy and the help page on GitHub, on `main`. Moving those files breaks the links in every app out there.
 
 ## Approving
 

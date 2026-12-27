@@ -23,9 +23,9 @@ Go through these in order. After each one, tap **Try again** in the app.
 | **That isn't a pairing code** | Copy the whole text with **Copy code** on the computer, and paste all of it. |
 | **Can't reach …** | See [above](#the-app-cant-reach-the-computer). |
 | **Update OPM Remote** or **Update OPM Desktop** | The two versions don't fit together. Update the one it names: the app in the App Store, OPM Desktop from its [releases page](https://github.com/FROZENPOP/opm-desktop/releases). |
+| **The camera is off** | Tap **Open Settings** and turn on **Camera**. Or choose **Copy code** on the computer, and **Paste a code** in the app. |
+| **The camera didn't start** | Another app may be using it. Close that one and tap **Try again**, or paste the code. |
 | **No camera here** | This device can't scan codes. Choose **Copy code** on the computer, and **Paste a code** in the app. |
-
-If the app says that the camera is off for OPM Remote, you once refused it. Tap the button to the iPhone's Settings there and turn on **Camera**, or choose **Paste a code**. <!-- after ios-changes-media -->
 
 ## On the computer, there is no pairing code
 
@@ -38,11 +38,13 @@ If the app says that the camera is off for OPM Remote, you once refused it. Tap 
 
 **Why did I get no notification?** The app has none. When you open it, the list shows which sessions need an approval.
 
-**Is my message lost if the connection drops?** It stays in the message box until the computer has it. If it isn't certain that it arrived, the app says so, and doesn't send it a second time by itself. Quitting the app clears what you typed but didn't send.
+**Is my message lost if the connection drops?** It stays in the message box until the computer has it. If the answer gets lost, the app asks the computer what became of the message. If the computer never got it, the app may send it once more by itself, within a minute, and the computer never takes the same message twice. If that can't be settled, the message stays in the box and the app says that it may not have been sent. Check the conversation before you send it again.
 
-**Why is the photo button off?** The model you use doesn't take images. Choose another one below the message box. <!-- after ios-changes-media -->
+**I closed the app before my message arrived.** Text and photos that Pi didn't have yet are gone from the phone, and so is what you typed but didn't send. The app doesn't store them. When you open it again and it connects, it tells you if a message didn't reach Pi, or may not have.
 
-**Why can't I dictate?** Check that the app may use the microphone: the iPhone's **Settings**, **Apps**, **OPM Remote**. Dictation uses the iPhone's first language, under **Settings**, **General**, **Language & Region**. For a language you haven't used before, the iPhone first downloads a speech model from Apple, which needs the internet. Some languages have none. <!-- after ios-changes-media -->
+**Why is the photo button off?** Tap it and the app says why. Either the model you use doesn't take images, and you can choose another one below the message box, or the message has six photos already.
+
+**Why can't I dictate?** Check that the app may use the microphone: the iPhone's **Settings**, **Apps**, **OPM Remote**. Dictation uses the iPhone's first language, under **Settings**, **General**, **Language & Region**. For a language you haven't used before, the iPhone first downloads a speech model from Apple, which needs the internet. Some languages can't be turned into text on the iPhone itself; the app says so, and sends nothing anywhere instead.
 
 **Why doesn't a command such as `/compact` work?** Commands that begin with `/` can only be used on the computer, and so can the permission level.
 
