@@ -284,6 +284,87 @@ final class ConversationUITests: RemoteTestCase {
         try assertAtRest(log, "the keyboard has gone")
     }
 
+    // MARK: What a scroll view does by itself
+
+    /// A tap on the status bar, the swipe back from the edge, and Copy under a long press in a row that has been away.
+    func testTheStatusBarTheEdgeAndCopying() {
+        FakeRemote.control("/put?session=s-3", body: (1...80).map { ["op": "put", "item": ["id": "t\($0)", "kind": "text", "markdown": "Question number \($0): " + String(repeating: "word ", count: $0 % 5 == 0 ? 60 : 3)]] })
+        let app = pairedApp()
+        app.openSession("s-3")
+        XCTAssertTrue(text(containing: "Question number 80:", in: app).waitForExistence(timeout: 10))
+        XCTAssertNil(questions(app)[1])
+        // Beside the island and the clock's own button.
+        app.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: app.frame.width * 0.3, dy: 12)).tap()
+        XCTAssertTrue(app.buttons["jumpToLatest"].waitForExistence(timeout: 3))
+        XCTAssertNotNil(questions(app)[1], "the beginning")
+        app.buttons["jumpToLatest"].tap()
+        let last = text(containing: "Question number 80:", in: app)
+        XCTAssertTrue(last.waitForExistence(timeout: 5))
+
+        last.press(forDuration: 1.2)
+        XCTAssertTrue(app.buttons["copyText"].waitForExistence(timeout: 3))
+        app.buttons["copyText"].tap()
+        XCTAssertTrue(app.buttons["copyText"].waitForNonExistence(timeout: 3))
+        app.messageField.press(forDuration: 1.2)
+        let paste = app.menuItems["Paste"].firstMatch
+        if paste.waitForExistence(timeout: 3) {
+            paste.tap()
+            XCTAssertTrue((app.messageField.value as? String ?? "").hasPrefix("Question number 80:"), "\(app.messageField.value ?? "")")
+        } else {
+            XCTFail("no Paste")
+        }
+
+        let edge = app.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: 1, dy: app.transcript.frame.midY))
+        edge.press(forDuration: 0.05, thenDragTo: edge.withOffset(CGVector(dx: app.frame.width * 0.8, dy: 0)))
+        app.waitForSessions()
+        XCTAssertFalse(app.transcript.isHittable)
+    }
+
+    /// The keyboard goes with the finger that pulls the page down, and the end comes back to rest over the box.
+    func testPullingDownPutsTheKeyboardAway() {
+        FakeRemote.control("/put?session=s-3", body: (1...60).map { ["op": "put", "item": ["id": "t\($0)", "kind": "text", "markdown": "Question number \($0): " + String(repeating: "word ", count: $0 % 5 == 0 ? 60 : 3)]] })
+        let app = pairedApp()
+        app.openSession("s-3")
+        XCTAssertTrue(text(containing: "Question number 60:", in: app).waitForExistence(timeout: 10))
+        for i in 1...2 {
+            app.messageField.tap()
+            XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 5))
+            Thread.sleep(forTimeInterval: 0.7)
+            XCTAssertNotNil(questions(app)[60], "over the keyboard, \(i)")
+            let y = app.transcript.frame.minY + 40
+            app.drag(from: y, by: app.frame.height - y - 30)
+            XCTAssertTrue(app.keyboards.firstMatch.waitForNonExistence(timeout: 3), "\(i)")
+            if app.buttons["jumpToLatest"].waitForExistence(timeout: 2) { app.buttons["jumpToLatest"].tap() }
+            Thread.sleep(forTimeInterval: 0.7)
+            XCTAssertNotNil(questions(app)[60], "at the end again, \(i)")
+        }
+    }
+
+    /// The largest text: the end, a reader who stays, an older page, and the end again.
+    func testTheEndAndThePlaceAtTheLargestText() {
+        FakeRemote.control("/put?session=s-3", body: (1...130).map { ["op": "put", "item": ["id": "t\($0)", "kind": "text", "markdown": "Question number \($0): " + String(repeating: "word ", count: $0 % 7 == 0 ? 60 : 1)]] })
+        let app = pairedApp(["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"])
+        app.openSession("s-3")
+        let last = text(containing: "Question number 130:", in: app)
+        XCTAssertTrue(last.waitForExistence(timeout: 10))
+        Thread.sleep(forTimeInterval: 1)
+        XCTAssertLessThanOrEqual(last.frame.maxY, app.transcript.frame.maxY + 1)
+        app.transcript.swipeDown()
+        app.transcript.swipeDown()
+        Thread.sleep(forTimeInterval: 1.5)
+        let before = questions(app)
+        FakeRemote.control("/put?session=s-3", body: (131...140).map { ["op": "put", "item": ["id": "t\($0)", "kind": "text", "markdown": "Question number \($0): " + String(repeating: "word ", count: 30)]] })
+        Thread.sleep(forTimeInterval: 1)
+        let after = questions(app)
+        for (n, y) in before { XCTAssertEqual(after[n] ?? -1, y, accuracy: 1, "question \(n) stays") }
+        app.buttons["jumpToLatest"].tap()
+        let end = text(containing: "Question number 140:", in: app)
+        XCTAssertTrue(end.waitForExistence(timeout: 5))
+        Thread.sleep(forTimeInterval: 1)
+        XCTAssertLessThanOrEqual(end.frame.maxY, app.transcript.frame.maxY + 1)
+        XCTAssertTrue(app.buttons["jumpToLatest"].waitForNonExistence(timeout: 2))
+    }
+
     // MARK: Length, and room
 
     /// Some thousand rows, all at once: the end of them, their beginning, and the end again.

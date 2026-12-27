@@ -61,7 +61,7 @@ and `TEST_RUNNER_LOST_STOP_PORT=47617` tells the test.
 | `OPMRemote/Connection` | The WebSocket (Network.framework), reconnecting, the Keychain, paired computers |
 | `OPMRemote/Model` | The protocol's types, the conversation built from snapshots and updates, the app's state |
 | `OPMRemote/Demo` | The demo: a pretend computer inside the app, no network |
-| `OPMRemote/Features` | The screens: `Pairing`, `Sessions` (the list, archived ones, what a row offers, swiping back in), `Conversation` (with subagents), `Approvals` (the question card and the guard on its taps), `Changes` (what a session changed, file by file), `Photos` (adding, sending and looking at them), `Dictation`, `NewSession` (starting one, choosing a model), `Settings` |
+| `OPMRemote/Features` | The screens: `Pairing`, `Sessions` (the list, archived ones, what a row offers, swiping back in), `Conversation` (with subagents; its rows are SwiftUI views in a scroll view of its own, `Transcript.swift`, which draws only those near the screen and keeps the height of each, as SwiftUI's lazy stack guesses heights and lost the reader's place), `Approvals` (the question card and the guard on its taps), `Changes` (what a session changed, file by file), `Photos` (adding, sending and looking at them), `Dictation`, `NewSession` (starting one, choosing a model), `Settings` |
 | `OPMRemote/Design` | Colours, sizes, shared styles |
 
 ## For the App Store

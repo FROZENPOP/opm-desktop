@@ -189,6 +189,96 @@ import UIKit
         }
     }
 
+    /// Three fingers under VoiceOver, or the arrows of a keyboard: the system moves the page by its height, gliding, past
+    /// everything that was drawn, and nothing is skipped or missing.
+    @Test func scrollsByPagesOnItsOwn() throws {
+        var g = Seeded(5)
+        let p = try Page((0..<60).map { Self.item("i\($0)", &g) })
+        defer { p.close() }
+        for (up, row) in [(true, "i0"), (false, "i59")] {
+            for _ in 0..<200 where up ? p.offset > 0.5 : p.offset < p.end - 0.5 {
+                let from = p.offset, to = min(max(0, from + (up ? -1 : 1) * p.scroll.bounds.height), p.end)
+                let first = p.scroll.drawn.first { $0.frame.maxY > from }!, on = first.frame.minY - from
+                p.scroll.setContentOffset(CGPoint(x: 0, y: to), animated: true)
+                for _ in 0..<100 { RunLoop.main.run(until: Date().addingTimeInterval(0.01)); p.window.layoutIfNeeded(); if p.scroll.layer.animationKeys() == nil, abs(p.offset - to) < 1 { break } }
+                p.settle()
+                p.check("by pages")
+                if let now = p.seen[first.part] { try #require(abs(abs(now - on) - abs(to - from)) < 40, "it went by \(now - on), not \(from - to)") }
+                try #require(p.offset != from, "it moves, at \(from)")
+            }
+            #expect(p.seen[.row(row)] != nil)
+        }
+    }
+
+    /// What VoiceOver reads is still there, and still the same element, when a row above it gets higher or lower.
+    @Test func voiceOverStaysWhereItIs() throws {
+        let p = try Page((0..<120).map { Self.text("i\($0)", 12) })
+        defer { p.close() }
+        p.scrolls(by: -900)
+        let on = p.seen.sorted { $0.value < $1.value }.map(\.key)
+        let read = on[3], above = on[1]
+        let view = try #require(p.scroll.drawn.first { $0.part == read }?.host.view)
+        guard case .row(let id) = above else { return }
+        for words in [40, 3, 200, 12] {
+            p.happens([.put(Self.text(id, words))])
+            p.show()
+            #expect(p.scroll.drawn.first { $0.part == read }?.host.view === view)
+            #expect((p.scroll.accessibilityElements ?? []).contains { $0 as? UIView === view } || p.seen[read] == nil)
+            p.check("\(words) words above")
+        }
+        #expect(p.seen[read] != nil)
+    }
+
+    /// A tap on the status bar shows the beginning, and only someone who wants movement sees the way there.
+    @Test func toTheBeginningAndTheEnd() throws {
+        var g = Seeded(9)
+        let p = try Page((0..<300).map { Self.item("i\($0)", &g) })
+        defer { p.close() }
+        #expect(!p.scroll.scrollViewShouldScrollToTop(p.scroll))
+        p.settle()
+        #expect(p.offset == 0)
+        #expect(p.seen[.row("i0")] != nil)
+        #expect(!p.scroll.isFollowing)
+        p.check("the beginning")
+        p.scroll.layer.removeAllAnimations()
+        p.place.toEnd()
+        #expect(p.scroll.layer.animationKeys()?.contains("slide") != true)
+        p.settle()
+        #expect(abs(p.offset - p.end) < 0.5)
+        p.check("the end")
+        _ = p.scroll.scrollViewShouldScrollToTop(p.scroll)
+        p.settle()
+        p.place.toEnd(slide: true)
+        #expect(p.scroll.layer.animationKeys()?.contains("slide") == true)
+        p.settle()
+        #expect(abs(p.offset - p.end) < 0.5, "the place is right at once, whatever the way shows")
+    }
+
+    /// 3,000 rows, up and down: what is far away isn't kept.
+    @Test func farRowsAreLetGo() throws {
+        func memory() -> Double {
+            var info = task_vm_info_data_t(), count = mach_msg_type_number_t(MemoryLayout<task_vm_info_data_t>.size / MemoryLayout<integer_t>.size)
+            _ = withUnsafeMutablePointer(to: &info) { $0.withMemoryRebound(to: integer_t.self, capacity: Int(count)) { task_info(mach_task_self_, task_flavor_t(TASK_VM_INFO), $0, &count) } }
+            return Double(info.phys_footprint) / 1_048_576
+        }
+        var g = Seeded(11)
+        let p = try Page((0..<3000).map { Self.item("i\($0)", &g) })
+        defer { p.close() }
+        let before = memory()
+        var most = 0, highest = before
+        for way in [-1.0, 1.0] {
+            while way < 0 ? p.offset > 0.5 : p.offset < p.end - 0.5 {
+                p.scrolls(by: way * 550)
+                most = max(most, p.scroll.hostCount)
+                highest = max(highest, memory())
+            }
+        }
+        print("MEMORY 3,000 rows: \(Int(before)) MB opened, \(Int(highest)) MB at most, \(Int(memory())) MB after both ways; \(most) hosts at most")
+        #expect(most < 100)
+        #expect(highest - before < 150)
+        p.check("after both ways")
+    }
+
     /// Whatever happens, in any order.
     @Test(arguments: 1...(ProcessInfo.processInfo.environment["PLAYS"].flatMap(Int.init) ?? 12)) func anythingInAnyOrder(_ seed: Int) throws {
         var g = Seeded(UInt64(seed))

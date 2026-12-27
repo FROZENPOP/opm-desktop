@@ -301,6 +301,9 @@ final class TranscriptScroll: UIScrollView, UIScrollViewDelegate {
         hosts.map { ($0.key, $0.value.view.frame, $0.value) }.sorted { $0.1.minY < $1.1.minY }
     }
 
+    /// Every host there is, those that wait for a row too: for the tests.
+    var hostCount: Int { hosts.count + spare.count }
+
     // MARK: Hosts
 
     private func host(_ part: TranscriptPart) -> RowHost {
