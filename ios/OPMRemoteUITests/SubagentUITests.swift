@@ -193,7 +193,8 @@ final class SubagentUITests: RemoteTestCase {
         XCTAssertTrue(said.contains("Use **bold** and") && said.contains("```sh"), said)
 
         let mine = app.descendants(matching: .any).matching(NSPredicate(format: "label == 'You: Check the cache and its tests.'")).firstMatch
-        for _ in 0..<4 where !mine.isHittable { app.transcript.swipeDown() }
+        // By little: on a small phone the keyboard and the message box leave less of the page than a swipe goes by.
+        for _ in 0..<20 where !mine.isHittable { app.drag(from: app.transcript.frame.minY + 20, by: 80) }
         app.rest(mine)
         mine.press(forDuration: 1.2)
         XCTAssertTrue(app.buttons["copyText"].waitForExistence(timeout: 3))
