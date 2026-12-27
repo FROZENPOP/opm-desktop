@@ -6,12 +6,12 @@ The phone reaches the computer through [Tailscale](https://tailscale.com), a pri
 
 Setting it up takes four steps, once.
 
-> **Not out yet.** OPM Remote is coming to the App Store, and the version of OPM Desktop you can download today can't be controlled from a phone. The next release can.
+> **Not out yet.** OPM Remote is coming to the App Store. It will need OPM Desktop 0.9.8 or later.
 
 ## What you need
 
 - An iPhone with iOS 26 or later.
-- OPM Desktop's next release or later, set up and working on Windows or on an Apple Silicon Mac. The [setup and guide](../setup.md) shows how.
+- OPM Desktop 0.9.8 or later, set up and working on Windows or on an Apple Silicon Mac. The [setup and guide](../setup.md) shows how.
 - Tailscale on both. Its [Personal plan](https://tailscale.com/pricing) is free for non-commercial use.
 
 You can look around first: **Try the demo** on the app's first screen plays a pretend computer, with no computer and no Tailscale.
