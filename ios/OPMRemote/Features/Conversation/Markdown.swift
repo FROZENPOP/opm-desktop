@@ -265,6 +265,9 @@ struct MarkdownView: View, Equatable {
     var copies = false
     /// A long one is drawn only where the reader is. For a page of its own: in the conversation the message is the row.
     var lazy = false
+    @State private var whole = BlockView.Whole()
+
+    static func == (a: Self, b: Self) -> Bool { a.markdown == b.markdown && a.cursor == b.cursor && a.copies == b.copies && a.lazy == b.lazy }
 
     var body: some View {
         let blocks = MarkdownBlock.parse(markdown)
@@ -278,19 +281,38 @@ struct MarkdownView: View, Equatable {
 
     @ViewBuilder
     private func content(_ blocks: [MarkdownBlock]) -> some View {
+        let _ = whole.text = markdown
         ForEach(Array(blocks.enumerated()), id: \.offset) { i, block in
-            if copies, !block.isCode {
-                view(block, last: i == blocks.count - 1).modifier(Copyable(text: markdown, spoken: false))
-            } else {
-                view(block, last: i == blocks.count - 1)
-            }
+            BlockView(block: block, cursor: cursor && i == blocks.count - 1, whole: copies ? whole : nil).equatable()
         }
         if blocks.isEmpty && cursor {
-            Text(Self.cursorText).accessibilityHidden(true)
+            Text(BlockView.cursorText).accessibilityHidden(true)
+        }
+    }
+}
+
+/// One block of a message. Equatable, so that a word more at the end of a very long answer draws only the last one again.
+private struct BlockView: View, Equatable {
+    /// The message as it was written, for copying.
+    final class Whole { var text = "" }
+
+    let block: MarkdownBlock
+    /// The streaming cursor is behind it.
+    let cursor: Bool
+    /// Copied by a long press, if at all.
+    let whole: Whole?
+
+    static func == (a: Self, b: Self) -> Bool { a.cursor == b.cursor && a.whole === b.whole && a.block == b.block }
+
+    var body: some View {
+        if let whole, !block.isCode {
+            drawn.modifier(Copyable(text: whole.text, spoken: false))
+        } else {
+            drawn
         }
     }
 
-    private static var cursorText: AttributedString {
+    static var cursorText: AttributedString {
         var c = AttributedString("▍")
         c.foregroundColor = Palette.accent
         return c
@@ -298,7 +320,7 @@ struct MarkdownView: View, Equatable {
 
     /// The text, with the cursor behind it if this is where text arrives. The cursor is only for the eye.
     @ViewBuilder
-    private func written(_ text: AttributedString, _ last: Bool) -> some View {
+    private func written(_ text: AttributedString, _ last: Bool = true) -> some View {
         if cursor && last {
             Inline.text(text + AttributedString(" ") + Self.cursorText).accessibilityLabel(Text(text))
         } else {
@@ -307,16 +329,16 @@ struct MarkdownView: View, Equatable {
     }
 
     @ViewBuilder
-    private func view(_ block: MarkdownBlock, last: Bool) -> some View {
+    private var drawn: some View {
         switch block {
         case let .heading(level, text):
-            written(Inline.render(text), last)
+            written(Inline.render(text))
                 .font(level == 1 ? .title2.bold() : level == 2 ? .title3.bold() : .headline)
                 .foregroundStyle(Palette.text)
                 .accessibilityAddTraits(.isHeader)
                 .padding(.top, 4)
         case .paragraph(let text):
-            written(Inline.render(text), last)
+            written(Inline.render(text))
                 .font(.body)
                 .foregroundStyle(Palette.text)
                 .prose()
@@ -327,7 +349,7 @@ struct MarkdownView: View, Equatable {
                         Text(item.marker)
                             .foregroundStyle(Palette.muted)
                             .monospacedDigit()
-                        written(Inline.render(item.text), last && j == items.count - 1)
+                        written(Inline.render(item.text), j == items.count - 1)
                             .foregroundStyle(Palette.text)
                             .frame(maxWidth: .infinity, alignment: .leading)
                     }
@@ -340,7 +362,7 @@ struct MarkdownView: View, Equatable {
         case let .code(language, text):
             CodeBlock(language: language, text: text)
         case .quote(let text):
-            written(Inline.render(text), last)
+            written(Inline.render(text))
                 .font(.body)
                 .prose()
                 .foregroundStyle(Palette.muted)

@@ -102,7 +102,8 @@ struct TranscriptRow: View {
             if let problem {
                 ProblemView(message: problem, retry: again)
             } else {
-                ProgressView().accessibilityLabel("Loading older messages").frame(maxWidth: .infinity, minHeight: Metrics.target)
+                // The same room at every text size: it comes and goes above what is being read.
+                ProgressView().accessibilityLabel("Loading older messages").frame(maxWidth: .infinity).frame(height: Metrics.target)
             }
         case .waiting(let words):
             Label(words, systemImage: "checkmark.shield")
@@ -327,7 +328,8 @@ final class TranscriptScroll: UIScrollView, UIScrollViewDelegate {
         guard let host = hosts.removeValue(forKey: part) else { return }
         stale.remove(part)
         host.view.isHidden = true
-        host.draw(TranscriptRow())
+        // As wide as before: SwiftUI lays the old text out once more, and at no width that is thousands of lines.
+        host.draw(TranscriptRow(width: host.row.width, sides: host.row.sides))
         spare.append(host)
     }
 
@@ -344,6 +346,8 @@ final class TranscriptScroll: UIScrollView, UIScrollViewDelegate {
         guard !placing, shown != nil, bounds.width > 0, bounds.height > 0 else { return }
         placing = true
         defer { placing = false }
+        let began = CACurrentMediaTime()
+        var later = false
 
         if width != bounds.width || textSize != traitCollection.preferredContentSizeCategory {
             width = bounds.width
@@ -366,29 +370,31 @@ final class TranscriptScroll: UIScrollView, UIScrollViewDelegate {
         }
 
         var y = wanted()
-        // Rows on screen first: each one that is drawn for the first time may move the others.
+        // The rows on screen, and one more each way, however high they are, for VoiceOver to go on to. Each one that is
+        // drawn for the first time may move the others.
+        var on = 0...0
         for _ in 0..<200 {
             var changed = false
             if let first = places.first(below: y) {
-                var i = first
-                while i < places.count, i == first || places.top(i) < y + bounds.height { changed = fit(i) || changed; i += 1 }
+                var i = max(0, first - 1)
+                while i < places.count, i <= first || places.top(i) < y + bounds.height { changed = fit(i) || changed; i += 1 }
+                if i < places.count { changed = fit(i) || changed }
+                on = max(0, first - 1)...min(places.count - 1, i)
             }
             let now = wanted()
             if !changed && abs(now - y) < 0.01 { break }
             y = now
         }
-        // Then those a little further.
-        if let first = places.first(below: y - Self.ahead) {
-            var i = first
-            while i < places.count, i == first || places.top(i) < y + bounds.height + Self.ahead { _ = fit(i); i += 1 }
-        }
-        y = wanted()
-        // One more each way, however high those on the page are, for VoiceOver to go on to.
-        var next: Set<TranscriptPart> = []
-        if let first = places.first(below: y), let last = places.first(below: y + bounds.height) {
-            for i in [first - 1, last + 1] where i >= 0 && i < places.count {
-                _ = fit(i)
-                next.insert(places.items[i].key)
+        // Then those a little further, the nearest first, as far as this frame has the time.
+        if places.count > 0 {
+            let from = y - Self.ahead, to = y + bounds.height + Self.ahead
+            var up = on.lowerBound - 1, down = on.upperBound + 1
+            while true {
+                let above = up >= 0 && places.top(up) + places.height(up) > from, below = down < places.count && places.top(down) < to
+                guard above || below else { break }
+                if CACurrentMediaTime() - began > 0.004 { later = true; break }
+                if below { _ = fit(down); down += 1 }
+                if above { _ = fit(up); up -= 1 }
             }
             y = wanted()
         }
@@ -396,7 +402,7 @@ final class TranscriptScroll: UIScrollView, UIScrollViewDelegate {
         for (part, host) in hosts {
             guard let i = places.index(of: part) else { retire(part); continue }
             let frame = CGRect(x: 0, y: places.top(i), width: bounds.width, height: places.height(i))
-            if frame.maxY < y - Self.kept || frame.minY > y + bounds.height + Self.kept, !next.contains(part) { retire(part); continue }
+            if frame.maxY < y - Self.kept || frame.minY > y + bounds.height + Self.kept, !on.contains(i) { retire(part); continue }
             if host.view.frame != frame { host.view.frame = frame }
         }
 
@@ -407,9 +413,9 @@ final class TranscriptScroll: UIScrollView, UIScrollViewDelegate {
         leftSize = bounds.size
         hold(y)
         tell()
-        // A row that got another height while it was being placed.
+        // What there was no time for, or a row that got another height while it was being placed.
         let near = bounds.insetBy(dx: 0, dy: -Self.ahead)
-        if stale.contains(where: { hosts[$0]?.view.frame.intersects(near) ?? false }) {
+        if later || stale.contains(where: { hosts[$0]?.view.frame.intersects(near) ?? false }) {
             DispatchQueue.main.async { [weak self] in self?.setNeedsLayout() }
         }
     }
@@ -496,10 +502,12 @@ final class TranscriptScroll: UIScrollView, UIScrollViewDelegate {
 
     // MARK: VoiceOver
 
-    /// In their order, whenever they were drawn. There is always one beyond the page to go on to, and going there draws
-    /// the next.
+    /// The rows on the page in their order, and one beyond it each way to go on to: going there draws the next.
     override var accessibilityElements: [Any]? {
-        get { drawn.map(\.host.view!) }
+        get {
+            guard let first = places.first(below: left.y), let last = places.first(below: left.y + bounds.height) else { return [] }
+            return places.items[max(0, first - 1)...min(places.count - 1, last + 1)].compactMap { hosts[$0.key]?.view }
+        }
         set {}
     }
 

@@ -27,6 +27,7 @@ final class ScrollingTests: RemoteTestCase {
 
         report("following the stream", following)
         report("flinging while it streams", scrolling)
+        try checkMoving("flinging while it streams", log, from: scrollStart)
         for g in [following, scrolling] {
             XCTAssertGreaterThan(g.count, 100)
             // Late: longer than two frames at 60 Hz.
@@ -63,6 +64,7 @@ final class ScrollingTests: RemoteTestCase {
         let scrolling = try gaps(log, from: scrollStart)
         report("long answers, following", following)
         report("long answers, flinging", scrolling)
+        try checkMoving("long answers, flinging", log, from: scrollStart)
         for g in [following, scrolling] {
             XCTAssertGreaterThan(g.count, 100)
             XCTAssertLessThan(Double(g.filter { $0 > 34 }.count) / Double(g.count), 0.02)
@@ -93,6 +95,7 @@ final class ScrollingTests: RemoteTestCase {
         for _ in 0..<6 { app.transcript.swipeUp(velocity: .fast) }
         g.append(("20,000 words, flinging", try gaps(log, from: scrollStart)))
         for (what, gaps) in g { report(what, gaps) }
+        try checkMoving("20,000 words, flinging", log, from: scrollStart)
         for (what, gaps) in g { XCTAssertLessThan(Double(gaps.filter { $0 > 34 }.count) / Double(gaps.count), 0.02, what) }
     }
 
@@ -151,11 +154,21 @@ final class ScrollingTests: RemoteTestCase {
         XCTAssertLessThan(Double(scrolling.filter { $0 > 34 }.count) / Double(scrolling.count), 0.02)
     }
 
-    private func gaps(_ path: String, from: CFTimeInterval) throws -> [Double] {
+    /// All of them, or only those in which the page moved: before each swipe the test reads the whole page, which holds the app up
+    /// for a moment while nothing moves.
+    private func gaps(_ path: String, from: CFTimeInterval, moving: Bool = false) throws -> [Double] {
         try String(contentsOfFile: path, encoding: .utf8).split(separator: "\n").compactMap { line in
             let f = line.split(separator: " ").compactMap { Double($0) }
-            return f.count == 2 && f[0] >= from ? f[1] : nil
+            return f.count >= 2 && f[0] >= from && (!moving || f.last == 1) ? f[1] : nil
         }
+    }
+
+    /// What the reader sees of a fling: hardly a late frame while the page moves.
+    private func checkMoving(_ what: String, _ log: String, from: CFTimeInterval, line: UInt = #line) throws {
+        let g = try gaps(log, from: from, moving: true)
+        report(what + ", moving", g)
+        XCTAssertGreaterThan(g.count, 100, what, line: line)
+        XCTAssertLessThan(Double(g.filter { $0 > 34 }.count) / Double(g.count), 0.01, what, line: line)
     }
 
     private func report(_ what: String, _ g: [Double]) {
