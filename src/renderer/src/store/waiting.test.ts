@@ -259,6 +259,64 @@ describe('removing one waiting message', () => {
     expect((await st().abort('k')).map((d) => d.text)).toEqual(['c'])
   })
 
+  describe.each([
+    ['the same text', 'look', ['p1', 'p2', 'p3']],
+    ['only photos', '', ['p1', 'p2', 'p3']],
+    ['the same text and no photos', 'look', []]
+  ])('three with %s, the second removed while Pi compacts', (_, text, photos) => {
+    /** Until Pi has shown the first, for which it strikes the third off its list. */
+    const shownFirst = async (): Promise<Draft[]> => {
+      const all = [0, 1, 2].map((i) => draftOf(text, ...photos.slice(i, i + 1)))
+      for (const d of all) await send('steer', d)
+      turnEnds()
+      const m = grab()
+      emit({ type: 'compaction_start', reason: 'threshold' })
+      expect(await st().removeQueued('k', 'steering', 1, text)).toEqual([])
+      emit({ type: 'compaction_end', reason: 'threshold', willRetry: false })
+      emit({ type: 'turn_start' })
+      show(m)
+      answers()
+      expect(told.steering).toEqual([])
+      expect(waits()).toEqual([`steer ${name({ text, photos: photos.slice(2) })}`])
+      expect(st().sessions.k.queue.steering).toEqual([text]) // its chip stays
+      expect(dropped).toEqual([])
+      return all
+    }
+
+    it('and Stop: the third is back, and only that', async () => {
+      const [, , third] = await shownFirst()
+      expect(await st().abort('k')).toEqual([third])
+      expect(await st().abort('k')).toEqual([])
+      expect(st().sessions.k.queue.steering).toEqual([])
+    })
+
+    it('and Pi takes up the third: nothing is left, and nothing comes back', async () => {
+      await shownFirst()
+      turnEnds()
+      show(grab())
+      answers()
+      expect(st().sessions.k.queue.steering).toEqual([])
+      emit({ type: 'agent_settled' })
+      expect(await st().abort('k')).toEqual([])
+      expect(dropped).toEqual([])
+    })
+
+    it('and one more is sent: the chips are in order, and the X on the third takes that one', async () => {
+      await shownFirst()
+      await send('steer', draftOf('more', 'p4'))
+      expect(st().sessions.k.queue.steering).toEqual([text, 'more'])
+      expect(await st().removeQueued('k', 'steering', 0, text)).toEqual([])
+      expect(waits()).toEqual(['steer more+p4'])
+      expect(await st().abort('k')).toEqual([draftOf('more', 'p4')])
+    })
+
+    it('and Pi ends: the third is back', async () => {
+      const [, , third] = await shownFirst()
+      exit({ code: 1, stderrTail: 'boom' })
+      expect(dropped).toEqual([[third]])
+    })
+  })
+
   it('and when the run ends before Pi shows that one, it is given back', async () => {
     const a = draftOf('a', 'p1')
     for (const d of [a, draftOf('b', 'p2')]) await send('steer', d)

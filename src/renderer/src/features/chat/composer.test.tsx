@@ -35,6 +35,7 @@ URL.createObjectURL = (blob: Blob): string => {
   live.add(url)
   return url
 }
+Element.prototype.scrollIntoView = () => {} // nor this
 URL.revokeObjectURL = (url: string): void => void live.delete(url)
 
 beforeEach(() => {
@@ -314,7 +315,9 @@ describe('messages that wait, with photos', () => {
   type Sent = { type: string; message?: string; images?: { data: string }[] }
   /** Every message, as Pi got it. */
   let sent: Sent[]
-  /** A Pi that queues what comes while it runs, and never answers a clone. */
+  /** Answers the clone or fork that waits. */
+  let answer: (data: object) => void
+  /** A Pi that queues what comes while it runs, and answers a clone or fork only when told to. */
   const connect = (): void => {
     let list: string[] = []
     let emit: (e: object) => void = () => {}
@@ -322,8 +325,10 @@ describe('messages that wait, with photos', () => {
     const pi = {
       send: async (_k: string, cmd: RpcCommandInput) => {
         await Promise.resolve()
-        if (cmd.type === 'clone') return new Promise(() => {})
-        if (typeof cmd.message === 'string') sent.push(cmd as Sent)
+        if (cmd.type === 'clone' || cmd.type === 'fork') return new Promise((r) => (answer = (data) => r({ ok: true, data })))
+        if (cmd.type === 'get_fork_messages') return { ok: true, data: { messages: [{ entryId: 'e1', text: 'an old question' }] } }
+        if (cmd.type === 'get_messages') return { ok: true, data: { messages: [] } }
+        if (typeof cmd.message === 'string' && !cmd.message.startsWith('/opm-')) sent.push(cmd as Sent)
         if (cmd.type === 'steer') {
           list.push(String(cmd.message))
           update()
@@ -414,5 +419,23 @@ describe('messages that wait, with photos', () => {
     expect(sent).toEqual([])
     expect(screen.getByRole('button', { name: 'Send' })).toBeInTheDocument()
     usePiStore.getState().dropSession('k') // the clone's answer is never awaited again
+  })
+  it.each(['fork', 'clone'] as const)('Pi answers the %s only after Escape gave the message back: it stays in the box with its photo', async (what) => {
+    show({ status: 'idle' })
+    await userEvent.type(box(), `/${what}`)
+    await userEvent.keyboard('{Escape}{Enter}')
+    if (what === 'fork') await userEvent.click(await screen.findByRole('option', { name: /an old question/ }))
+    await userEvent.upload(picker(), file(1))
+    await screen.findByRole('img', { name: '1.png' })
+    await userEvent.type(box(), 'hello{Enter}')
+    expect(box()).toHaveValue('')
+    await userEvent.keyboard('{Escape}')
+    await vi.waitFor(() => expect(box()).toHaveValue('hello'))
+    await act(async () => answer(what === 'fork' ? { text: 'an old question', cancelled: false } : { cancelled: false }))
+    await vi.waitFor(() => expect(box()).toHaveValue(what === 'fork' ? 'hello\nan old question' : 'hello'))
+    expect(chipNames()).toEqual(names(1))
+    expect(sent).toEqual([])
+    await userEvent.type(box(), '{Enter}')
+    await vi.waitFor(() => expect(sent).toMatchObject([{ type: 'prompt', images: [{ data: data(1) }] }]))
   })
 })

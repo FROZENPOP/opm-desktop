@@ -321,7 +321,7 @@ export const usePiStore = create<PiStore>()((set, get) => {
   const line = (key: SessionKey): WaitingLine => {
     const l = lineOf(key)
     const queue = get().sessions[key]?.queue
-    if (queue) l.listed(queue)
+    if (queue && !l.odd) l.listed(queue)
     return l
   }
 
@@ -937,7 +937,13 @@ export const usePiStore = create<PiStore>()((set, get) => {
           }
         }
         const s = get().sessions[key]
-        if (s) dropped(s, lineOf(key).event(event))
+        if (s) {
+          const l = lineOf(key)
+          const { odd } = l
+          const lost = l.event(event)
+          if (odd || l.odd) patch(key, (s) => ({ ...s, queue: l.texts })) // Pi's list lacks one that still waits
+          dropped(s, lost)
+        }
         // A run that begins delivers what waits, so this one is most likely in another conversation.
         if (event.type === 'agent_start' && texts(get().sessions[key]?.queue ?? { steering: [], followUp: [] }).length) void get().refreshState(key)
         const to = moveTarget(event)

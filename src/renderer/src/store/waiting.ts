@@ -19,6 +19,8 @@ export interface Waiting {
   images?: ImageContent[]
   /** What was in the box, for one this window sent. */
   draft?: Draft
+  /** Its turn: a higher one is behind. */
+  n?: number
   /** Given back already. */
   back?: boolean
 }
@@ -61,6 +63,8 @@ const fits = (w: Waiting, s: Shown): boolean => {
 }
 /** The one of `list` that Pi shows: the same photos say more than the order. */
 const which = (list: Waiting[], s: Shown): Waiting | undefined => list.find((w) => fits(w, s) && same(w, s)) ?? list.find((w) => fits(w, s))
+/** In Pi's order: steering first, each kind as it was sent. */
+const inOrder = (list: Waiting[]): Waiting[] => list.toSorted((a, b) => KINDS.indexOf(a.kind) - KINDS.indexOf(b.kind) || (a.n ?? 0) - (b.n ?? 0))
 const without = (list: Waiting[], ...gone: (Waiting | undefined)[]): Waiting[] => list.filter((w) => !gone.includes(w))
 
 export class WaitingLine {
@@ -68,8 +72,11 @@ export class WaitingLine {
   /** Messages of this window that Pi's list hasn't named yet. */
   private sending: Waiting[] = []
   private clears = new Set<Clear>()
-  /** Left Pi's list, each most likely because Pi shows it next. `sure`: it can't have been a clear. */
-  private leaving: { w: Waiting; sure: boolean }[] = []
+  /** Left Pi's list, each most likely because Pi shows it next. `sure`: it can't have been a clear. `clear`: one that came since. */
+  private leaving: { w: Waiting; sure: boolean; clear?: Clear }[] = []
+  /** Wait in Pi's queue, but not in its list: it struck them off for others with the same text. */
+  private unlisted: Waiting[] = []
+  private count = 0
   /** Pi takes everything that waits at once, by its own setting. */
   private all: Record<Kind, boolean> = { steering: false, followUp: false }
   /** The last step between two answers, ms; undefined while Pi answers, and at rest. Not known yet counts as one. */
@@ -81,9 +88,20 @@ export class WaitingLine {
   private flying: Waiting[] = []
   private wake?: () => void
 
+  private get named(): Waiting[] {
+    return KINDS.flatMap((k) => this.list[k])
+  }
   /** What waits, steering first. */
   get waiting(): Waiting[] {
-    return KINDS.flatMap((k) => this.list[k])
+    return this.odd ? inOrder([...this.named, ...this.unlisted]) : this.named
+  }
+  /** Pi's list lacks some of it. */
+  get odd(): boolean {
+    return this.unlisted.length > 0
+  }
+  get texts(): Texts {
+    const of = (kind: Kind): string[] => this.waiting.filter((w) => w.kind === kind).map((w) => w.text)
+    return { steering: of('steering'), followUp: of('followUp') }
   }
   /** The same, and what Pi has taken out and not shown. */
   get held(): Waiting[] {
@@ -109,20 +127,20 @@ export class WaitingLine {
 
   /** The message the window shows at this place of its list. */
   at(kind: Kind, index: number, text: string): Waiting | undefined {
-    const w = this.list[kind][index]
-    return w?.text === text ? w : this.list[kind].find((x) => x.text === text)
+    const its = this.waiting.filter((w) => w.kind === kind)
+    return its[index]?.text === text ? its[index] : its.find((w) => w.text === text)
   }
 
   /** Pi's list as it is now. */
   listed(texts: Texts): void {
-    const before = this.waiting
+    const before = this.named
     for (const k of KINDS) {
       const was = this.list[k]
       const old = Math.min(was.length, texts[k].length)
       const claim = (text: string): Waiting => this.claim(k, text)
       this.list[k] = [...match(was, texts[k].slice(0, old), claim), ...texts[k].slice(old).map(claim)]
     }
-    const now = this.waiting
+    const now = this.named
     const gone = without(before, ...now)
     // Pi takes them up one by one; more at once is a clear.
     if (gone.length === 1) this.leaving.push({ w: gone[0], sure: now.length > 0 })
@@ -134,10 +152,10 @@ export class WaitingLine {
   private claim(kind: Kind, text: string): Waiting {
     const its = this.sending.filter((w) => w.kind === kind)
     const w = its.find((x) => x.text === text) ?? its.find((x) => x.text.startsWith('/'))
-    if (!w) return { kind, text }
+    const n = ++this.count
+    if (!w) return { kind, text, n }
     this.sending = without(this.sending, w)
-    w.text = text
-    return w
+    return Object.assign(w, { text, n })
   }
 
   /** Resolves to messages that Pi had taken out of its queue and then lost: they are in no place any more. */
@@ -170,11 +188,12 @@ export class WaitingLine {
         this.near = now
         return []
       case 'agent_settled':
-        return this.rest()
+        // With the run over nothing waits: what still does here was taken out by another's clear.
+        return [...this.rest(), ...this.unlisted.splice(0)]
       case 'message_start': {
         const message = (e as { message?: { role?: string; content?: unknown } }).message
         if (message?.role === 'assistant') return this.rest()
-        if (message?.role === 'user') this.shown(contentOf(message.content))
+        if (message?.role === 'user') return this.shown(contentOf(message.content))
       }
     }
     return []
@@ -190,28 +209,38 @@ export class WaitingLine {
     return this.flying.splice(0)
   }
 
-  private shown(s: Shown): void {
+  /** Pi strikes the first text that is the same off its list, whichever it took. The photos say which that was, and what
+   * it had in hand already comes first. */
+  private shown(s: Shown): Waiting[] {
     if (this.near !== undefined) this.near = Date.now()
     const i = this.leaving.findIndex(({ w }) => fits(w, s))
     const left = i < 0 ? undefined : this.leaving.splice(i, 1)[0]
-    if (left && !same(left.w, s)) {
-      // Pi strikes the first text that is the same off its list. The photos say that it took another one.
-      const other = this.waiting.find((w) => w.draft && fits(w, s) && same(w, s))
-      if (other) {
-        const { images, draft } = left.w
-        Object.assign(left.w, { images: other.images, draft: other.draft })
-        Object.assign(other, { images, draft })
-      }
+    const exact = (list: Waiting[]): Waiting | undefined => list.find((w) => fits(w, s) && same(w, s))
+    let it = exact(this.flying) ?? (left && same(left.w, s) ? left.w : exact(this.unlisted))
+    const other = left && !it && exact(this.named.filter((w) => w.draft))
+    if (other) {
+      it = left.w
+      const { images, draft } = it
+      Object.assign(it, { images: other.images, draft: other.draft })
+      Object.assign(other, { images, draft })
     }
-    if (!left?.sure) for (const c of this.clears) c.shown.push({ ...s, was: left?.w })
-    if (!left) this.flying = without(this.flying, which(this.flying, s))
+    it ??= which(this.flying, s) ?? left?.w ?? which(this.unlisted, s)
+    this.flying = without(this.flying, it)
+    this.unlisted = without(this.unlisted, it)
+    if (it !== left?.w || !left?.sure) for (const c of this.clears) c.shown.push({ ...s, was: it })
+    if (!left || it === left.w) return []
+    // Struck off for another one: it waits on, or a clear has taken it out since.
+    if (!left.clear) this.unlisted.push(left.w)
+    else if (this.clears.has(left.clear)) left.clear.got = inOrder([...(left.clear.got ?? []), left.w])
+    else return [left.w]
+    return []
   }
 
   // ---- The window's own clear_queue
 
   /** About to be sent. */
   clear(): Clear {
-    const c: Clear = { seen: this.waiting, shown: [] }
+    const c: Clear = { seen: this.named, shown: [] }
     this.clears.add(c)
     return c
   }
@@ -219,8 +248,8 @@ export class WaitingLine {
   cleared(c: Clear, texts: Texts): void {
     const seen = c.seen.slice(0, c.upTo)
     const got = KINDS.flatMap((k) => match(seen.filter((w) => w.kind === k), texts[k], (text) => ({ kind: k, text })))
-    c.got = got
-    this.leaving = this.leaving.filter(({ w }) => !got.includes(w))
+    c.got = this.odd ? inOrder([...got, ...this.unlisted.splice(0)]) : got
+    this.leaving = this.leaving.filter(({ w }) => !got.includes(w)).map((l) => ({ ...l, clear: c }))
   }
   /** What it kept out of the conversation, as far as is known by now. */
   back(c: Clear): Waiting[] {

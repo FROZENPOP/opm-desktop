@@ -15,7 +15,7 @@ import { QuitDialog } from './quit-dialog'
 import { TreeDialog } from './tree-dialog'
 import { inlineFiles, limitImages, MAX_IMAGES, readAttachments, toImages, type Attachment } from './attachments'
 import { draftFor, drafts, type Draft } from './drafts'
-import { giveBackAll, onReturn, placeOf, sendFrom, sending as onItsWay } from './returns'
+import { give, giveBackAll, onReturn, placeOf, sendFrom, sending as onItsWay } from './returns'
 import { Stats } from './stats'
 import styles from './composer.module.css'
 
@@ -213,18 +213,13 @@ export function Composer({
     return () => window.removeEventListener('keydown', onKey)
   }, [stoppable, key, abort, restore])
 
-  /** Put text in the box with the caret at its end. */
-  const setBox = (text: string): void => {
-    flushSync(() => setDraft(text))
-    input?.focus()
-    input?.setSelectionRange(text.length, text.length)
-  }
   const closePanel = (): void => {
     setPanel(undefined)
     input?.focus()
   }
 
-  /** /fork's pick and the tree's "Fork from here": Pi continues in a new file; the message goes back in the box. */
+  /** /fork's pick and the tree's "Fork from here": Pi continues in a new file; the message goes in the box, behind what
+   * is there by then: Pi can take its time. */
   const fork = async (entryId: string): Promise<void> => {
     closePanel()
     if (!key) return
@@ -232,7 +227,13 @@ export function Composer({
     const r = await usePiStore.getState().fork(key, entryId) // a failure shows in the session
     if (!r.ok) return
     if (r.data.cancelled) notify('Fork was cancelled')
-    else setBox(r.data.text ?? '')
+    else {
+      const s = usePiStore.getState().sessions[key]
+      if (!s || placeOf(s) !== place || !r.data.text) return // gone, or Pi went on elsewhere since
+      flushSync(() => give(s, { text: r.data.text!, attachments: [] }, 'waiting'))
+      input?.focus()
+      input?.setSelectionRange(input.value.length, input.value.length)
+    }
   }
 
   /** One of the app's commands; never sent to Pi. Errors show in the note under the box. */
