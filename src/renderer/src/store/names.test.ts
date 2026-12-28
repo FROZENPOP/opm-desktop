@@ -186,11 +186,12 @@ describe('a session whose Pi goes on in another conversation', () => {
   })
 
   it('messages put back in the queue after one was taken out are not put in the other one', async () => {
-    const left = st().removeQueued('k', 'steering', 'a')
+    event('k', { type: 'queue_update', steering: ['a', 'b'], followUp: ['c'] } as unknown as PiEvent)
+    const left = st().removeQueued('k', 'steering', 0, 'a')
     st().wentOn('k', 'C:\\s\\2.jsonl')
     await answer('clear_queue', { ok: true, data: { steering: ['a', 'b'], followUp: ['c'] } })
     await answer('prompt', { ok: true, data: { disposition: 'handled' } })
-    expect(await left).toEqual(['b', 'c'])
+    expect(await left).toEqual([{ text: 'b', attachments: [] }, { text: 'c', attachments: [] }])
     expect(asked.map((a) => a.what)).not.toContain('steer')
   })
 
@@ -285,7 +286,7 @@ describe("messages in Pi's queue when it goes on in another conversation", () =>
   const shownQueue = (): string[] => st().sessions.k.queue.steering
   beforeEach(() => {
     dropped = []
-    off = onDropped((s, texts, photos) => dropped.push([s.sessionFile!, ...texts, ...(photos ? [`${photos} photos`] : [])]))
+    off = onDropped((s, back) => void dropped.push([s.sessionFile!, ...back.map((d) => [d.text, ...d.attachments.map((a) => a.name)].join(' + '))]))
     queue('a', 'b')
   })
   afterEach(() => off())
@@ -334,24 +335,30 @@ describe("messages in Pi's queue when it goes on in another conversation", () =>
   })
 
   const image = { type: 'image', data: 'x', mimeType: 'image/png' } as const
-  const send2 = async (text: string, images: (typeof image)[], ok = true): Promise<void> => {
-    const sent = st().steer('k', text, images)
+  /** Pi's list as each of these leaves it. */
+  let list: string[]
+  const send2 = async (text: string, photos: string[], ok = true): Promise<void> => {
+    const attachments = photos.map((name, id) => ({ ...image, id, kind: 'image' as const, name, size: 1, file: new Blob() }))
+    const sent = st().steer('k', text, photos.map((data) => ({ ...image, data })), { text, attachments })
+    if (ok) queue(...(list = [...list, text]))
     await answer('steer', ok ? { ok: true, data: { disposition: 'queued' } } : { ok: false, error: 'No.' })
     await sent
   }
 
-  it('how many images were with them is told: not those Pi has, nor those it refused', async () => {
+  it('they are given back with their photos: not those Pi has, nor those it refused', async () => {
+    list = []
     queue()
-    await send2('delivered', [image])
-    event('k', { type: 'agent_settled' } as PiEvent)
-    await send2('two', [image, image])
-    await send2('refused', [image], false)
+    await send2('delivered', ['1'])
+    queue()
+    list = []
+    event('k', { type: 'message_start', message: { role: 'user', content: [{ type: 'text', text: 'delivered' }, { type: 'image', data: '1' }] } } as unknown as PiEvent)
+    await send2('two', ['2', '3'])
+    await send2('refused', ['4'], false)
     await send2('none', [])
-    queue('two', 'refused', 'none', 'delivered')
-    event('k', { type: 'agent_settled' } as PiEvent) // the run that is left ends first
+    queue('two', 'none', "a phone's")
     st().wentOn('k', 'C:\\s\\2.jsonl')
     await answer('get_state', waiting(0))
-    expect(dropped).toEqual([[FILE, 'two', 'refused', 'none', 'delivered', '2 photos']])
+    expect(dropped).toEqual([[FILE, 'two + 2 + 3', 'none', "a phone's"]])
     queue('two')
     st().wentOn('k', 'C:\\s\\3.jsonl')
     st().dropSession('k')

@@ -3,8 +3,8 @@ import '@testing-library/jest-dom/vitest'
 import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import type { PiApi } from '../../../../shared/ipc'
-import { emptySession, usePiStore, type SessionState } from '../../store'
+import type { PiApi, PiEvent, RpcCommandInput } from '../../../../shared/ipc'
+import { connectPi, emptySession, usePiStore, type SessionState } from '../../store'
 import { Conversation } from '.'
 import { drafts } from './drafts'
 
@@ -307,5 +307,112 @@ describe('a send in flight keeps its session', () => {
     expect(setDraft).toHaveBeenLastCalledWith('k', true)
     await act(async () => finish(true))
     expect(setDraft).toHaveBeenLastCalledWith('k', false)
+  })
+})
+
+describe('messages that wait, with photos', () => {
+  type Sent = { type: string; message?: string; images?: { data: string }[] }
+  /** Every message, as Pi got it. */
+  let sent: Sent[]
+  /** A Pi that queues what comes while it runs, and never answers a clone. */
+  const connect = (): void => {
+    let list: string[] = []
+    let emit: (e: object) => void = () => {}
+    const update = (): void => emit({ type: 'queue_update', steering: [...list], followUp: [] })
+    const pi = {
+      send: async (_k: string, cmd: RpcCommandInput) => {
+        await Promise.resolve()
+        if (cmd.type === 'clone') return new Promise(() => {})
+        if (typeof cmd.message === 'string') sent.push(cmd as Sent)
+        if (cmd.type === 'steer') {
+          list.push(String(cmd.message))
+          update()
+        }
+        if (cmd.type === 'clear_queue') {
+          const data = { steering: list, followUp: [] }
+          list = []
+          update()
+          return { ok: true, data }
+        }
+        return { ok: true, data: {} }
+      },
+      onEvent: (cb: (k: string, e: PiEvent) => void) => ((emit = (e) => cb('k', e as PiEvent)), () => {}),
+      onExit: () => () => {}
+    }
+    vi.stubGlobal('window', Object.assign(window, { pi: pi as unknown as PiApi }))
+    connectPi(pi as unknown as PiApi)
+    const { prompt, steer, followUp, abort, removeQueued } = usePiStore.getInitialState()
+    act(() => usePiStore.setState({ prompt, steer, followUp, abort, removeQueued }))
+  }
+  const file = (n: number): File => new File([PNG, new Uint8Array([n])], `${n}.png`, { type: 'image/png' })
+  const data = (n: number): string => btoa(String.fromCharCode(...PNG, n))
+  const send = async (words: string, ...ns: number[]): Promise<void> => {
+    await userEvent.upload(picker(), ns.map(file))
+    for (const n of ns) await screen.findByRole('img', { name: `${n}.png` })
+    await userEvent.type(box(), `${words}{Enter}`)
+    await vi.waitFor(() => expect(screen.queryByRole('list', { name: 'Attachments' })).toBeNull())
+  }
+  const names = (...ns: number[]): string[] => ns.map((n) => `${n}.png, 9 B`)
+
+  beforeEach(() => {
+    usePiStore.getState().dropSession('k')
+    sent = []
+    connect()
+    show({ status: 'running' })
+  })
+
+  it.each(['the button', 'Escape'])('Stop by %s: texts and photos are back in the box in order, and go out again as they were', async (how) => {
+    await send('first', 1, 2)
+    await send('second', 3)
+    sent = []
+    await (how === 'Escape' ? userEvent.keyboard('{Escape}') : userEvent.click(screen.getByRole('button', { name: 'Stop' })))
+    await vi.waitFor(() => expect(box()).toHaveValue('first\nsecond'))
+    expect(chipNames()).toEqual(names(1, 2, 3))
+    expect(sent).toEqual([])
+    await userEvent.click(screen.getByRole('button', { name: 'Remove 2.png' }))
+    show({ ...usePiStore.getState().sessions.k, status: 'idle' })
+    await userEvent.type(box(), '{Enter}')
+    await vi.waitFor(() => expect(sent).toMatchObject([{ type: 'prompt', message: 'first\nsecond', images: [{ data: data(1) }, { data: data(3) }] }]))
+  })
+
+  it('more photos than one message may hold: all are shown, it says how many to remove, and only then can it be sent', async () => {
+    await send('first', 1, 2, 3)
+    await send('second', 4, 5, 6)
+    await userEvent.click(screen.getByRole('button', { name: 'Stop' }))
+    expect(await screen.findByRole('alert')).toHaveTextContent('6 images are attached, and one message can have 5. Remove 1 to send.')
+    expect(chipNames()).toEqual(names(1, 2, 3, 4, 5, 6))
+    sent = []
+    show({ ...usePiStore.getState().sessions.k, status: 'idle' })
+    expect(screen.getByRole('button', { name: 'Send' })).toBeDisabled()
+    await userEvent.type(box(), '{Enter}')
+    expect(sent).toEqual([])
+    await userEvent.click(screen.getByRole('button', { name: 'Remove 4.png' }))
+    expect(screen.queryByRole('alert')).toBeNull()
+    await userEvent.type(box(), '{Enter}')
+    await vi.waitFor(() => expect(sent.map((c) => c.images?.map((i) => i.data))).toEqual([[1, 2, 3, 5, 6].map(data)]))
+  })
+
+  it('of two with the same text, the X takes the one it is on: the other keeps its photo', async () => {
+    await send('look', 1)
+    await send('look', 2)
+    sent = []
+    await userEvent.click(screen.getAllByRole('button', { name: 'Remove queued message: look' })[0])
+    await vi.waitFor(() => expect(sent).toMatchObject([{ type: 'steer', message: 'look', images: [{ data: data(2) }] }]))
+    expect(screen.queryByRole('list', { name: 'Attachments' })).toBeNull()
+  })
+
+  it.each(['the button', 'Escape'])('a message held for a Clone that Pi never answers: Stop by %s gives it back, photo and all', async (how) => {
+    show({ status: 'idle' })
+    void usePiStore.getState().clone('k')
+    await userEvent.upload(picker(), file(1))
+    await screen.findByRole('img', { name: '1.png' })
+    await userEvent.type(box(), 'hello{Enter}')
+    expect(box()).toHaveValue('')
+    await (how === 'Escape' ? userEvent.keyboard('{Escape}') : userEvent.click(screen.getByRole('button', { name: 'Stop' })))
+    await vi.waitFor(() => expect(box()).toHaveValue('hello'))
+    expect(chipNames()).toEqual(names(1))
+    expect(sent).toEqual([])
+    expect(screen.getByRole('button', { name: 'Send' })).toBeInTheDocument()
+    usePiStore.getState().dropSession('k') // the clone's answer is never awaited again
   })
 })

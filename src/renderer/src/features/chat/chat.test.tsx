@@ -6,7 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { AssistantMessage, PiApi } from '../../../../shared/ipc'
 import { emptySession, usePiStore, type SessionState, type UiMessage } from '../../store'
 import { Conversation } from '.'
-import { drafts } from './drafts'
+import { drafts, type Draft } from './drafts'
 import { argSummary, clip, outputText } from './tool-info'
 
 // argSummary runs once per ToolRow render, so its calls count renders.
@@ -33,8 +33,8 @@ const actions = {
   prompt: vi.fn(async (_k: string, _t: string): Promise<boolean> => true),
   steer: vi.fn(async (_k: string, _t: string): Promise<boolean> => true),
   followUp: vi.fn(async (_k: string, _t: string): Promise<boolean> => true),
-  abort: vi.fn(async (_k: string): Promise<string[]> => []),
-  removeQueued: vi.fn(async (_k: string, _kind: string, _t: string): Promise<string[]> => []),
+  abort: vi.fn(async (_k: string): Promise<Draft[]> => []),
+  removeQueued: vi.fn(async (_k: string, _kind: string, _i: number, _t: string): Promise<Draft[]> => []),
   openDiff: vi.fn()
 }
 
@@ -310,9 +310,9 @@ describe('composer', () => {
   it('5. running: Enter steers, Alt+Enter follows up, Esc and Stop abort', async () => {
     show({ status: 'running' })
     await userEvent.type(box(), 'left{Enter}')
-    expect(actions.steer).toHaveBeenCalledWith('k', 'left', [])
+    expect(actions.steer).toHaveBeenCalledWith('k', 'left', [], { text: 'left', attachments: [] })
     await userEvent.type(box(), 'later{Alt>}{Enter}{/Alt}')
-    expect(actions.followUp).toHaveBeenCalledWith('k', 'later', [])
+    expect(actions.followUp).toHaveBeenCalledWith('k', 'later', [], { text: 'later', attachments: [] })
     expect(actions.prompt).not.toHaveBeenCalled()
     await userEvent.keyboard('{Escape}')
     expect(actions.abort).toHaveBeenCalledTimes(1)
@@ -322,7 +322,7 @@ describe('composer', () => {
 
   it('Stop puts the cleared queue back into the draft, one per line', async () => {
     show({ status: 'running' })
-    actions.abort.mockResolvedValueOnce(['go left', 'then tests'])
+    actions.abort.mockResolvedValueOnce([{ text: 'go left', attachments: [] }, { text: 'then tests', attachments: [] }])
     await userEvent.type(box(), 'half typed')
     await userEvent.click(screen.getByRole('button', { name: 'Stop' }))
     expect(box()).toHaveValue('half typed\ngo left\nthen tests')
@@ -348,7 +348,7 @@ describe('composer', () => {
 
   it('texts removeQueued could not re-queue go back into the draft', async () => {
     show({ status: 'running', queue: { steering: ['a', 'b'], followUp: [] } })
-    actions.removeQueued.mockResolvedValueOnce(['b'])
+    actions.removeQueued.mockResolvedValueOnce([{ text: 'b', attachments: [] }])
     await userEvent.click(screen.getByRole('button', { name: 'Remove queued message: a' }))
     expect(box()).toHaveValue('b')
   })
@@ -362,7 +362,7 @@ describe('composer', () => {
       'Follow-upthen docs'
     ])
     await userEvent.click(screen.getByRole('button', { name: 'Remove queued message: then docs' }))
-    expect(actions.removeQueued).toHaveBeenCalledWith('k', 'followUp', 'then docs')
+    expect(actions.removeQueued).toHaveBeenCalledWith('k', 'followUp', 1, 'then docs')
     setSession({ queue: { steering: [], followUp: [] } })
     expect(screen.queryByRole('list', { name: 'Queued messages' })).toBeNull()
   })

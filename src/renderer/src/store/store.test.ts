@@ -48,6 +48,7 @@ describe('store actions', () => {
   beforeEach(() => {
     pi = fakeApi()
     vi.stubGlobal('window', { pi })
+    usePiStore.getState().dropSession('k1') // with what the store knows of its queue
     usePiStore.setState({ sessions: {}, activeKey: undefined, error: undefined, opening: undefined })
   })
 
@@ -171,12 +172,14 @@ describe('store actions', () => {
     )
   }
   const sent = (): unknown[] => vi.mocked(pi.send).mock.calls.map(([, c]) => c)
+  const plain = (...texts: string[]): unknown[] => texts.map((text) => ({ text, attachments: [] }))
 
   it('removeQueued matches by text against what clear_queue returned, and re-queues the rest in order', async () => {
     await usePiStore.getState().openSession({ cwd: 'C:/w' })
-    // Pi delivered 's0' between the click and clear_queue: the UI's index 1 would now point at the wrong text.
+    usePiStore.getState().applyEvent('k1', { type: 'queue_update', steering: ['s0', 's1', 's2'], followUp: ['f1'] } as unknown as PiEvent)
+    // Pi delivers 's0' between the click and clear_queue: the UI's index 2 would now point at nothing.
     queueApi({ steering: ['s1', 's2'], followUp: ['f1'] })
-    expect(await usePiStore.getState().removeQueued('k1', 'steering', 's2')).toEqual([])
+    expect(await usePiStore.getState().removeQueued('k1', 'steering', 2, 's2')).toEqual([])
     expect(sent()).toEqual([
       { type: 'clear_queue' },
       { type: 'steer', message: 's1' },
@@ -186,14 +189,15 @@ describe('store actions', () => {
 
   it('removeQueued returns the texts it could not re-queue', async () => {
     await usePiStore.getState().openSession({ cwd: 'C:/w' })
+    usePiStore.getState().applyEvent('k1', { type: 'queue_update', steering: ['s1', 's2'], followUp: ['f1'] } as unknown as PiEvent)
     queueApi({ steering: ['s1', 's2'], followUp: ['f1'] }, 's2')
-    expect(await usePiStore.getState().removeQueued('k1', 'steering', 's1')).toEqual(['s2', 'f1'])
+    expect(await usePiStore.getState().removeQueued('k1', 'steering', 0, 's1')).toEqual(plain('s2', 'f1'))
   })
 
   it('abort sends clear_queue before abort and returns the cleared texts', async () => {
     await usePiStore.getState().openSession({ cwd: 'C:/w' })
     queueApi({ steering: ['s1'], followUp: ['f1', 'f2'] })
-    expect(await usePiStore.getState().abort('k1')).toEqual(['s1', 'f1', 'f2'])
+    expect(await usePiStore.getState().abort('k1')).toEqual(plain('s1', 'f1', 'f2'))
     expect(sent()).toEqual([{ type: 'clear_queue' }, { type: 'abort' }])
   })
 

@@ -244,6 +244,69 @@ test('attach an image and a text file, send, and the fake Pi reports the image',
   }
 })
 
+test('Stop with two waiting messages that have photos: both are back in the box, and go out again byte for byte', async () => {
+  const files = temp()
+  const folder = temp()
+  const log = join(files, 'messages.log')
+  const photos = [
+    'iVBORw0KGgoAAAANSUhEUgAAABAAAAAQCAIAAACQkWg2AAAAJUlEQVR4nGP49fMrHOnnr4UjXOIMg1ADMYqQxQejhkEYrCMxHgACyRmfxCXMuwAAAABJRU5ErkJggg==',
+    'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=='
+  ]
+  const paths = photos.map((_, i) => join(files, ['door.png', 'window.png'][i]))
+  photos.forEach((p, i) => writeFileSync(paths[i], Buffer.from(p, 'base64')))
+  const sent = (): { type: string; message: string; images?: string[] }[] =>
+    existsSync(log) ? readFileSync(log, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)).filter((m) => !m.message.startsWith('/opm-')) : []
+  const app = await launch({ FAKE_PI_DELTA_MS: '30', FAKE_PI_MESSAGE_LOG: log })
+  await app.evaluate(({ dialog }, dir) => {
+    dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [dir] })
+  }, folder)
+  const win = await app.firstWindow()
+  const errors: string[] = []
+  win.on('pageerror', (e) => errors.push(e.message))
+  win.on('console', (m) => (m.type() === 'error' || m.type() === 'warning') && errors.push(m.text()))
+  await win.setViewportSize({ width: 1100, height: 800 })
+  await win.getByRole('button', { name: 'Choose folder' }).click()
+  await expect(win.getByTestId('session-folder')).toHaveText(folder)
+
+  const box = win.getByRole('combobox', { name: 'Message' })
+  const chips = win.getByRole('list', { name: 'Attachments' })
+  const queued = win.getByRole('list', { name: 'Queued messages' }).getByRole('listitem')
+  await box.fill('slow: keep talking')
+  await box.press('Enter')
+  await expect(win.getByRole('log').locator('[data-label="Pi"]').last()).toContainText('word3')
+  for (const [i, text] of ['paint this door', 'and this window'].entries()) {
+    await win.getByLabel('Attach files').setInputFiles(paths[i])
+    await expect(chips.getByRole('listitem')).toHaveCount(1)
+    await box.fill(text)
+    await box.press('Enter')
+    await expect(queued).toHaveCount(i + 1)
+    await expect(chips).toHaveCount(0)
+  }
+  await win.getByRole('button', { name: 'Stop' }).click()
+  await expect(box).toHaveValue('paint this door\nand this window')
+  await expect(queued).toHaveCount(0)
+  await expect(chips.getByRole('img')).toHaveCount(2)
+  await expect(chips.getByRole('img', { name: 'door.png' })).toBeVisible()
+  await expect(chips.getByRole('img', { name: 'window.png' })).toBeVisible()
+  await expect(win.getByRole('button', { name: 'Send' })).toBeEnabled()
+  const waited = [
+    { type: 'steer', message: 'paint this door', images: [photos[0]] },
+    { type: 'steer', message: 'and this window', images: [photos[1]] }
+  ]
+  expect(sent().slice(1)).toEqual(waited) // nothing went out by itself
+  await win.screenshot({ path: 'test-results/screens/stopped-with-photos.png' })
+  await win.keyboard.press('ControlOrMeta+b')
+  await win.setViewportSize({ width: 390, height: 800 })
+  await win.screenshot({ path: 'test-results/screens/stopped-with-photos-phone.png' })
+  await win.setViewportSize({ width: 1100, height: 800 })
+  await win.keyboard.press('ControlOrMeta+b')
+
+  await box.press('Enter')
+  await expect(win.getByRole('log').locator('[data-label="Pi"]').last()).toContainText('I received 2 images')
+  expect(sent().slice(3)).toEqual([{ type: 'prompt', message: 'paint this door\nand this window', images: photos }])
+  expect(errors).toEqual([])
+})
+
 test('an approval card answers Pi: allow, deny and Esc, then focus returns to the composer', async () => {
   const folder = temp()
   const app = await launch({})

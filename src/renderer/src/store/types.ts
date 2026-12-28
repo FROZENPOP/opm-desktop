@@ -41,6 +41,8 @@ export interface SessionState {
   messages: UiMessage[]
   tools: Record<string, ToolRun>
   queue: { steering: string[]; followUp: string[] }
+  /** A message waits in this window for a Fork or Clone, or for the permission level: it isn't sent yet, and Stop gives it back. */
+  holding?: true
   /** `input` from Pi's model info; absent when Pi didn't say. */
   model?: { provider: string; id: string; input?: ModelInput[] }
   thinkingLevel?: string

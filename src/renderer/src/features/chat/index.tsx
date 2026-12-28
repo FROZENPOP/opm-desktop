@@ -94,7 +94,7 @@ export function Conversation({
   const session = usePiStore(
     useShallow((st): ComposerSession | undefined => {
       const s = st.activeKey ? st.sessions[st.activeKey] : undefined
-      return s && { key: s.key, switches: s.switches, status: s.status, queue: s.queue, model: s.model, actionError: s.actionError }
+      return s && { key: s.key, switches: s.switches, status: s.status, queue: s.queue, holding: s.holding, model: s.model, actionError: s.actionError }
     })
   )
   const cwd = usePiStore((st) => (st.activeKey ? st.sessions[st.activeKey]?.cwd : undefined))

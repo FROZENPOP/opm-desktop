@@ -5,7 +5,7 @@ import { onDropped, onMove, onSwitch, usePiStore, type Landed, type SessionState
 import { sessionTitle } from '../chat/builtins'
 import { drafts, keepDraft, keepFor, takeDraft } from '../chat/drafts'
 import { lostOf, sayGone, sayLeft, seenGone, unsayGone } from '../chat/gone'
-import { give, giveBack, leave, placeOf } from '../chat/returns'
+import { give, giveBackAll, leave, placeOf } from '../chat/returns'
 import { rowTitle, samePath } from './sessions'
 
 /** How long the line with Undo stays. */
@@ -214,10 +214,7 @@ export function connectChanges(): () => void {
   })
   const offSwitch = onSwitch(onSwitched)
   const offMove = onMove(onMoving)
-  const offDropped = onDropped((s, texts, photos) => {
-    const back = texts.filter(Boolean) // one that was only a photo has nothing to give back
-    giveBack(placeOf(s), { text: back.join('\n'), attachments: [] }, 'waiting', back.length, { photos })
-  })
+  const offDropped = onDropped((s, messages) => giveBackAll(placeOf(s), messages))
   return () => {
     offSwitch()
     offMove()

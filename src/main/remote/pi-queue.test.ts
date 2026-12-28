@@ -350,26 +350,38 @@ function play(seed: number, fails = 0): Result {
           write(abort, undefined, () => (busy--, clearing--))
         })
       }
-      // As the window's store does it: the first with that text goes, the others are sent again, one after the other.
-      const rest = [...d.steering.map((text) => ({ type: 'steer', text })), ...d.followUp.map((text) => ({ type: 'follow_up', text }))]
-      const gone = rest.length ? pick(rest) : undefined
-      if (gone) rest.splice(rest.findIndex((x) => x.type === gone.type && x.text === gone.text), 1)
+      // As the window's store does it: the one that was clicked goes, the others are sent again, one after the other, its
+      // own with their photos, but not one that Pi has shown since.
+      const known = [...(pi.out4.get(clear) ?? [])]
+      const rest = (['steer', 'follow_up'] as const).flatMap((type) =>
+        (type === 'steer' ? d.steering : d.followUp)
+          .toReversed()
+          .map((text) => {
+            const i = known.findLastIndex((m) => m.kind === type && m.text === text)
+            const of = i < 0 ? undefined : known.splice(i, 1)[0]
+            return { type, text, of, photos: of && !of.tag ? of.photos : [] }
+          })
+          .toReversed()
+      )
+      if (rest.length) rest.splice(Math.floor(rnd() * rest.length), 1)
       const again = (): void => {
-        const x = rest.shift()
+        let x = rest.shift()
+        while (x?.of?.where === 'taken' && !texts) x = rest.shift()
         if (!x) return void (busy--, clearing--)
-        const cmd: Cmd = { type: x.type, message: x.text }
+        const { photos } = x
+        const cmd: Cmd = message(x.type, { text: x.text, photos, where: 'sent' })
         copied = undefined
         queue.fromWindow(cmd)
         // Whose copy it is: of a phone's that Pi let go of, with this text and no photos. Of several the account may
         // choose, but it can't call all of them returned. Pi also lists the text of one that a run took and may lose.
         const its = plain.filter((m) => m.kind === x.type && m.text === x.text && m.tag)
         const lost = sent.filter((m) => (m.lost || m.where === 'flight') && m.text === x.text && m.tag && !m.photos.length)
-        const m = [...its, ...lost].find((o) => o.tag === copied) ?? its.find((o) => o.tag?.word === 'unknown') ?? its.at(-1)
+        const m = photos.length ? undefined : [...its, ...lost].find((o) => o.tag === copied) ?? its.find((o) => o.tag?.word === 'unknown') ?? its.at(-1)
         if (m && its.includes(m)) plain.splice(plain.indexOf(m), 1)
         // After the end of the wait, and all after it, are new messages, which can have the text of one in a removal since.
         late ||= Date.now() - answered >= 1000 || Date.now() - from >= 3000
         if (late) rough = true
-        write(cmd, { text: x.text, photos: [], tag: m?.tag ?? (late ? copied : undefined), where: 'sent' }, () => {
+        write(cmd, { text: x.text, photos, tag: m?.tag ?? (late ? copied : undefined), where: 'sent' }, () => {
           answered = Date.now()
           next(again)
         })
@@ -569,9 +581,9 @@ describe("the window's removal of one message", () => {
 describe('the window does something else before it has sent the others again', () => {
   beforeEach(() => void vi.useFakeTimers())
   afterEach(() => void vi.useRealTimers())
-  const start = (): { q: PiQueue<{ n: string }>; words: Record<string, LastWord>; list: string[]; steer(message: string, n?: string): RpcCommandInput; clear(): void } => {
+  const start = (again: (tag: { n: string }) => void = () => {}): { q: PiQueue<{ n: string }>; words: Record<string, LastWord>; list: string[]; steer(message: string, n?: string): RpcCommandInput; clear(): void } => {
     const words: Record<string, LastWord> = {}
-    const q = new PiQueue<{ n: string }>({ ended: ({ n }, w) => (words[n] = w), again: () => {} })
+    const q = new PiQueue<{ n: string }>({ ended: ({ n }, w) => (words[n] = w), again })
     const list: string[] = []
     const tell = (): void => q.event({ type: 'queue_update', steering: [...list], followUp: [] })
     return {
@@ -679,6 +691,47 @@ describe('the window does something else before it has sent the others again', (
       for (const content of list) q.event({ type: 'message_start', message: { role: 'user', content } })
       expect(words, order.join()).toEqual({ plain: 'taken', ...(order.includes('photo') ? { photo: 'returned' } : {}), ...(order.includes('x') ? { x: 'taken' } : {}) })
     }
+  })
+
+  /** 'x', the window's 'look' with the photo 'p', and a phone's 'text' wait, and the window has cleared them. */
+  const withPhoto = (): Pick<ReturnType<typeof start>, 'q' | 'words'> & { copies: string[]; sends(message: string, photo?: string): void } => {
+    const copies: string[] = []
+    const { q, words, list, clear } = start(({ n }) => copies.push(n))
+    const sends = (message: string, photo?: string, n?: string): void => {
+      const cmd = { type: 'steer', message, ...(photo ? { images: [{ type: 'image', data: photo }] } : {}) }
+      if (n === undefined) q.fromWindow(cmd)
+      q.wrote(cmd, n === undefined ? undefined : { n })
+      list.push(message)
+      q.event({ type: 'queue_update', steering: [...list], followUp: [] })
+      q.answered(cmd, { ok: true, data: { disposition: 'queued' } })
+    }
+    sends('x')
+    sends('look', 'p')
+    sends('text', undefined, 'text')
+    clear()
+    return { q, words, copies, sends }
+  }
+
+  it("sends its own again with their photos: a phone's message behind them keeps its place", () => {
+    const { q, words, copies, sends } = withPhoto()
+    sends('look', 'p') // 'x' is the one it took out
+    sends('text')
+    expect(copies).toEqual(['text'])
+    expect(words).toEqual({ text: 'returned' }) // the first copy
+    vi.advanceTimersByTime(5000)
+    q.event({ type: 'message_start', message: { role: 'user', content: [{ type: 'text', text: 'look' }, { type: 'image', data: 'p' }] } })
+    q.event({ type: 'message_start', message: { role: 'user', content: 'text' } })
+    expect(words).toEqual({ text: 'taken' })
+  })
+
+  it('sends a new message with the text of one that waits and another photo: that is not the one sent again', () => {
+    const { q, words, copies, sends } = withPhoto()
+    sends('look', 'other')
+    sends('text') // after 'x' and 'look', of which neither came: a new one too, as far as can be told
+    expect(copies).toEqual([])
+    expect(q.removing).toBeDefined()
+    vi.advanceTimersByTime(5000)
+    expect(words).toEqual({ text: 'unknown' })
   })
 
   it('sends a new message with the text of one that waits: those before that are not gone', () => {

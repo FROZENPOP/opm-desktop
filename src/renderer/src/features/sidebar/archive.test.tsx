@@ -853,21 +853,57 @@ describe('from the phone', () => {
     expect(box()).toHaveValue('half a thought\nstop that\nthen test it')
   })
 
+  /** Pi's list, and the photo message in it, sent from the box. */
+  const queueWithPhoto = async (...texts: string[]): Promise<void> => {
+    const before = send.getMockImplementation() as (k: string, c: object) => Promise<unknown>
+    const list: string[] = []
+    send.mockImplementation(async (k: string, c: { type: string; message?: string }) => {
+      if (c.type !== 'steer') return before(k, c)
+      list.push(c.message!)
+      usePiStore.getState().applyEvent('k', { type: 'queue_update', steering: [...list], followUp: [] } as unknown as PiEvent)
+      return { ok: true, data: { disposition: 'queued' } }
+    })
+    for (const [i, text] of texts.entries()) {
+      await attach(`${i}.png`, 'image/png')
+      if (text) await user.type(box(), text)
+      await user.type(box(), '{Enter}')
+      await waitFor(() => expect(attached()).toEqual([]))
+    }
+  }
+
   it.each([
-    [['look'], 1, "A message that was still queued wasn't delivered. It's back with the one before. The photo that was queued isn't back: attach it again.", 'look'],
-    [['look', 'and here'], 2, "2 messages that were still queued weren't delivered. They're back with the one before. The 2 photos that were queued aren't back: attach them again.", 'look\nand here'],
-    [[''], 1, "The photo that was queued isn't back: attach it again.", '']
-  ] as const)('queued with photos (%j): the text is back, and it says that the photos are not', async (queue, n, says2, back) => {
+    [['look'], "A message that was still queued wasn't delivered. It's back with the one before.", 'look'],
+    [['look', 'and here'], "2 messages that were still queued weren't delivered. They're back with the one before.", 'look\nand here'],
+    [[''], "A message that was still queued wasn't delivered. It's back with the one before.", '']
+  ])('queued with photos (%j) when Pi goes on elsewhere: text and photos are back, and nothing is called lost', async (queue, says2, back) => {
     hold({ status: 'running' })
     await show(true)
-    for (const text of queue) await act(async () => void (await usePiStore.getState().steer('k', text, [{ type: 'image', data: 'x', mimeType: 'image/png' }])))
-    act(() => usePiStore.setState((s) => ({ sessions: { k: { ...s.sessions.k, queue: { steering: [...queue], followUp: [] } } } })))
+    await queueWithPhoto(...queue)
     goOn()
     await screen.findByText('the other one')
-    await waitFor(() => expect(screen.getByRole('status')).toHaveTextContent(`${says} ${says2}`))
-    expect(n).toBe(queue.length)
+    await waitFor(() => expect(screen.getByRole('status')).toHaveTextContent(new RegExp(`^${says} ${says2}$`)))
+    expect(attached()).toEqual([])
     act(() => tell({ file: B, key: 'k', what: 'renamed', name: 'One' }))
     expect(box()).toHaveValue(back)
+    expect(attached()).toEqual(queue.map((_, i) => `${i}.png, 8 B`))
+  })
+
+  it('Pi ends with messages queued: they are in the box, photos and all, and still when the session is opened again; a phone\'s stays where it was', async () => {
+    hold({ status: 'running' })
+    await show(true)
+    await queueWithPhoto('look')
+    act(() => usePiStore.getState().applyEvent('k', { type: 'queue_update', steering: ['look', 'from a phone'], followUp: [] } as unknown as PiEvent))
+    await user.type(box(), 'half a thought')
+    act(() => usePiStore.getState().applyExit('k', { code: 1, stderrTail: 'boom' }))
+    expect(box()).toHaveValue('half a thought\nlook')
+    expect(attached()).toEqual(['0.png, 8 B'])
+    expect(usePiStore.getState().sessions.k.queue).toEqual({ steering: ['from a phone'], followUp: [] })
+    window.pi.open = vi.fn(async () => ({ key: 'again' }))
+    await user.click(row(/^middle/))
+    await waitFor(() => expect(usePiStore.getState().activeKey).toBe('again'))
+    expect(box()).toBeEnabled()
+    expect(box()).toHaveValue('half a thought\nlook')
+    expect(attached()).toEqual(['0.png, 8 B'])
   })
 
   it('archived after its Pi went elsewhere unseen: that Pi stays in view with its question, and the archived one is what was pointed at', async () => {

@@ -98,7 +98,7 @@ const kindOf = (cmd: RpcCommandInput): Kind | undefined => {
   if (cmd.type === 'steer' || (cmd.type === 'prompt' && cmd.streamingBehavior === 'steer')) return 'steering'
   return cmd.type === 'follow_up' || (cmd.type === 'prompt' && cmd.streamingBehavior === 'followUp') ? 'followUp' : undefined
 }
-/** The window sends texts only: one with photos isn't the message that was sent any more. */
+/** The window sends a phone's message again as text only: one with photos isn't the message that was sent any more. */
 const isPlain = <T>(m: Message<T>): m is Message<T> & { tag: T } => m.tag !== undefined && !m.last && !m.photos?.length
 const isMessage = (cmd: RpcCommandInput): boolean => cmd.type === 'prompt' || kindOf(cmd) !== undefined
 
@@ -205,15 +205,17 @@ export class PiQueue<T extends object> {
       if (cmd.type === 'abort' && r.answered && !r.overtook) r.end(r.again ? 'unknown' : 'returned')
       return
     }
-    // It sends texts only, each once Pi has answered the one before; any other message is a new one. After an earlier
-    // clear that may still go on, one can also be of that, with the same text: it says nothing of those before it.
-    if ((!r.answered && !r.overtook) || (Array.isArray(cmd.images) && cmd.images.length)) return
-    const at = r.rest.findIndex((m) => m.kind === kind && m.text === cmd.message)
+    // Its own go with the photos they had, a phone's as texts only, each once Pi has answered the one before; any other
+    // message is a new one. After an earlier clear that may still go on, one can also be of that, with the same text: it
+    // says nothing of those before it.
+    if (!r.answered && !r.overtook) return
+    const photos = photosIn(cmd.images)
+    const at = r.rest.findIndex((m) => m.kind === kind && m.text === cmd.message && (!photos.length || (!m.tag && same(m.photos ?? [], photos))))
     // It leaves out one, so a message that would pass more is a new one as well, with the text of one that waits.
     if (at < 0 || (!r.overtook && at > (r.passed ? 0 : 1))) return
     if (at && !r.overtook) r.passed = true
     // Of several with this text, the last that can go on: Pi may be taking up those before it. The others move down.
-    const its = r.rest.flatMap((m, i) => (m.kind === kind && m.text === cmd.message ? [i] : []))
+    const its = photos.length ? [at] : r.rest.flatMap((m, i) => (m.kind === kind && m.text === cmd.message ? [i] : []))
     const one = Math.max(its.findLastIndex((i) => isPlain(r.rest[i])), 0)
     const m = r.rest[its[one]]
     for (let i = one; i > 0; i--) r.rest[its[i]] = r.rest[its[i - 1]]

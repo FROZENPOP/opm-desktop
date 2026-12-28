@@ -747,13 +747,14 @@ function handle(line) {
   }
   // FAKE_PI_COMMAND_LOG: append each command's type there, so tests can check what the app sent.
   if (process.env.FAKE_PI_COMMAND_LOG) appendFileSync(process.env.FAKE_PI_COMMAND_LOG, `${cmd.type}\n`)
-  // FAKE_PI_MESSAGE_LOG: append each prompt/steer/follow_up as a JSON line { type, message }.
+  // FAKE_PI_MESSAGE_LOG: append each prompt/steer/follow_up as a JSON line { type, message }, with
+  // the data of its images as `images` if it has any.
   // A compact's instructions are logged the same way, as its message.
   if (process.env.FAKE_PI_MESSAGE_LOG && cmd.type === 'compact' && typeof cmd.customInstructions === 'string') {
     appendFileSync(process.env.FAKE_PI_MESSAGE_LOG, `${JSON.stringify({ type: cmd.type, message: cmd.customInstructions })}\n`)
   }
   if (process.env.FAKE_PI_MESSAGE_LOG && typeof cmd.message === 'string') {
-    appendFileSync(process.env.FAKE_PI_MESSAGE_LOG, `${JSON.stringify({ type: cmd.type, message: cmd.message })}\n`)
+    appendFileSync(process.env.FAKE_PI_MESSAGE_LOG, `${JSON.stringify({ type: cmd.type, message: cmd.message, images: cmd.images?.length ? cmd.images.map((i) => i.data) : undefined })}\n`)
   }
   const h = handlers[cmd.type]
   if (!h) return fail(cmd, `Unknown command: ${cmd.type}`)

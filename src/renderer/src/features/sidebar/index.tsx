@@ -210,7 +210,10 @@ export function Sidebar(): React.JSX.Element {
     if (live && live.status !== 'exited') return st.setActive(live.key)
     if (st.opening) return // another open began meanwhile; its own click handles it
     // A dead Pi can't be switched back to life: drop it and resume its file in a fresh one.
-    if (live) void st.closeSession(live.key)
+    if (live) {
+      keepDraft(live.key, s.file, rowTitle(s)) // what was in its box is in the new one's
+      void st.closeSession(live.key)
+    }
     void st.openSession({ cwd: s.cwd, sessionFile: s.file })
   }
 

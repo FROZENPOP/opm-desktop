@@ -13,9 +13,9 @@ import { HelpDialog } from './help-dialog'
 import { notify } from './notices'
 import { QuitDialog } from './quit-dialog'
 import { TreeDialog } from './tree-dialog'
-import { inlineFiles, limitImages, readAttachments, toImages, type Attachment } from './attachments'
-import { draftFor, drafts } from './drafts'
-import { giveBack, onReturn, placeOf, sendFrom, sending as onItsWay } from './returns'
+import { inlineFiles, limitImages, MAX_IMAGES, readAttachments, toImages, type Attachment } from './attachments'
+import { draftFor, drafts, type Draft } from './drafts'
+import { giveBackAll, onReturn, placeOf, sendFrom, sending as onItsWay } from './returns'
 import { Stats } from './stats'
 import styles from './composer.module.css'
 
@@ -24,7 +24,7 @@ const appendLines = (draft: string, texts: string[]): string => [draft, ...texts
 const reason = (e: unknown): string => (e instanceof Error ? e.message : String(e))
 
 /** What the composer reads of its session: no messages or counters, so a streaming reply doesn't re-render it. */
-export type ComposerSession = Pick<SessionState, 'key' | 'switches' | 'status' | 'queue' | 'model' | 'actionError'>
+export type ComposerSession = Pick<SessionState, 'key' | 'switches' | 'status' | 'queue' | 'holding' | 'model' | 'actionError'>
 
 const isBusy = (s: Pick<SessionState, 'status'> | undefined): boolean =>
   s !== undefined && (s.status === 'running' || s.status === 'compacting' || s.status === 'retrying')
@@ -178,7 +178,10 @@ export function Composer({
   }
   const modelInput = session?.model?.input
   const imagesBlocked = modelInput !== undefined && !modelInput.includes('image')
-  const blocked = imagesBlocked && attachments.some((a) => a.kind === 'image')
+  const images = attachments.filter((a) => a.kind === 'image').length
+  // Several messages that came back can hold more than one may: all are shown, and which ones go is the owner's choice.
+  const over = Math.max(0, images - MAX_IMAGES)
+  const blocked = (imagesBlocked && images > 0) || over > 0
 
   const add = async (files: File[]): Promise<void> => {
     if (disabled || !files.length) return
@@ -189,21 +192,26 @@ export function Composer({
     if (kept.length) update((cur) => [...cur, ...kept])
   }
 
-  /** Put texts that never reached Pi (or came back out of its queue) back into the draft, one per line. */
+  /** Put messages that never reached Pi (or came back out of its queue) back in the box, with what was attached. */
   const restore = useCallback(
-    (texts: string[]): void => (place === undefined ? undefined : giveBack(place, { text: appendLines('', texts), attachments: [] }, 'waiting', texts.length)),
-    [place]
+    (work: Promise<Draft[]>): void => {
+      const s = key === undefined ? undefined : usePiStore.getState().sessions[key]
+      if (!s) return
+      const was = { file: s.sessionFile, title: sessionTitle(s) }
+      void work.then((messages) => giveBackAll(placeOf(s), messages, was))
+    },
+    [key]
   )
-  const stop = (k: string): void => void abort(k).then(restore)
 
+  const stoppable = busy || session?.holding === true
   useEffect(() => {
-    if (!busy || !key) return
+    if (!stoppable || !key) return
     const onKey = (e: KeyboardEvent): void => {
-      if (e.key === 'Escape' && !e.defaultPrevented) void abort(key).then(restore)
+      if (e.key === 'Escape' && !e.defaultPrevented) restore(abort(key))
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
-  }, [busy, key, abort, restore])
+  }, [stoppable, key, abort, restore])
 
   /** Put text in the box with the caret at its end. */
   const setBox = (text: string): void => {
@@ -343,8 +351,7 @@ export function Composer({
     )
     setDraft('')
     setSending(true)
-    const send = !running ? prompt : asFollowUp ? followUp : steer
-    void sendFrom(live, { text, attachments: sent }, () => send(key, message, toImages(sent)))
+    void sendFrom(live, { text, attachments: sent }, () => (running ? (asFollowUp ? followUp : steer)(key, message, toImages(sent), { text, attachments: sent }) : prompt(key, message, toImages(sent))))
   }
 
   const chips = session
@@ -367,7 +374,7 @@ export function Composer({
                   type="button"
                   className={styles.icon}
                   aria-label={`Remove queued message: ${c.text}`}
-                  onClick={() => key && void removeQueued(key, c.kind, c.text).then(restore)}
+                  onClick={() => key && restore(removeQueued(key, c.kind, c.index, c.text))}
                 >
                   <X size={12} aria-hidden />
                 </button>
@@ -410,7 +417,10 @@ export function Composer({
           {(refused.length > 0 || blocked || session?.actionError) && (
             <div role="alert" className={styles.notice}>
               {session?.actionError && <p>{session.actionError}</p>}
-              {blocked && (
+              {over > 0 && (
+                <p>{`${images} images are attached, and one message can have ${MAX_IMAGES}. Remove ${over} to send.`}</p>
+              )}
+              {imagesBlocked && images > 0 && (
                 <p>{`${session?.model?.id ?? 'This model'} can't read images. Remove them to send.`}</p>
               )}
               {refused.map((r) => (
@@ -513,8 +523,8 @@ export function Composer({
             <div className={styles.controls}>{controls}</div>
             {session && <Stats sessionKey={session.key} />}
             <div className={styles.voice}>{voice?.(insert)}</div>
-            {busy ? (
-              <button type="button" className={styles.send} aria-label="Stop" onClick={() => key && stop(key)}>
+            {stoppable ? (
+              <button type="button" className={styles.send} aria-label="Stop" onClick={() => key && restore(abort(key))}>
                 <Square size={14} aria-hidden fill="currentColor" />
               </button>
             ) : (
