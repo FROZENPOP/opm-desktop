@@ -58,7 +58,7 @@ Go through these in order. After each one, tap **Try again** in the app.
 
 ## Contact
 
-- **A question or a problem:** [open an issue on GitHub](https://github.com/FROZENPOP/opm-desktop/issues/new). Say which iPhone and iOS version you have, the app's version (in its Settings, under **About**), and whether the computer runs Windows or macOS. Issues are public: leave out pairing codes, addresses, and anything private from your sessions.
+- **A question or a problem:** write to [opmremote@gmail.com](mailto:opmremote@gmail.com), or [open an issue on GitHub](https://github.com/FROZENPOP/opm-desktop/issues/new). Say which iPhone and iOS version you have, the app's version (in its Settings, under **About**), and whether the computer runs Windows or macOS. Leave out pairing codes and anything private from your sessions, and remember that issues on GitHub are public.
 - **A security problem:** report it [privately on GitHub](https://github.com/FROZENPOP/opm-desktop/security/advisories/new), not as an issue. [SECURITY.md](../../SECURITY.md) says what to include.
 
 What happens to your data is in the [privacy policy](privacy.md).
