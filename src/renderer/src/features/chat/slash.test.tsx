@@ -26,7 +26,7 @@ const actions = {
   prompt: vi.fn(async (..._a: unknown[]): Promise<boolean> => true),
   steer: vi.fn(async (..._a: unknown[]): Promise<boolean> => true),
   followUp: vi.fn(async (..._a: unknown[]): Promise<boolean> => true),
-  abort: vi.fn(async (..._a: unknown[]): Promise<string[]> => [])
+  abort: vi.fn(async (..._a: unknown[]): Promise<never[]> => [])
 }
 const send = vi.fn(async (..._a: unknown[]): Promise<unknown> => ({ ok: true, data: { commands: COMMANDS } }))
 const setPermissionLevel = vi.fn(
@@ -215,7 +215,7 @@ describe('sending', () => {
     await userEvent.clear(box())
     expect(screen.queryByRole('status')).toBeNull()
     await userEvent.type(box(), '/fix-tests {Enter}')
-    expect(actions.steer).toHaveBeenCalledWith('k', '/fix-tests', [])
+    expect(actions.steer).toHaveBeenCalledWith('k', '/fix-tests', [], { text: '/fix-tests', attachments: [] })
   })
 
   it('a refused /permissions level shows the error under the box (the chip may not be on screen)', async () => {
@@ -261,7 +261,7 @@ describe('sending', () => {
     await userEvent.type(box(), '/fix-tests')
     await screen.findByRole('option', { name: /\/fix-tests/ })
     await userEvent.keyboard('{Alt>}{Enter}{/Alt}')
-    expect(actions.followUp).toHaveBeenCalledWith('k', '/fix-tests', [])
+    expect(actions.followUp).toHaveBeenCalledWith('k', '/fix-tests', [], { text: '/fix-tests', attachments: [] })
     expect(screen.queryByRole('listbox')).toBeNull()
 
     await userEvent.type(box(), '/undo')

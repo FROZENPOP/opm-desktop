@@ -48,6 +48,8 @@ interface FakePi extends EventEmitter {
   sent: { type: string; message?: string; name?: string }[]
   /** How long each kind of reply takes; a prompt's run lasts until `end`. */
   slow: Record<string, number>
+  /** Replies at once, without a timer: a thousand of those take 15 s on Windows. */
+  quick?: boolean
   closed: boolean
   /** What clear_queue answers, and whether Pi dies on an abort. */
   queue?: unknown
@@ -206,7 +208,7 @@ beforeEach(async () => {
       take: async (cmd: Command, mark?: () => void) => {
         const level = cmd.message?.startsWith('/opm-permissions ')
         if (!level && !cmd.type.startsWith('get_')) pi.sent.push(cmd)
-        await sleep(pi.slow[level ? 'level' : cmd.type] ?? 0)
+        if (!pi.quick) await sleep(pi.slow[level ? 'level' : cmd.type] ?? 0)
         switch (cmd.type) {
           case 'get_state':
             mark?.()
@@ -399,7 +401,19 @@ describe('busy', () => {
     ['a question', () => (pis[0].emitPi({ type: 'extension_ui_request', id: 'q', method: 'confirm', title: 'Sure?' }), () => void ipc(Channels.respondExtensionUi, access.keys()[0], { id: 'q', confirmed: true }))],
     ['a question that times out', () => (pis[0].emitPi({ type: 'extension_ui_request', id: 'q', method: 'input', title: 'Name?', timeout: 40 }), () => {})],
     ['a message of the window on its way', (key) => ((pis[0].slow.prompt = 30), void windowSends(key, 'short'), () => {})],
-    ['a command of the window on its way', (key) => ((pis[0].slow.compact = 30), void ipc(Channels.send, key, { type: 'compact' }), () => {})],
+    [
+      'a command of the window on its way',
+      async (key) => {
+        const { take } = pis[0]
+        let answer = (): void => {}
+        const answered = new Promise<void>((r) => (answer = r))
+        pis[0].take = async (cmd, mark) => (cmd.type === 'compact' && (await answered), take(cmd, mark))
+        const had = new Promise((r) => pis[0].on('sent', (cmd: Command) => cmd.type === 'compact' && r(undefined)))
+        void ipc(Channels.send, key, { type: 'compact' })
+        await had
+        return answer
+      }
+    ],
     ['a message of a phone that waits for the level', (_key, r, id) => ((pis[0].slow.level = 30), void r.ask({ t: 'send', session: id, text: 'short', mode: 'prompt' }, 1), () => {})],
     ['a message of a phone on its way', async (_key, r, id) => ((pis[0].slow.prompt = 300), void r.ask({ t: 'send', session: id, text: 'short', mode: 'prompt' }, 1), await vi.waitFor(() => expect(pis[0].sent).toHaveLength(1)), () => {})]
   ]
@@ -1478,7 +1492,7 @@ describe('a key for each message', () => {
   })
 
   it('a phone that was behind is told once it has caught up; the last 1000 last words are kept, and every message without one', async () => {
-    const { r, send, told, takes, fates } = await setUp()
+    const { r, pi, send, told, takes, fates } = await setUp()
     await send(0, 'waits', { mode: 'followUp' })
     await send(1, 'one')
     const phone = r.phones[0]
@@ -1492,6 +1506,7 @@ describe('a key for each message', () => {
     expect(told()).toEqual(['1 taken'])
     r.host.caughtUp(phone)
     expect(told()).toEqual(['1 taken'])
+    pi.quick = true
     for (let n = 2; n <= 1001; n++) {
       await send(n, 'x')
       takes('x')

@@ -21,14 +21,13 @@ export function GoneLines(): React.JSX.Element | null {
 }
 
 /** What happened to messages of a conversation that Pi left. */
-function leftNote({ title, behind, kept, refused, waiting, photos }: Gone): string {
+function leftNote({ title, behind, kept, refused, waiting }: Gone): string {
   const one = behind ? `“${title}”` : 'the one before'
   return [
     behind ? `Pi went on from ${one} in another conversation.` : 'Pi went on in another conversation, which is shown here now.',
     kept && `The message you hadn't sent is still with ${one}.`,
     refused && `The message you sent last wasn't delivered. It's back with ${one}.`,
-    waiting && (waiting === 1 ? `A message that was still queued wasn't delivered. It's back with ${one}.` : `${waiting} messages that were still queued weren't delivered. They're back with ${one}.`),
-    photos && (photos === 1 ? "The photo that was queued isn't back: attach it again." : `The ${photos} photos that were queued aren't back: attach them again.`)
+    waiting && (waiting === 1 ? `A message that was still queued wasn't delivered. It's back with ${one}.` : `${waiting} messages that were still queued weren't delivered. They're back with ${one}.`)
   ]
     .filter(Boolean)
     .join(' ')

@@ -27,6 +27,8 @@ const both = (a: Draft | undefined, b: Draft): Draft => ({
   text: [a?.text, b.text].filter(Boolean).join('\n'),
   attachments: [...(a?.attachments ?? []), ...b.attachments.filter((x) => !a?.attachments.includes(x))]
 })
+/** Several messages in one box, in order. */
+export const joined = (list: Draft[]): Draft => list.reduce<Draft>(both, { text: '', attachments: [] })
 /** Adds to the draft of an open session. */
 export const addDraft = (key: string, d: Draft): void => void drafts.set(key, both(drafts.get(key), d))
 /** Adds to what a conversation that isn't open is opened with. */
