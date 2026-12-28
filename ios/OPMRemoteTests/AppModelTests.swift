@@ -30,7 +30,7 @@ import Testing
     }
 
     static func harness(offlineAfter: Double = 30, repeats: Bool = true, tokens: TokenStore = MemoryTokens(), defaults: UserDefaults? = nil,
-                        speech: (@MainActor @Sendable () -> any SpeechSource)? = nil) async throws -> Harness {
+                        factory: TransportFactory = NetworkTransportFactory(), speech: (@MainActor @Sendable () -> any SpeechSource)? = nil) async throws -> Harness {
         try await control("/reset")
         var settings = AppModel.Settings()
         settings.backoff = Backoff(base: 0.1, max: 0.4, jitter: 0)
@@ -40,7 +40,7 @@ import Testing
         settings.phoneName = "Test iPhone"
         if let speech { settings.speech = speech }
         let defaults = defaults ?? UserDefaults(suiteName: "opm-test-\(UUID().uuidString)")!
-        return Harness(model: AppModel(tokens: tokens, defaults: defaults, settings: settings), tokens: tokens, defaults: defaults)
+        return Harness(model: AppModel(factory: factory, tokens: tokens, defaults: defaults, settings: settings), tokens: tokens, defaults: defaults)
     }
 
     /// Waits until `condition` holds, or fails after `seconds`.

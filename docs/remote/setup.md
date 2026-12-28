@@ -38,7 +38,7 @@ Tailscale has no passwords of its own. You sign in with an account you already h
 2. Choose **Get Started**, and allow the VPN configuration and the notifications it asks for. Tailscale uses the notifications to tell you when you need to sign in again.
 3. Choose **Log in** and sign in with **the same account as on the computer**.
 
-Both devices should now be in Tailscale's list, and both connected.
+Both devices should now be in Tailscale's list, and both connected. Leave it connected on the iPhone: the app sends nothing any other way.
 
 ## 3. Turn on Remote control in OPM Desktop
 

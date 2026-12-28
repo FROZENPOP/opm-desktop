@@ -15,7 +15,7 @@ Everything goes to one place: the computer you paired it with.
 
 The computer sends back what the app shows: your sessions and their folders, the models you can choose, the conversations, and the commands, files and code changes in them.
 
-The connection goes through **Tailscale**, which you install and sign in to yourself. [Tailscale says](https://tailscale.com/kb/1257/connection-types) that the traffic between your devices is encrypted from one end to the other, also when it passes through its relay servers. For its own service, Tailscale keeps data such as your account and the names and addresses of your devices. Its [privacy policy](https://tailscale.com/privacy-policy) says what.
+The connection goes through **Tailscale**, which you install and sign in to yourself. The app connects only to a Tailscale address, and only while Tailscale is connected on the iPhone; otherwise it sends nothing. [Tailscale says](https://tailscale.com/kb/1257/connection-types) that the traffic between your devices is encrypted from one end to the other, also when it passes through its relay servers. For its own service, Tailscale keeps data such as your account and the names and addresses of your devices. Its [privacy policy](https://tailscale.com/privacy-policy) says what.
 
 ## What happens on your computer
 

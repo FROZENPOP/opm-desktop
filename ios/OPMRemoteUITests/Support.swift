@@ -61,6 +61,15 @@ enum FakeRemote {
     }
 }
 
+/// Tailscale on this phone, as far as the app can tell: off while a file is there that both can see.
+struct TailscaleSwitch {
+    let path = NSTemporaryDirectory() + "tailscale-off-\(UUID().uuidString)"
+
+    func turn(off: Bool) {
+        if off { FileManager.default.createFile(atPath: path, contents: nil) } else { try? FileManager.default.removeItem(atPath: path) }
+    }
+}
+
 /// Every UI test starts with the phone upright and the fake server as new, whatever the last one left: a test that fails
 /// stops where it is, without its own way back.
 @MainActor

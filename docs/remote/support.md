@@ -21,6 +21,8 @@ Go through these in order. After each one, tap **Try again** in the app.
 | **Not allowed on …** | Someone chose **Deny** on the computer, or nobody chose **Allow** there within two minutes. Scan a new code and choose **Allow**. |
 | **Nobody answered on …** | No answer came from the computer at all. Check that OPM Desktop is still open, scan a new code and choose **Allow** there. |
 | **That isn't a pairing code** | Copy the whole text with **Copy code** on the computer, and paste all of it. |
+| **Tailscale is off on this phone** | Open the Tailscale app on the iPhone, connect it, and tap **Try again**. If another VPN app is connected, turn that one off: an iPhone runs one at a time. |
+| **That isn't a Tailscale address** | The app connects only through Tailscale. Scan the code that OPM Desktop itself shows. |
 | **Can't reach …** | See [above](#the-app-cant-reach-the-computer). |
 | **Update OPM Remote** or **Update OPM Desktop** | The two versions don't fit together. Update the one it names: the app in the App Store, OPM Desktop from its [releases page](https://github.com/FROZENPOP/opm-desktop/releases). |
 | **The camera is off** | Tap **Open Settings** and turn on **Camera**. Or choose **Copy code** on the computer, and **Paste a code** in the app. |
