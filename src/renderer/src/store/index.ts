@@ -479,11 +479,11 @@ export const usePiStore = create<PiStore>()((set, get) => {
       const r = await send<QueueData>(key, { type: 'clear_queue' })
       if (r.ok) l.cleared(c, r.data)
       if (l.back(c).includes(gone)) gone.back = true // it is not to come back
-      const others = (): Waiting[] => l.back(c).filter((w) => w !== gone)
-      const coming = l.flies(others())
+      const coming = l.flies(l.back(c)) // `gone` too: it can't be taken out any more, and comes
+      const others = (): Waiting[] => l.back(c).filter((w) => w !== gone && !coming.includes(w))
       // Between two answers Pi may have one of them in hand. Sent again, it would be in the conversation twice.
-      if (others().length > coming.length) await l.quiet(stopped)
-      const rest = others().filter((w) => !coming.includes(w))
+      if (others().length) await l.quiet(stopped)
+      const rest = others()
       for (const [n, w] of rest.entries()) {
         if (stopped()) {
           await stops.get(key)?.done // by then Pi has shown what it had in hand

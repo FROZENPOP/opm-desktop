@@ -166,7 +166,8 @@ export class WaitingLine {
         this.listed(e as unknown as Texts)
         return []
       case 'turn_end': {
-        const { steering, followUp } = this.list
+        const steering = this.waiting.filter((w) => w.kind === 'steering')
+        const followUp = this.waiting.filter((w) => w.kind === 'followUp')
         const tools = 'toolResults' in e && Array.isArray(e.toolResults) && e.toolResults.length > 0
         const [kind, from]: [Kind, Waiting[]] = steering.length ? ['steering', steering] : ['followUp', tools ? [] : followUp]
         this.next = this.all[kind] ? [...from] : from.slice(0, 1)

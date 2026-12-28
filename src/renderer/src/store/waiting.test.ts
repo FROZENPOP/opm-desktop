@@ -310,6 +310,40 @@ describe('removing one waiting message', () => {
       expect(await st().abort('k')).toEqual([draftOf('more', 'p4')])
     })
 
+    it('and once more, with a fourth: again the one in hand is known', async () => {
+      const [, , third] = await shownFirst()
+      const [fourth, fifth] = [draftOf(text, ...photos.slice(0, 1).map(() => 'p4')), draftOf(text, ...photos.slice(0, 1).map(() => 'p5'))]
+      await send('steer', fourth)
+      await send('steer', fifth)
+      got = []
+      turnEnds()
+      const m = grab()
+      emit({ type: 'compaction_start', reason: 'threshold' })
+      await st().removeQueued('k', 'steering', 1, text)
+      expect(m.photos).toEqual(third.attachments.map((a) => (a as { data: string }).data))
+      expect(got).toEqual([`steer ${name({ text, photos: photos.length ? ['p5'] : [] })}`]) // not the third again
+      emit({ type: 'turn_start' })
+      show(m)
+      answers()
+      expect(await st().abort('k')).toEqual([fifth])
+      expect(dropped).toEqual([])
+    })
+
+    it('but it was the first that was clicked, which is in hand: it comes, and the others wait on', async () => {
+      const all = [0, 1, 2].map((i) => draftOf(text, ...photos.slice(i, i + 1)))
+      for (const d of all) await send('steer', d)
+      turnEnds()
+      const m = grab()
+      emit({ type: 'compaction_start', reason: 'threshold' })
+      await st().removeQueued('k', 'steering', 0, text)
+      emit({ type: 'turn_start' })
+      show(m)
+      answers()
+      expect(st().sessions.k.queue.steering).toEqual([text, text])
+      expect(await st().abort('k')).toEqual(all.slice(1))
+      expect(dropped).toEqual([])
+    })
+
     it('and Pi ends: the third is back', async () => {
       const [, , third] = await shownFirst()
       exit({ code: 1, stderrTail: 'boom' })
