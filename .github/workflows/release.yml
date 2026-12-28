@@ -90,5 +90,5 @@ jobs:
             exit 1
           else
             gh release create "$TAG" "${files[@]}" --draft --verify-tag \
-              --title "OPM Desktop ${TAG#v} (beta)" --notes 'Release notes go here before publishing.'
+              --title "OPM Desktop ${TAG#v}" --notes 'Release notes go here before publishing.'
           fi
