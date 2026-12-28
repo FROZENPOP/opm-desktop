@@ -29,14 +29,15 @@ const name = ({ text, photos }: Message): string => [text, ...photos].join('+')
 const waits = (): string[] => [...real.steering.map((m) => `steer ${name(m)}`), ...real.followUp.map((m) => `follow_up ${name(m)}`)]
 /** Pi takes the next one out of its queue, and says nothing of it yet. */
 const grab = (kind: Kind = 'steering'): Message => real[kind].shift()!
-/** And shows it. */
-const show = (m: Message): void => {
+/** And shows it; `smaller`: with photos that it made smaller, and a line about each. */
+const show = (m: Message, smaller?: string): void => {
   const k = (['steering', 'followUp'] as const).find((x) => told[x].includes(m.text))
   if (k) {
     told[k].splice(told[k].indexOf(m.text), 1)
     list()
   }
-  emit({ type: 'message_start', message: { role: 'user', content: [{ type: 'text', text: m.text }, ...m.photos.map((data) => ({ type: 'image', data }))] } })
+  const text = smaller ? `${m.text}\n\n${m.photos.map(() => '[Image: original 9000x9000]').join('\n')}` : m.text
+  emit({ type: 'message_start', message: { role: 'user', content: [{ type: 'text', text }, ...m.photos.map((data) => ({ type: 'image', data: smaller ?? data }))] } })
 }
 const answers = (): void => emit({ type: 'message_start', message: { role: 'assistant', content: [] } })
 const turnEnds = (tools = 1): void => emit({ type: 'turn_end', toolResults: Array(tools).fill({}) })
@@ -59,6 +60,7 @@ async function answer(cmd: RpcCommandInput): Promise<RpcResult<unknown>> {
     list()
     return { ok: true, data }
   }
+  if (cmd.type === 'get_state' || (cmd.type === 'prompt' && cmd.message === refuse)) return { ok: false, error: 'No.' }
   return { ok: true, data: undefined }
 }
 
@@ -161,6 +163,75 @@ describe('Stop', () => {
     expect(await c).toEqual([b])
   })
 
+  it('a run that goes on with a follow-up, whose photo is made smaller: the steering message with the same text is still there', async () => {
+    const [a, b] = [draftOf('look', 'p1'), draftOf('look', 'p2')]
+    await send('followUp', a)
+    emit({ type: 'agent_end', messages: [], willRetry: false })
+    const m = grab('followUp')
+    emit({ type: 'agent_start' })
+    await send('steer', b)
+    show(m, 'smaller') // it strikes the other one off its list
+    answers()
+    expect(st().sessions.k.queue).toEqual({ steering: ['look'], followUp: [] })
+    expect(await st().abort('k')).toEqual([b])
+  })
+
+  it('a prompt that Pi refuses only after a run has begun: it was the waiting one with the same text that was shown', async () => {
+    const [a, b] = [draftOf('look', 'p1'), draftOf('look', 'p2')]
+    await send('steer', a)
+    await send('steer', b)
+    let answered = (): void => {}
+    hold.prompt = new Promise<void>((r) => (answered = r))
+    refuse = 'look'
+    const prompt = st().prompt('k', 'look', [{ type: 'image', data: 'p3', mimeType: 'image/png' }])
+    await tick()
+    const m = grab()
+    emit({ type: 'agent_start' })
+    show(m, 'smaller')
+    answered()
+    expect(await prompt).toBe(false)
+    answers()
+    expect(await st().abort('k')).toEqual([b])
+  })
+
+  it('of two with the same text Pi refuses the first, but only after it has lost the second: each comes back, once', async () => {
+    const [a, b] = [draftOf('look', 'p1'), draftOf('look', 'p2')]
+    const says = (d: Draft): Promise<boolean> => st().steer('k', d.text, d.attachments.map((x) => ({ type: 'image' as const, data: (x as { data: string }).data, mimeType: 'image/png' })), d)
+    let answered = (): void => {}
+    hold.steer = new Promise<void>((r) => (answered = r))
+    refuse = 'look'
+    const first = says(a)
+    await tick()
+    refuse = undefined
+    const second = says(b)
+    await tick()
+    turnEnds()
+    grab()
+    emit({ type: 'message_start', message: { role: 'assistant', content: [], stopReason: 'error' } })
+    expect(dropped.flat()).toEqual([]) // which one it was isn't known yet
+    answered()
+    expect(await first).toBe(false) // its box keeps it
+    expect(await second).toBe(true)
+    expect(dropped).toEqual([[b]])
+    expect(st().sessions.k.queue.steering).toEqual([])
+  })
+
+  it('what is sent right after it goes to Pi once that has answered the Stop, and waits', async () => {
+    await send('steer', draftOf('look', 'p1'))
+    let answered = (): void => {}
+    hold.clear_queue = new Promise<void>((r) => (answered = r))
+    const back = st().abort('k')
+    const b = draftOf('look', 'p2')
+    const sent = send('steer', b)
+    await tick()
+    expect(waits()).toEqual([])
+    answered()
+    await sent
+    expect(await back).toEqual([draftOf('look', 'p1')])
+    expect(waits()).toEqual(['steer look+p2'])
+    expect(st().sessions.k.queue.steering).toEqual(['look'])
+  })
+
   it('a typed skill comes back as it was typed, and a text file as a file', async () => {
     const d: Draft = { text: '/skill:review', attachments: [{ id: 1, kind: 'text', name: 'a.md', size: 1, text: 'x' }] }
     const before = window.pi.send
@@ -218,9 +289,9 @@ describe('removing one waiting message', () => {
   })
 
   it('between two answers: one that Pi had in hand is not sent again, so it is in the conversation once', async () => {
+    turnEnds() // with nothing to take: Pi looks once more before the turn starts, and nothing says so
     for (const d of [draftOf('a', 'p1'), draftOf('b', 'p2'), draftOf('c', 'p3')]) await send('steer', d)
     got = []
-    turnEnds()
     const m = grab()
     const removed = st().removeQueued('k', 'steering', 1, 'b')
     await tick(20)
@@ -290,6 +361,17 @@ describe('removing one waiting message', () => {
       expect(st().sessions.k.queue.steering).toEqual([])
     })
 
+    it('and ONE Stop: its chip is gone, and a switch gives nothing back again', async () => {
+      const [, , third] = await shownFirst()
+      expect(await st().abort('k')).toEqual([third])
+      expect(st().sessions.k.queue).toEqual({ steering: [], followUp: [] })
+      emit({ type: 'agent_settled', aborted: true })
+      expect(st().sessions.k.queue).toEqual({ steering: [], followUp: [] })
+      st().wentOn('k', '/s/next.jsonl')
+      emit({ type: 'agent_start' })
+      expect(dropped).toEqual([])
+    })
+
     it('and Pi takes up the third: nothing is left, and nothing comes back', async () => {
       await shownFirst()
       turnEnds()
@@ -351,6 +433,29 @@ describe('removing one waiting message', () => {
     })
   })
 
+  it('four with a large photo each, the second removed while Pi compacts: Stop gives back the one that Pi has not shown', async () => {
+    const all = ['p1', 'p2', 'p3', 'p4'].map((p) => draftOf('', p))
+    for (const d of all) await send('steer', d)
+    turnEnds()
+    const first = grab()
+    emit({ type: 'compaction_start', reason: 'threshold' })
+    expect(await st().removeQueued('k', 'steering', 1, '')).toEqual([])
+    emit({ type: 'compaction_end', reason: 'threshold', willRetry: false })
+    emit({ type: 'turn_start' })
+    show(first, 'smaller 1') // it strikes the third off its list
+    answers()
+    turnEnds()
+    const third = grab()
+    expect(third.photos).toEqual(['p3'])
+    show(third, 'smaller 3') // and now the fourth
+    answers()
+    expect(waits()).toEqual(['steer +p4'])
+    expect(st().sessions.k.queue.steering).toEqual([''])
+    expect(await st().abort('k')).toEqual([all[3]])
+    expect(st().sessions.k.queue.steering).toEqual([])
+    expect(dropped).toEqual([])
+  })
+
   it('and when the run ends before Pi shows that one, it is given back', async () => {
     const a = draftOf('a', 'p1')
     for (const d of [a, draftOf('b', 'p2')]) await send('steer', d)
@@ -366,9 +471,9 @@ describe('removing one waiting message', () => {
 
   it('Stop in the middle of it: all others are back once, and nothing goes to Pi after it', async () => {
     const [a, b, c] = [draftOf('a', 'p1'), draftOf('b', 'p2'), draftOf('c', 'p3')]
+    turnEnds()
     for (const d of [a, b, c]) await send('steer', d)
     got = []
-    turnEnds()
     const removed = st().removeQueued('k', 'steering', 0, 'a')
     await tick(5)
     const back = [...(await st().abort('k')), ...(await removed)]

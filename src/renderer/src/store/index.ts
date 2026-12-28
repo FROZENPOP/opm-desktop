@@ -16,7 +16,7 @@ import { TRASH } from '../platform'
 import { levelCommand, levelRefusal, ranAsCommand, savedLevel } from './permission-level'
 import { reduce, reduceExit } from './reduce'
 import { emptySession, type ImageContent, type ModelInput, type SessionState, type UiMessage } from './types'
-import { WaitingLine, type Kind, type Waiting } from './waiting'
+import { type Clear, WaitingLine, type Kind, type Waiting } from './waiting'
 
 export * from './types'
 export { reduce } from './reduce'
@@ -226,16 +226,21 @@ const lineOf = (key: SessionKey): WaitingLine => {
   return line
 }
 // Sessions that went on in another conversation with messages in Pi's queue, as they were, until Pi says whether it has
-// any now. Pi drops the queue of the one it leaves, and says nothing of it.
-const queued = new Map<SessionKey, { was: SessionState; line: WaitingLine }>()
+// any now. Pi drops the queue of the one it leaves, and says nothing of it. `other`: what it told since is no longer that.
+const queued = new Map<SessionKey, { was: SessionState; line: WaitingLine; other?: boolean }>()
 // Messages on their way to Pi, by how many.
 const underway = new Map<SessionKey, number>()
 // Messages that wait here for a Fork or Clone, or for the level: how to stop waiting.
 const heldBack = new Map<SessionKey, Set<() => void>>()
 // The removals of queued messages under way, one after the other, and Stops, which end them.
 const removals = new Map<SessionKey, Promise<unknown>>()
+// Pi hasn't answered this window's clear_queue yet. What it says of its queue is clear only if nothing else is asked of it
+// meanwhile.
+const clearing = new Map<SessionKey, Promise<unknown>>()
 const stops = new Map<SessionKey, { count: number; done: Promise<unknown> }>()
 const texts = (q: SessionState['queue']): string[] => [...q.steering, ...q.followUp]
+const sameTexts = (a: SessionState['queue'], b: SessionState['queue']): boolean =>
+  a.steering.length === b.steering.length && texts(a).length === texts(b).length && texts(a).every((t, i) => t === texts(b)[i])
 /** Messages as they go back in a box, each once; one that isn't this window's is its text only. */
 const drafts = (list: Waiting[]): Draft[] =>
   list.flatMap((w) => {
@@ -307,10 +312,11 @@ export const usePiStore = create<PiStore>()((set, get) => {
   const settleQueue = (key: SessionKey, waiting: number): void => {
     const left = queued.get(key)
     if (!left) return
-    const { was, line } = left
+    const { was, line, other } = left
     queued.delete(key)
     // What the window last heard of the queue was of the new conversation already: that is still so.
-    if (waiting > 0 && !texts(get().sessions[key]?.queue ?? was.queue).length) {
+    if (waiting > 0 && !other && !texts(get().sessions[key]?.queue ?? was.queue).length) {
+      lineOf(key).goOnIn(line)
       lines.set(key, line)
       return patch(key, (s) => ({ ...s, queue: was.queue }))
     }
@@ -321,8 +327,12 @@ export const usePiStore = create<PiStore>()((set, get) => {
   const line = (key: SessionKey): WaitingLine => {
     const l = lineOf(key)
     const queue = get().sessions[key]?.queue
-    if (queue && !l.odd) l.listed(queue)
+    if (queue && !sameTexts(queue, l.texts)) l.listed(queue)
     return l
+  }
+  /** Shows what waits by the window's own account: Pi's list can name another one, or lack one. */
+  const showQueue = (key: SessionKey, l: WaitingLine): void => {
+    if (lines.get(key) === l) patch(key, (s) => (sameTexts(s.queue, l.texts) ? s : { ...s, queue: l.texts }))
   }
 
   /** Its Pi has ended, or is about to: what this window had waiting goes back. */
@@ -332,7 +342,7 @@ export const usePiStore = create<PiStore>()((set, get) => {
     const l = line(key)
     const mine = l.held.filter((w) => w.draft)
     if (!mine.length) return
-    const rest = (kind: Kind): string[] => l.waiting.flatMap((w) => (w.kind === kind && !w.draft ? [w.text] : []))
+    const rest = (kind: Kind): string[] => l.held.flatMap((w) => (w.kind === kind && !w.draft ? [w.text] : []))
     patch(key, (s) => ({ ...s, queue: { steering: rest('steering'), followUp: rest('followUp') } }))
     lines.delete(key)
     dropped(s, mine)
@@ -350,8 +360,9 @@ export const usePiStore = create<PiStore>()((set, get) => {
     if (nameAt.get(key)?.file !== undefined) nameAt.delete(key)
     settleQueue(key, 0)
     const was = line(key)
-    if (was.held.length) queued.set(key, { was: s, line: was })
     lines.delete(key)
+    was.goOnIn(lineOf(key))
+    if (was.held.length) queued.set(key, { was: s, line: was })
     patch(key, (s) => ({
       ...s,
       sessionFile: file,
@@ -454,55 +465,72 @@ export const usePiStore = create<PiStore>()((set, get) => {
 
   /** A message for the model (prompt, steer, follow_up), never sent to a session that lost the app's level, nor to another
    * conversation than the one it was written in (`on`, by switchesOf). */
-  const sendMessage = async (key: SessionKey, command: RpcCommandInput, on = switchesOf(key)): Promise<RpcResult<unknown>> => {
+  const sendMessage = async (key: SessionKey, command: RpcCommandInput, on = switchesOf(key), goes?: () => void): Promise<RpcResult<unknown>> => {
     if ((goingOn.has(key) || unlevelled.has(key)) && !(await readyFor(key))) return { ok: false, error: 'Not sent.' }
+    while (clearing.has(key)) await clearing.get(key)
     if (switchesOf(key) !== on) return { ok: false, error: 'Pi went on in another conversation.' }
+    goes?.()
     return send(key, command, get().sessions[key]?.sessionFile) // main knows of a switch first
   }
 
   /** The same for one that is to wait in Pi's queue; Pi names it in its list before it answers. */
   const enqueue = async (key: SessionKey, w: Waiting, on?: number): Promise<RpcResult<unknown>> => {
-    lineOf(key).send(w)
-    const r = await sendMessage(key, withImages(w.kind === 'steering' ? 'steer' : 'follow_up', w.text, w.images), on)
+    const r = await sendMessage(key, withImages(w.kind === 'steering' ? 'steer' : 'follow_up', w.text, w.images), on, () => lineOf(key).send(w))
     const { disposition } = (r.ok && (r.data as { disposition?: unknown } | undefined)) || {}
-    lines.get(key)?.sent(w, r.ok && disposition !== 'handled')
+    const l = lineOf(key) // another one, if Pi went on elsewhere meanwhile
+    const lost = l.sent(w, r.ok && disposition !== 'handled')
+    showQueue(key, l)
+    const s = get().sessions[key]
+    if (s) dropped(s, lost)
     return r
+  }
+
+  /** Clears Pi's queue, unless `unless` says not to once the one before is answered. */
+  const clear = async (key: SessionKey, unless: () => boolean, gone?: Waiting): Promise<Clear | undefined> => {
+    while (clearing.has(key)) await clearing.get(key)
+    if (unless()) return undefined
+    const c = line(key).clear(gone)
+    const sent = send<QueueData>(key, { type: 'clear_queue' }).then((r) => cleared(key, c, r))
+    clearing.set(key, sent)
+    await sent.finally(() => clearing.delete(key))
+    return c
+  }
+  const cleared = (key: SessionKey, c: Clear, r: RpcResult<QueueData>): void => {
+    const l = lineOf(key) // another one, if Pi went on elsewhere meanwhile
+    const s = get().sessions[key]
+    const lost = l.cleared(c, r.ok ? r.data : undefined)
+    showQueue(key, l)
+    if (s) dropped(s, lost)
   }
 
   /** Takes `gone` out of Pi's queue. Resolves to the others that didn't get back in. */
   const remove = async (key: SessionKey, gone: Waiting, on: number, stopsBefore: number): Promise<Draft[]> => {
     const stopped = (): boolean => (stops.get(key)?.count ?? 0) !== stopsBefore
-    const l = lineOf(key)
-    if (stopped() || !l.waiting.includes(gone)) return []
-    const c = l.clear()
+    const c = await clear(key, () => stopped() || !lineOf(key).waiting.includes(gone), gone)
+    if (!c) return []
     try {
-      const r = await send<QueueData>(key, { type: 'clear_queue' })
-      if (r.ok) l.cleared(c, r.data)
-      if (l.back(c).includes(gone)) gone.back = true // it is not to come back
-      const coming = l.flies(l.back(c)) // `gone` too: it can't be taken out any more, and comes
-      const others = (): Waiting[] => l.back(c).filter((w) => w !== gone && !coming.includes(w))
-      // Between two answers Pi may have one of them in hand. Sent again, it would be in the conversation twice.
-      if (others().length) await l.quiet(stopped)
-      const rest = others()
-      for (const [n, w] of rest.entries()) {
+      const others = (): Waiting[] => lineOf(key).left(c)
+      // Pi may have one of the others too. Sent again, it would be in the conversation twice.
+      if (others().length) await lineOf(key).quiet(c, stopped)
+      for (let w = others()[0]; w; w = others()[0]) {
         if (stopped()) {
           await stops.get(key)?.done // by then Pi has shown what it had in hand
-          const left = l.back(c)
-          return drafts(rest.slice(n).filter((x) => left.includes(x)))
+          return drafts(others())
         }
-        if (!l.back(c).includes(w)) continue // Pi has shown it meanwhile
-        if (!(await enqueue(key, w, on)).ok) return drafts(rest.slice(n))
+        const { ok } = await enqueue(key, w, on)
+        lineOf(key).dealt(c, w)
+        if (!ok) return drafts([w, ...others()])
       }
       return []
     } finally {
-      l.done(c)
+      lineOf(key).done(c)
     }
   }
 
-  /** The same, counted while it is under way: Pi may start a run on it before the window hears of one. */
-  const say = async (key: SessionKey, type: string, text: string, images?: ImageContent[], waiting?: Waiting): Promise<RpcResult<unknown>> => {
+  /** Counted while it is under way: Pi may start a run on it before the window hears of one. */
+  const counted = async <T>(key: SessionKey, sent: Promise<T>): Promise<T> => {
     underway.set(key, (underway.get(key) ?? 0) + 1)
-    const r = await (waiting ? enqueue(key, waiting) : sendMessage(key, withImages(type, text, images)))
+    const r = await sent
     const left = (underway.get(key) ?? 1) - 1
     if (left) underway.set(key, left)
     else underway.delete(key)
@@ -738,16 +766,20 @@ export const usePiStore = create<PiStore>()((set, get) => {
 
     async prompt(key, text, images) {
       patch(key, (s) => (s.status === 'exited' ? s : { ...s, error: undefined })) // the exit reason stays
-      const r = await say(key, 'prompt', text, images)
+      const p = { text, images }
+      const r = await counted(key, sendMessage(key, withImages('prompt', text, images), undefined, () => lineOf(key).prompt(p)))
+      const l = lineOf(key)
+      l.prompted(p, r.ok && (r.data as { disposition?: unknown } | undefined)?.disposition !== 'handled')
+      showQueue(key, l)
       // An extension's command can fork or reload Pi, and Pi gives no sign of a reload.
       if (ranAsCommand(r)) await relevel(key, Promise.resolve(true))
       return r.ok
     },
     async steer(key, text, images, draft = { text, attachments: [] }) {
-      return (await say(key, 'steer', text, images, { kind: 'steering', text, images, draft })).ok
+      return (await counted(key, enqueue(key, { kind: 'steering', text, images, draft }))).ok
     },
     async followUp(key, text, images, draft = { text, attachments: [] }) {
-      return (await say(key, 'follow_up', text, images, { kind: 'followUp', text, images, draft })).ok
+      return (await counted(key, enqueue(key, { kind: 'followUp', text, images, draft }))).ok
     },
     async abort(key) {
       const held = heldBack.get(key)
@@ -755,17 +787,15 @@ export const usePiStore = create<PiStore>()((set, get) => {
       if (held) for (const letGo of [...held]) letGo()
       if (held && (status === 'idle' || status === 'exited')) return []
       const l = line(key)
-      const c = l.clear()
-      const stopping = (async (): Promise<void> => {
-        const r = await send<QueueData>(key, { type: 'clear_queue' })
-        if (r.ok) l.cleared(c, r.data)
+      const stopping = clear(key, () => false).then(async (c) => {
         await send(key, { type: 'abort' }) // answered once Pi rests: it has shown by then what it had in hand
-      })()
+        return c!
+      })
       stops.set(key, { count: (stops.get(key)?.count ?? 0) + 1, done: stopping })
       l.hurry()
-      await stopping
-      l.done(c)
-      return drafts(l.back(c))
+      const c = await stopping
+      lineOf(key).done(c)
+      return drafts(lineOf(key).left(c))
     },
     removeQueued(key, kind, index, text) {
       const w = line(key).at(kind, index, text)
@@ -928,20 +958,21 @@ export const usePiStore = create<PiStore>()((set, get) => {
       for (const { key, event } of batch) {
         if (event.type === 'session_info_changed') isNewestName(key, ++clock) // the reducer has shown it
         const left = event.type === 'queue_update' ? queued.get(key) : undefined
-        if (left) {
+        if (left && !left.other) {
           // It goes on from what the window had last: that was the new conversation's queue.
-          const now = texts(get().sessions[key]?.queue ?? left.was.queue)
-          if (!now.length || texts(left.was.queue).some((t) => now.includes(t))) {
+          const now = get().sessions[key]?.queue ?? left.was.queue
+          if (left.line.goesOnAs(now, lineOf(key))) {
             queued.delete(key)
+            lineOf(key).goOnIn(left.line)
             lines.set(key, left.line)
-          }
+          } else left.other = true
         }
         const s = get().sessions[key]
         if (s) {
           const l = lineOf(key)
-          const { odd } = l
+          const before = l.texts
           const lost = l.event(event)
-          if (odd || l.odd) patch(key, (s) => ({ ...s, queue: l.texts })) // Pi's list lacks one that still waits
+          if (event.type === 'queue_update' || !sameTexts(before, l.texts)) showQueue(key, l)
           dropped(s, lost)
         }
         // A run that begins delivers what waits, so this one is most likely in another conversation.
