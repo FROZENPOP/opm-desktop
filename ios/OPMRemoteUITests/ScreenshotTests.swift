@@ -351,7 +351,6 @@ final class ScreenshotTests: RemoteTestCase {
         app.terminate()
     }
 
-    /// What the screens say when a session won't open, a message may be lost, and the computer's app restarted.
     /// Tailscale off on this phone: pairing, the list, a session and the Offline screen; and a code with another address.
     private func tailscale(_ appearance: String, extra: [String], suffix: String = "") {
         let tag = "\(appearance)\(suffix)", tailscale = TailscaleSwitch()
@@ -380,6 +379,7 @@ final class ScreenshotTests: RemoteTestCase {
         shot(app, "43-offline-tailscale-off-\(tag)")
     }
 
+    /// What the screens say when a session won't open, a message may be lost, and the computer's app restarted.
     private func trouble(_ appearance: String, extra: [String], suffix: String = "") {
         let tag = "\(appearance)\(suffix)"
         let app = XCUIApplication.fresh(appearance: appearance, extra: extra)
