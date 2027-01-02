@@ -6,7 +6,7 @@ The phone reaches the computer through [Tailscale](https://tailscale.com), a pri
 
 Setting it up takes four steps, once.
 
-> **Not out yet.** OPM Remote is coming to the App Store. It will need OPM Desktop 0.9.8 or later.
+**[Get OPM Remote on the App Store](https://apps.apple.com/app/opm-remote/id6852902801)**, free.
 
 ## What you need
 
