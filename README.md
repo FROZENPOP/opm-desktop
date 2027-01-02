@@ -34,7 +34,7 @@ Closing the window keeps the app in the system tray so Pi can keep working; righ
 
 Closing the window keeps the app in the menu bar so Pi can keep working; click its Dock icon to bring the window back, and press Cmd+Q, or choose **Quit OPM Desktop** from the menu bar icon, to end it. To uninstall, quit it and drag it from Applications to the Trash; your sessions and settings are kept.
 
-## iPhone app (coming to the App Store)
+## iPhone app
 
 <img src="docs/remote/images/phone-sessions.png" width="220" align="right" alt="OPM Remote's list of sessions, in its demo">
 
@@ -48,8 +48,7 @@ Closing the window keeps the app in the menu bar so Pi can keep working; click i
 
 The phone connects straight to your computer over your own [Tailscale](https://tailscale.com) network. We run no server, there is no account to make with us, and the app collects nothing about you for us: see its [privacy policy](docs/remote/privacy.md).
 
-<!-- App Store link: replace the next paragraph when the app is out. -->
-**It isn't out yet.** The App Store link will be here once it is. It needs OPM Desktop 0.9.8 or later. The [setup guide](docs/remote/setup.md) shows how it will work. To try the app's demo now, [build it](ios/README.md) and run it in the iOS simulator.
+**[Get OPM Remote on the App Store](https://apps.apple.com/app/opm-remote/id6852902801)**, free. It needs iOS 26 or later and OPM Desktop 0.9.8 or later. The [setup guide](docs/remote/setup.md) takes you through it. To look around first, choose **Try the demo** on the app's first screen.
 
 <br clear="right">
 
